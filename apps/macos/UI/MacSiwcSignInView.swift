@@ -150,15 +150,18 @@ import AppKit
 }
 
 struct MacChatGPTSignInButton: View {
+    var prominent = false
     let action: () -> Void
 
+    @ViewBuilder
     var body: some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             Label(String(localized: "Sign in with ChatGPT", table: "ModelCenter"), systemImage: "person.crop.circle")
                 .labelStyle(.titleAndIcon)
                 .font(.body.weight(.medium))
         }
-        .buttonStyle(MacActionButtonStyle())
+        if prominent { button.buttonStyle(.nolaProminent).controlSize(.large) }
+        else { button.buttonStyle(MacActionButtonStyle()) }
     }
 }
 
@@ -171,6 +174,11 @@ struct MacSiwcSignInView: View {
     @State private var copiedLink = false
     @Environment(\.dismiss) private var dismiss
 
+    private var accountLabel: String {
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return label.isEmpty ? "ChatGPT" : label
+    }
+
     init(application: MacApplicationPort, account: MacModelAccountSnapshot?, model: MacSiwcSignInModel? = nil, showAccounts: (() -> Void)? = nil, saved: ((String) -> Void)? = nil) {
         self.saved = saved
         self.showAccounts = showAccounts
@@ -179,11 +187,14 @@ struct MacSiwcSignInView: View {
         _name = State(initialValue: account?.account.display_name ?? "ChatGPT")
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(String(localized: "Sign in with ChatGPT", table: "ModelCenter")).font(.title2.bold())
-                Text(String(localized: "Sign in in your browser, then choose the models you want to use in Nola.", table: "ModelCenter"))
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(String(localized: "Sign in with ChatGPT", table: "ModelCenter"))
+                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if model.flow == nil, !model.running, model.error == nil {
+                    Text(String(localized: "Your browser will open automatically. After you approve access, Nola saves this account on this Mac.", table: "ModelCenter"))
+                        .font(.body).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                }
             }
             content
             if let error = model.error {
@@ -233,26 +244,29 @@ struct MacSiwcSignInView: View {
     }
     @ViewBuilder private var content: some View {
         if model.flow == nil, !model.running, model.error == nil {
-            Text(String(localized: "Your browser will open automatically. After you approve access, Nola saves this account on this Mac.", table: "ModelCenter"))
-                .fixedSize(horizontal: false, vertical: true)
-            DisclosureGroup(String(localized: "Account name", table: "ModelCenter")) {
+            DisclosureGroup {
                 TextField(String(localized: "Account label", table: "ModelCenter"), text: $name)
                     .textFieldStyle(.roundedBorder).padding(.top, 8)
+            } label: {
+                Text(String(localized: "Account name", table: "ModelCenter")).font(.body.weight(.medium))
+                Spacer(minLength: 8)
+                Text(verbatim: accountLabel)
+                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
-            .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
+            .disclosureGroupStyle(MacRowDisclosureStyle())
             Text(String(localized: "This signs Nola in separately from Codex. Models are enabled only after you choose them.", table: "ModelCenter"))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else if model.flow?.phase == "committed" {
             Label(String(localized: "ChatGPT account connected", table: "ModelCenter"), systemImage: "checkmark.circle")
                 .font(.headline)
             Text(String(localized: "Choose models to load the available list. You can review and enable them on the next screen.", table: "ModelCenter"))
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.body).fixedSize(horizontal: false, vertical: true)
             if model.discoveringModels { ProgressView(String(localized: "Loading models…", table: "ModelCenter")) }
         } else if model.flow?.phase == "awaiting_authorization", model.flow?.authorization_url != nil, model.error == nil {
             Label(String(localized: "Complete sign-in in your browser", table: "ModelCenter"), systemImage: "safari")
                 .font(.headline)
             Text(String(localized: "Return here after approving access. Nola will finish connecting automatically.", table: "ModelCenter"))
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.body).fixedSize(horizontal: false, vertical: true)
             if model.browserOpenFailed {
                 Text(String(localized: "The browser could not open. Try again, or copy the sign-in link into your browser.", table: "ModelCenter"))
                     .fixedSize(horizontal: false, vertical: true)
@@ -284,9 +298,8 @@ struct MacSiwcSignInView: View {
     }
     @ViewBuilder private var primaryAction: some View {
         if model.flow == nil, !model.running, model.error == nil {
-            MacChatGPTSignInButton {
-                let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                model.begin(application: application, name: label.isEmpty ? "ChatGPT" : label)
+            MacChatGPTSignInButton(prominent: true) {
+                model.begin(application: application, name: accountLabel)
             }
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("mac-chatgpt-sign-in")
@@ -295,7 +308,7 @@ struct MacSiwcSignInView: View {
                 .buttonStyle(.nolaProminent).keyboardShortcut(.defaultAction).disabled(model.running)
                 .accessibilityIdentifier("mac-chatgpt-choose-models")
         } else if !model.running, (model.flow?.phase == "failed" || model.retrySignInAllowed), model.flow?.private_session_may_be_retained != true {
-            Button(String(localized: "Try sign-in again", table: "ModelCenter")) { model.restart(application: application, name: name) }
+            Button(String(localized: "Try sign-in again", table: "ModelCenter")) { model.restart(application: application, name: accountLabel) }
                 .buttonStyle(MacActionButtonStyle())
         } else if !model.running, model.error != nil || model.flow?.private_session_may_be_retained == true {
             Button(String(localized: "Check accounts", table: "ModelCenter")) { showAccounts?(); model.close(); dismiss() }

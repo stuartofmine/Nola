@@ -1210,7 +1210,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                     let control_state = crate::runtime_state::load_conversation_control_state(&store, &conv_id);
                     runtime.set_control_state(&conv_id, control_state.clone());
                     if let Some(route) = route {
-                        let workspace_root = crate::turn_context::turn_workspace(session.as_ref(), &suite.workspace_root)
+                        let workspace_root = crate::turn_context::turn_workspace(&store, session.as_ref(), &suite.workspace_root)
                             .map_err(|(_, message)| message)?;
                         let suite = Arc::new(ModulesSuite::new(store.clone(), workspace_root.clone(), suite.user_home.clone()));
                         let caller = crate::config::http_model_caller(120).map_err(|e| e.to_string())?;
@@ -1904,6 +1904,22 @@ pub unsafe extern "C" fn nola_core_llm_stream_start(json_ptr: *const u8, json_le
         ffi_start_handle(error_out, "panic in nola_core_llm_stream_start", || {
             let req = parse_json_slice(json_ptr, json_len).ok_or_else(|| "invalid UTF-8 or JSON request for Core LLM stream".to_string())?;
             crate::core_llm_bridge::CoreLlmStream::start(&req).map(NolaCoreLlmStream)
+        })
+    }
+}
+
+/// # Safety
+/// The application handle and JSON buffer must remain valid for this call.
+/// The returned stream does not borrow the application.
+#[no_mangle]
+pub unsafe extern "C" fn nola_core_application_llm_stream_start(
+    app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize, error_out: *mut *mut c_char,
+) -> *mut NolaCoreLlmStream {
+    unsafe {
+        ffi_start_handle(error_out, "panic in nola_core_application_llm_stream_start", || {
+            let application = app.as_ref().ok_or("null application handle")?;
+            let req = parse_json_slice(json_ptr, json_len).ok_or("invalid UTF-8 or JSON request for Core LLM stream")?;
+            crate::core_llm_bridge::CoreLlmStream::start_scoped(&req, Some(&application.inner.store)).map(NolaCoreLlmStream)
         })
     }
 }

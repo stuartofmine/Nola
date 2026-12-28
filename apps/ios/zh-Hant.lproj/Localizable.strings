@@ -746,6 +746,7 @@
 "chat.history.short" = "歷史";
 "chat.markdown.code" = "代碼";
 "chat.markdown.code.copied" = "已複製";
+"chat.markdown.table.title" = "表格";
 "chat.markdown.code.copy" = "複製";
 "chat.markdown.expand" = "放大檢視";
 "chat.message.copied" = "已複製";
@@ -1852,7 +1853,8 @@
 "information.knowledge" = "知識點";
 "information.memory" = "長期記憶";
 "information.activity" = "活動";
-"information.knowledge.empty" = "還沒有會話知識點。";
+"information.knowledge.empty" = "還沒有儲存的知識點";
+"information.knowledge.guide" = "在對話中儲存重點或 Wiki，之後可以從這裡回到原對話。";
 "information.knowledge.detail" = "整理要點，保留來源對話";
 "information.sources.detail" = "文檔、連接與訪問策略";
 "information.memory.detail" = "分類、依據與置信度";
@@ -1890,7 +1892,7 @@
 "activity.status.queued" = "排隊中";
 "activity.status.running" = "執行中";
 "activity.status.waiting_input" = "等待輸入";
-"activity.emptyResponse" = "當前沒有待回應的項目。";
+"activity.emptyResponse" = "當前沒有待回應的項目";
 "activity.search" = "搜索標題、來源或結果狀態";
 "activity.result" = "結果";
 "activity.sourceUnavailable" = "本設備無法訪問來源會話。";
@@ -1945,7 +1947,7 @@
 "chat.history.draft" = "草稿";
 "chat.search.loaded.title" = "搜索本段對話";
 "chat.search.loaded.scope" = "僅搜索這台設備當前已加載的消息。";
-"mcp.mobile.http_execution" = "HTTP MCP 經批准後在本機運行。每次工具調用的結果都會發送給當前模型。進程型服務器需由已連接的 Host 運行。";
+"mcp.mobile.http_execution" = "經你批准後，本機會透過 HTTP 呼叫工具，並將結果送給目前的模型。需要啟動程序的伺服器在已連接的電腦上執行。";
 "mcp.permission.http_server" = "已配置的 HTTP 服務器";
 "mcp.permission.server_and_model" = "HTTP 服務器與當前模型";
 "execution.scope.local" = "工具執行位置：本機；使用此設備可用的工具與文件。";
@@ -2085,10 +2087,10 @@
 "chat.history.ambiguousIDs" = "兩段對話的標識僅在字母大小寫上不同，請在創建它們的客戶端中打開。";
 "experts.executor.requiresHost" = "請連接已安裝此編程助手的宿主機，然後在宿主機會話中選擇這位專家。";
 "harness.plugins" = "插件";
-"harness.host" = "選擇桌面 Host";
-"harness.device_note" = "連接運行插件的電腦，就能在這裡使用它的插件。";
-"harness.connect" = "連接桌面 Host";
-"harness.pair" = "連接其他 Host";
+"harness.host" = "請選擇已連接的電腦";
+"harness.device_note" = "連接執行外掛的電腦，即可在這裡管理外掛。";
+"harness.connect" = "連接電腦";
+"harness.pair" = "連接另一台電腦";
 "Keep names as plain text" = "將名稱保留為純文字";
 "The expert selection changed. Remove the mention and select the expert again." = "專家選擇已變更，請移除提及後重新選擇專家。";
 "Write what you want the expert to do." = "請輸入希望專家執行的內容。";
@@ -2100,7 +2102,7 @@
 "chat.permission.add_guidance" = "補充說明";
 "chat.permission.details" = "詳情";
 "information.knowledge.open_conversation" = "打開會話";
-"information.knowledge.search" = "搜索知識點";
+"information.knowledge.search" = "搜尋標題、重點或 Wiki";
 "model.center.active" = "使用中";
 "model.center.more_actions" = "模型操作";
 "model.download.source.label" = "下載來源";
@@ -2439,10 +2441,17 @@
 "reply.attribution.via_backend" = "經由 %@";
 "model.chatgpt.account" = "ChatGPT 帳號";
 "model.chatgpt.title" = "使用 ChatGPT 帳號登入";
-"model.chatgpt.subtitle" = "匯入你的 ChatGPT 帳號，無需填寫 API Key 即可直接使用 GPT 模型。";
+"model.chatgpt.subtitle" = "無需另行輸入 API 金鑰。";
+"model.connections.api_title" = "透過 API 加入模型";
+"model.connections.api_detail" = "選擇服務供應商，或輸入自訂網址。";
 "model.chatgpt.sign_in_button" = "登入 ChatGPT 帳號";
 "model.chatgpt.pending" = "等待瀏覽器完成授權…";
 "model.chatgpt.reopen" = "重新開啟";
+"model.chatgpt.invalid" = "無法驗證 ChatGPT 傳回的登入資訊。請重新登入。";
+"model.chatgpt.incomplete" = "未完成 ChatGPT 授權。請重新登入。";
+"model.chatgpt.expired" = "ChatGPT 登入已過期。請在「連線」中重新登入。";
+"model.chatgpt.unavailable" = "目前的 ChatGPT 帳號無法使用此模型。請在「連線」中確認登入的帳號，或選擇其他模型。";
+"model.chatgpt.failed" = "暫時無法完成 ChatGPT 帳號操作，請稍後再試。";
 "model.chatgpt.refresh" = "重新整理模型";
 "model.chatgpt.sign_out" = "登出";
 
@@ -2458,7 +2467,7 @@
 "chat.permission.copy" = "複製";
 "chat.permission.high_risk" = "高風險";
 "policy.reason.cautious_overwrite" = "謹慎模式需要你確認後才能透過「%@」覆寫現有檔案。";
-"policy.reason.cautious_tool" = "謹慎模式需要你確認後才能執行「%@」。";
+"policy.reason.cautious_tool" = "允許「%@」嗎？";
 "policy.reason.computer_control" = "桌面控制操作需要你的明確確認。";
 "policy.reason.dangerous_shell" = "潛在高風險終端指令（%@）需要你的確認。";
 "policy.reason.delete_file" = "刪除檔案需要你的明確確認。";
@@ -2791,6 +2800,7 @@
 "runtime.error.incompatible_abi" = "Nola 應用程式執行階段 ABI 不相容（收到 %u）。";
 "runtime.error.incompatible_service_protocol" = "Nola 應用程式服務通訊協定不相容（預期 %u，收到 %u）。";
 "runtime.error.open_failed" = "無法開啟 Nola 應用程式儲存空間：%@";
+"runtime.error.workspace_unavailable" = "無法開啟這個對話的工作目錄。請確認原資料夾仍然存在且可存取。";
 "runtime.error.invalid_response" = "Nola 應用程式執行階段傳回了無效回應。";
 "chat.message.raw_output" = "原始輸出";
 
@@ -3025,3 +3035,20 @@
 "activity.automationTabFallback" = "自動化執行對話";
 "scheduled.timeline.firstSource" = "先加入要定期查看的資料來源，儲存後再設定執行時間。";
 "scheduled.timeline.noUpcomingRun" = "打開一項自動化，檢查是否已啟用並設定了執行時間。";
+"personal.capabilities.plugins.computer" = "在對話中使用電腦上的外掛";
+"personal.capabilities.mcp.empty" = "還沒加入 MCP 伺服器";
+"skills.builtin.nola-plugin-builder" = "建立、設定、更新並驗證 Nola 外掛套件。";
+"sources.file.missing" = "找不到「%@」。請重新選擇檔案或資料夾。";
+"sources.folder.unreadable" = "無法讀取「%@」。請重新選擇資料夾。";
+"sources.editor.name_hint" = "例如，專案週報";
+"sources.editor.address" = "來源位址";
+"sources.editor.verify_first" = "填寫名稱和位址，驗證通過後即可儲存。";
+"sources.editor.file_hint" = "選擇檔案或資料夾後會自動驗證。";
+"sources.editor.contract_details" = "檢視驗證詳細資料";
+"chat.context.mcp.manage_local" = "管理此裝置的 MCP 伺服器";
+"url_fetcher.error.limit" = "最多可加入 %ld 個資料來源。請先移除不用的資料來源。";
+"url_fetcher.error.rss" = "無法剖析 RSS。請檢查訂閱網址和格式。%@";
+"url_fetcher.error.http.missing" = "找不到資料來源（HTTP %ld）。請確認完整網址後再試一次。";
+"url_fetcher.error.http.access" = "無法讀取資料來源（HTTP %ld）。請確認該連結不需登入即可開啟。";
+"url_fetcher.error.http.retry" = "資料來源暫時無法使用（HTTP %ld）。請稍後再試。";
+"url_fetcher.error.http.other" = "無法讀取資料來源（HTTP %ld）。請檢查資料來源網址。";

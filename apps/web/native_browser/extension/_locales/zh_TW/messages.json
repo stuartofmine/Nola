@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Nola 瀏覽器連線"
+  },
+  "extensionDescription": {
+    "message": "允許這台電腦上的 Nola 透過本機橋接程式操作 Chrome 分頁。"
+  },
+  "retry": {
+    "message": "重新連線"
+  },
+  "connecting": {
+    "message": "正在連線"
+  },
+  "connectingHint": {
+    "message": "正在等候本機橋接程式回應。"
+  },
+  "connected": {
+    "message": "已連接本機橋接程式"
+  },
+  "connectedHint": {
+    "message": "想使用已登入的網站時，告訴 Nola「用目前的 Chrome 開啟網頁」。"
+  },
+  "disconnected": {
+    "message": "尚未連線"
+  },
+  "disconnectedHint": {
+    "message": "在這台電腦上開啟 Nola，確認已安裝瀏覽器橋接程式。擴充功能會自動重試。"
+  },
+  "unavailable": {
+    "message": "無法連接本機程式"
+  },
+  "unavailableHint": {
+    "message": "在 Chrome 的擴充功能管理頁確認 Nola 是否可以與本機應用程式通訊。"
+  }
+}

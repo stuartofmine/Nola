@@ -1,6 +1,8 @@
 <script lang="ts">
     import { locale, localizedToolName, t } from '../../lib/i18n';
-    import { formatPermissionReason } from '../../lib/chatHelpers';
+    import { formatPermissionReason, repeatsPermissionTitle } from '../../lib/chatHelpers';
+    import { classifyToolStage, commandNote, commandPayload } from '../../lib/executionStages';
+    import ToolPayloadCopy from './ToolPayloadCopy.svelte';
     import type {
         formatPermissionSummary,
         V2PermissionPrompt,
@@ -26,7 +28,21 @@
     const suggestedPrefix = $derived(
         typeof prompt.suggestedPrefix === 'string' ? prompt.suggestedPrefix.trim() : '',
     );
-    const effectiveTarget = $derived(prompt.targetPreview || summary.target);
+    const review = $derived.by(() => {
+        const stage = classifyToolStage(prompt.tool);
+        if (!['command', 'testing', 'building', 'inspectingDevice'].includes(stage)) return;
+        // target_preview is a short label. Approval arguments are the Core's
+        // redacted review payload, including anything after character 240.
+        const payload = commandPayload(prompt.arguments);
+        if (!payload) return;
+        const note = commandNote(payload.fields);
+        const options = Object.entries(payload.fields).filter(([key]) =>
+            key !== 'command' && key !== 'cmd' && !(key === 'description' && note));
+        return { command: payload.command, note, options: options.length ? JSON.stringify(Object.fromEntries(options), null, 2) : '' };
+    });
+    const reason = $derived(formatPermissionReason(prompt, $locale));
+    const repeatsTitle = $derived(!!review?.command && !isHighRiskPermission && repeatsPermissionTitle(prompt));
+    const effectiveTarget = $derived(review?.command || prompt.targetPreview || summary.target);
 </script>
 
 <div
@@ -71,12 +87,21 @@
         {#if effectiveTarget}
             <div class="permission-target">
                 <span class="permission-target-prefix" aria-hidden="true">
-                    {prompt.tool === 'bash' || prompt.tool === 'pty_exec' ? '$' : isHighRiskPermission ? '!' : '→'}
+                    {review ? '$' : isHighRiskPermission ? '!' : '→'}
                 </span>
                 <code>{effectiveTarget}</code>
+                {#if review}
+                    <ToolPayloadCopy text={review.command} />
+                {/if}
             </div>
         {/if}
-        <p class="muted permission-reason">{formatPermissionReason(prompt, $locale)}</p>
+        {#if review?.options}
+            <pre class="interactive-args">{review.options}</pre>
+        {/if}
+        {#if review?.note}
+            <p class="permission-note">{review.note}</p>
+        {/if}
+        {#if !repeatsTitle}<p class="permission-reason">{reason}</p>{/if}
     </header>
     <details class="permission-raw-details">
         <summary>
@@ -85,6 +110,7 @@
                 <path d="M4 6l4 4 4-4" />
             </svg>
         </summary>
+        {#if repeatsTitle}<p class="permission-reason">{reason}</p>{/if}
         <pre class="interactive-args">{JSON.stringify(prompt.arguments, null, 2)}</pre>
     </details>
     {#if submitting}
@@ -215,31 +241,38 @@
         display: flex;
         align-items: flex-start;
         gap: 8px;
-        padding: 9px 12px;
+        padding: 5px 6px 5px 12px;
         border-radius: 9px;
         background: var(--panel);
         border: 1px solid var(--border);
-        font-size: 12.5px;
-        line-height: 18px;
+        font: 0.93em/1.55 var(--font-code, monospace);
         overflow-wrap: anywhere;
         white-space: pre-wrap;
         max-block-size: var(--reply-detail-limit);
         overflow-y: auto;
     }
+    .permission-target :global(.tool-copy-btn) {
+        position: sticky;
+        inset-block-start: 0;
+    }
     .permission-target code {
         flex: 1;
         min-width: 0;
         background: transparent;
-        padding: 0;
+        padding-block: 7px;
+        font: inherit;
         color: var(--content);
     }
     .permission-target-prefix {
+        padding-block: 7px;
         color: var(--muted);
         user-select: none;
         flex: none;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
-    .permission-reason,
+    .permission-note { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .permission-reason { margin: 0; color: var(--content); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+    .permission-note,
     .permission-status {
         margin: 0;
         font-size: 13px;
@@ -253,15 +286,16 @@
         font-size: 13px;
     }
     .permission-raw-details summary {
+        width: 100%;
         list-style: none;
         cursor: pointer;
-        color: var(--muted);
+        color: var(--content);
         display: flex;
         align-items: center;
         gap: 8px;
         min-height: 28px;
         padding-block: 2px;
-        font-size: 12px;
+        font-size: 13px;
     }
     .permission-raw-details summary::-webkit-details-marker {
         display: none;
@@ -292,8 +326,8 @@
         margin: 8px 0 2px;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
-        font-size: 12px;
-        color: var(--muted);
+        font: 0.93em/1.55 var(--font-code, monospace);
+        color: var(--content);
         max-block-size: var(--reply-detail-limit);
         overflow-y: auto;
     }
@@ -308,6 +342,8 @@
         padding-top: 4px;
     }
     .permission-footer button {
+        white-space: normal;
+        overflow-wrap: anywhere;
         border-radius: 12px;
         padding: 9px 16px;
         min-height: 38px;
@@ -323,6 +359,14 @@
         gap: 8px;
         margin-inline-start: auto;
         flex-wrap: wrap;
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+        .interactive-card { padding: 12px; gap: 10px; border-radius: 16px; }
+        .permission-raw-details { padding-block: 0; }
+        .permission-raw-details summary, .permission-footer button { min-block-size: 44px; }
+        .permission-footer button { padding-inline: 12px; }
+        .permission-target { padding-block: 0; }
+        .permission-target code, .permission-target-prefix { padding-block: 11px; }
     }
     .choice-action-btn {
         background: var(--choice-bg);

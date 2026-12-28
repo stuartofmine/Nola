@@ -156,10 +156,6 @@ struct IOSModelSetupForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             providerPicker
-            Text("model.setup.endpoint_title")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-
             field(NSLocalizedString("model.connections.name", comment: "Connection name"), focused: focusedField == .name) {
                 TextField("model.connections.name", text: $draft.name,
                           prompt: .nolaFieldPrompt(String(localized: "model.setup.name_hint")))

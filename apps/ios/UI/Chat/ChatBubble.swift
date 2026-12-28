@@ -93,12 +93,9 @@ struct ChatBubble: View {
     let isLatestAssistant: Bool
     let isStreaming: Bool
     let isRetrieving: Bool
-    let pendingHostPermissionRequest: HostAgentPermissionRequest?
     var hasPendingUserQuestion = false
-    // Handoff displays the Host approval in its own fixed composer.
-    var hasHandoffApproval = false
-    private var awaitingApproval: Bool { hasHandoffApproval || pendingHostPermissionRequest != nil }
-    let onHostPermissionDecision: (String, HostAgentPermissionDecision) -> Void
+    // Each surface owns its decision controls. Only project their status here.
+    var awaitingApproval = false
     var assistantBubbleFill: Color? = nil
     var ownerIsRunning: Bool = false
     var surfaceInteractionsEnabled = true
@@ -400,7 +397,7 @@ struct ChatBubble: View {
                     let bubbleShape = UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6, topTrailingRadius: 20, style: .continuous)
                     ExpertMentionText(
                         text: message.content, mentions: message.expertMentions,
-                        mentionTint: Color(red: 0.58, green: 0.77, blue: 1.0),
+                        mentionTint: DesignTokens.userBubbleMentionColor,
                         renderText: { AnyView(SelectableMessageText(value: $0, userBubble: true)) }
                     )
                     .font(prose.bodyFont).fontDesign(nil)
@@ -822,9 +819,6 @@ struct ChatBubble: View {
                     .font(.caption2.weight(.semibold)).foregroundColor(DesignTokens.warningColor)
             }
             assistantContent(presentation)
-            if let pendingHostPermissionRequest {
-                HostPermissionDecisionCard(request: pendingHostPermissionRequest, onPermissionDecision: onHostPermissionDecision)
-            }
             if message.canonicalParts.isEmpty { taskPresentation(nil) }
             if let terminalState = ChatResponseStatusPolicy.terminalState(message.metadata) {
                 Label(

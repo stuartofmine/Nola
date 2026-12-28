@@ -640,9 +640,11 @@
                     {t($locale, 'botEditor.newBot')}
                 </button>
             {/if}
-            <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>
-                {t($locale, 'rooms.refresh')}
-            </button>
+            {#if !firstBot || error}
+                <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>
+                    {t($locale, 'rooms.refresh')}
+                </button>
+            {/if}
         </div>
     </header>
 
@@ -786,8 +788,14 @@
                         </label>
                         <label class="bot-field">
                             <span>{t($locale, 'botEditor.botRole')}</span>
-                            <input type="text" bind:value={formDescription} maxlength="240" disabled={saving} />
-                            <small class="bot-muted">{t($locale, 'botEditor.roleHint')}</small>
+                            <textarea
+                                bind:value={formDescription}
+                                placeholder={t($locale, 'botEditor.roleExample')}
+                                rows="2"
+                                maxlength="240"
+                                disabled={saving}
+                            ></textarea>
+                            <small>{t($locale, 'botEditor.roleHint')}</small>
                         </label>
                         <div class="bot-field">
                             <span>{t($locale, 'botEditor.accentColor')}</span>
@@ -1153,7 +1161,15 @@
     .bot-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
     .bot-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
     .bot-field > span { font-weight: 550; color: var(--content); }
-    .bot-field :is(input, select) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
+    .bot-field :is(input, select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
+    .bot-field textarea {
+        font-family: inherit;
+        line-height: 1.5;
+        field-sizing: content;
+        min-block-size: calc(2lh + 18px);
+        max-block-size: calc(6lh + 18px);
+        resize: vertical;
+    }
     .bot-field select { padding-inline-end: 32px; }
     .bot-swatches { display: flex; flex-wrap: wrap; gap: 2px; }
     .bot-swatches .bot-swatch {
@@ -1208,7 +1224,7 @@
     .bot-mobile-toggle-card input { margin-top: 2px; }
     .bot-mobile-toggle-copy { display: flex; flex-direction: column; gap: 2px; }
     .bot-mobile-toggle-copy strong { font-size: 14px; font-weight: 550; color: var(--content); }
-    .bot-mobile-toggle-copy small { font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .bot-field small, .bot-mobile-toggle-copy small { font-size: 14px; color: var(--content); line-height: 1.5; text-wrap: pretty; }
     .bot-muted { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
     .compact-btn { min-height: 32px; padding: 5px 12px; font-size: 13px; border-radius: 8px; }
     .bot-crop-modal { width: min(340px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 18px; margin: auto; color: inherit; background: var(--surface); }
@@ -1236,7 +1252,7 @@
         .bot-tabs { width: 100%; gap: 2px; }
         .bot-tab { flex: 1 0 auto; padding-inline: 6px; }
         .bot-doc-actions button, .bot-form-actions button, .bot-header-actions button, .bot-tab, .compact-btn, .bot-filter-pill { min-height: 44px; }
-        .bot-search, .bot-field :is(input, select), .bot-md-area { font-size: 16px; }
+        .bot-search, .bot-field :is(input, select, textarea), .bot-md-area { font-size: 16px; }
         .bot-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); max-width: 390px; }
         .bot-swatches .bot-swatch { width: 44px; height: 44px; justify-self: center; }
         .bot-form-row { grid-template-columns: minmax(0, 1fr); }

@@ -342,6 +342,7 @@ export function serializeTableToMarkdown(
         const a = align[idx];
         if (a === 'center') return ':---:';
         if (a === 'right') return '---:';
+        if (a === 'left') return ':---';
         return '---';
     }).join(' | ')} |`;
     const bodyLines = rows.map(row => `| ${header.map((_, idx) => escapeCell(row[idx] ?? [])).join(' | ')} |`);

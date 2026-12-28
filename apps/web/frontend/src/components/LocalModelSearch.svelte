@@ -290,7 +290,8 @@
 <section class="acquisition" aria-label={t($locale, 'local.find')}>
     <form class="search-bar" onsubmit={search}>
         <label class="sr-only" for="local-model-query">{t($locale, 'local.modelName')}</label>
-        <input id="local-model-query" type="search" value={query} oninput={editQuery} maxlength="256" placeholder={t($locale, 'local.searchPlaceholder')} />
+        <input id="local-model-query" type="search" value={query} oninput={editQuery} maxlength="256"
+            title={t($locale, 'local.searchPlaceholder')} placeholder={t($locale, 'local.searchCompact')} />
         <button class="primary search-btn" disabled={looking}>{t($locale, looking ? 'local.searching' : query.trim() ? 'local.search' : results ? 'local.refreshRecommendations' : 'local.recommend')}</button>
     </form>
 

@@ -1445,14 +1445,19 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         let object = try await fetchSettingsObject(configuration: configuration, timeoutInterval: 45)
         var items: [MacExtensionItem] = []
 
-        func appendItems(_ key: String, kind: MacExtensionItem.Kind, fallback: String) {
+        let managed = String(localized: "mac.extensions.context.managed_host")
+        func appendItems(_ key: String, kind: MacExtensionItem.Kind) {
             guard let values = object[key] as? [[String: Any]] else { return }
+            var occurrences: [String: Int] = [:]
             for (index, value) in values.enumerated() {
+                let identifier = (value["id"] as? String) ?? (value["server_id"] as? String)
                 let title = (value["display_name"] as? String) ?? (value["name"] as? String)
-                    ?? (value["title"] as? String) ?? (value["server_id"] as? String)
-                    ?? (value["id"] as? String) ?? "\(fallback) \(index + 1)"
+                    ?? (value["title"] as? String) ?? identifier ?? "\(kind.title) \(index + 1)"
                 let detail = (value["description"] as? String) ?? (value["endpoint"] as? String)
-                    ?? (value["url"] as? String) ?? "Managed by Connected Host"
+                    ?? (value["url"] as? String) ?? managed
+                let identity = identifier ?? title
+                let occurrence = occurrences[identity, default: 0]
+                occurrences[identity] = occurrence + 1
                 let mcpSummary: MacMCPCapabilitySummary? = kind == .mcp ? MacMCPCapabilitySummary(
                     state: {
                         switch (value["availability"] as? String)?.lowercased() {
@@ -1469,21 +1474,21 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                     prompts: (value["prompts"] as? [String: Any])?.keys.sorted() ?? []
                 ) : nil
                 items.append(MacExtensionItem(
-                    id: "host:\(kind.rawValue):\(value["id"] as? String ?? title):\(index)",
+                    id: "host:\(kind.rawValue):\(identity):\(occurrence)",
                     kind: kind, source: .connectedHost, title: title, detail: detail, path: nil,
                     isEnabled: value["enabled"] as? Bool ?? true, mcpSummary: mcpSummary
                 ))
             }
         }
 
-        appendItems("uploaded_skills", kind: .skill, fallback: "Skill")
-        appendItems("uploaded_documents", kind: .document, fallback: "Document")
-        appendItems("mcp_servers", kind: .mcp, fallback: "MCP Server")
+        appendItems("uploaded_skills", kind: .skill)
+        appendItems("uploaded_documents", kind: .document)
+        appendItems("mcp_servers", kind: .mcp)
 
-        for (key, title, detail) in [("computer_use", "Computer Use", "Host computer interaction"), ("native_browser", "Native Browser", "Host browser bridge")] {
+        for (key, title) in [("computer_use", String(localized: "Computer use")), ("native_browser", String(localized: "Browser"))] {
             guard let capability = object[key] as? [String: Any] else { continue }
             let enabled = (capability["connected"] as? Bool) ?? (capability["feature_enabled"] as? Bool) ?? false
-            items.append(MacExtensionItem(id: "host:capability:\(key)", kind: .capability, source: .connectedHost, title: title, detail: detail, path: nil, isEnabled: enabled))
+            items.append(MacExtensionItem(id: "host:capability:\(key)", kind: .capability, source: .connectedHost, title: title, detail: managed, path: nil, isEnabled: enabled))
         }
         return items
     }

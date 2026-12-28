@@ -41,16 +41,6 @@ data class IntelligenceUiState(
     val gitHubSkillState: GitHubSkillSheetState = GitHubSkillSheetState(),
 )
 
-internal object IntelligenceSwrCache {
-    @Volatile var snapshot: IntelligenceUiState? = null
-    fun store(state: IntelligenceUiState) {
-        snapshot = state.copy(
-            isSaving = false, openingPlugins = false, isLoadingProfile = false, hasLoadedProfile = true,
-            profileLoadError = null, errorMessage = null, rejectedMcpDraft = null, gitHubSkillState = GitHubSkillSheetState(),
-        )
-    }
-}
-
 private val PRINCIPAL_KINDS = mapOf(
     "local_user" to AgentCoreResourcePrincipalKind.LocalUser, "account" to AgentCoreResourcePrincipalKind.Account,
     "device" to AgentCoreResourcePrincipalKind.Device, "group" to AgentCoreResourcePrincipalKind.Group,
@@ -69,7 +59,9 @@ class IntelligenceViewModel @Inject constructor(
     private val prefs: PreferenceDataStore,
     private val webHostApi: WebHostApiService,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(IntelligenceSwrCache.snapshot ?: IntelligenceUiState())
+    // Access projections belong to the current profile and principal. Do not
+    // replay a previous screen's content while those permissions are loading.
+    private val _uiState = MutableStateFlow(IntelligenceUiState())
     val uiState = _uiState.asStateFlow()
     private val saveMutex = Mutex()
     private var profileJob: Job? = null
@@ -100,7 +92,7 @@ class IntelligenceViewModel @Inject constructor(
                 check(cur != null && cur.address == host.address && cur.identity == host.identity && cur.token == host.token && cur.pin == host.pin, changed)
                 open(url)
             } catch (c: CancellationException) { throw c }
-            catch (e: Exception) { _uiState.update { it.copy(errorMessage = e.localizedMessage) } }
+            catch (e: Exception) { _uiState.update { it.copy(errorMessage = e.displayMessage()) } }
             finally { _uiState.update { it.copy(openingPlugins = false) } }
         }
     }
@@ -119,7 +111,6 @@ class IntelligenceViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(profile = profile, isLoadingProfile = false, hasLoadedProfile = true, profileLoadError = null, skillAccess = skills, mcpAccess = mcps)
                     }
-                    IntelligenceSwrCache.store(_uiState.value)
                 }
             } catch (c: CancellationException) { throw c }
             catch (e: Exception) { _uiState.update { it.copy(isLoadingProfile = false, profileLoadError = e.displayMessage()) } }
@@ -137,7 +128,7 @@ class IntelligenceViewModel @Inject constructor(
             val entries = if (pref) profile.userPreferences else profile.longTermMemory
             val orig = index?.let { profile.entryRecord(kind, it) }
             if (index != null) {
-                check(orig != null && orig.id == expectedId && orig.updatedAt == expectedUpdatedAt && orig.content == expectedValue && entries.getOrNull(index) == expectedValue) {
+                check(profile.matchesEntry(kind, index, expectedId, expectedValue, expectedUpdatedAt)) {
                     context.getString(R.string.ui_edit_review_version)
                 }
             }
@@ -156,8 +147,21 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    fun deleteEntry(kind: IntelligenceEntryKind, index: Int, expectedValue: String? = null) =
-        mutateMemory { deleteIntelligenceEntry(it, kind, index, expectedValue) }
+    fun deleteEntry(kind: IntelligenceEntryKind, index: Int, expectedId: String?, expectedValue: String, expectedUpdatedAt: Long?) =
+        mutateMemory { profile ->
+            check(profile.matchesEntry(kind, index, expectedId, expectedValue, expectedUpdatedAt)) {
+                context.getString(R.string.ui_entry_changed)
+            }
+            val preference = kind == IntelligenceEntryKind.Preference
+            val entries = if (preference) profile.userPreferences else profile.longTermMemory
+            val remaining = entries.filterIndexed { i, _ -> i != index }
+            val removed = profile.entryRecord(kind, index)
+            profile.copy(
+                userPreferences = if (preference) remaining else profile.userPreferences,
+                longTermMemory = if (preference) profile.longTermMemory else remaining,
+                memoryRecords = profile.memoryRecords.filterNot { it === removed },
+            )
+        }
 
     fun openSkill(skill: UploadedContent, onLoaded: (UploadedContent, AndroidApplicationRuntime.SkillEditorSnapshot) -> Unit) =
         mutateMcp(recordSave = false) { pid ->
@@ -180,7 +184,7 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    fun setSkillEnabled(skill: UploadedContent, enabled: Boolean) = mutateMcp { pid ->
+    fun setSkillEnabled(skill: UploadedContent, enabled: Boolean) = mutateMcp(recordSave = false) { pid ->
         requireAccess(skill, pid, AgentCoreResourcePermission.EditContent)
         memoryProfileDataStore.setSkillEnabled(memoryProfileDataStore.skillEditor(skill), enabled)
     }
@@ -204,7 +208,7 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    fun setMcpEnabled(original: McpServerConfig, enabled: Boolean) = mutateMcp { pid ->
+    fun setMcpEnabled(original: McpServerConfig, enabled: Boolean) = mutateMcp(recordSave = false) { pid ->
         requireAccess(original, pid, AgentCoreResourcePermission.EditContent)
         memoryProfileDataStore.saveMcpServer(original, original.copy(enabled = enabled, accessRevision = AndroidManagedResourceAccess.nextRevision(original.accessRevision)))
     }
@@ -327,11 +331,13 @@ class IntelligenceViewModel @Inject constructor(
         MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()).joinToString("") { "%02x".format(it) }
 }
 
-internal fun deleteIntelligenceEntry(profile: ChatMemoryProfile, kind: IntelligenceEntryKind, index: Int, expectedValue: String? = null): ChatMemoryProfile {
-    val entries = if (kind == IntelligenceEntryKind.Preference) profile.userPreferences else profile.longTermMemory
-    if (expectedValue != null && entries.getOrNull(index) != expectedValue) throw IllegalStateException("The selected entry changed; reload before deleting")
-    val remaining = entries.filterIndexed { i, _ -> i != index }
-    return if (kind == IntelligenceEntryKind.Preference) profile.copy(userPreferences = remaining) else profile.copy(longTermMemory = remaining)
+internal fun ChatMemoryProfile.matchesEntry(
+    kind: IntelligenceEntryKind, index: Int, expectedId: String?, expectedValue: String?, expectedUpdatedAt: Long?,
+): Boolean {
+    val record = entryRecord(kind, index) ?: return false
+    val entries = if (kind == IntelligenceEntryKind.Preference) userPreferences else longTermMemory
+    return record.id == expectedId && record.updatedAt == expectedUpdatedAt &&
+        record.content == expectedValue && entries.getOrNull(index) == expectedValue
 }
 
 internal suspend fun applyMemoryMutation(

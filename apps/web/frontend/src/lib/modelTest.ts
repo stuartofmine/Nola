@@ -18,8 +18,16 @@ export function activeLocalTestModel(models: LocalTestModel[]): LocalTestModel |
     return models.find(model => model.selected && model.installed);
 }
 
+export function requestedModelTarget(params: URLSearchParams): 'local' | 'cloud' {
+    const target = params.get('target')?.trim();
+    return target === 'local' || (target !== 'cloud' && !!params.get('model')?.trim()) ? 'local' : 'cloud';
+}
+
+export function modelTestParent(target: 'local' | 'cloud'): string {
+    return target === 'local' ? '/models?tab=local' : '/models?tab=api';
+}
+
 export function modelTestParametersUrl(target: 'local' | 'cloud', modelId: string): string {
     if (!modelId.trim()) throw new Error('modelTest.modelUnavailable');
-    const tab = target === 'cloud' ? 'api' : 'local';
-    return `/models?tab=${tab}&configure=${encodeURIComponent(modelId)}`;
+    return `${modelTestParent(target)}&configure=${encodeURIComponent(modelId)}`;
 }

@@ -310,9 +310,20 @@ struct ChatConversationsList: View {
                     if !query.isEmpty && !IOSConversationListPreview.missing(in: conversations, cache: previews, visit: previewRefreshRevision).isEmpty {
                         ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden).listRowBackground(Color.clear)
                     } else {
-                        Text(String(localized: "chat.history.no_results"))
-                            .foregroundStyle(DesignTokens.mutedContentColor).padding(.vertical, 20)
-                            .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                        NolaEmptyPage(
+                            icon: query.isEmpty ? "checkmark.circle" : "magnifyingglass",
+                            title: query.isEmpty && needsResponseOnly ? "activity.emptyResponse" : "chat.history.no_results"
+                        ) {
+                            Button {
+                                dismissSearchKeyboard()
+                                search = ""
+                                needsResponseOnly = false
+                            } label: {
+                                Text(needsResponseOnly ? LocalizedStringKey("activity.resetFilters") : "chat.history.search.clear")
+                            }
+                            .accessibilityIdentifier("chat.conversations.reset")
+                        }
+                        .listRowSeparator(.hidden).listRowBackground(Color.clear)
                     }
                 }
                 if !pinnedConversations.isEmpty {
@@ -494,6 +505,9 @@ struct ChatConversationsList: View {
                         ChatConversationLivePreview(execution: execution, fallback: preview?.message ?? "")
                     } else if let preview {
                         Text(verbatim: preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message).lineLimit(1)
+                    } else {
+                        // Reserve one Dynamic Type line until Core supplies this row's preview.
+                        Text(verbatim: " ").hidden().accessibilityHidden(true)
                     }
                 }
                 .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
@@ -616,21 +630,12 @@ struct ChatConversationsList: View {
     }
 
     private var emptyConversationsView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "bubble.left.and.bubble.right").font(.title2.weight(.medium)).foregroundStyle(.secondary).frame(height: 34)
-            Text(String(localized: "chat.history.empty.title")).font(.headline)
-            Text("chat.history.empty.message")
-                .font(.subheadline)
-                .foregroundStyle(DesignTokens.mutedContentColor)
-                .multilineTextAlignment(.center)
+        NolaEmptyPage(icon: "bubble.left.and.bubble.right", title: "chat.history.empty.title", message: "chat.history.empty.message") {
             Button(action: startConversation) {
-                Label(String(localized: "chat.history.empty.action"), systemImage: "square.and.pencil")
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
-                    .frame(minHeight: 44).contentShape(Rectangle())
+                Label("chat.history.empty.action", systemImage: "square.and.pencil")
             }
-            .buttonStyle(.nolaTactileControl).padding(.top, 6)
+            .accessibilityIdentifier("chat.conversations.start")
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 80).padding(.horizontal, 24)
     }
 
     private func toolbarIcon(_ image: Image, selected: Bool = false) -> some View {
@@ -802,10 +807,15 @@ struct ChatConversationsList: View {
             let ids = remote.filter { $0.hostBaseURL == first.hostBaseURL && $0.hostCertificate == first.hostCertificate }
             let pins: [String: WebAgentProvider.ConversationPin]
             do {
-                pins = try await provider.conversationPins(ids.map(\.canonicalID))
+                pins = try await provider.conversationPins(ids.map(\.canonicalID), retry: !automatic)
             } catch {
                 guard directoryRequest == request, !Task.isCancelled else { return }
-                if (error as? URLError)?.code != .cancelled { pinReadFailure = (host, .now.advanced(by: .seconds(60))) }
+                // Reachability is shared with chat and handoff. Only pin-specific
+                // failures (e.g. hosts without pin support) need a separate pause.
+                if IOSHostReadGate.offlineCode(error) == nil, !(error is CancellationError),
+                   (error as? URLError)?.code != .cancelled {
+                    pinReadFailure = (host, .now.advanced(by: .seconds(60)))
+                }
                 return
             }
             guard directoryRequest == request, !Task.isCancelled, let current = pairedProvider(for: first), provider.sameExpertConnection(as: current) else { return }

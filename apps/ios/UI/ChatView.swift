@@ -223,7 +223,6 @@ private struct ChatStatusBannersView: View {
     let onRetryLoad: (UUID) -> Void
     let onOpenModelTab: () -> Void
     let onRenderErrorRecovery: (String, UUID) -> AnyView
-    @State private var contentHeight: CGFloat? = nil
 
     private var questionEditor: ChatManager.QuestionReplyEditor? {
         guard let currentConversationID, let execution = chatManager.selectedExecution,
@@ -245,15 +244,7 @@ private struct ChatStatusBannersView: View {
 
     var body: some View {
         if hasVisibleBanner {
-            let maxAllowed: CGFloat = hasInteractiveCard ? 420 : 240
-            ScrollView(.vertical) {
-                bannersContent.fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { min(ceil($0.size.height), maxAllowed) } action: { h in
-                        if abs((contentHeight ?? -1) - h) > 0.5 {
-                            DispatchQueue.main.async { if abs((contentHeight ?? -1) - h) > 0.5 { contentHeight = h } }
-                        }
-                    }
-            }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: min(contentHeight ?? maxAllowed, maxAllowed))
+            AppleInteractionScroll { bannersContent }
         } else {
             UnknownEffectRecoverySurface(manager: chatManager)
         }
@@ -296,26 +287,24 @@ private struct ChatStatusBannersView: View {
                 .id(ObjectIdentifier(editor))
                 .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
             }
-            if let pendingPermission = pendingHostPermissionRequest {
-                HStack(spacing: 10) {
-                    Image(systemName: "hand.raised.fill").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.warningColor).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(NSLocalizedString("chat.permission.sticky_banner.title", value: "Action required — Review permission", comment: "Sticky banner shown above composer when a permission prompt is pending"))
-                            .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
-                        Text(pendingPermission.toolName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            if let pendingPermission = pendingHostPermissionRequest, let onReviewPendingPermission {
+                Button(action: onReviewPendingPermission) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "hand.raised.fill").foregroundStyle(DesignTokens.warningColor).accessibilityHidden(true)
+                        Text(localizedHostToolDisplayName(pendingPermission.toolName))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(NSLocalizedString("chat.permission.sticky_banner.review", value: "Review", comment: "Scroll to pending permission prompt"))
+                        Image(systemName: "chevron.right").font(.footnote).accessibilityHidden(true)
                     }
-                    Spacer(minLength: 6)
-                    if let onReviewPendingPermission {
-                        Button(action: onReviewPendingPermission) {
-                            Text(NSLocalizedString("chat.permission.sticky_banner.review", value: "Review", comment: "Scroll to pending permission prompt"))
-                                .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor).padding(.horizontal, 10).frame(minHeight: 36)
-                        }.buttonStyle(.plain).accessibilityIdentifier("chat.permission.sticky_banner.review")
-                    }
+                    .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
+                    .padding(.horizontal, 14).padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    .background(DesignTokens.warningColor.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                 }
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(DesignTokens.warningColor.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(DesignTokens.warningColor.opacity(0.32), lineWidth: 1))
-                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4).accessibilityIdentifier("chat.permission.sticky_banner")
+                .buttonStyle(.nolaTactileControl)
+                .accessibilityLabel(NSLocalizedString("chat.permission.sticky_banner.title", value: "Action required — Review permission", comment: "Pending permission") + " " + localizedHostToolDisplayName(pendingPermission.toolName))
+                .accessibilityIdentifier("chat.permission.sticky_banner.review")
+                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
             }
             if let message = hostPermissionSubmissionError, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ChatSubmissionErrorBanner(message: message, onDismissPermissionError: onDismissPermissionError)
@@ -449,7 +438,7 @@ struct ChatView: View {
     @State private var dismissedCommand: String?
     @State private var commandError: String?
     @State private var pendingCommand: UUID?
-    @State private var slashCommandOutput: (title: String, output: String)?
+    @State private var slashCommandOutput: HostToolTextSnapshot?
     @State private var expertSourceOwner: AppleConversationSourceOwner = .unavailable
     @State private var isRetryingAssistantMessage = false
     private var expertSelection: Set<String> { Set(composerDrafts.current.mentions.map { $0.expert.agentID }) }
@@ -577,6 +566,8 @@ struct ChatView: View {
     @StateObject private var agentRoomWorkspace = IOSAgentRoomWorkspace()
     @State private var imSearch = ""
     @State private var searchScrollTargetMessageID: UUID?
+    @State private var reviewPermissionID: String?
+    @State private var visiblePermissionID: String?
     @State private var inspectorPreviewURL: URL?
     @State private var initialGoalObjective = ""
     private struct WorkToolsPresentation: Identifiable {
@@ -810,6 +801,12 @@ struct ChatView: View {
               selected.currentConversationId == container.chatManager.currentConversationId,
               let editor = selected.questionReplyEditor else { return false }
         return editor.prompt == pendingV2UserQuestion
+    }
+
+    // Leave the question, its custom answer and the user's current chat draft
+    // reachable together. The compact header retains the host controls.
+    private var hostControlsInHeader: Bool {
+        horizontalSizeClass == .compact && hasPendingUserQuestion && composerHostName != nil && hostQueueReady
     }
 
     private var displayedPermissionRequest: HostAgentPermissionRequest? {
@@ -1299,6 +1296,19 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity)
 
             Menu {
+                if hostControlsInHeader {
+                    Button { openHostWorkspacePicker(.workspace) } label: {
+                        Label(String(localized: "chat.host_workspace.default_label"), systemImage: "folder")
+                    }
+                    .accessibilityIdentifier("chat.host_workspace.pill")
+                    if activeBotIdentity != nil {
+                        Button { openHostWorkspacePicker(.models) } label: {
+                            Label(String(localized: "chat.host_workspace.models_section"), systemImage: "desktopcomputer")
+                        }
+                        .accessibilityIdentifier("chat.host_model.pill")
+                    }
+                    Divider()
+                }
                 Button(action: openWorkTools) { Label("work.tools.title", systemImage: "square.grid.2x2") }.accessibilityIdentifier("chat.conversation.details")
                 Button { activeSheet = .imSearch } label: { Label(String(localized: "chat.search.loaded.title"), systemImage: "magnifyingglass") }.accessibilityIdentifier("chat.topbar.search")
                 IOSConversationActionButtons(actions: conversationActions)
@@ -1779,6 +1789,9 @@ struct ChatView: View {
                       failure.conversationID == container.chatManager.currentConversationId,
                       messages.isEmpty {
                 Spacer(minLength: 0)
+            } else if messages.isEmpty, let result = slashCommandOutput {
+                commandResult(result, compact: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
             ChatMessageTimeline(
                 conversationID: container.chatManager.currentConversationId,
@@ -1847,8 +1860,10 @@ struct ChatView: View {
                     composerFocused = true
                 },
                 scrollToMessageID: $searchScrollTargetMessageID,
+                scrollToPermissionID: $reviewPermissionID,
                 botIdentity: activeBotIdentity
             )
+            .onPreferenceChange(VisiblePermissionActions.self) { visiblePermissionID = $0 }
             .environment(\.submittingHostPermissionRequestID, submittingHostPermissionRequestID)
             .environmentObject(container)
             // Two flexible scroll views otherwise divide the remaining space
@@ -1862,11 +1877,10 @@ struct ChatView: View {
                 loadFailure: hostUnavailable ? nil : conversationLoadRecovery.failure,
                 v2CompactionSummary: statusCompactionSummary,
                 pendingV2UserQuestion: pendingV2UserQuestion,
-                pendingHostPermissionRequest: displayedPermissionRequest,
+                pendingHostPermissionRequest: displayedPermissionRequest?.id == visiblePermissionID ? nil : displayedPermissionRequest,
                 onReviewPendingPermission: {
-                    if let targetID = activeAssistantMessageID ?? messages.last?.id {
-                        searchScrollTargetMessageID = targetID
-                    }
+                    composerFocused = false
+                    reviewPermissionID = displayedPermissionRequest?.id
                 },
                 onDismissPermissionError: { [owner = container.chatManager.currentConversationId, message = hostPermissionSubmissionError] in
                     guard owner == container.chatManager.currentConversationId,
@@ -2516,6 +2530,31 @@ struct ChatView: View {
         !conversationActions.locked && permissionChangeID == nil && failedPermissionMode == nil
     }
 
+    private func composerAccessSummary(toolset: String?, extra: Int) -> some View {
+        let mode = Text(permissionMode.title).font(.caption.weight(.semibold))
+        return ViewThatFits(in: .horizontal) {
+            if let toolset {
+                HStack(spacing: 4) {
+                    mode
+                    Text(verbatim: "·")
+                    Text(verbatim: toolset).foregroundStyle(.secondary)
+                    if extra > 0 { Text("+\(extra)").monospacedDigit() }
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: 5) {
+                    mode
+                    Image(systemName: "wrench.and.screwdriver").accessibilityHidden(true)
+                    if extra > 0 { Text(verbatim: "\(extra + 1)").monospacedDigit() }
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            mode.lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption.weight(.medium))
+    }
+
     private var composerPermissionMenu: some View {
         AppleConversationAccessMenu(
             owner: container.chatManager.currentConversationId?.uuidString ?? "",
@@ -2549,6 +2588,8 @@ struct ChatView: View {
             HStack(spacing: 4) {
                 Image(systemName: permissionSymbol)
                     .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor :
+                        (permissionMode == .allowAll ? Color.orange : Color.primary))
                     .overlay(alignment: .bottomTrailing) {
                         if ["checking", "saving", "pending"].contains(permissionApplicationStatus) {
                             Image(systemName: "clock.fill")
@@ -2557,31 +2598,17 @@ struct ChatView: View {
                                 .offset(x: 4, y: 2)
                         }
                     }
-                Text(permissionMode.title)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                if let name {
-                    Text(verbatim: "·")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                    Text(name)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                        .frame(maxWidth: horizontalSizeClass == .regular ? 140 : 72, alignment: .leading)
-                    if extra > 0 {
-                        Text("+\(extra)").font(.caption.weight(.semibold)).fixedSize()
-                    }
-                }
+                composerAccessSummary(toolset: name, extra: extra)
             }
-            .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor :
-                (permissionMode == .allowAll ? Color.orange : DesignTokens.secondaryContentColor))
+            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
             .padding(.horizontal, 8)
             .frame(minWidth: 44, minHeight: 36)
             .background(
                 Capsule(style: .continuous)
                     .fill(Color.primary.opacity(0.05))
             )
-            .contentShape(Capsule(style: .continuous))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title") + " · " + permissionMode.title)
@@ -2707,6 +2734,14 @@ struct ChatView: View {
     }
 
 
+    private func commandResult(_ result: HostToolTextSnapshot, compact: Bool) -> some View {
+        ChatCommandResult(snapshot: result, compact: compact) {
+            withAnimation(DesignTokens.disclosureAnimation) { slashCommandOutput = nil }
+        }
+        .id(result.id)
+        .transition(.opacity)
+    }
+
     private var chatComposer: some View {
         VStack(alignment: .leading, spacing: 0) {
             IOSPendingEditAction(owner: container.chatManager.currentConversationId, ownerIsRunning: processingState.blocksInput)
@@ -2728,32 +2763,8 @@ struct ChatView: View {
                 Text(commandError).font(.callout).foregroundStyle(DesignTokens.dangerColor).padding(.horizontal)
                     .accessibilityIdentifier("chat.command.error")
             }
-            if let slashResult = slashCommandOutput {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(slashResult.title)
-                            .font(.callout.monospaced().weight(.semibold))
-                        Spacer()
-                        Button {
-                            slashCommandOutput = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    ScrollView {
-                        Text(slashResult.output)
-                            .font(.callout)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 180)
-                }
-                .padding(12)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .padding(.horizontal)
+            if !messages.isEmpty, let result = slashCommandOutput {
+                commandResult(result, compact: true)
             }
             if commandsVisible {
                 let commands = availableCommands
@@ -2779,7 +2790,7 @@ struct ChatView: View {
                     await reloadExpertDirectory()
                 }
             }
-            if composerHostName != nil && hostQueueReady {
+            if composerHostName != nil && hostQueueReady && !hostControlsInHeader {
                 hostComposerToolbar
             }
             if let queueError, hostQueueReady, queueOwner == container.chatManager.currentConversationId {
@@ -2792,12 +2803,37 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 16)
             }
-            if queueOwner == container.chatManager.currentConversationId && !queuedMessages.isEmpty {
-                iosQueuedMessagesTray.disabled(!hostQueueReady || queueBusy || submittingQueueID != nil)
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .bottom).combined(with: .opacity),
-                        removal: .opacity
-                    ))
+            if queueOwner == container.chatManager.currentConversationId, let head = queuedMessages.first {
+                if horizontalSizeClass == .compact && (commandsVisible || expertMentionsVisible) {
+                    // A command can operate on the head. Keep it readable while
+                    // suggestions are open instead of stacking two scroll lists.
+                    Button {
+                        dismissedCommand = inputText
+                        dismissedExpertMention = inputText
+                    } label: {
+                        HStack(spacing: 8) {
+                            Label(AppleQueueCopy.queuedHeader(count: queuedMessages.count), systemImage: "clock")
+                                .font(.footnote.weight(.medium))
+                            Text(verbatim: head.content)
+                                .font(.footnote)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.up").font(.footnote).accessibilityHidden(true)
+                        }
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, DesignTokens.spacing_lg)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.nolaTactileControl)
+                    .accessibilityIdentifier("chat.queue.preview")
+                } else {
+                    iosQueuedMessagesTray.disabled(!hostQueueReady || queueBusy || submittingQueueID != nil)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .bottom).combined(with: .opacity),
+                            removal: .opacity
+                        ))
+                }
             }
             if hostUnavailable {
                 AppleHostConnectionNotice(reason: hostConnectionReason, checking: hostSkillsInFlightKey != nil, retry: {
@@ -2807,7 +2843,6 @@ struct ChatView: View {
             }
             composerEditor
         }
-        .animation(.easeOut(duration: 0.18), value: queuedMessages)
         .task(id: queueSelection) {
             if queueOwner != nil { queueTurn = UUID() }
             queueAdvance = nil
@@ -2819,6 +2854,9 @@ struct ChatView: View {
             submittingQueueID = nil
             deferredQueueSelection = hostQueueReady ? nil : queueSelection
             if hostQueueReady { await reloadQueue() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if hostUnavailable { refreshHostSkillsIfNeeded(for: selectedModel) }
         }
         .onChange(of: remoteRunObservationError) { _, error in
             if error != nil { verifyHostAfterFailure() }
@@ -2860,51 +2898,35 @@ struct ChatView: View {
 
     private var iosQueuedMessagesTray: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let visibleRows = displayedPermissionRequest != nil || pendingV2UserQuestion != nil ? 2 : 3
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "clock").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(verbatim: AppleQueueCopy.queuedHeader(count: queuedMessages.count)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+        let reviewPending = displayedPermissionRequest != nil || hasPendingUserQuestion
+        let compact = horizontalSizeClass == .compact && (composerFocused || dynamicTypeSize.isAccessibilitySize)
+        let visibleRows = reviewPending ? (compact && queuedMessages.count > 2 ? 1 : 2) : 3
+        return AppleMessageQueueTray(items: queuedMessages, visibleRows: visibleRows, spacing: 6) { index, item in
+            HStack(spacing: 8) {
+                Text(verbatim: "\(index + 1)").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18).background(Color.primary.opacity(0.06), in: Circle())
+                Text(item.content).font(.footnote).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                Button { steerQueuedMessage(item) } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bolt.fill").font(.caption2.weight(.semibold))
+                        Text(verbatim: processingState.blocksInput ? AppleQueueCopy.interruptAndSend : AppleQueueCopy.steerNow)
+                            .font(.footnote.weight(.medium))
+                    }
+                    .foregroundStyle(DesignTokens.primaryColor).padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("chat.queue.steer.\(item.id)")
+                Button { removeQueuedMessage(item) } label: {
+                    Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("chat.queue.remove.\(item.id)")
             }
-            if queuedMessages.count > visibleRows {
-                ScrollView { queuedMessageRows }
-                    .frame(height: CGFloat(visibleRows * 50 - 6))
-            } else {
-                queuedMessageRows
-            }
+            .padding(.leading, 8)
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .glassSurface(in: shape, strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.75, interactive: false)
         .padding(.horizontal, 12).accessibilityElement(children: .contain).accessibilityIdentifier("chat.composer.queued-tray")
-    }
-
-    private var queuedMessageRows: some View {
-        VStack(spacing: 6) {
-            ForEach(Array(queuedMessages.enumerated()), id: \.element.id) { index, item in
-                HStack(spacing: 8) {
-                    Text(verbatim: "\(index + 1)").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18).background(Color.primary.opacity(0.06), in: Circle())
-                    Text(item.content).font(.footnote).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                    Button { steerQueuedMessage(item) } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "bolt.fill").font(.caption2.weight(.semibold))
-                            Text(verbatim: processingState.blocksInput ? AppleQueueCopy.interruptAndSend : AppleQueueCopy.steerNow)
-                                .font(.footnote.weight(.medium))
-                        }
-                        .foregroundStyle(DesignTokens.primaryColor).padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("chat.queue.steer.\(item.id)")
-                    Button { removeQueuedMessage(item) } label: {
-                        Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("chat.queue.remove.\(item.id)")
-                }
-                .padding(.leading, 8)
-                .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-        }
     }
 
     private var queueSelection: String {
@@ -2962,6 +2984,13 @@ struct ChatView: View {
         if !keepingWarning { queueError = nil }
     }
 
+    // Reopening a conversation applies the snapshot in place. Only animate
+    // acknowledged edits to this queue, never restoration or reconnection.
+    private func applyQueueMutation(_ items: [AppleQueuedMessageItem]) {
+        withAnimation(.easeOut(duration: NolaReplyMotion.handoff)) { queuedMessages = items }
+        autoSendIDs.formIntersection(items.map(\.id))
+    }
+
     private func checkHostAfterQueueFailure(_ error: Error) {
         guard (error as NSError).domain == NSURLErrorDomain, (error as? URLError)?.code != .cancelled else { return }
         verifyHostAfterFailure()
@@ -2969,7 +2998,8 @@ struct ChatView: View {
 
     private func verifyHostAfterFailure() {
         guard selectedModel?.isWebBackend == true, hostConnectionPhase == .connected else { return }
-        refreshHostSkillsIfNeeded(for: selectedModel, force: true)
+        hostSkillsLastSuccessAt = nil
+        refreshHostSkillsIfNeeded(for: selectedModel)
     }
 
     private func pauseStaleQueue() {
@@ -3044,12 +3074,17 @@ struct ChatView: View {
                     }
                     return
                 }
-                composerDrafts.acknowledgeSubmittedText(ticket)
+                let acknowledged = composerDrafts.acknowledgeSubmittedText(ticket)
+                // Make room for the outstanding question once the Host has
+                // accepted this draft. Never dismiss a newer edit or its IME.
+                if acknowledged, case .enqueue = op, hasPendingUserQuestion,
+                   selection == queueSelection, queueRevision == revision, inputText.isEmpty {
+                    composerFocused = false
+                }
             }
             guard queueRevision == revision, selection == queueSelection else { return }
             queueBusy = false
-            queuedMessages = result.queuedMessages
-            autoSendIDs.formIntersection(queuedMessages.map(\.id))
+            applyQueueMutation(result.queuedMessages)
             switch op {
             case .remove(let id):
                 if result.removed, inputText.isEmpty, let item = previous.first(where: { $0.id == id }) {
@@ -3148,8 +3183,7 @@ struct ChatView: View {
                 queueError = .failure
                 return
             }
-            queuedMessages = result.queuedMessages
-            autoSendIDs.formIntersection(queuedMessages.map(\.id))
+            applyQueueMutation(result.queuedMessages)
             resumeQueueIfReady()
         }
     }
@@ -3368,7 +3402,9 @@ struct ChatView: View {
                     if result.kind == "message" {
                         composerDrafts.acknowledgeSubmittedText(draftTicket)
                         if let out = result.output, !out.isEmpty {
-                            slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                            withAnimation(DesignTokens.disclosureAnimation) {
+                                slashCommandOutput = .init(title: result.title ?? "/\(command.rawValue)", text: out)
+                            }
                         }
                         return
                     }
@@ -4697,11 +4733,10 @@ struct ChatView: View {
                 selectedModel = resolvedModel
                 let needsSelection = !opening || container.chatManager.selectedModelInfo != resolvedModel
                 if needsSelection {
-                    container.chatManager.selectedModelInfo = resolvedModel
                     container.chatManager.selectModel(resolvedModel, persistAsDefault: false)
                 }
                 container.chatManager.updateCachedHostPinnedSHA256(for: convId, model: resolvedModel)
-                container.chatManager.modelFallbackNotice = conversation.modelUnavailableReason
+                if let reason = conversation.modelUnavailableReason { container.chatManager.modelFallbackNotice = reason }
                 refreshHostSkillsIfNeeded(for: resolvedModel)
             }
         } else {
@@ -4832,7 +4867,7 @@ struct ChatView: View {
                 let settings = try await modelService.hostAgentSettings(config: .init(
                     baseURL: baseURL, token: resolvedToken,
                     pinnedCertificateSHA256: model.tlsCertificateSHA256,
-                    expectedHostId: expectedHostID))
+                    expectedHostId: expectedHostID), retry: force)
                 let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - probeStart) * 1000.0).rounded()))
                 let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
                 guard !Task.isCancelled, hostSkillsRequestID == requestID else { return }
@@ -4931,97 +4966,13 @@ struct ChatView: View {
 }
 
 private struct IOSV2UserQuestionCard: View {
-    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var editor: ChatManager.QuestionReplyEditor
     let onRespond: (String?) async throws -> Void
 
-    private var trimmedAnswer: String { editor.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label {
-                Text(verbatim: editor.prompt.question)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(DesignTokens.contentColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-            } icon: {
-                Image(systemName: "questionmark.bubble.fill")
-                    .foregroundStyle(DesignTokens.primaryColor)
-                    .accessibilityHidden(true)
-            }
-            if !editor.prompt.options.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(Array(editor.prompt.options.enumerated()), id: \.offset) { index, option in
-                        Button { NolaHaptics.selection(); submitAnswer(option) } label: {
-                            HStack(spacing: 10) {
-                                Text(verbatim: option).font(.subheadline.weight(.medium))
-                                    .foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 8)
-                                Image(systemName: "paperplane").font(.subheadline)
-                                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                                    .accessibilityHidden(true)
-                            }
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 12))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.nolaTactileControl)
-                        .accessibilityHint(Text("chat.v2.question.option_hint"))
-                        .accessibilityIdentifier("chat.v2.question.option.\(index)")
-                    }
-                }
-            }
-            TextField("chat.v2.question.placeholder", text: $editor.text, axis: .vertical)
-                .lineLimit(1...4)
-                .nolaInputFieldSurface()
-                .accessibilityIdentifier("chat.v2.question.input")
-            if let error = editor.error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("chat.v2.question.error")
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { replyActions }.fixedSize(horizontal: true, vertical: false)
-                VStack(spacing: 8) { replyActions }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .disabled(editor.submitting)
-        .padding(16)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(DesignTokens.glassRimColor(for: colorScheme), lineWidth: 1))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.v2.userQuestionCard")
-    }
-
-    @ViewBuilder private var replyActions: some View {
-        Button { submitAnswer(nil) } label: {
-            Text("chat.v2.question.skip").font(.subheadline.weight(.medium)).frame(maxWidth: .infinity)
-        }
-        .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
-        .accessibilityIdentifier("chat.v2.question.skip")
-        Button {
-            guard !trimmedAnswer.isEmpty else { return }
-            submitAnswer(trimmedAnswer)
-        } label: {
-            HStack(spacing: 8) {
-                if editor.submitting {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                    Text("chat.v2.question.sending")
-                } else {
-                    Text("chat.v2.question.submit")
-                }
-            }
-            .font(.subheadline.weight(.semibold)).padding(.horizontal, 18)
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
-        .disabled(trimmedAnswer.isEmpty)
-        .accessibilityIdentifier("chat.v2.question.submit")
+        IOSQuestionCard(question: editor.prompt.question, options: editor.prompt.options,
+                        answer: $editor.text, submitting: editor.submitting, error: editor.error,
+                        submitAnswer: submitAnswer)
     }
 
     private func submitAnswer(_ answer: String?) {
@@ -5032,6 +4983,112 @@ private struct IOSV2UserQuestionCard: View {
             do { try await onRespond(answer) }
             catch { editor.error = error.localizedDescription }
         }
+    }
+}
+
+struct IOSQuestionCard: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let question: String
+    let options: [String]
+    @Binding var answer: String
+    let submitting: Bool
+    var error: String?
+    var optionPrefix = "chat.v2.question.option"
+    let submitAnswer: (String?) -> Void
+
+    private var trimmedAnswer: String { answer.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Text(verbatim: question)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                Button { submitAnswer(nil) } label: {
+                    Text("chat.v2.question.skip")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileControl)
+                .layoutPriority(1)
+                .accessibilityIdentifier("chat.v2.question.skip")
+            }
+            if !options.isEmpty {
+                AppleBadgeFlowLayout(spacing: 8) {
+                    ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                        Button { NolaHaptics.selection(); submitAnswer(option) } label: {
+                            HStack(spacing: 8) {
+                                Text(verbatim: option)
+                                    .font(.subheadline.weight(.medium))
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Image(systemName: "paperplane")
+                                    .font(.footnote)
+                                    .accessibilityHidden(true)
+                            }
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 12))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.nolaTactileControl)
+                        .accessibilityHint(Text("chat.v2.question.option_hint"))
+                        .accessibilityIdentifier("\(optionPrefix).\(index)")
+                    }
+                }
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                TextField("chat.v2.question.placeholder", text: $answer, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+                    .padding(.leading, DesignTokens.spacing_md)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("chat.v2.question.input")
+                Button {
+                    guard !trimmedAnswer.isEmpty else { return }
+                    submitAnswer(trimmedAnswer)
+                } label: {
+                    Group {
+                        if submitting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title)
+                                .foregroundStyle(trimmedAnswer.isEmpty ? DesignTokens.secondaryContentColor : DesignTokens.contentColor)
+                        }
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileControl)
+                .disabled(trimmedAnswer.isEmpty)
+                .accessibilityLabel(submitting ? Text("chat.v2.question.sending") : Text("chat.v2.question.submit"))
+                .accessibilityIdentifier("chat.v2.question.submit")
+            }
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.borderColor))
+            if let error = error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat.v2.question.error")
+            }
+        }
+        .disabled(submitting)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(DesignTokens.glassRimColor(for: colorScheme), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.v2.userQuestionCard")
     }
 }
 

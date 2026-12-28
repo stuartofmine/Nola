@@ -133,11 +133,17 @@ nonisolated final class AppleCoreAgentTurnPump: @unchecked Sendable {
         #endif
     }
     #if canImport(NolaCore)
-    init?(application: OpaquePointer, request: [String: Any]) {
+    convenience init?(application: OpaquePointer, request: [String: Any]) {
         guard let reqData = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+        self.init(application: application, requestData: reqData, onFailure: { _ in })
+    }
+    init?(application: OpaquePointer, requestData: Data, onFailure: (String) -> Void) {
         var errPtr: UnsafeMutablePointer<CChar>? = nil
-        let raw = reqData.withUnsafeBytes { nola_core_agent_turn_start(application, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &errPtr) }
-        if let errPtr { nola_core_free_c_string(errPtr) }
+        let raw = requestData.withUnsafeBytes { nola_core_agent_turn_start(application, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &errPtr) }
+        if let errPtr {
+            defer { nola_core_free_c_string(errPtr) }
+            if raw == nil { onFailure(String(cString: errPtr)) }
+        }
         guard let raw else { return nil }
         self.handle = Handle(raw)
     }

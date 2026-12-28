@@ -7,6 +7,7 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     let title: String
     let lastActiveAt: Date
     let knowledgePoints: String
+    let wiki: String
     var sourceID: String? = nil
     var revision: Int64 = 0
     var isPinned = false
@@ -21,6 +22,14 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     var botAvatarColor: String? = nil
     var botAvatarImage: String? = nil
     var canonicalID: String { sourceID ?? id.uuidString }
+
+    var hasKeyPoints: Bool { knowledgePoints.contains { !$0.isWhitespace } }
+    var hasWiki: Bool { wiki.contains { !$0.isWhitespace } }
+    var hasSavedKnowledge: Bool { hasKeyPoints || hasWiki }
+    var knowledgePreview: String {
+        let content = hasKeyPoints ? knowledgePoints : wiki
+        return String(content.drop(while: \.isWhitespace).prefix(240))
+    }
 
     var botReplyIdentity: AppleBotReplyIdentity? {
         guard let id = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
@@ -66,10 +75,12 @@ nonisolated enum IOSWorkspaceReadFacts {
             let botName = (settings["botName"] as? String) ?? (settings["bot_name"] as? String)
             let botAvatarColor = (settings["botAvatarColor"] as? String) ?? (settings["bot_avatar_color"] as? String)
             let botAvatarImage = (settings["botAvatarImage"] as? String) ?? (settings["bot_avatar_image"] as? String)
+            let knowledge = settings["knowledge"] as? [String: Any]
             let candidate = IOSConversationDirectoryEntry(
                 id: id, title: summary.title,
                 lastActiveAt: Date(timeIntervalSince1970: Double(summary.updatedAtMs) / 1000),
-                knowledgePoints: (settings["knowledge"] as? [String: Any])?["keyPointsMarkdown"] as? String ?? "", sourceID: summary.id,
+                knowledgePoints: knowledge?["keyPointsMarkdown"] as? String ?? "",
+                wiki: knowledge?["wikiMarkdown"] as? String ?? "", sourceID: summary.id,
                 revision: summary.revision, isPinned: summary.isPinned ?? false,
                 configurationRevision: summary.configurationRevision,
                 hostBaseURL: binding?["baseURL"] as? String,

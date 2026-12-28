@@ -872,7 +872,6 @@ private struct IOSBotsSettingsView: View {
     @State private var errorMessage: String?
     @State private var showsCreateSheet = false
     @State private var editingBotID: String?
-    @State private var pendingDeleteBot: IOSBotRecord? = nil
 
     @Environment(\.locale) private var locale
     private var botCopy: AppleBotText { AppleBotText(locale) }
@@ -907,30 +906,12 @@ private struct IOSBotsSettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 32)
                 } else if localBots.isEmpty && hostBots.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "cpu")
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                            Text(botCopy("empty"))
-                                .font(.headline)
-                        }
-                    Text(botCopy("emptyMobile"))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button {
-                            showsCreateSheet = true
-                        } label: {
+                    NolaEmptyPage(icon: "cpu", title: LocalizedStringKey(botCopy("empty")), message: LocalizedStringKey(botCopy("emptyMobile"))) {
+                        Button { showsCreateSheet = true } label: {
                             Label(botCopy("newBot"), systemImage: "plus")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 42)
                         }
-                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
+                        .accessibilityIdentifier("settings.bots.add")
                     }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
                 } else {
                     if !localBots.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
@@ -971,13 +952,16 @@ private struct IOSBotsSettingsView: View {
         .navigationTitle(botCopy("title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showsCreateSheet = true
-                } label: {
-                    Image(systemName: "plus")
+            if !localBots.isEmpty || !hostBots.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showsCreateSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel(botCopy("newBot"))
+                    .accessibilityIdentifier("settings.bots.add")
                 }
-                .accessibilityLabel(botCopy("newBot"))
             }
         }
         .sheet(isPresented: $showsCreateSheet) {
@@ -999,21 +983,6 @@ private struct IOSBotsSettingsView: View {
         }
         .task { await loadBots() }
         .refreshable { await loadBots() }
-        .alert(
-            botCopy("removeBot"),
-            isPresented: Binding(
-                get: { pendingDeleteBot != nil },
-                set: { if !$0 { pendingDeleteBot = nil } }
-            ),
-            presenting: pendingDeleteBot
-        ) { target in
-            Button(botCopy("removeBot"), role: .destructive) {
-                Task { await deleteLocalBot(target) }
-            }
-            Button(botCopy("cancel"), role: .cancel) {}
-        } message: { target in
-            Text(botCopy("removeNamed", ["name": target.name]) + "\n\n" + botCopy("removeConfirmMessage"))
-        }
     }
 
     @ViewBuilder
@@ -1034,8 +1003,8 @@ private struct IOSBotsSettingsView: View {
                         .lineLimit(1)
                     if !bot.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(bot.description)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.subheadline)
+                            .foregroundStyle(DesignTokens.contentColor)
                             .lineLimit(2)
                     }
                     if let model = bot.model_override?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
@@ -1047,31 +1016,21 @@ private struct IOSBotsSettingsView: View {
                 }
                 Spacer(minLength: 8)
                 if !isHostBot {
-                    HStack(spacing: 6) {
-                        Button {
-                            editingBotID = bot.id
-                        } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 34, height: 34)
-                                .background(DesignTokens.rowFillColor, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(botCopy("settings"))
-
-                        Button {
-                            pendingDeleteBot = bot
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.red)
-                                .frame(width: 34, height: 34)
-                                .background(DesignTokens.rowFillColor, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(botCopy("removeBot"))
+                    Button {
+                        editingBotID = bot.id
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .frame(width: 34, height: 34)
+                            .background(DesignTokens.rowFillColor, in: Circle())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(botCopy("settings"))
+                    .accessibilityValue(bot.name)
+                    .accessibilityIdentifier("settings.bots.edit")
                 }
             }
 
@@ -1103,7 +1062,7 @@ private struct IOSBotsSettingsView: View {
                     Text(verbatim: bot.enabled == false ? botCopy("paused") : botCopy("startChat"))
                         .font(.subheadline.weight(.semibold))
                 }
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
             .disabled(startingBot != nil || bot.enabled == false)
@@ -1230,18 +1189,6 @@ private struct IOSBotsSettingsView: View {
             errorMessage = error.localizedDescription
         }
     }
-
-    private func deleteLocalBot(_ bot: IOSBotRecord) async {
-        errorMessage = nil
-        do {
-            let _: IOSBotAck = try await container.applicationRuntime.executeMutationAsync(
-                IOSBotDeleteCommand(bot_id: bot.id)
-            )
-            await loadBots()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
 }
 
 /// Full-featured Bot Settings & Creation sheet (name, crop-and-preview avatar, role,
@@ -1347,6 +1294,7 @@ struct IOSBotSettingsEditorSheet: View {
                         if hasChanges { discardChanges = true } else { dismiss() }
                     }
                     .disabled(saving)
+                    .accessibilityIdentifier("settings.bots.editor.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -1355,10 +1303,11 @@ struct IOSBotSettingsEditorSheet: View {
                         if saving { ProgressView() }
                         else { Text(botID == nil ? botCopy("create") : String(localized: "Save")) }
                     }
+                    .accessibilityIdentifier("settings.bots.editor.save")
                     .disabled(saving || !loaded || loadingPhoto || !hasChanges || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .confirmationDialog(botCopy("removeNamed", ["name": name]), isPresented: $confirmsDelete, titleVisibility: .visible) {
+            .confirmationDialog(botCopy("removeNamed", ["name": originalSettings?.name ?? name]), isPresented: $confirmsDelete, titleVisibility: .visible) {
                 Button(botCopy("removeBot"), role: .destructive) { Task { await deleteBot() } }
                 Button(String(localized: "Cancel"), role: .cancel) {}
             } message: {
@@ -1479,6 +1428,13 @@ struct IOSBotSettingsEditorSheet: View {
         }
     }
 
+    private func fieldLabel(_ label: String) -> some View {
+        Text(label)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(DesignTokens.contentColor)
+            .accessibilityHidden(true)
+    }
+
     @ViewBuilder
     private var editorFields: some View {
         Section(botCopy("identity")) {
@@ -1514,14 +1470,26 @@ struct IOSBotSettingsEditorSheet: View {
             }
             .padding(.vertical, 4)
 
-            TextField(botCopy("botName"), text: $name)
             VStack(alignment: .leading, spacing: 6) {
-                TextField(botCopy("botRole"), text: $description, axis: .vertical)
-                    .lineLimit(1...5)
-                Text(botCopy("roleHint")).font(.caption).foregroundStyle(.secondary)
+                fieldLabel(botCopy("botName"))
+                TextField(botCopy("botName"), text: $name, prompt: Text(botCopy("botNamePlaceholder")))
+                    .accessibilityIdentifier("settings.bots.editor.name")
             }
-            .padding(.vertical, 2)
-            TextField(botCopy("tags"), text: $tagsText)
+            VStack(alignment: .leading, spacing: 6) {
+                fieldLabel(botCopy("botRole"))
+                TextField(botCopy("botRole"), text: $description, prompt: Text(botCopy("roleExample")), axis: .vertical)
+                    .lineLimit(1...5)
+                    .accessibilityIdentifier("settings.bots.editor.role")
+                Text(botCopy("roleHint"))
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                fieldLabel(botCopy("tags"))
+                TextField(botCopy("tags"), text: $tagsText, prompt: Text(botCopy("tagsExample")))
+                    .accessibilityIdentifier("settings.bots.editor.tags")
+            }
             Toggle(botCopy("enabled"), isOn: $enabled)
         }
 
@@ -1679,7 +1647,7 @@ struct IOSBotSettingsEditorSheet: View {
     }
 
     private func deleteBot() async {
-        guard let botID else { return }
+        guard !saving, let botID else { return }
         saving = true
         error = nil
         defer { saving = false }

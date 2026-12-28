@@ -120,6 +120,30 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
     }
 
+    /// Configure the recognition language before asking Vision for compute devices.
+    /// Use the lightweight recognizer for Latin labels, including the account sidebar.
+    private func visibleTextRequest(for text: String) throws -> VNRecognizeTextRequest {
+        let request = VNRecognizeTextRequest()
+        let latin = text.utf8.allSatisfy { $0 < 128 }
+        // PDFKit can leave Vision's default multilingual recognizer unusable
+        // after previewing a PDF (E5RT 13). Use the same bilingual revision
+        // as AppleDocumentExtraction for the Chinese UI labels in this suite.
+        if !latin, VNRecognizeTextRequest.supportedRevisions.contains(2) {
+            request.revision = 2
+        }
+        request.recognitionLevel = latin ? .fast : .accurate
+        request.recognitionLanguages = latin ? ["en-US"] : ["zh-Hans", "en-US"]
+        request.usesLanguageCorrection = false
+        request.minimumTextHeight = 0.003
+        request.customWords = [text]
+        for (stage, devices) in try request.supportedComputeStageDevices {
+            if let cpu = devices.first(where: { if case .cpu = $0 { true } else { false } }) {
+                request.setComputeDevice(cpu, for: stage)
+            }
+        }
+        return request
+    }
+
     @discardableResult
     private func renderHostedView<V: View>(
         _ view: V,
@@ -146,6 +170,10 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         window.contentView = hosting
+        defer {
+            window.contentView = nil
+            window.close()
+        }
         window.orderBack(nil)
         try await Task.sleep(for: .milliseconds(150))
         window.displayIfNeeded()
@@ -160,15 +188,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         if let expectedText {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .fast
-            request.minimumTextHeight = 0.003
-            for (stage, devices) in try request.supportedComputeStageDevices {
-                if let cpu = devices.first(where: { if case .cpu = $0 { return true }; return false }) {
-                    request.setComputeDevice(cpu, for: stage)
-                }
-            }
-            request.recognitionLanguages = ["en-US"]
+            let request = try visibleTextRequest(for: expectedText)
             let deadline = ContinuousClock.now + .seconds(5)
             var visible = false
             repeat {
@@ -200,8 +220,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             add(evidence)
         }
         try assertRenderedBitmapHasVisibleInk(try XCTUnwrap(rep.cgImage), context: label)
-        window.contentView = nil
-        window.close()
         return png
     }
 
@@ -2101,6 +2119,73 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try await click(x: 669, y: 461 + 41 * CGFloat(row), in: host)
     }
 
+    func testComposerQueueNavigation() async throws {
+        let root = try makeTempDirectory("queue-navigation")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("queue.db"))
+        let model = try makeIsolatedWorkspaceModel(root: root, port: port)
+        defer { model.presentationDidDetach() }
+        model.newConversation()
+        await model.loadSelectedConversationIfNeeded()
+        let id = try XCTUnwrap(model.selectedConversationID)
+        try await model.waitForModelConfigurationCommit(conversationID: id)
+        let draft = "保留这条未发送的草稿"
+        model.draft = draft
+        let messages = ["解释检查结果", "核对文件", "检查输出位置", "确认是否保存", "列出在另一台电脑上验证的步骤"]
+        for text in messages {
+            _ = try port.enqueueConversationMessage(conversationID: id, content: text)
+        }
+        let snapshot = try port.conversationRuntimeSnapshot(conversationID: id).queuedMessages
+        XCTAssertEqual(snapshot.map(\.content), messages)
+        try await renderHostedView(QueueCanvas(model: model), label: "MacQueueNavigation",
+                                   size: NSSize(width: 792, height: 700), colorScheme: .dark) { host in
+            try await self.verifyQueueNavigation(in: host)
+            XCTAssertEqual(try port.conversationRuntimeSnapshot(conversationID: id).queuedMessages, snapshot)
+            XCTAssertEqual(model.draft, draft)
+            XCTAssertFalse(model.isRunning)
+        }
+    }
+
+    private func verifyQueueNavigation(in host: NSView) async throws {
+        // Read the live viewport. The header can update even if the scroll is
+        // interrupted, so its label alone does not tell us which items are visible.
+        func queueScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, let document = scroll.documentView,
+               scroll.bounds.width > host.bounds.width / 2,
+               document.bounds.height > scroll.documentVisibleRect.height + 1,
+               scroll.bounds.height < host.bounds.height / 3 { return scroll }
+            for subview in view.subviews {
+                if let scroll = queueScroll(subview) { return scroll }
+            }
+            return nil
+        }
+        let ready = ContinuousClock.now + .seconds(4)
+        while queueScroll(host) == nil, ContinuousClock.now < ready {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        try saveLiveActivity(host, label: "MacQueueReview_dark")
+        let scroll = try XCTUnwrap(queueScroll(host))
+        let document = try XCTUnwrap(scroll.documentView)
+        let frame = host.convert(scroll.bounds, from: scroll)
+        let headerY = (host.isFlipped ? frame.minY : host.bounds.height - frame.maxY) - 16
+        let start = scroll.documentVisibleRect
+        XCTAssertEqual(start.minY, document.bounds.minY, accuracy: 1)
+        for toEnd in [true, false] {
+            let x = toEnd ? frame.midX : frame.maxX - 48
+            try await click(x: x, y: headerY, in: host)
+            let deadline = ContinuousClock.now + .seconds(3)
+            func distance() -> CGFloat {
+                let visible = scroll.documentVisibleRect
+                return abs(toEnd ? visible.maxY - document.bounds.maxY : visible.minY - start.minY)
+            }
+            while distance() > 1, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            try await Task.sleep(for: .seconds(NolaReplyMotion.handoff))
+            try saveLiveActivity(host, label: toEnd ? "MacQueueEnd_dark" : "MacQueueStart_dark")
+            XCTAssertLessThanOrEqual(distance(), 1, "Queue viewport \(scroll.documentVisibleRect) in \(document.bounds)")
+        }
+    }
+
     private func verifyQueueCanvas(_ model: MacWorkspaceModel, port: MacApplicationPort,
                                    conversation: String, first: AppleQueuedMessageItem, draft: String) async throws {
         var remaining: [AppleQueuedMessageItem] = []
@@ -2113,7 +2198,12 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let size = NSSize(width: 792, height: 700)
         try await renderHostedView(QueueCanvas(model: model), label: "MacQueueUpdated", size: size, colorScheme: .dark) { host in
             try await Task.sleep(for: .milliseconds(550))
-            try self.saveLiveActivity(host, label: "MacQueueReview_dark")
+            // Navigate the overflowing real queue without selecting or
+            // removing a message. Return before exercising the stale head.
+            let beforeJump = try listed()
+            try await self.verifyQueueNavigation(in: host)
+            XCTAssertEqual(try listed(), beforeJump)
+            XCTAssertEqual(model.draft, draft)
             XCTAssertTrue(try port.removeQueuedMessage(conversationID: conversation, itemID: first.id).removed)
             try await self.clickQueueRow(0, in: host)
             try await Task.sleep(for: .milliseconds(650))
@@ -2299,14 +2389,15 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
             webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
             chromeMessaging: MacChromeMessagingService.shared)
-        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
-        let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
-            remoteHost: MacRemoteHostService.shared, modelApplication: port,
-            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
-        defer { model.presentationDidDetach() }
         let suite = "Nola.SingleClick." + UUID().uuidString
         let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
+            remoteHost: MacRemoteHostService.shared, modelApplication: port,
+            bookmarkStore: MacSecurityScopedBookmarkStore(defaults: settings),
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+        defer { model.presentationDidDetach() }
         settings.set(260, forKey: "nola.mac.sidebar.width")
         @MainActor func waitForCreate() async throws {
             let deadline = ContinuousClock.now + .seconds(4)
@@ -2332,12 +2423,13 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 }
                 let owner = try XCTUnwrap(model.selectedConversationID)
                 let first = root.appendingPathComponent("first", isDirectory: true)
-                let second = root.appendingPathComponent("second", isDirectory: true)
+                let second = root.resolvingSymlinksInPath().appendingPathComponent("second", isDirectory: true)
                 for folder in [first, second] {
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    model.syncConversationWorkspaceRoot(folder.path, conversationID: owner, persistToCore: true)
+                    XCTAssertNotNil(model.switchWorkspace(to: folder))
                 }
                 try await model.waitForModelConfigurationCommit(conversationID: owner)
+                XCTAssertEqual(model.workspaceURL?.path, second.path)
                 let saved = try XCTUnwrap(port.listConversations().first { $0.id == owner })
                 XCTAssertEqual(saved.workspaceRoot, second.path)
                 XCTAssertFalse(model.selectedWorkspaceSaveFailed)
@@ -2372,6 +2464,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 XCTAssertFalse(model.selectedComposerState.isRunning)
                 try await enter("/stop later")
                 XCTAssertEqual(model.draft, "/stop later")
+                try await enter("/status")
+                for _ in 0..<60 {
+                    if model.draft.isEmpty { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTAssertTrue(model.draft.isEmpty)
+                try await Task.sleep(for: .milliseconds(250))
+                try self.captureDesktopHandoff(view, "ComposerStatus", scheme)
                 try await enter("/help")
                 // A fresh edit must win even if it arrives before the RPC receipt.
                 editor.insertText("下一条草稿", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
@@ -2384,6 +2484,38 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 }
                 XCTAssertTrue(model.draft.isEmpty)
                 try await Task.sleep(for: .milliseconds(200))
+                // Open the expanded /help sheet from the actual composer and
+                // verify that its scrolling document remains selectable.
+                try await self.click(x: 1036, y: 426, in: view)
+                for _ in 0..<30 {
+                    if window.attachedSheet?.contentView != nil { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                let sheet = try XCTUnwrap(window.attachedSheet)
+                let reader = try XCTUnwrap(sheet.contentView)
+                try await Task.sleep(for: .milliseconds(300))
+                try self.captureDesktopHandoff(reader, "ComposerReader", scheme)
+                @MainActor func helpText(in node: NSView) -> NSTextView? {
+                    if let text = (node as? NSScrollView)?.documentView as? NSTextView,
+                       text.string.contains("/status") { return text }
+                    for child in node.subviews {
+                        if let text = helpText(in: child) { return text }
+                    }
+                    return nil
+                }
+                let document = try XCTUnwrap(helpText(in: reader))
+                XCTAssertTrue(document.isSelectable)
+                XCTAssertFalse(document.isEditable)
+                XCTAssertTrue(document.string.contains("/btw"))
+                XCTAssertGreaterThan(document.visibleRect.width, reader.bounds.width * 0.8)
+                document.scrollToEndOfDocument(nil)
+                XCTAssertGreaterThanOrEqual(document.visibleRect.maxY, document.bounds.maxY - 2)
+                try await self.click(x: reader.bounds.width - 26, y: 26, in: reader)
+                for _ in 0..<30 {
+                    if window.attachedSheet == nil { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTAssertNil(window.attachedSheet)
             }
         }
         // Two entry points in one run loop share one real Core write.
@@ -2435,12 +2567,23 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let now = Date()
 
         // 5a. Seed 5 distinct persisted conversations with messages
+        let releasePlan = """
+        ## Release checklist
+
+        先验证 `export_public.py` 的输出，再在 macOS 上检查签名。
+
+        | Stage | Platform | Files |
+        | :--- | :---: | ---: |
+        | Export | Web | 128 |
+        | Sign | macOS | 7 |
+        | Verify | Windows | 24 |
+        """
         let specs: [(id: String, title: String, userMsg: String, assistantMsg: String, offsetSec: TimeInterval)] = [
             ("conv-01", "Quarterly Roadmap", "Draft Q4 roadmap milestones for Nola.", "Q4 milestones: SwiftUI polish, Rust core stability.", -500),
             ("conv-02", "SQLite Schema Audit", "Verify user_version = 2 WAL checkpoints.", "WAL checkpoints and FTS5 indices verified.", -400),
             ("conv-03", "MLX Quantization Notes", "Compare Qwen3.5 4B 4-bit memory footprint.", "Peak unified memory is ~7 GB at 64K context.", -300),
             ("conv-04", "MCP OAuth Flow", "Trace PKCE token exchange for HTTP MCP servers.", "PKCE S256 verifier validated cleanly.", -200),
-            ("conv-05", "Release Checklist", "Confirm macOS notarization and export_public.py.", "All public export checks passed.", -100),
+            ("conv-05", "Release Checklist", "Confirm macOS notarization and export_public.py.", releasePlan, -100),
         ]
         try repo.restoreBackupSnapshot(
             specs.map { spec in
@@ -2515,10 +2658,22 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
         await wm.loadSelectedConversationIfNeeded()
         for scheme in [ColorScheme.light, .dark] {
-            try await renderHostedView(Canvas(workspace: wm), label: "MacConversationCanvas", colorScheme: scheme) { _ in
+            try await renderHostedView(Canvas(workspace: wm), label: "MacConversationCanvas",
+                                       colorScheme: scheme, expectedText: "Platform") { _ in
                 try await Task.sleep(for: .milliseconds(350))
             }
         }
+        // Round-trip the saved reply through the native parser and a private
+        // pasteboard so this workflow leaves the user's clipboard intact.
+        let stored = try XCTUnwrap(wm.selectedMessages.last(where: { $0.role == .assistant })?.text)
+        let table = try XCTUnwrap(MacMarkdownTextParser.parse(stored).compactMap { block -> AppleMarkdownTable? in
+            if case .table(let value) = block { return value }
+            return nil
+        }.first)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.setString(table.markdownSource, forType: .string))
+        XCTAssertEqual(board.string(forType: .string), String(releasePlan.drop(while: { $0 != "|" })))
 
         // 5f. Delete a conversation & verify removed from memory + SQLite
         let convToDelete = try XCTUnwrap(wm.conversations.first(where: { $0.id == "conv-01" }))
@@ -3754,6 +3909,52 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), marker)
     }
 
+    func testCapabilityCatalogFollowsServerAvailability() async throws {
+        let root = try makeTempDirectory("capability-host")
+        let suite = "NolaCapabilities." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let environment = MacAppEnvironment(applicationSupportRoot: root, cachesRoot: root)
+        let server = MacManagedNolaServer(environment: environment, bindAddress: "127.0.0.1", port: 0, defaults: defaults)
+        defer { server.stop() }
+        let store = try MacApplicationPort(databaseURL: root.appendingPathComponent("client.db"))
+        let configs = MacRemoteHostConfigurationStore(applicationPort: store, userDefaults: defaults, usesEphemeralCredentials: true)
+        let service = MacRemoteHostService(configurationStore: configs)
+        @MainActor func render(_ name: String, source: MacExtensionsCenterView.SourceFilter, query: String = "",
+                               width: CGFloat = 770) async throws {
+            for scheme in [ColorScheme.light, .dark] {
+                let navigation = MacExtensionsNavigationState()
+                navigation.sourceFilter = source
+                navigation.query = query
+                let center = MacExtensionsCenterView(remoteHost: service, kinds: width < 600 ? [.mcp, .skill] : [.mcp], showsPageHeader: false,
+                    navigation: navigation, activeWorkspaceURL: root, store: store)
+                    .environment(\.locale, Locale(identifier: "zh-Hans"))
+                try await renderHostedView(center, label: "Catalog-" + name, size: NSSize(width: width, height: 540),
+                                           colorScheme: scheme) { _ in
+                    try await Task.sleep(for: .milliseconds(420))
+                }
+            }
+        }
+        try await render("Local", source: .thisMac)
+        try await render("Narrow", source: .thisMac, width: 460)
+        try await render("Search", source: .thisMac, query: "absent-d42597")
+        try await render("NotConfigured", source: .connectedHost)
+        await server.start()
+        guard case .ready(let info) = server.state else { return XCTFail("Managed server unavailable") }
+        let config = MacRemoteHostConfiguration(baseURL: info.origin, token: info.accessToken, expectedHostID: info.hostID)
+        _ = try configs.upsertHost(config, displayName: "Local host", makeActive: true)
+        let remote = try await service.fetchExtensions()
+        XCTAssertEqual(Set(remote.map(\.id)).count, remote.count)
+        XCTAssertTrue(remote.allSatisfy { $0.source == .connectedHost })
+        try await render("Connected", source: .connectedHost)
+        server.stop()
+        try await render("Offline", source: .connectedHost)
+        do {
+            _ = try await service.fetchExtensions()
+            XCTFail("A stopped host cannot return a previous catalog")
+        } catch {}
+    }
+
     func testDisconnectedHostNoticeCanRecoverWithoutSending() async throws {
         let root = try makeTempDirectory("disconnected-host")
         let suite = "NolaOffline." + UUID().uuidString
@@ -3813,16 +4014,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             value.filter { $0.isLetter || $0.isNumber }.lowercased()
         }
         let target = folded(text)
-        let request = VNRecognizeTextRequest()
-        for (stage, devices) in try request.supportedComputeStageDevices {
-            if let cpu = devices.first(where: { if case .cpu = $0 { true } else { false } }) {
-                request.setComputeDevice(cpu, for: stage)
-            }
-        }
-        request.recognitionLanguages = ["zh-Hans", "en-US"]
-        request.usesLanguageCorrection = false
-        request.minimumTextHeight = 0.003
-        request.customWords = [text]
+        let request = try visibleTextRequest(for: text)
         repeat {
             if let view = sheet ? root.window?.attachedSheet?.contentView : root {
                 view.layoutSubtreeIfNeeded()
@@ -4031,7 +4223,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
 
                 // Opening a saved, inactive machine must not switch the
                 // local conversation or the global default execution host.
-                try await self.click(x: 64, y: size.height - 74, in: root)
+                _ = try await self.desktopHandoffLabel("连接", in: root, nearestY: root.bounds.height, press: true)
                 try await press("控制其他设备", in: root)
                 let otherHost = try await self.desktopHandoffLabel(other.displayName, in: root)
                 _ = try await self.desktopHandoffLabel("电脑会话", in: root, nearestY: otherHost.midY,

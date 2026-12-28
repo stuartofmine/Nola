@@ -998,55 +998,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Im vorsichtigen Modus ist deine Zustimmung erforderlich, bevor %@ ausgeführt wird."
+            "value" : "„%@“ erlauben?"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cautious mode requires your approval before running %@."
+            "value" : "Allow “%@”?"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El modo cauteloso requiere tu aprobación antes de ejecutar %@."
+            "value" : "¿Permitir «%@»?"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le mode prudent nécessite votre approbation avant d’exécuter %@."
+            "value" : "Autoriser « %@ » ?"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "慎重モードでは「%@」を実行する前に承認が必要です。"
+            "value" : "「%@」を許可しますか？"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "신중 모드에서는 '%@'을(를) 실행하기 전에 승인이 필요합니다."
+            "value" : "‘%@’ 작업을 허용할까요?"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Осторожный режим требует подтверждения перед выполнением %@."
+            "value" : "Разрешить «%@»?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "谨慎模式需要你确认后才能执行「%@」。"
+            "value" : "允许「%@」吗？"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "謹慎模式需要你確認後才能執行「%@」。"
+            "value" : "允許「%@」嗎？"
           }
         }
       }

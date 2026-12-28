@@ -68,12 +68,15 @@ class MemoryProfileDataStore @Inject constructor(
     fun agentLlmConfiguration(): AndroidModelConfiguration.Snapshot? = modelConfiguration.load()
     fun configuredApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.configuredProfiles()
 
+    internal fun chatGptRoute(profile: CanonicalModelProfile, resolved: JsonObject) =
+        modelConfiguration.planRoute(profile, resolved)
+
     suspend fun updateModelExecutionCapabilities(profileId: String, expectedRevision: Long, capabilities: ModelExecutionCapabilities) = withContext(Dispatchers.IO) {
         modelConfiguration.updateExecutionCapabilities(profileId, expectedRevision, capabilities); bumpRevision()
     }
 
     fun resolveApiProfile(profile: CanonicalModelProfile, parameters: ModelParameters? = null): Pair<JsonObject, String> {
-        val response = applicationRuntime.execute(buildJsonObject {
+        val command = buildJsonObject {
             put("type", "resolve_remote_model_profile"); put("profile_id", profile.id); put("expected_revision", profile.revision)
             putJsonObject("request") {
                 val pref = parameters?.reasoningPreference
@@ -83,7 +86,15 @@ class MemoryProfileDataStore @Inject constructor(
                     else -> putJsonObject("reasoning_selection") { put("kind", "effort"); put("value", pref) }
                 } else parameters?.reasoningTier?.let { put("reasoning_tier", it) }
             }
-        }).jsonObject
+        }
+        val response = try {
+            applicationRuntime.execute(command).jsonObject
+        } catch (error: AndroidApplicationRuntime.RejectedMutation) {
+            if (profile.isChatGptPlan && error.code == "model_unavailable") {
+                throw IllegalStateException(context.getString(com.nola.R.string.models_chatgpt_unavailable), error)
+            }
+            throw error
+        }
         val ref = response.str("credential_ref")
         val secret = if (ref != null) secureTokenStore.readModelAccountSecret(ref) ?: error("Model account credential is unavailable; reconnect this account")
         else { check(response.bool("credential_required") == false) { "Model account needs reconnection" }; "" }

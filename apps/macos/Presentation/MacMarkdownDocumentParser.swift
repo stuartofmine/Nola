@@ -94,8 +94,19 @@ nonisolated enum MacMarkdownTextParser {
         case is ThematicBreak:
             return [.divider]
         case let table as Markdown.Table:
-            return [.table(headers: table.head.cells.map { source.tableCell($0) },
-                           rows: table.body.rows.map { $0.cells.map { source.tableCell($0) } })]
+            let alignments = table.columnAlignments.map { alignment -> AppleMarkdownColumnAlignment in
+                switch alignment {
+                case .left: .leading
+                case .center: .center
+                case .right: .trailing
+                case nil: .unspecified
+                }
+            }
+            return [.table(AppleMarkdownTable(
+                headers: table.head.cells.map { source.tableCell($0) },
+                alignments: alignments,
+                rows: table.body.rows.map { $0.cells.map { source.tableCell($0) } }
+            ))]
         default:
             // HTML is inert text, never executable content in a native answer.
             return [.paragraph(source.raw(node.range))]
@@ -221,7 +232,7 @@ nonisolated enum MacMarkdownTextParser {
                 case .code(_, let text), .mermaid(let text), .mathBlock(let text): return text
                 case .footnote(let label, let text): return "[\(label)] " + inline(text)
                 case .divider: return "———"
-                case .table(let headers, let rows): return ([headers] + rows).map { $0.map(inline).joined(separator: "\t") }.joined(separator: "\n")
+                case .table(let table): return ([table.headers] + table.rows).map { $0.map(inline).joined(separator: "\t") }.joined(separator: "\n")
                 }
             }.joined(separator: "\n\n")
         }

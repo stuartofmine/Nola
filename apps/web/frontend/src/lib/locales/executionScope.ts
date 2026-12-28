@@ -13,37 +13,37 @@ const entries: Record<string,readonly string[]> = {
         "도구가 로컬에서 실행되며 이 기기에서 사용 가능한 도구와 파일을 사용합니다."
     ],
     "host": [
-        "工具与文件来自所选 Host；连接不会自动授予本机权限。",
-        "Tools and files belong to the selected Host; connecting does not grant local permissions.",
-        "Werkzeuge und Dateien gehören zum ausgewählten Host; eine Verbindung erteilt keine lokalen Berechtigungen.",
-        "Las herramientas y archivos pertenecen al Host seleccionado; conectarse no concede permisos locales.",
-        "Les outils et fichiers appartiennent au Host sélectionné ; la connexion n’accorde pas de droits locaux.",
-        "ツールとファイルは選択した Host のものです。接続しても端末の権限は付与されません。",
-        "Инструменты и файлы находятся на выбранном Host; подключение не даёт локальных разрешений.",
-        "工具與檔案來自所選 Host；連線不會自動授予本機權限。",
-        "도구와 파일은 선택한 호스트에 속하며, 연결해도 로컬 권한이 부여되지 않습니다."
+        "工具在所选宿主机上运行，使用那里的文件。访问本机还需要单独授权。",
+        "Tools run on the selected host and use its files. Access to this device requires separate permission.",
+        "Tools laufen auf dem gewählten Host und nutzen dessen Dateien. Der Zugriff auf dieses Gerät erfordert eine eigene Freigabe.",
+        "Las herramientas se ejecutan en el equipo elegido y usan sus archivos. El acceso a este dispositivo requiere otro permiso.",
+        "Les outils s’exécutent sur l’hôte choisi et utilisent ses fichiers. L’accès à cet appareil nécessite une autorisation distincte.",
+        "ツールは選択したホスト上で実行され、ホストのファイルを使います。この端末へのアクセスには別途許可が必要です。",
+        "Инструменты работают на выбранном компьютере и используют его файлы. Доступ к этому устройству нужно разрешить отдельно.",
+        "工具在所選的主機上執行，使用該主機的檔案。存取此裝置需要另外授權。",
+        "도구는 선택한 호스트에서 실행되며 해당 호스트의 파일을 사용합니다. 이 기기에 접근하려면 별도 권한이 필요합니다."
     ],
     "child": [
-        "子任务上下文独立；能力不超出委派时的授权范围。",
-        "Child tasks have separate context and stay within their delegated permissions.",
-        "Unteraufgaben haben eigenen Kontext und bleiben innerhalb der delegierten Berechtigungen.",
-        "Las subtareas tienen contexto propio y respetan los permisos delegados.",
-        "Les sous-tâches ont leur propre contexte et respectent les autorisations déléguées.",
-        "子タスクのコンテキストは独立し、委任された権限の範囲内で実行されます。",
-        "У подзадач отдельный контекст; их полномочия ограничены делегированными разрешениями.",
-        "子任務具備獨立上下文，能力不會超出委派時的授權範圍。",
-        "하위 작업은 별도의 컨텍스트를 가지며 위임된 권한 범위 내에서만 실행됩니다."
+        "子任务有独立的上下文，只能使用分配给它的权限。",
+        "Each subtask has its own context and only the permissions it was given.",
+        "Jede Teilaufgabe hat ihren eigenen Kontext und nur die ihr erteilten Berechtigungen.",
+        "Cada subtarea tiene su propio contexto y solo los permisos que se le han asignado.",
+        "Chaque sous-tâche a son propre contexte et uniquement les autorisations qui lui sont accordées.",
+        "子タスクは個別のコンテキストを持ち、割り当てられた権限の範囲で動作します。",
+        "У каждой подзадачи свой контекст и только те права, которые ей предоставили.",
+        "子任務有獨立的上下文，只能使用分配給它的權限。",
+        "하위 작업은 각각 독립된 컨텍스트를 사용하며 부여된 권한 안에서만 실행됩니다."
     ],
     "noApprovalBridge": [
-        "没有 Nola 审批桥；原生权限可能拒绝需确认的操作。",
-        "No Nola approval bridge; native permissions may deny operations requiring confirmation.",
-        "Keine Nola-Freigabebrücke; native Berechtigungen können bestätigungspflichtige Vorgänge ablehnen.",
-        "Sin puente de aprobación de Nola; los permisos nativos pueden denegar acciones que requieran confirmación.",
-        "Pas de passerelle d’approbation Nola ; les droits natifs peuvent refuser les actions nécessitant une confirmation.",
-        "Nola の承認連携はありません。確認が必要な操作は実行側の権限により拒否される場合があります。",
-        "Нет моста согласований Nola; собственные правила исполнителя могут запретить действия, требующие подтверждения.",
-        "沒有 Nola 核准橋接；原生權限可能會拒絕需要確認的操作。",
-        "Nola 승인 브리지가 없어 확인이 필요한 작업은 기본 권한에 의해 거부될 수 있습니다."
+        "以下代理无法通过 Nola 请求确认，需要审批的操作可能会被拒绝。",
+        "These agents can’t request approval in Nola. Actions that require approval may be blocked.",
+        "Diese Agenten können in Nola keine Freigabe anfordern. Aktionen, die eine Bestätigung erfordern, können blockiert werden.",
+        "Estos agentes no pueden pedir autorización en Nola. Las acciones que la requieran podrían bloquearse.",
+        "Ces agents ne peuvent pas demander de confirmation dans Nola. Les actions nécessitant un accord peuvent être bloquées.",
+        "次のエージェントは Nola で承認を求められません。確認が必要な操作は拒否されることがあります。",
+        "Эти агенты не могут запросить подтверждение в Nola. Действия, требующие одобрения, могут быть заблокированы.",
+        "以下代理無法透過 Nola 要求確認，需要核准的操作可能會遭到拒絕。",
+        "다음 에이전트는 Nola에서 승인을 요청할 수 없습니다. 승인이 필요한 작업은 차단될 수 있습니다."
     ]
 };
 export const executionScopeMessages = Object.fromEntries(languages.map((language,index)=>[language,Object.fromEntries(Object.entries(entries).map(([key,values])=>['execution.scope.'+key,values[index]]))]));

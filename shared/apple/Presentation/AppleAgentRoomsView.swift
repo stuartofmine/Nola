@@ -73,22 +73,27 @@ struct AppleBadgeFlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (index, origin) in arrange(maxWidth: bounds.width, subviews: subviews).origins.enumerated() {
-            subviews[index].place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
+        for (index, frame) in arrange(maxWidth: bounds.width, subviews: subviews).frames.enumerated() {
+            // Place with the same width we measured. A long label would
+            // otherwise expand to its unwrapped size and overlap the next row.
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(frame.size)
+            )
         }
     }
 
-    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
-        var origins: [CGPoint] = []
+    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+        var frames: [CGRect] = []
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, usedWidth: CGFloat = 0
         for subview in subviews {
             var size = subview.sizeThatFits(.unspecified)
             if size.width > maxWidth, maxWidth.isFinite { size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil)) }
             if x > 0, x + size.width > maxWidth { x = 0; y += rowHeight + spacing; rowHeight = 0 }
-            origins.append(CGPoint(x: x, y: y))
+            frames.append(CGRect(x: x, y: y, width: size.width, height: size.height))
             x += size.width + spacing; rowHeight = max(rowHeight, size.height); usedWidth = max(usedWidth, x - spacing)
         }
-        return (CGSize(width: usedWidth, height: y + rowHeight), origins)
+        return (CGSize(width: usedWidth, height: y + rowHeight), frames)
     }
 }
 

@@ -2306,36 +2306,45 @@ struct MacChatWorkspaceView: View {
     private var composerModelControls: some View {
         if modelSetupRequired {
             let canConnectHost = model.executionHost == .local && model.selectedMessages.isEmpty && model.availableModelOptions.isEmpty
-            VStack(alignment: .leading, spacing: model.selectedMessages.isEmpty ? 18 : 10) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(String(localized: "Choose a model to start chatting", table: "Chat"))
-                        .font(.system(size: model.selectedMessages.isEmpty ? 28 : 15, weight: .semibold))
-                        .foregroundStyle(Color("NolaTextPrimary")).accessibilityAddTraits(.isHeader)
-                    Text(canConnectHost
-                         ? String(localized: "chat.setup.localOrHost", table: "Chat")
-                         : String(localized: "chat.setup.choose", table: "Chat"))
-                        .font(.system(size: model.selectedMessages.isEmpty ? 15 : 13))
-                        .foregroundStyle(Color("NolaTextPrimary")).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 10) {
-                    Button(action: manageChatModels) {
-                        Label(String(localized: "Configure Model", table: "Chat"), systemImage: "square.3.layers.3d")
+            if canConnectHost {
+                MacFirstConversationSetup(model: model, addModel: manageChatModels,
+                    connectComputer: { openConnectionsPeerTab(section: .remoteHost) })
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.selectedMessages.isEmpty {
+                        Text(String(localized: "Choose a model to start chatting", table: "Chat"))
+                            .font(.title.bold()).accessibilityAddTraits(.isHeader)
                     }
-                    .buttonStyle(.nolaProminent).controlSize(.large).accessibilityIdentifier("chat.configureModel")
-                    if canConnectHost {
-                        Button { openConnectionsPeerTab(section: .remoteHost) } label: {
-                            Label(AppleRelayText(locale)("connections.nav.remoteHost"), systemImage: "desktopcomputer")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            modelSetupHint
+                            Spacer(minLength: 0)
+                            modelSetupActions
                         }
-                        .buttonStyle(.bordered).controlSize(.large).accessibilityIdentifier("chat.connectHost")
-                    } else if !model.availableModelOptions.isEmpty {
-                        modelSelector
+                        VStack(alignment: .leading, spacing: 10) {
+                            modelSetupHint
+                            modelSetupActions
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("chat.modelSetupPrompt")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, model.selectedMessages.isEmpty ? 18 : 8)
-            .accessibilityIdentifier("chat.modelSetupPrompt")
         }
+    }
+
+    private var modelSetupHint: some View {
+        Text(String(localized: "chat.setup.choose", table: "Chat"))
+            .font(.body).lineSpacing(3).foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var modelSetupActions: some View {
+        Button(action: manageChatModels) {
+            Label(String(localized: "Configure Model", table: "Chat"), systemImage: "square.3.layers.3d")
+        }
+        .buttonStyle(.nolaProminent).controlSize(.large).accessibilityIdentifier("chat.configureModel")
     }
 
     private func manageChatModels() {

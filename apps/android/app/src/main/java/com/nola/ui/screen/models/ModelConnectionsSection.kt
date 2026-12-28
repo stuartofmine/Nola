@@ -29,17 +29,16 @@ internal fun ModelConnectionsSection(
     manageHost: () -> Unit,
 ) {
     var showAccountDetails by rememberSaveable { mutableStateOf(false) }
+    val showInventory = !state.connectionInventory?.connections.isNullOrEmpty() || state.connectionInventoryFailed
     ConnectionFormGroup {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(stringResource(R.string.model_connections_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) { Text(stringResource(R.string.model_connections_refresh)) }
-        }
-        if (state.connectionInventoryLoading && state.connectionInventory == null) {
-            Text(stringResource(R.string.model_connections_loading))
+        if (showInventory) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(stringResource(R.string.model_connections_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) { Text(stringResource(R.string.model_connections_refresh)) }
+            }
         }
         if (state.connectionInventoryFailed) Text(stringResource(R.string.model_connections_failed), color = MaterialTheme.colorScheme.error)
         state.connectionInventory?.let { inventory ->
-            if (inventory.connections.isEmpty()) Text(stringResource(R.string.model_connections_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             inventory.connections.forEach { connection ->
                 val sourceLabel = when (connection.source.lowercase()) {
                     "open_code", "opencode" -> "OpenCode"
@@ -80,6 +79,13 @@ internal fun ModelConnectionsSection(
             exit = nolaDisclosureExit(),
         ) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!showInventory) {
+                    if (state.connectionInventoryLoading) Text(stringResource(R.string.model_connections_loading))
+                    else if (state.connectionInventory != null) Text(stringResource(R.string.model_connections_empty))
+                    TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) {
+                        Text(stringResource(R.string.model_connections_refresh))
+                    }
+                }
                 Text(stringResource(R.string.model_connections_source_boundary), style = MaterialTheme.typography.bodyMedium)
                 Text(stringResource(R.string.model_connections_host_hint), style = MaterialTheme.typography.bodyMedium)
                 if (state.webHostUrl.isBlank() || state.webHostToken.isBlank()) {

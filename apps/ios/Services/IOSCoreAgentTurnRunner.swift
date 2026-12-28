@@ -33,7 +33,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
     @MainActor
     static func buildRoutePayload(preparedModel: IOSPreparedRunModel, enableThinking: Bool) -> [String: Any] {
         switch preparedModel.executionSource {
-        case .http(let config, _):
+        case .http(let config, let profile):
             let protocolName: String = switch config.wireProtocol {
             case .chatCompletions: "openai_chat"
             case .responses: "openai_responses"
@@ -41,7 +41,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
             case .gemini: "gemini"
             }
             var route: [String: Any] = [
-                "protocol": protocolName, "endpoint": config.baseURL.absoluteString, "api_key": config.apiKey,
+                "protocol": protocolName, "endpoint": config.baseURL.absoluteString,
                 "model": config.model, "max_output_tokens": config.maxCompletionTokens,
                 "context_window": preparedModel.parameters.maxContextLength,
                 "capabilities": [
@@ -50,6 +50,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     "streamReasoning": true,
                 ],
             ]
+            if profile.chatGPTPlan == nil { route["api_key"] = config.apiKey }
             if config.executionCapabilities.samplingParameters {
                 route["temperature"] = config.temperature; route["top_p"] = config.topP
             }
@@ -202,11 +203,30 @@ nonisolated enum IOSCoreAgentTurnRunner {
         if !media.isEmpty { req["media"] = media }
         if !systemBlocks.isEmpty { req["system_blocks"] = systemBlocks }
 
-        guard let pump: AppleCoreAgentTurnPump = runtime.withIntelligenceHandle({ AppleCoreAgentTurnPump(application: $0, request: req) }) else {
-            throw NolaError.llm(.invalidResponse(reason: "Failed to start Core agent turn pump"))
+        try Task.checkCancellation()
+        let requestData = try JSONSerialization.data(withJSONObject: req)
+        let usesAccount = (route["model"] as? String)?.hasPrefix("chatgpt-plan:") == true
+        // Starting the turn can refresh a token synchronously in Core.
+        let pump: AppleCoreAgentTurnPump = try await withCheckedThrowingContinuation { continuation in
+            pollQueue.async {
+                var startError: IOSChatGPTPlanError?
+                let pump = runtime.withStreamHandle { application in
+                    AppleCoreAgentTurnPump(application: application, requestData: requestData) { code in
+                        if usesAccount { startError = IOSChatGPTPlanError(coreCode: code) }
+                    }
+                }
+                if let pump {
+                    continuation.resume(returning: pump)
+                } else if let startError {
+                    continuation.resume(throwing: startError)
+                } else {
+                    continuation.resume(throwing: NolaError.llm(.invalidResponse(reason: "Failed to start Core agent turn pump")))
+                }
+            }
         }
-        await onPumpCreated(pump)
         return try await withActivePump(pump) {
+            try Task.checkCancellation()
+            await onPumpCreated(pump)
             while true {
                 if Task.isCancelled { pump.cancel(); throw CancellationError() }
                 guard let event = await Self.pollNextEvent(pump: pump, waitMs: 120),
@@ -297,6 +317,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     let cancelled = (event["cancelled"] as? Bool) == true
                     Logger.shared.log(cancelled ? .info : .error, "CoreTurn", "Turn failed: \(errMsg)", metadata: ["error": errMsg, "status": cancelled ? "cancelled" : "failed", "conversationId": conversationID])
                     if cancelled { throw CancellationError() }
+                    if errMsg == "workspace_unavailable" { throw IOSApplicationRuntimeError.rejected(errMsg) }
                     throw NolaError.llm(.invalidResponse(reason: errMsg))
                 default: continue
                 }

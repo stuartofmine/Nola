@@ -24,16 +24,18 @@
 
 <div class="interactive-card question-card">
     <header class="interactive-head">
-        <div class="permission-title-row">
-            <span class="answer-label">{t($locale, 'chatPage.stateWaitingInput')}</span>
-            {#if queueCount > 1}
-                <span class="queue-count-badge" aria-label={`1 / ${queueCount}`}>
-                    1 / {queueCount} · {t($locale, 'chatInspector.queueMore', { count: queueCount - 1 })}
-                </span>
-            {/if}
-        </div>
         <strong role="status">{question.question}</strong>
+        {#if onskip}
+            <button type="button" class="question-skip" disabled={submitting} onclick={onskip}>
+                {t($locale, 'chatInspector.questionSkip')}
+            </button>
+        {/if}
     </header>
+    {#if queueCount > 1}
+        <span class="queue-count-badge">
+            1 / {queueCount} · {t($locale, 'chatInspector.queueMore', { count: queueCount - 1 })}
+        </span>
+    {/if}
     {#if question.options.length}
         <div class="question-options">
             {#each question.options as opt}
@@ -45,7 +47,7 @@
                 >
                     <span class="question-choice-label">{opt}</span>
                     <svg class="question-choice-chevron" viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M6 4l4 4-4 4" />
+                        <path d="M2 7.25 14 2l-5.25 12-1.5-5.25L2 7.25Zm5.25 1.5L14 2" />
                     </svg>
                 </button>
             {/each}
@@ -64,10 +66,11 @@
         }}
     >
         <textarea
-            rows="2"
+            rows="1"
             bind:value={draft}
             disabled={submitting}
-            placeholder={t($locale, 'chatInspector.questionPlaceholder')}
+            placeholder={t($locale, 'chatPage.customAnswer')}
+            title={t($locale, 'chatInspector.questionPlaceholder')}
             aria-label={question.question || t($locale, 'chatPage.stateWaitingInput')}
             oncompositionend={() => (questionCompositionEndMs = Date.now())}
             onkeydown={e => {
@@ -83,13 +86,9 @@
             }}
         ></textarea>
         <div class="question-form-actions">
-            {#if onskip}
-                <button type="button" disabled={submitting} onclick={onskip}>
-                    {t($locale, 'chatInspector.questionSkip')}
-                </button>
-            {/if}
-            <button type="submit" class="primary" disabled={submitting || !draft.trim()}>
-                {t($locale, 'chatPage.send')}
+            <button type="submit" class="answer-submit" disabled={submitting || !draft.trim()}
+                aria-label={t($locale, 'chatPage.send')} title={t($locale, 'chatPage.send')}>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4m-5 5 5-5 5 5"/></svg>
             </button>
         </div>
     </form>
@@ -99,29 +98,30 @@
     .question-card {
         border: 1px solid var(--hairline);
         border-radius: var(--panel-radius);
-        padding: clamp(12px, 3vw, 18px);
+        padding: 4px clamp(10px, 3vw, 16px) 12px;
         background: var(--surface);
         box-shadow: var(--surface-shadow);
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        gap: 8px;
         overflow-wrap: anywhere;
     }
     .interactive-head {
         display: flex;
-        flex-direction: column;
+        justify-content: space-between;
+        align-items: center;
+        min-height: 44px;
         gap: 8px;
     }
-    .permission-title-row {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        flex-wrap: wrap;
+    .question-skip {
+        flex: none; min-width: 44px; max-width: 45%; min-height: 44px; padding: 0 6px;
+        background: transparent; color: var(--content); border: 0; box-shadow: none;
+        font-size: .94em; font-weight: 550; white-space: normal; cursor: pointer;
     }
-    .answer-label { font-size: 13px; font-weight: 600; color: color-mix(in srgb, var(--info) 72%, var(--content)); }
-    .interactive-head strong { white-space: pre-wrap; line-height: 1.5; font-size: 15px; }
+    .question-skip:hover:not(:disabled) { background: var(--choice-hover-bg); }
+    .interactive-head strong { white-space: pre-wrap; line-height: 1.5; font-size: 1rem; text-wrap: pretty; min-width: 0; }
     .queue-count-badge {
-        margin-inline-start: auto;
+        align-self: flex-start;
         padding: 2px 7px;
         border-radius: 6px;
         background: var(--panel);
@@ -139,25 +139,25 @@
     }
     .question-form {
         display: flex;
-        flex-direction: column;
-        gap: 8px;
+        align-items: flex-end;
+        border: 1px solid var(--choice-border);
+        border-radius: 12px;
+        background: var(--input-bg);
+        transition: border-color var(--motion-fast) ease;
     }
-    .question-form-actions {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        gap: 8px;
+    .question-form:focus-within {
+        border-color: var(--accent);
     }
     .question-options {
         display: flex;
-        flex-direction: column;
+        flex-wrap: wrap;
         gap: 8px;
     }
     .question-choice-row {
-        width: 100%;
+        width: fit-content;
+        max-width: 100%;
         min-height: 44px;
-        padding: 11px 14px;
+        padding: 7px 12px;
         border-radius: 12px;
         border: 1px solid var(--choice-border);
         background: var(--choice-bg);
@@ -169,7 +169,7 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
+        gap: 8px;
         cursor: pointer;
         transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
     }
@@ -197,31 +197,39 @@
     .question-choice-row:hover:not(:disabled) .question-choice-chevron {
         opacity: 1;
         stroke: var(--content);
-        transform: translateX(2px);
+        transform: translate(1px, -1px);
     }
     .question-choice-row:not(:disabled):active {
         background: var(--choice-active-bg);
         transform: scale(0.985);
     }
     .question-form textarea {
-        width: 100%;
-        min-height: 60px;
-        max-height: 200px;
-        padding: 10px 14px;
-        border: 1px solid var(--choice-border);
-        border-radius: 12px;
-        background: var(--input-bg);
+        flex: 1;
+        min-width: 0;
+        min-height: 44px;
+        field-sizing: content;
+        max-height: calc(4lh + 20px);
+        padding: 10px 12px;
+        border: 0;
+        background: transparent;
         color: var(--content);
-        resize: vertical;
+        resize: none;
+        font: inherit;
         line-height: 1.5;
     }
-    .question-form-actions button {
-        min-height: 38px;
-        padding: 0 16px;
-        border-radius: 12px;
+    .question-form textarea:focus { outline: none; box-shadow: none; }
+    .answer-submit {
+        display: grid; place-items: center; min-height: 44px; min-width: 44px;
+        border: 0; padding: 0; background: transparent; color: var(--content); box-shadow: none;
     }
+    .answer-submit svg {
+        width: 30px; height: 30px; padding: 6px; background: currentColor; border-radius: 50%;
+        fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+        transition: transform var(--motion-fast) ease;
+    }
+    .answer-submit:enabled:active svg { transform: scale(.93); }
+    .answer-submit:disabled { opacity: .35; }
     @media (pointer: coarse), (max-width: 760px) {
-        .question-form-actions button { min-height: 44px; }
         .question-form textarea { font-size: 16px; }
     }
     .muted {

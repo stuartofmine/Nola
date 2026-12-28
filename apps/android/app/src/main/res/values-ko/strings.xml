@@ -200,11 +200,11 @@
     <string name="chat_memory_saved">메모리가 저장되었습니다.</string>
     <string name="chat_run_compact">지금 압축</string>
     <string name="chat_mcp_endpoints">MCP 엔드포인트</string>
-    <string name="chat_no_mcp_endpoints">아직 설정된 MCP 엔드포인트가 없습니다.</string>
+    <string name="chat_no_mcp_endpoints">추가된 MCP 서버가 없습니다</string>
     <string name="chat_endpoint_url">엔드포인트 URL</string>
     <string name="chat_mcp_endpoint_placeholder">http://10.0.2.2:3000</string>
     <string name="chat_new_mcp_server">새 MCP 서버</string>
-    <string name="chat_add_mcp_endpoint">MCP 엔드포인트 추가</string>
+    <string name="chat_add_mcp_endpoint">MCP 서버 추가</string>
     <string name="chat_user_documents">사용자 문서</string>
     <string name="chat_no_documents">아직 업로드된 문서가 없습니다.</string>
     <string name="chat_characters_format">%1$d자</string>
@@ -490,7 +490,7 @@
     <string name="intelligence_preferences_subtitle">Nola가 작업하고 응답하는 방식</string>
     <string name="intelligence_preferences_empty">아직 저장된 선호 사항이 없습니다. 직접 추가하거나 Nola가 자연스럽게 학습하도록 두세요.</string>
     <string name="intelligence_empty_title">아직 저장된 항목이 없습니다</string>
-    <string name="intelligence_capability_empty_title">아직 추가된 기능이 없습니다</string>
+    <string name="intelligence_capability_empty_title">아직 스킬이 없습니다</string>
     <string name="intelligence_memories_title">장기 메모리</string>
     <string name="intelligence_memories_subtitle">앞으로의 대화에서도 기억할 가치가 있는 사실</string>
     <string name="intelligence_memories_empty">아직 저장된 장기 사실이 없습니다.</string>
@@ -953,7 +953,7 @@
     <string name="chat_search_loaded_scope">이 기기에 현재 로드된 메시지만 검색합니다.</string>
     <string name="tab_activity">활동</string>
     <string name="models_saved_not_activated">모델이 저장되었지만 활성화되지 않았습니다. 설정과 모델 기능을 확인하세요.</string>
-    <string name="mcp_mobile_http_execution">HTTP MCP는 승인 후 이 기기에서 실행됩니다. 각 도구 호출 결과는 선택한 모델로 전송됩니다. 프로세스 서버를 사용하려면 연결된 호스트가 필요합니다.</string>
+    <string name="mcp_mobile_http_execution">승인하면 이 기기에서 HTTP로 도구를 호출하고 결과를 현재 모델에 전송합니다. 프로세스 기반 서버는 연결한 컴퓨터에서 실행됩니다.</string>
     <string name="mcp_permission_http_server">구성된 HTTP 서버</string>
     <string name="mcp_permission_server_and_model">HTTP 서버 및 선택한 모델</string>
     <string name="models_reasoning_effort">추론 강도</string>
@@ -1067,7 +1067,7 @@
     <string name="chat_permission_install_github_skill">이 휴대전화의 향후 대화에서 사용할 수 있도록 %1$s에서 스킬을 다운로드하고 활성화합니다.</string>
     <string name="harness_plugins">플러그인</string>
     <string name="harness_device_note">플러그인을 실행하는 컴퓨터를 연결하면 이곳에서도 사용할 수 있습니다.</string>
-    <string name="harness_connect">데스크톱 호스트 연결</string>
+    <string name="harness_connect">컴퓨터 연결</string>
     <string name="harness_changed">호스트 페어링이 변경되었습니다. 플러그인 관리를 다시 열어주세요.</string>
     <string name="chat_role_user">나</string>
     <string name="chat_ui_entry_unavailable">대화형 입력 항목을 사용할 수 없습니다.</string>
@@ -1106,7 +1106,7 @@
     <string name="chat_role_system">시스템</string>
     <string name="activity_technical_details">기술 세부 정보</string>
     <string name="scheduled_required_fields_hint">저장하려면 이름, 작업 지침 및 유효한 예약 시간을 입력하세요.</string>
-    <string name="knowledge_search_hint">지식 검색</string>
+    <string name="knowledge_search_hint">제목, 요점 또는 위키 검색</string>
     <string name="knowledge_search_empty">일치하는 지식을 찾을 수 없습니다</string>
     <string name="expert_empty_title">아직 전문가가 없습니다</string>
     <string name="expert_empty_message">전문가를 만들어 사용자 지정 지침, 모델, 도구를 재사용하세요.</string>
@@ -1155,6 +1155,7 @@
     <string name="models_device_fit_best">최적</string>
     <string name="models_device_fit_light">빠르고 가벼움</string>
     <string name="models_device_fit_large">대형</string>
+    <string name="markdown_table_title">표</string>
     <string name="markdown_code_block_default_label">코드</string>
     <string name="chat_access_title">대화 접근 권한</string>
     <string name="chat_access_host">이 대화는 컴퓨터의 Nola에서 실행됩니다. 도구와 데이터 접근 권한은 컴퓨터에서 관리하세요.</string>
@@ -1314,10 +1315,18 @@
     <string name="reply_attribution_external_agent">외부 에이전트</string>
     <string name="reply_attribution_via_backend">%1$s 경유</string>
     <string name="models_chatgpt_title">ChatGPT로 로그인</string>
-    <string name="models_chatgpt_subtitle">ChatGPT 계정을 연동해 API 키 없이 GPT 모델을 바로 사용할 수 있습니다.</string>
+    <string name="models_chatgpt_subtitle">별도의 API 키가 필요하지 않습니다.</string>
+    <string name="models_connections_api_title">API로 모델 추가</string>
+    <string name="models_connections_api_detail">제공업체를 선택하거나 주소를 직접 입력하세요.</string>
     <string name="models_chatgpt_sign_in_button">ChatGPT로 로그인</string>
     <string name="models_chatgpt_pending">브라우저 인증을 기다리는 중…</string>
     <string name="models_chatgpt_reopen">열기</string>
+    <string name="models_chatgpt_expired">ChatGPT 로그인 세션이 만료되었습니다. 연결 탭에서 다시 로그인하세요.</string>
+    <string name="models_chatgpt_unavailable">현재 ChatGPT 계정에서 이 모델을 사용할 수 없습니다. 연결 탭에서 로그인한 계정을 확인하거나 다른 모델을 선택하세요.</string>
+    <string name="models_chatgpt_invalid">ChatGPT에서 받은 로그인 정보를 확인할 수 없습니다. 다시 로그인해 주세요.</string>
+    <string name="models_chatgpt_incomplete">ChatGPT 인증이 완료되지 않았습니다. 다시 로그인해 주세요.</string>
+    <string name="models_chatgpt_failed">ChatGPT 계정 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.</string>
+    <string name="models_chatgpt_browser">ChatGPT 로그인 페이지를 열 수 없습니다. 브라우저 설정을 확인하고 다시 시도해 주세요.</string>
     <string name="models_chatgpt_refresh">모델 새로고침</string>
     <string name="models_chatgpt_sign_out">로그아웃</string>
     <string name="models_chatgpt_use">사용</string>
@@ -1335,7 +1344,7 @@
     <string name="policy_reason_computer_control">데스크톱 제어에는 승인이 필요합니다.</string>
     <string name="policy_reason_delete_file">파일 삭제에는 승인이 필요합니다.</string>
     <string name="policy_reason_cautious_overwrite">신중 모드에서는 %1$s로 기존 파일을 덮어쓰려면 승인이 필요합니다.</string>
-    <string name="policy_reason_cautious_tool">%1$s 실행에는 승인이 필요합니다.</string>
+    <string name="policy_reason_cautious_tool">‘%1$s’을(를) 허용할지 확인하세요.</string>
     <string name="policy_reason_outside_workspace">작업 공간 외부에서 %1$s을(를) 실행하려면 승인이 필요합니다.</string>
     <string name="policy_reason_mutating_mcp">변경을 수행하는 MCP 도구 %1$s 실행에는 승인이 필요합니다.</string>
     <string name="policy_reason_network_tool">네트워크 도구 %1$s 실행에는 승인이 필요합니다.</string>
@@ -1855,4 +1864,12 @@
     <string name="chat_copy_session_id">대화 ID 복사</string>
     <string name="chat_session_id_copied">대화 ID를 복사했습니다. 다른 대화에 붙여넣어 이 기록을 참조하세요.</string>
     <string name="chat_session_id_failed">대화 ID를 가져오지 못했습니다. 연결을 확인하세요.</string>
+    <string name="intelligence_capability_search">기능 검색</string>
+    <string name="intelligence_capability_no_match">일치하는 기능이 없습니다</string>
+    <string name="intelligence_plugins_title">채팅에서 컴퓨터의 플러그인 사용</string>
+    <string name="intelligence_plugins_manage">플러그인 관리</string>
+    <string name="intelligence_skills_help">자주 쓰는 절차를 스킬로 저장하고 활성화하면 채팅에서 사용할 수 있습니다.</string>
+    <string name="chat_queue_to_first">처음으로</string>
+    <string name="chat_queue_to_last">끝으로</string>
+    <string name="host_model_inherited">컴퓨터 설정 사용</string>
 </resources>

@@ -52,6 +52,16 @@ nonisolated enum ApplePermissionReasonLocalizer {
         #endif
     }
 
+    // Presentation only. A detailed or unfamiliar policy reason always stays visible.
+    static func repeatsToolTitle(_ rawReason: String, toolName: String) -> Bool {
+        let tool = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !tool.isEmpty else { return false }
+        let text = rawReason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return text == "cautious profile requires approval for " + tool ||
+            text == "workspace_auto profile requires approval for " + tool ||
+            text == "approval required for " + tool
+    }
+
     static func localized(_ rawReason: String, fallbackTool: String, bundle: Bundle = .main) -> String {
         let raw = rawReason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return "" }
@@ -71,13 +81,13 @@ nonisolated enum ApplePermissionReasonLocalizer {
 
         let affixRules: [(prefix: String, suffix: String, key: String, fallback: String, localizeTool: Bool)] = [
             ("cautious profile requires approval to overwrite existing file via ", "", "policy.reason.cautious_overwrite", "Cautious mode requires your approval to overwrite an existing file via %@.", true),
-            ("cautious profile requires approval for ", "", "policy.reason.cautious_tool", "Cautious mode requires your approval before running %@.", true),
-            ("approval required for ", "", "policy.reason.cautious_tool", "Cautious mode requires your approval before running %@.", true),
+            ("cautious profile requires approval for ", "", "policy.reason.cautious_tool", "Allow “%@”?", true),
+            ("approval required for ", "", "policy.reason.cautious_tool", "Allow “%@”?", true),
             ("workspace_auto profile requires approval for ", " outside workspace", "policy.reason.outside_workspace", "Running %@ outside the current workspace requires your approval.", true),
             ("workspace_auto profile requires approval for mutating mcp tool ", "", "policy.reason.mutating_mcp", "Running the external MCP tool %@ requires your approval.", true),
             ("workspace_auto profile requires approval for network tool ", "", "policy.reason.network_tool", "Network access via %@ requires your approval.", true),
             ("workspace_auto profile requires approval for destructive git action '", "'", "policy.reason.destructive_git", "Destructive Git action (%@) requires your approval.", false),
-            ("workspace_auto profile requires approval for ", "", "policy.reason.cautious_tool", "Cautious mode requires your approval before running %@.", true),
+            ("workspace_auto profile requires approval for ", "", "policy.reason.cautious_tool", "Allow “%@”?", true),
             ("dangerous shell command (", ") requires approval", "policy.reason.dangerous_shell", "Potentially dangerous shell command (%@) requires your approval.", false),
             ("modifying protected workspace metadata '", "' requires approval", "policy.reason.protected_metadata", "Modifying protected workspace metadata (%@) requires your approval.", false),
             ("command failed inside workspace sandbox (", "). run outside sandbox?", "policy.reason.sandbox_escalation", "Command failed inside workspace sandbox (%@). Run outside sandbox?", false),
@@ -104,6 +114,36 @@ nonisolated enum ApplePermissionReasonLocalizer {
             }
         }
         return raw
+    }
+}
+
+/// Copying an approved command must not pick up explanatory prose or
+/// additional execution settings. Both stay visible before a decision.
+struct ApplePermissionCommandReview: View {
+    let command: AppleToolDisplayName.CommandDetails
+    let isHighRisk: Bool
+    @Binding var copied: Bool
+    var display: (String) -> String = { $0 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ApplePermissionTargetPreviewBox(prefix: "$", value: display(command.text), isHighRisk: isHighRisk, copied: $copied)
+            if let options = command.options {
+                Text(verbatim: display(options))
+                    .font(.subheadline.monospaced())
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = command.note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "text.quote").foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(verbatim: display(note)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            }
+        }
     }
 }
 
@@ -192,6 +232,74 @@ struct ApplePermissionTargetPreviewBox: View {
         .overlay {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(border, lineWidth: 0.75)
+        }
+    }
+}
+
+/// Both handoff clients review the same redacted pending interaction. Keep the
+/// controls outside the scrollable content so they do not disappear on resize.
+struct AppleHandoffApproval: View {
+    let pending: AppleRuntimePendingInteraction
+    let onDecision: (Bool) -> Void
+    @State private var copied = false
+
+    var body: some View {
+        let tool = pending.toolName ?? ""
+        let title = AppleToolDisplayName.localized(tool) ?? tool
+        let reason = pending.reason ?? ""
+        let risk = pending.riskLevel == "high" || ApplePermissionRisk.isHighRisk(toolName: tool, reason: reason)
+        let arguments = pending.approvalArgumentsText
+        let canReview = !AppleToolDisplayName.isCommand(tool) || arguments?.isEmpty == false
+        VStack(alignment: .leading, spacing: 8) {
+            AppleInteractionScroll {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: risk ? "exclamationmark.triangle.fill" : "checkmark.shield")
+                            .foregroundStyle(risk ? Color.red : Color.primary)
+                        #if os(iOS)
+                        Text("chat.host_tool.permission.title").font(.headline)
+                        #else
+                        Text("Allow this operation?").font(.headline)
+                        #endif
+                        if !title.isEmpty { Text(verbatim: title).font(.subheadline.weight(.medium)) }
+                    }
+                    if let command = AppleToolDisplayName.reviewedCommand(arguments ?? "", tool: tool) {
+                        ApplePermissionCommandReview(command: command, isHighRisk: risk, copied: $copied)
+                    } else if let review = arguments ?? pending.targetPreview, !review.isEmpty {
+                        Text(verbatim: review).font(.subheadline.monospaced()).textSelection(.enabled)
+                    }
+                    if !reason.isEmpty {
+                        Text(verbatim: ApplePermissionReasonLocalizer.localized(reason, fallbackTool: title))
+                            .font(.subheadline).textSelection(.enabled)
+                    }
+                    if !canReview {
+                        #if os(iOS)
+                        Text("host.permission.review_missing")
+                        #else
+                        Text(String(localized: "host.permission.review_missing", table: "Chat"))
+                        #endif
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                #if os(iOS)
+                Button { onDecision(false) } label: {
+                    Text("chat.host_tool.permission.reject").font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(NolaSecondaryButtonStyle())
+                Button { onDecision(true) } label: {
+                    Text("chat.host_tool.permission.allow_once")
+                        .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 12))
+                .accessibilityIdentifier("chat.handoff.approve")
+                .disabled(!canReview)
+                #else
+                Button("Deny", role: .destructive) { onDecision(false) }
+                Spacer()
+                Button("Allow Once") { onDecision(true) }.disabled(!canReview)
+                #endif
+            }
         }
     }
 }

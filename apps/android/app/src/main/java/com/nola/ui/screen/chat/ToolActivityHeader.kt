@@ -68,15 +68,31 @@ private fun HostAgentToolEvent.activityState() = when (hostToolStatusStringRes(s
 private fun JsonObject?.stringArgument(key: String): String? =
     (this?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
-private fun JsonObject.commandText(): String? {
+private fun JsonObject.commandFields(): JsonObject? {
     if (this["sensitive"] == JsonPrimitive(true)) return null
     val fields = when (this["protocol_version"]) {
         null -> this
-        JsonPrimitive(1) -> this["value"] as? JsonObject ?: return null
+        JsonPrimitive(1) -> if (size == 2) this["value"] as? JsonObject ?: return null else return null
         else -> return null
     }
     if (fields["sensitive"] == JsonPrimitive(true)) return null
-    return fields.stringArgument("command") ?: fields.stringArgument("cmd")
+    if (("command" in fields) == ("cmd" in fields)) return null
+    return fields
+}
+
+private fun JsonObject.commandText(): String? = commandFields()?.let { it.stringArgument("command") ?: it.stringArgument("cmd") }
+
+internal data class CommandReview(val command: String, val description: String?, val options: String?)
+
+/** Only parse the Host's actual review payload, never an unrevealed argument source. */
+internal fun reviewedCommand(tool: String, review: String?): CommandReview? {
+    if (review == null || review.length > 32 * 1024 || !AndroidExecutionStage.isCommand(tool)) return null
+    val input = runCatching { Json.parseToJsonElement(review.removePrefix("$tool ")) as? JsonObject }.getOrNull()
+    val fields = input?.commandFields() ?: return null
+    val command = fields.stringArgument("command") ?: fields.stringArgument("cmd") ?: return null
+    val description = fields.stringArgument("description")
+    val extra = fields.filterKeys { it != "command" && it != "cmd" && (it != "description" || description == null) }
+    return CommandReview(command, description, extra.takeIf { it.isNotEmpty() }?.let { JsonObject(it).toString() })
 }
 
 internal fun Part.Tool.commandText(): String? = (input as? JsonObject)?.commandText()
@@ -167,16 +183,17 @@ private fun toolActivityLabel(
     // Debounce the display string only. A quick command does not flash its preview,
     // and the current parallel count, prompts and terminal facts remain immediate.
     val candidate = command ?: toolLabel
-    var settled by remember { mutableStateOf<Pair<String, String>?>(null) }
-    if (active && !waiting) LaunchedEffect(id, candidate) {
-        delay(NolaReplyMotion.delayMs.toLong())
-        settled = id to candidate
+    var visibleCaptionId by remember { mutableStateOf<String?>(null) }
+    if (active || waiting) LaunchedEffect(id, waiting) {
+        // The title in an approval is already visible when execution starts.
+        if (!waiting && visibleCaptionId != id) delay(NolaReplyMotion.delayMs.toLong())
+        visibleCaptionId = id
     }
     val generic = stringResource(R.string.chat_tool_activity)
     val title = when {
         interaction != null && summary.total > 1 -> generic
         waiting -> candidate
-        active -> settled?.takeIf { it.first == id }?.second ?: generic
+        active -> if (visibleCaptionId == id) candidate else generic
         summary.total == 1 -> candidate
         else -> generic
     }
@@ -198,6 +215,11 @@ private fun toolActivityLabel(
         !active && summary.total > 1 && summary.cancelled -> stringResource(R.string.chat_steps_count, summary.total)
         active && summary.cancelled -> stringResource(R.string.canonical_cancelled)
         else -> null
+    }
+    // The question and its choices already identify the action. Keep the
+    // pending state readable without prefixing it with "Ask the user".
+    if (waiting && state == ActivityState.WaitingForInput && command == null) {
+        return ReplyActivityLabel(status, secondary = secondary, attention = true)
     }
     return ReplyActivityLabel(title, status, secondary, active = active && !waiting, attention = waiting, command = title == command)
 }

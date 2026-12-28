@@ -167,6 +167,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
     }
 
     private let config: Config
+    private let accountApplication: (any CoreAccountStreamSource)?
     public var auxiliaryModelIdentity: String? { effectiveModel }
     public var auxiliaryConfigurationIdentity: Data {
         // Only a SHA256 of these bytes enters the canonical operation. The
@@ -188,8 +189,13 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         config.promptCacheEnabled ?? (config.baseURL.host?.lowercased() == "api.openai.com")
     }
 
-    public init(config: Config) {
+    public convenience init(config: Config) {
+        self.init(config: config, application: nil)
+    }
+
+    init(config: Config, application: (any CoreAccountStreamSource)?) {
         self.config = config
+        self.accountApplication = config.baseURL.scheme == "chatgpt-plan" ? application : nil
     }
 
     nonisolated deinit {}
@@ -240,7 +246,6 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         var payload: [String: Any] = [
             "protocol": protocolName,
             "endpoint": config.baseURL.absoluteString,
-            "api_key": config.apiKey,
             "model": effectiveModel,
             "max_output_tokens": config.maxCompletionTokens,
             "stream": true,
@@ -254,6 +259,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 "supportsReasoningSummary": config.reasoningSummarySupported == true,
             ],
         ]
+        if config.baseURL.scheme == "chatgpt-plan" {
+            guard accountApplication != nil, config.apiKey.isEmpty else { throw NolaError.llm(.notConfigured) }
+        } else {
+            payload["api_key"] = config.apiKey
+        }
         var generation: [String: Any] = ["enableThinking": enableThinking]
         if let field = config.executionCapabilities.chatOutputTokenField, field != .auto {
             generation["chatOutputTokenField"] = field.rawValue
@@ -471,7 +481,7 @@ extension OpenAIProvider: LLMControlledEventStreamingClient {
             guard CoreRemoteLlmStreamClient.isAvailable else { throw NolaError.llm(.notConfigured) }
             var payload = try buildCoreRemotePayload(input: input)
             if let timeout, timeout.isFinite { payload["timeout_secs"] = Int(min(900, max(10, timeout.rounded(.up)))) }
-            return CoreRemoteLlmStreamClient.stream(payload: payload, producer: producer)
+            return CoreRemoteLlmStreamClient.stream(payload: payload, application: accountApplication, producer: producer)
         } catch {
             return AsyncThrowingStream { $0.finish(throwing: error) }
         }

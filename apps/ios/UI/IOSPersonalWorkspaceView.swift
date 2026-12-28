@@ -267,12 +267,6 @@ private enum IOSHubL10n {
     static var pairHostSubtitle: String {
         String(localized: "hub.pairHostSubtitle")
     }
-    static var hostConnected: String {
-        String(localized: "hub.hostConnected")
-    }
-    static var hostOffline: String {
-        String(localized: "hub.hostOffline")
-    }
     static var statusSynced: String {
         String(localized: "hub.statusSynced")
     }
@@ -497,13 +491,7 @@ struct IOSInformationView: View {
 
     private var filteredKnowledge: [IOSConversationDirectoryEntry] {
         guard !trimmedQuery.isEmpty else { return [] }
-        return directory.filter { conv in
-            guard !conv.knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-            let title = IOSConversationTitlePresentationPolicy.displayTitle(
-                conv.title, conversationID: conv.id.uuidString, fallback: L10n.chatConversationDefaultTitle
-            )
-            return title.localizedStandardContains(trimmedQuery) || conv.knowledgePoints.localizedStandardContains(trimmedQuery)
-        }
+        return directory.filter { $0.hasSavedKnowledge && $0.matchesKnowledge(trimmedQuery) }
     }
 
     var body: some View {
@@ -600,11 +588,14 @@ struct IOSInformationView: View {
         }
         .task(id: workspacePage?.wrappedValue) {
             guard workspacePage?.wrappedValue != .activity else { return }
+            refreshPairedHost()
             await loadSummary(force: false)
         }
-        .refreshable { await loadSummary(force: true) }
+        .refreshable {
+            refreshPairedHost()
+            await loadSummary(force: true)
+        }
         .onAppear {
-            pairedHost = IOSPairedHostRoster.activeProfile() ?? IOSPairedHostRoster.loadProfiles().first
             consumePendingRequest()
         }
         .onChange(of: pendingRequests) { _, _ in consumePendingRequest() }
@@ -639,7 +630,7 @@ struct IOSInformationView: View {
     }
 
     private var dataSourcesHeroCard: some View {
-        let totalConnected = summary.connectedSourceCount + (pairedHost?.isReachable == true ? 1 : 0)
+        let totalConnected = summary.connectedSourceCount
         let displayedSources = Array(sources.prefix(4))
         return VStack(alignment: .leading, spacing: 12) {
             Button { activeRequest = nil; path.append(.sources) } label: {
@@ -681,18 +672,10 @@ struct IOSInformationView: View {
                         .frame(width: 24, height: 24)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(pairedHost?.computerName ?? IOSHubL10n.pairHostTitle)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .lineLimit(2).truncationMode(.middle)
-                            if let reachable = pairedHost?.isReachable {
-                                Circle()
-                                    .fill(reachable ? IOSHubPalette.greenDot : IOSHubPalette.amberDot)
-                                    .frame(width: 7, height: 7)
-                                    .accessibilityHidden(true)
-                            }
-                        }
+                        Text(pairedHost?.computerName ?? IOSHubL10n.pairHostTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
+                            .lineLimit(2).truncationMode(.middle)
                         Text(hostSubtitle(for: pairedHost))
                             .font(.subheadline)
                             .foregroundStyle(pairedHost == nil ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
@@ -788,47 +771,48 @@ struct IOSInformationView: View {
     }
 
     private var compactStatCardsRow: some View {
-        let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-        return LazyVGrid(columns: columns, spacing: 12) {
-            statCard(
-                destination: .memory,
-                icon: "person",
-                title: IOSWorkspaceDestination.memory.informationTitle,
-                count: summary.memoryCount,
-                identifier: "information.memory"
-            )
-            statCard(
-                destination: .knowledge,
-                icon: "doc.text",
-                title: IOSWorkspaceDestination.knowledge.informationTitle,
-                count: summary.knowledgeCount,
-                identifier: "information.knowledge"
-            )
+        // Use the actual translated labels and Dynamic Type size to choose
+        // columns. In rows, the value sits beside its label to save height.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { statCards(inline: false) }
+            VStack(spacing: 12) { statCards(inline: true) }
         }
     }
 
-    private func statCard(destination: IOSWorkspaceDestination, icon: String, title: String, count: Int, identifier: String) -> some View {
-        Button { activeRequest = nil; path.append(destination) } label: {
-            VStack(alignment: .leading, spacing: 14) {
+    @ViewBuilder
+    private func statCards(inline: Bool) -> some View {
+        statCard(destination: .memory, icon: "person", count: summary.memoryCount,
+                 identifier: "information.memory", inline: inline)
+        statCard(destination: .knowledge, icon: "doc.text", count: summary.knowledgeCount,
+                 identifier: "information.knowledge", inline: inline)
+    }
+
+    private func statCard(destination: IOSWorkspaceDestination, icon: String, count: Int, identifier: String, inline: Bool) -> some View {
+        let layout = inline ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+        return Button { activeRequest = nil; path.append(destination) } label: {
+            layout {
                 HStack(spacing: 7) {
                     Image(systemName: icon)
-                        .font(.system(size: 14, weight: .regular))
+                        .font(.subheadline)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .accessibilityHidden(true)
-                    Text(title)
+                    Text(verbatim: destination.informationTitle)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(DesignTokens.contentColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: !inline, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(alignment: .firstTextBaseline) {
                     Text(count, format: .number)
-                        .font(.system(size: 28, weight: .bold))
+                        .font(inline ? .headline : .title.bold())
                         .monospacedDigit()
                         .foregroundStyle(DesignTokens.contentColor)
-                    Spacer(minLength: 4)
+                        .fixedSize()
+                    if !inline { Spacer(minLength: 4) }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.mutedContentColor)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(16)
@@ -976,7 +960,7 @@ struct IOSInformationView: View {
                                         .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(displayTitle).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
-                                        Text(conv.knowledgePoints).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1)
+                                        Text(verbatim: conv.knowledgePreview).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                                     }
                                     Spacer(minLength: 8)
                                     Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
@@ -1005,12 +989,16 @@ struct IOSInformationView: View {
         }
     }
 
+    private func refreshPairedHost() {
+        // This page reads the roster only. Live checks belong to Connections.
+        pairedHost = IOSPairedHostRoster.activeProfile() ?? IOSPairedHostRoster.loadProfiles().first
+    }
+
     private func hostSubtitle(for host: IOSPairedHostProfile?) -> String {
         guard let host else { return IOSHubL10n.pairHostSubtitle }
-        let state = host.isReachable.map { $0 ? IOSHubL10n.hostConnected : IOSHubL10n.hostOffline }
-        var parts = [state ?? IOSHubL10n.hostPaired]
+        var parts = [IOSHubL10n.hostPaired]
         if let transport = host.lastTransport ?? host.baseURL.map(IOSPairedHostRoster.transportLabel(for:)), !transport.isEmpty {
-            parts.append(transport)
+            parts.append(iosTransportTitle(transport))
         }
         if let ws = host.lastWorkspaceRoot, !ws.isEmpty {
             parts.append(IOSPairedHostRoster.abbreviateWorkspacePath(ws))
@@ -1039,7 +1027,7 @@ struct IOSInformationView: View {
         do {
             let result: ([IOSConversationDirectoryEntry], [IOSHubSourceItem], [IOSHubMemoryItem], IOSHubHighlight?, IOSInformationSummary) = try await Task.detached {
                 let dir = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
-                let knowledgeEntries = dir.filter { !$0.knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let knowledgeEntries = dir.filter(\.hasSavedKnowledge)
                 let active = runtime.intelligenceSnapshot()?.projectedActiveMemories
                 let rawMemories = (try? runtime.listMemories())?.filter { $0.deletedAtMs == nil } ?? []
                 let rawSources = (try? runtime.listDataSources())?.filter { $0.deletedAtMs == nil } ?? []
@@ -1087,7 +1075,7 @@ struct IOSInformationView: View {
                 }
                 if let latestKnow = knowledgeEntries.max(by: { $0.lastActiveAt < $1.lastActiveAt }) {
                     let title = latestKnow.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let resolvedTitle = title.isEmpty ? latestKnow.knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines) : title
+                    let resolvedTitle = title.isEmpty ? latestKnow.knowledgePreview : title
                     if !resolvedTitle.isEmpty {
                         candidates.append(IOSHubHighlight(id: "know:\(latestKnow.canonicalID)", kind: .knowledge, title: resolvedTitle, updatedAt: latestKnow.lastActiveAt, conversationCanonicalID: latestKnow.canonicalID))
                     }
@@ -1136,6 +1124,17 @@ struct IOSInformationView: View {
 @MainActor
 private enum IOSKnowledgePointsCache { static var directory: [IOSConversationDirectoryEntry]? }
 
+private extension IOSConversationDirectoryEntry {
+    @MainActor
+    func matchesKnowledge(_ query: String) -> Bool {
+        let displayTitle = IOSConversationTitlePresentationPolicy.displayTitle(
+            title, conversationID: id.uuidString, fallback: L10n.chatConversationDefaultTitle
+        )
+        return displayTitle.localizedStandardContains(query)
+            || knowledgePoints.localizedStandardContains(query) || wiki.localizedStandardContains(query)
+    }
+}
+
 private struct IOSKnowledgePointsView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var container: ServiceContainer
@@ -1145,6 +1144,7 @@ private struct IOSKnowledgePointsView: View {
     @State private var loadError: String?
     @State private var searchText = ""
     @State private var expandedIDs: Set<UUID> = []
+    @State private var reloadID: UUID?
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
 
     init(initialDirectory: [IOSConversationDirectoryEntry]?) {
@@ -1155,33 +1155,34 @@ private struct IOSKnowledgePointsView: View {
     }
 
     private static func savedKnowledge(in directory: [IOSConversationDirectoryEntry]) -> [IOSConversationDirectoryEntry] {
-        directory.filter { !$0.knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        directory.filter(\.hasSavedKnowledge)
     }
 
     private var filteredConversations: [IOSConversationDirectoryEntry] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return conversations }
-        return conversations.filter { conv in
-            IOSConversationTitlePresentationPolicy.displayTitle(conv.title, conversationID: conv.id.uuidString, fallback: L10n.chatConversationDefaultTitle)
-                .localizedStandardContains(query) || conv.knowledgePoints.localizedStandardContains(query)
-        }
+        return conversations.filter { $0.matchesKnowledge(query) }
     }
 
     var body: some View {
+        let visible = filteredConversations
         List {
             if let loadError {
-                Text(loadError).foregroundStyle(.secondary).listRowBackground(DesignTokens.backgroundColor).listRowSeparatorTint(DesignTokens.borderColor)
+                Text(loadError).foregroundStyle(DesignTokens.contentColor).listRowBackground(DesignTokens.backgroundColor).listRowSeparatorTint(DesignTokens.borderColor)
                 Button(String(localized: "common.retry")) { Task { await reload() } }
                     .frame(minHeight: 44).listRowBackground(DesignTokens.backgroundColor).listRowSeparatorTint(DesignTokens.borderColor)
             } else if !hasLoaded {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 24).listRowSeparator(.hidden).listRowBackground(DesignTokens.backgroundColor)
             } else if conversations.isEmpty {
-                Text(NSLocalizedString("information.knowledge.empty", value: "No conversation knowledge points yet.", comment: "Empty knowledge list"))
-                    .foregroundStyle(.secondary).padding(.vertical, 20).listRowSeparator(.hidden).listRowBackground(DesignTokens.backgroundColor)
-            } else if filteredConversations.isEmpty {
-                ContentUnavailableView.search(text: searchText).listRowSeparator(.hidden).listRowBackground(DesignTokens.backgroundColor)
+                NolaEmptyPage(icon: "book", title: "information.knowledge.empty", message: "information.knowledge.guide") {}
+                    .listRowSeparator(.hidden).listRowBackground(DesignTokens.backgroundColor)
+            } else if visible.isEmpty {
+                NolaEmptyPage(icon: "magnifyingglass", title: "activity.guide.noMatches") {
+                    Button("chat.history.search.clear") { searchText = "" }
+                }
+                .listRowSeparator(.hidden).listRowBackground(DesignTokens.backgroundColor)
             }
-            ForEach(filteredConversations) { conversation in
+            ForEach(visible) { conversation in
                 let isExpanded = Binding<Bool>(
                     get: { expandedIDs.contains(conversation.id) },
                     set: { if $0 { expandedIDs.insert(conversation.id) } else { expandedIDs.remove(conversation.id) } }
@@ -1189,7 +1190,13 @@ private struct IOSKnowledgePointsView: View {
                 NolaCard {
                     DisclosureGroup(isExpanded: isExpanded) {
                         VStack(alignment: .leading, spacing: 10) {
-                            ChatMarkdownView(content: conversation.knowledgePoints).textSelection(.enabled).padding(.top, 6)
+                            if conversation.hasKeyPoints {
+                                ChatMarkdownView(content: conversation.knowledgePoints).textSelection(.enabled).padding(.top, 6)
+                            }
+                            if conversation.hasWiki {
+                                Text("chat.context.wiki.header").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                                ChatMarkdownView(content: conversation.wiki).textSelection(.enabled)
+                            }
                             Button {
                                 dismiss()
                                 NotificationCenter.default.post(name: .nolaOpenChatTab, object: conversation.canonicalID)
@@ -1198,13 +1205,14 @@ private struct IOSKnowledgePointsView: View {
                                     .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.actionColor).frame(minHeight: 44)
                             }
                             .buttonStyle(.borderless)
+                            .accessibilityIdentifier("knowledge.open")
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(IOSConversationTitlePresentationPolicy.displayTitle(conversation.title, conversationID: conversation.id.uuidString, fallback: L10n.chatConversationDefaultTitle))
                                 .font(.body.weight(.semibold)).foregroundStyle(DesignTokens.contentColor).lineLimit(2)
                             if !expandedIDs.contains(conversation.id) {
-                                Text(conversation.knowledgePoints).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
+                                Text(verbatim: conversation.knowledgePreview).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                             }
                             Text(conversation.lastActiveAt, format: .dateTime.month().day()).font(.caption2).foregroundStyle(DesignTokens.secondaryContentColor)
                         }
@@ -1225,14 +1233,21 @@ private struct IOSKnowledgePointsView: View {
     }
 
     private func reload() async {
+        let requestID = UUID()
+        reloadID = requestID
         let runtime = container.applicationRuntime
         do {
             let loaded = try await Task.detached { try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime) }.value
             try Task.checkCancellation()
+            guard requestID == reloadID else { return }
             IOSKnowledgePointsCache.directory = loaded
             conversations = Self.savedKnowledge(in: loaded); hasLoaded = true; loadError = nil
+            expandedIDs.formIntersection(conversations.map(\.id))
         } catch is CancellationError { }
-        catch { hasLoaded = true; loadError = error.localizedDescription }
+        catch {
+            guard requestID == reloadID, !Task.isCancelled else { return }
+            hasLoaded = true; loadError = error.localizedDescription
+        }
     }
 }
 

@@ -763,6 +763,7 @@
 "chat.agent.permission_resume_failed" = "会話は利用できないため、許可済みのホストツール実行を続行できませんでした。";
 "chat.markdown.code" = "コード";
 "chat.markdown.code.copied" = "コピーされました";
+"chat.markdown.table.title" = "表";
 "chat.markdown.code.copy" = "コピー";
 "chat.markdown.expand" = "拡大表示";
 "chat.message.copied" = "コピーされました";
@@ -2047,7 +2048,7 @@
 "Model route changed" = "モデルのルートを変更済み";
 "Request restarted" = "リクエストを再開済み";
 "a2ui.history.version" = "内容を表示";
-"activity.emptyResponse" = "現在、応答が必要な項目はありません。";
+"activity.emptyResponse" = "現在、応答が必要な項目はありません";
 "activity.fullResultInSource" = "結果の全文は元の会話を開いて確認してください。";
 "activity.localScope" = "受信したリモートの結果を含む、このデバイスに保存された実行記録です。";
 "activity.localSummaries" = "ローカルの要約";
@@ -2063,9 +2064,10 @@
 "chat.run.unresolved.title" = "前のタスクが進行中です";
 "chat.run.unresolved" = "前のタスクを停止すると、この会話で下書きを送信できます。";
 "experts.manageTemplates" = "テンプレートを管理";
-"information.activity.empty" = "実行記録はまだありません。";
+"information.activity.empty" = "実行記録はまだありません";
 "information.knowledge.detail" = "出典を保持した会話の知見";
-"information.knowledge.empty" = "会話から得られた知識はまだありません。";
+"information.knowledge.empty" = "保存した知識はまだありません";
+"information.knowledge.guide" = "会話で要点や Wiki を保存すると、ここから元の会話に戻れます。";
 "information.memory.detail" = "分類、根拠、信頼度";
 "information.plans.detail" = "スケジュール、状態、実行履歴";
 "information.sources.detail" = "文書、接続、アクセスポリシー";
@@ -2116,7 +2118,7 @@
 "chat.search.loaded.title" = "この会話を検索";
 "chat.search.loaded.scope" = "この端末で現在読み込まれているメッセージを検索します。";
 
-"mcp.mobile.http_execution" = "HTTP MCP は承認後にこのデバイスで実行されます。各ツール呼び出しの結果は選択中のモデルに送信されます。プロセス型サーバーには接続済み Host が必要です。";
+"mcp.mobile.http_execution" = "承認後、この端末から HTTP 経由でツールを呼び出し、結果を選択中のモデルに送ります。プロセスの起動が必要なサーバーは接続先のパソコンで実行します。";
 
 "mcp.permission.http_server" = "設定済み HTTP サーバー";
 "mcp.permission.server_and_model" = "HTTP サーバーと選択中のモデル";
@@ -2294,10 +2296,10 @@
 "experts.executor.requiresHost" = "このコーディングエージェントを実行するホストに接続し、ホストの会話でエキスパートを選択してください。";
 
 "harness.plugins" = "プラグイン";
-"harness.host" = "デスクトップ Host を選択";
-"harness.device_note" = "プラグインを実行しているコンピュータに接続すると、ここで利用できます。";
-"harness.connect" = "デスクトップホストに接続";
-"harness.pair" = "別の Host に接続";
+"harness.host" = "接続済みのパソコンを選択してください";
+"harness.device_note" = "プラグインを実行するパソコンに接続すると、ここで管理できます。";
+"harness.connect" = "パソコンに接続";
+"harness.pair" = "別のパソコンに接続";
 
 "Keep names as plain text" = "名前をプレーンテキストのままにする";
 "The expert selection changed. Remove the mention and select the expert again." = "エキスパートの選択が変更されました。メンションを削除してエキスパートを再度選択してください。";
@@ -2311,7 +2313,7 @@
 "chat.permission.add_guidance" = "指示を追加";
 "chat.permission.details" = "詳細";
 "information.knowledge.open_conversation" = "会話を開く";
-"information.knowledge.search" = "ナレッジを検索";
+"information.knowledge.search" = "タイトル、要点、Wiki を検索";
 "model.center.active" = "使用中";
 "model.center.more_actions" = "モデルの操作";
 "model.download.source.label" = "ダウンロード元";
@@ -2653,10 +2655,17 @@
 "reply.attribution.via_backend" = "%@ 経由";
 "model.chatgpt.account" = "ChatGPT アカウント";
 "model.chatgpt.title" = "ChatGPT でサインイン";
-"model.chatgpt.subtitle" = "ChatGPT アカウントを連携して、API キーなしで GPT モデルを直接利用できます。";
+"model.chatgpt.subtitle" = "別途 API キーを用意する必要はありません。";
+"model.connections.api_title" = "API でモデルを追加";
+"model.connections.api_detail" = "プロバイダを選ぶか、独自の URL を入力します。";
 "model.chatgpt.sign_in_button" = "ChatGPT でサインイン";
 "model.chatgpt.pending" = "ブラウザでの認証を待っています…";
 "model.chatgpt.reopen" = "開く";
+"model.chatgpt.invalid" = "ChatGPT のログイン情報を確認できませんでした。もう一度ログインしてください。";
+"model.chatgpt.incomplete" = "ChatGPT の認証が完了しませんでした。もう一度ログインしてください。";
+"model.chatgpt.expired" = "ChatGPT のログイン期限が切れました。「接続」からもう一度ログインしてください。";
+"model.chatgpt.unavailable" = "現在の ChatGPT アカウントではこのモデルを使用できません。「接続」でログイン中のアカウントを確認するか、別のモデルを選択してください。";
+"model.chatgpt.failed" = "ChatGPT アカウントの操作を完了できませんでした。しばらくしてから再試行してください。";
 "model.chatgpt.refresh" = "モデルを更新";
 "model.chatgpt.sign_out" = "サインアウト";
 
@@ -2672,7 +2681,7 @@
 "chat.permission.copy" = "コピー";
 "chat.permission.high_risk" = "高リスク";
 "policy.reason.cautious_overwrite" = "慎重モードでは「%@」で既存ファイルを上書きする前に承認が必要です。";
-"policy.reason.cautious_tool" = "慎重モードでは「%@」を実行する前に承認が必要です。";
+"policy.reason.cautious_tool" = "「%@」を許可しますか？";
 "policy.reason.computer_control" = "デスクトップ操作には明示的な承認が必要です。";
 "policy.reason.dangerous_shell" = "危険な可能性のあるシェルコマンド（%@）には承認が必要です。";
 "policy.reason.delete_file" = "ファイルの削除には明示的な承認が必要です。";
@@ -3003,6 +3012,7 @@
 "runtime.error.incompatible_abi" = "Nola アプリケーションランタイムの ABI に互換性がありません（受信: %u）。";
 "runtime.error.incompatible_service_protocol" = "Nola アプリケーションのサービスプロトコルに互換性がありません（期待値: %u、受信: %u）。";
 "runtime.error.open_failed" = "Nola アプリケーションストアを開けませんでした: %@";
+"runtime.error.workspace_unavailable" = "この会話の作業フォルダを開けません。元のフォルダが存在し、アクセスできることを確認してください。";
 "runtime.error.invalid_response" = "Nola アプリケーションランタイムが無効なレスポンスを返しました。";
 "chat.message.raw_output" = "元の出力";
 
@@ -3237,3 +3247,20 @@
 "activity.automationTabFallback" = "自動化実行セッション";
 "scheduled.timeline.firstSource" = "定期的に確認したいデータソースを追加します。保存後に実行時間を設定できます。";
 "scheduled.timeline.noUpcomingRun" = "自動化を開き、有効になっていて実行時間が設定されているか確認してください。";
+"personal.capabilities.plugins.computer" = "チャットでパソコンのプラグインを使う";
+"personal.capabilities.mcp.empty" = "MCP サーバーは未登録です";
+"skills.builtin.nola-plugin-builder" = "Nola プラグインの作成、設定、更新、検証を行います。";
+"sources.file.missing" = "「%@」が見つかりません。ファイルまたはフォルダを選び直してください。";
+"sources.folder.unreadable" = "「%@」を読み取れません。フォルダを選び直してください。";
+"sources.editor.name_hint" = "例：週次レポート";
+"sources.editor.address" = "接続先";
+"sources.editor.verify_first" = "名前と接続先を入力し、ソースを確認してから保存します。";
+"sources.editor.file_hint" = "ファイルまたはフォルダを選択すると自動で確認します。";
+"sources.editor.contract_details" = "検証の詳細";
+"chat.context.mcp.manage_local" = "この端末の MCP サーバーを管理";
+"url_fetcher.error.limit" = "データソースは最大 %ld 件です。不要なものを削除してください。";
+"url_fetcher.error.rss" = "RSS を読み取れません。フィードの URL と形式を確認してください。%@";
+"url_fetcher.error.http.missing" = "データソースが見つかりません（HTTP %ld）。URL 全体を確認してから再試行してください。";
+"url_fetcher.error.http.access" = "アクセスできません（HTTP %ld）。ログインせずに開けるリンクか確認してください。";
+"url_fetcher.error.http.retry" = "データソースを利用できません（HTTP %ld）。しばらくしてから再試行してください。";
+"url_fetcher.error.http.other" = "データソースを読み取れません（HTTP %ld）。URL を確認してください。";

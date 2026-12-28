@@ -1,13 +1,9 @@
-<script module lang="ts">
-    import type { SecurityPolicySnapshot } from '../lib/securityPolicy';
-
-    let cachedPolicy: SecurityPolicySnapshot | null = null;
-</script>
-
 <script lang="ts">
     import { onMount } from 'svelte';
-    import { api as unscopedApi, errorMessage, formatUserError } from '../lib/api';
-    import { workspacePageApi, workspaceDialog } from '../lib/workspacePageLocation';
+    import { api as unscopedApi, formatUserError } from '../lib/api';
+    import { pushToast } from '../lib/toast';
+    import { workspaceBeforeUnload, workspacePageApi, workspaceDialog } from '../lib/workspacePageLocation';
+    import { navigateTabs, slideTabs } from '../lib/slideTabs';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
@@ -28,6 +24,7 @@
         type PermissionProfileMode,
         type PiiRedactionMode,
         type SecurityPolicyPatch,
+        type SecurityPolicySnapshot,
     } from '../lib/securityPolicy';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -47,20 +44,19 @@
     }
 
     let activeSubTab = $state<SubTab>('data_boundary');
-    let policy = $state<SecurityPolicySnapshot | null>(cachedPolicy);
+    let policy = $state<SecurityPolicySnapshot | null>(null);
     let loading = $state(false);
     let saving = $state(false);
     let errorText = $state('');
-    let noticeText = $state('');
     let disposed = false;
     let controller: AbortController | undefined;
 
     // Editable workspace & prefix drafts
-    let defaultWorkspaceDraft = $state(cachedPolicy ? (cachedPolicy.is_scratch_workspace ? '' : cachedPolicy.default_workspace_dir) : '');
-    let sharedRootsDraft = $state<string[]>(cachedPolicy ? [...cachedPolicy.allowed_dirs] : []);
+    let defaultWorkspaceDraft = $state('');
+    let sharedRootsDraft = $state<string[]>([]);
     let newRootDir = $state('');
     let newRootCompositionEndMs = 0;
-    let bashPrefixesDraft = $state(cachedPolicy ? cachedPolicy.bash_prefixes.join('\n') : '');
+    let bashPrefixesDraft = $state('');
 
     // Directory picker modal state
     let pickerDialog = $state<HTMLDialogElement>();
@@ -68,8 +64,9 @@
     let pickerListing = $state<V2WorkspaceDirectoryListing | null>(null);
     let pickerLoading = $state(false);
     let pickerError = $state('');
+    let pickerRequest: AbortController | undefined;
 
-    const busy = $derived((loading && !policy) || saving);
+    const busy = $derived(loading || saving);
     const isUsingSandboxDefault = $derived(!defaultWorkspaceDraft.trim());
     const workspaceDirty = $derived.by(() => {
         if (!policy) return false;
@@ -84,50 +81,86 @@
         return JSON.stringify(parseUniqueLines(bashPrefixesDraft)) !== JSON.stringify(policy.bash_prefixes);
     });
 
-    function syncDrafts(next: SecurityPolicySnapshot) {
-        defaultWorkspaceDraft = next.is_scratch_workspace ? '' : next.default_workspace_dir;
-        sharedRootsDraft = [...next.allowed_dirs];
-        bashPrefixesDraft = next.bash_prefixes.join('\n');
+    const hasEdits = $derived(workspaceDirty || prefixesDirty || !!newRootDir.trim());
+    const beforeUnload = workspaceBeforeUnload(() => hasEdits || saving);
+
+    // A patch returns the entire Core snapshot. Apply it to clean fields and
+    // the section that was saved, without resetting a draft in another tab.
+    function applySnapshot(next: SecurityPolicySnapshot, patch?: SecurityPolicyPatch) {
+        const updateWorkspace = !patch || patch.default_workspace_dir !== undefined || !workspaceDirty;
+        const updatePrefixes = !patch || patch.bash_prefixes !== undefined || !prefixesDirty;
+        policy = next;
+        if (updateWorkspace) {
+            defaultWorkspaceDraft = next.is_scratch_workspace ? '' : next.default_workspace_dir;
+            sharedRootsDraft = [...next.allowed_dirs];
+        }
+        if (updatePrefixes) bashPrefixesDraft = next.bash_prefixes.join('\n');
+        if (!patch) newRootDir = '';
     }
 
     async function load() {
-        if (loading || disposed) return;
+        if (busy || disposed) return;
+        if (hasEdits && !await confirmation.ask({
+            title: t($locale, 'capability.discardTitle'),
+            description: t($locale, 'capability.discardBody'),
+            confirmLabel: t($locale, 'securityPolicy.reload'),
+            destructive: true,
+        })) return;
+        if (busy || disposed) return;
         controller?.abort();
         controller = new AbortController();
         loading = true;
         errorText = '';
         try {
             const next = await fetchSecurityPolicy({ signal: controller.signal }, api);
-            if (!disposed) {
-                policy = next;
-                cachedPolicy = next;
-                syncDrafts(next);
-            }
+            if (!disposed) applySnapshot(next);
         } catch (cause) {
             if (!disposed) {
-                errorText = formatUserError(cause, t($locale, 'securityPolicy.loadError'));
+                errorText = policyError(cause, 'securityPolicy.loadError');
             }
         } finally {
             if (!disposed) loading = false;
         }
     }
 
-    async function applyPatch(patch: SecurityPolicyPatch, successKey = 'securityPolicy.saved') {
-        if (saving || disposed) return;
+    function policyError(cause: unknown, fallbackKey: string) {
+        const fallback = t($locale, fallbackKey);
+        return cause instanceof TypeError ? fallback : formatUserError(cause, fallback);
+    }
+
+    // Native controls change their DOM value before the change event. Put it
+    // back until the Core snapshot confirms the new value, even when offline.
+    function changePolicyControl(control: HTMLInputElement | HTMLSelectElement, saved: boolean | string, patch: SecurityPolicyPatch) {
+        if (control instanceof HTMLInputElement) control.checked = saved === true;
+        else control.value = String(saved);
+        return applyPatch(patch);
+    }
+
+    function applyPatch(patch: SecurityPolicyPatch) {
+        return savePolicy(() => patchSecurityPolicy(patch, {}, api), patch, 'securityPolicy.saved');
+    }
+
+    async function savePolicy(
+        save: () => Promise<SecurityPolicySnapshot | null>,
+        patch: SecurityPolicyPatch,
+        successKey: string,
+    ) {
+        if (busy || disposed) return;
         saving = true;
         errorText = '';
-        noticeText = '';
         try {
-            const next = await patchSecurityPolicy(patch, {}, api);
+            const updated = await save();
+            if (disposed) return;
+            // A rule deletion can return an empty response. Read the current
+            // rules instead of locally predicting which grants still exist.
+            const next = updated ?? await fetchSecurityPolicy({}, api);
             if (!disposed) {
-                policy = next;
-                cachedPolicy = next;
-                syncDrafts(next);
-                noticeText = t($locale, successKey);
+                applySnapshot(next, patch);
+                pushToast(t($locale, successKey), 'success', 2200, 'security-policy');
             }
         } catch (cause) {
             if (!disposed) {
-                errorText = formatUserError(cause, t($locale, 'securityPolicy.saveError'));
+                pushToast(policyError(cause, 'securityPolicy.saveError'), 'error', 6000, 'security-policy');
             }
         } finally {
             if (!disposed) saving = false;
@@ -161,7 +194,7 @@
     }
 
     async function revokeRules(ruleId?: string) {
-        if (saving || disposed) return;
+        if (busy || disposed) return;
         if (ruleId === undefined) {
             if (!policy || policy.permission_rules.length === 0) return;
             const confirmed = await confirmation.ask({
@@ -172,38 +205,25 @@
             });
             if (!confirmed || disposed) return;
         }
-        saving = true;
-        errorText = '';
-        noticeText = '';
-        try {
-            const updated = await revokeSecurityRule(ruleId, {}, api);
-            if (!disposed) {
-                if (updated) {
-                    policy = updated;
-                    cachedPolicy = updated;
-                    syncDrafts(updated);
-                } else if (policy) {
-                    policy = { ...policy, permission_rules: ruleId ? policy.permission_rules.filter(r => r.id !== ruleId) : [] };
-                    cachedPolicy = policy;
-                }
-                noticeText = t($locale, ruleId ? 'securityPolicy.rules.revokedNotice' : 'securityPolicy.rules.clearedNotice');
-            }
-        } catch (cause) {
-            if (!disposed) errorText = formatUserError(cause, t($locale, 'securityPolicy.saveError'));
-        } finally {
-            if (!disposed) saving = false;
-        }
+        await savePolicy(
+            () => revokeSecurityRule(ruleId, {}, api), {},
+            ruleId ? 'securityPolicy.rules.revokedNotice' : 'securityPolicy.rules.clearedNotice',
+        );
     }
 
     async function loadDirectoryPicker(path?: string | null) {
+        pickerRequest?.abort();
+        const request = new AbortController();
+        pickerRequest = request;
         pickerLoading = true;
         pickerError = '';
         try {
-            pickerListing = await listV2WorkspaceDirectories(path);
+            const next = await listV2WorkspaceDirectories(path, request.signal);
+            if (!request.signal.aborted) pickerListing = next;
         } catch (cause) {
-            pickerError = errorMessage(cause);
+            if (!request.signal.aborted) pickerError = policyError(cause, 'securityPolicy.directoryError');
         } finally {
-            pickerLoading = false;
+            if (!request.signal.aborted) pickerLoading = false;
         }
     }
 
@@ -215,6 +235,9 @@
     }
 
     function closeDirectoryPicker() {
+        pickerRequest?.abort();
+        pickerLoading = false;
+        pickerListing = null;
         pickerTarget = null;
         pickerError = '';
         if (pickerDialog?.open) pickerDialog.close();
@@ -246,81 +269,84 @@
         return () => {
             disposed = true;
             controller?.abort();
+            pickerRequest?.abort();
         };
     });
 </script>
 
+<svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
 
 <section class="security-center" aria-busy={busy}>
     <header class="security-header card">
         <div class="security-header-row">
-            <div>
-                <h2>{t($locale, 'securityPolicy.title')}</h2>
-                <p class="muted">{t($locale, 'securityPolicy.subtitle')}</p>
-            </div>
+            <p>{t($locale, 'securityPolicy.subtitle')}</p>
             <button type="button" disabled={busy} onclick={load}>
                 {t($locale, 'securityPolicy.reload')}
             </button>
         </div>
 
-        <div class="subtab-bar" role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
+        <div class="tabs subtab-bar" use:slideTabs={activeSubTab} role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
             {#each (['data_boundary', 'tool_permissions', 'saved_rules'] as const) as tab}
-                <button type="button" role="tab" id={`security-subtab-${tab}`} aria-selected={activeSubTab === tab} class:active={activeSubTab === tab} onclick={() => (activeSubTab = tab)}>
+                <button type="button" role="tab" id={`security-subtab-${tab}`} aria-selected={activeSubTab === tab}
+                    tabindex={activeSubTab === tab ? 0 : -1} onkeydown={navigateTabs} aria-controls="security-subpanel"
+                    onclick={() => activeSubTab = tab}>
                     {t($locale, `securityPolicy.tab.${tab}`)}
                     {#if tab === 'saved_rules' && policy && policy.permission_rules.length > 0}<span class="subtab-count">{policy.permission_rules.length}</span>{/if}
                 </button>
             {/each}
         </div>
         {#if loading && !policy}<p class="status-line" role="status">{t($locale, 'securityPolicy.loading')}</p>{/if}
-        {#if saving}<p class="status-line" role="status">{t($locale, 'securityPolicy.saving')}</p>{/if}
-        {#if noticeText}<p class="notice-banner success" role="status">{noticeText}</p>{/if}
+        {#if saving}<span class="save-status" role="status">{t($locale, 'securityPolicy.saving')}</span>{/if}
         {#if errorText}<p class="notice-banner error" role="alert">{errorText}</p>{/if}
     </header>
 
+    <div class="policy-content" role="tabpanel" id="security-subpanel" aria-labelledby={`security-subtab-${activeSubTab}`}>
     {#if policy}
         <!-- SUB-TAB 1: Model Data Boundary -->
         {#if activeSubTab === 'data_boundary'}
             <section class="card policy-section" aria-labelledby="sec-trust-tier-title">
                 <h3 id="sec-trust-tier-title">{t($locale, 'securityPolicy.trustTier.title')}</h3>
-                <p class="muted">{t($locale, 'securityPolicy.trustTier.subtitle')}</p>
-
-                <div class="tier-legend-grid">
-                    {#each DATA_TRUST_TIERS as tier}
-                        {@const meta = trustTierBadgeMeta(tier)}
-                        <div class="tier-legend-card" data-tone={meta.tone}>
-                            <span class="trust-badge" data-tone={meta.tone}>{t($locale, meta.labelKey)}</span>
-                            <p class="muted">{t($locale, meta.descriptionKey)}</p>
-                        </div>
-                    {/each}
-                </div>
-
-                <div class="subsection">
-                    <h4>{t($locale, 'securityPolicy.trustTier.connectionsHeading')}</h4>
-                    {#if policy.connections.length === 0}
-                        <p class="muted">{t($locale, 'securityPolicy.trustTier.noConnections')}</p>
-                    {:else}
-                        <ul class="policy-list">
-                            {#each policy.connections as conn (conn.id)}
-                                {@const badge = trustTierBadgeMeta(conn.trust_tier)}
-                                <li class="policy-list-row">
-                                    <div class="policy-row-info">
-                                        <div class="policy-row-title">
-                                            <strong>{conn.name}</strong>
-                                            <span class="trust-badge" data-tone={badge.tone}>
-                                                {t($locale, badge.labelKey)}
-                                            </span>
-                                        </div>
-                                        <span class="muted small">{t($locale, badge.descriptionKey)}</span>
+                {#if policy.connections.length === 0}
+                    <p>{t($locale, 'securityPolicy.trustTier.noConnections')}</p>
+                    <a class="policy-next" href="/models?tab=api">{t($locale, 'securityPolicy.connectionsLink')}</a>
+                {:else}
+                    <p>{t($locale, 'securityPolicy.trustTier.subtitle')}</p>
+                    <ul class="policy-list">
+                        {#each policy.connections as conn (conn.id)}
+                            {@const badge = trustTierBadgeMeta(conn.trust_tier)}
+                            <li class="policy-list-row">
+                                <div class="policy-row-info">
+                                    <div class="policy-row-title">
+                                        <strong>{conn.name}</strong>
+                                        <span class="trust-badge" data-tone={badge.tone}>
+                                            {t($locale, badge.labelKey)}
+                                        </span>
                                     </div>
-                                    <select aria-label={conn.name} value={conn.trust_tier} disabled={busy} onchange={e => policy && void applyPatch({ connection_trust_tiers: { [conn.id]: e.currentTarget.value as DataTrustTier } })}>
-                                        {#each DATA_TRUST_TIERS as tier}<option value={tier}>{t($locale, `securityPolicy.trustTier.${tier}`)}</option>{/each}
-                                    </select>
-                                </li>
-                            {/each}
-                        </ul>
-                    {/if}
-                </div>
+                                    <span class="muted small">{t($locale, badge.descriptionKey)}</span>
+                                </div>
+                                <select aria-label={conn.name} value={conn.trust_tier} disabled={busy}
+                                    onchange={e => changePolicyControl(e.currentTarget, conn.trust_tier, {
+                                        connection_trust_tiers: { [conn.id]: e.currentTarget.value as DataTrustTier },
+                                    })}>
+                                    {#each DATA_TRUST_TIERS as tier}<option value={tier}>{t($locale, `securityPolicy.trustTier.${tier}`)}</option>{/each}
+                                </select>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+                <details class="tier-comparison">
+                    <summary>{t($locale, 'securityPolicy.trustTier.compare')}</summary>
+                    <div class="tier-legend-grid">
+                        {#each DATA_TRUST_TIERS as tier}
+                            {@const meta = trustTierBadgeMeta(tier)}
+                            <div class="tier-legend-card" data-tone={meta.tone}>
+                                <span class="trust-badge" data-tone={meta.tone}>{t($locale, meta.labelKey)}</span>
+                                <p>{t($locale, meta.descriptionKey)}</p>
+                            </div>
+                        {/each}
+                    </div>
+                </details>
             </section>
 
             <section class="card policy-section" aria-labelledby="sec-privacy-title">
@@ -328,29 +354,39 @@
 
                 <label class="pref-row">
                     <span>{t($locale, 'securityPolicy.pii.label')}</span>
-                    <select value={policy.pii_redaction_mode} disabled={busy} onchange={e => void applyPatch({ pii_redaction_mode: e.currentTarget.value as PiiRedactionMode })}>
+                    <select value={policy.pii_redaction_mode} disabled={busy}
+                        onchange={e => policy && changePolicyControl(e.currentTarget, policy.pii_redaction_mode, {
+                            pii_redaction_mode: e.currentTarget.value as PiiRedactionMode,
+                        })}>
                         {#each PII_REDACTION_MODES as mode}<option value={mode}>{t($locale, `securityPolicy.pii.${mode}`)}</option>{/each}
                     </select>
                 </label>
-                <p class="muted small">{t($locale, 'securityPolicy.pii.hint')}</p>
+                <p class="privacy-hint">{t($locale, 'securityPolicy.pii.hint')}</p>
                 <label class="toggle-row">
-                    <input type="checkbox" role="switch" checked={policy.auto_recall_memory} disabled={busy || (!policy.memory_host_allowed && !policy.auto_recall_memory)} onchange={e => { const on = e.currentTarget.checked; if (!(policy && on && !policy.memory_host_allowed)) void applyPatch({ auto_recall_memory_default: on }); }} />
+                    <input type="checkbox" role="switch" checked={policy.auto_recall_memory}
+                        disabled={busy || (!policy.memory_host_allowed && !policy.auto_recall_memory)}
+                        onchange={e => policy && changePolicyControl(e.currentTarget, policy.auto_recall_memory, {
+                            auto_recall_memory_default: policy.memory_host_allowed && e.currentTarget.checked,
+                        })} />
                     <span>{t($locale, 'securityPolicy.memoryDefault')}</span>
                 </label>
                 {#if !policy.memory_host_allowed}<p class="muted small" role="status">{t($locale, 'settings.memory.denied')}</p>{/if}
                 <label class="toggle-row">
-                    <input type="checkbox" role="switch" checked={policy.retrieval_default} disabled={busy} onchange={e => void applyPatch({ retrieval_default: { mode: e.currentTarget.checked ? 'auto' : 'off' } })} />
+                    <input type="checkbox" role="switch" checked={policy.retrieval_default} disabled={busy}
+                        onchange={e => policy && changePolicyControl(e.currentTarget, policy.retrieval_default, {
+                            retrieval_default: { mode: e.currentTarget.checked ? 'auto' : 'off' },
+                        })} />
                     <span>{t($locale, 'securityPolicy.retrievalDefault')}</span>
                 </label>
             </section>
 
             <section class="card policy-section" aria-labelledby="sec-ds-disclosure-title">
                 <h3 id="sec-ds-disclosure-title">{t($locale, 'securityPolicy.dataSources.title')}</h3>
-                <p class="muted">{t($locale, 'securityPolicy.dataSources.subtitle')}</p>
-
                 {#if policy.data_sources.length === 0}
-                    <p class="muted">{t($locale, 'securityPolicy.dataSources.empty')}</p>
+                    <p>{t($locale, 'securityPolicy.dataSources.empty')}</p>
+                    <a class="policy-next" href="/data-sources?tab=sources">{t($locale, 'securityPolicy.sourcesLink')}</a>
                 {:else}
+                    <p>{t($locale, 'securityPolicy.dataSources.subtitle')}</p>
                     <ul class="policy-list">
                         {#each policy.data_sources as ds (ds.id)}
                             <li class="policy-list-row">
@@ -412,7 +448,10 @@
             <section class="card policy-section" aria-labelledby="sec-workspace-title">
                 <h3 id="sec-workspace-title">{t($locale, 'securityPolicy.workspace.title')}</h3>
                 <label class="toggle-row">
-                    <input type="checkbox" role="switch" checked={policy.enable_local_dev_tools} disabled={busy} onchange={e => void applyPatch({ enable_local_dev_tools: e.currentTarget.checked })} />
+                    <input type="checkbox" role="switch" checked={policy.enable_local_dev_tools} disabled={busy}
+                        onchange={e => policy && changePolicyControl(e.currentTarget, policy.enable_local_dev_tools, {
+                            enable_local_dev_tools: e.currentTarget.checked,
+                        })} />
                     <span>{t($locale, 'agentAccess.enableDevTools')}</span>
                 </label>
                 <p class="muted small">{t($locale, 'agentAccess.devHint')}</p>
@@ -496,6 +535,7 @@
             </section>
         {/if}
     {/if}
+    </div>
 </section>
 
 <!-- Directory Picker Modal -->
@@ -541,40 +581,59 @@
 </dialog>
 
 <style>
-    .security-center { display: grid; gap: 20px; min-width: 0; }
+    .security-center, .policy-content { display: grid; gap: 16px; min-width: 0; }
+    .security-header-row > p { flex: 1 1 12rem; margin: 0; line-height: 1.5; text-wrap: balance; }
     .security-header,
     .policy-section { display: grid; gap: 14px; min-width: 0; }
     .security-header-row,
     .section-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .security-header h2,
     .policy-section h3,
-    .subsection h4,
     .policy-section p,
     .dir-picker-header h3 { margin: 0; }
     .small { font-size: 12.5px; line-height: 1.45; }
-    .subtab-bar,
     .segmented {
         display: inline-flex; align-items: center; gap: 2px; padding: 3px;
         border-radius: 999px; border: 1px solid var(--hairline);
         background: var(--glass-track-bg, rgba(128, 128, 128, 0.08));
     }
-    .subtab-bar { flex-wrap: wrap; width: fit-content; max-width: 100%; }
+    .subtab-bar { --tab-radius: 9px; border-radius: 12px; }
     .segmented { flex-shrink: 0; flex-wrap: wrap; max-width: 100%; }
     .subtab-bar button {
-        flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-        min-height: 30px; padding: 5px 14px; border-radius: 999px; border: 1px solid transparent;
-        background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none;
+        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+        padding: 5px 12px; border-radius: var(--tab-radius); font-size: 13px; font-weight: 600; text-wrap: balance;
     }
-    .subtab-bar button:not(.active):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-    .subtab-bar button.active { background: var(--glass-pill-bg, var(--surface)); border-color: var(--hairline); box-shadow: none; color: var(--content); font-weight: 600; }
     .subtab-count { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
     .status-line { margin: 0; font-size: 13px; color: var(--muted); }
     .notice-banner { margin: 0; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
-    .notice-banner.success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--content); }
+    .save-status { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
     .notice-banner.error { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
-    .subsection { display: grid; gap: 10px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+    .tier-comparison { border-top: 1px solid var(--hairline); padding-top: 4px; }
+    .tier-comparison summary {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        width: 100%; min-height: 44px; cursor: pointer; font-weight: 550; list-style: none;
+    }
+    .tier-comparison summary::-webkit-details-marker { display: none; }
+    .tier-comparison summary::after {
+        content: ''; flex: 0 0 auto; inline-size: .45em; block-size: .45em; margin-inline: .35em;
+        border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+        transform: rotate(45deg); transition: transform 160ms ease-out;
+    }
+    .tier-comparison[open] summary::after { transform: rotate(-135deg); }
+    .policy-section p, .policy-row-info, .policy-section h3 { overflow-wrap: anywhere; text-wrap: pretty; }
+    .policy-section p { line-height: 1.55; }
+    .policy-section select { max-inline-size: 100%; min-inline-size: 0; }
+    .policy-next {
+        display: inline-flex; align-items: center; justify-self: start; min-height: 44px;
+        margin-block: -8px; gap: .65em; color: var(--content); font-weight: 550; text-decoration: none;
+    }
+    .policy-next:hover { text-decoration: underline; text-underline-offset: .2em; }
+    .policy-next::after {
+        content: ''; flex: none; inline-size: .42em; block-size: .42em;
+        border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor;
+        transform: rotate(45deg);
+    }
     .tier-legend-grid,
-    .mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 10px; }
     .tier-legend-card,
     .mode-card {
         display: grid; gap: 6px; align-content: start;
@@ -597,7 +656,9 @@
         :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='isolated'] { background: color-mix(in srgb, var(--warning) 20%, transparent); }
     }
     .pref-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 44px; }
-    .pref-row select { width: min(260px, 100%); min-height: 36px; }
+    .pref-row select { width: min(260px, 100%); min-height: 40px; }
+    .privacy-hint { font-size: .94em; text-wrap: pretty; }
+    .pref-row + .privacy-hint { margin-top: -6px; }
     .toggle-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; cursor: pointer; }
     .toggle-row input { width: auto; flex-shrink: 0; }
     .policy-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -642,6 +703,8 @@
     .dir-picker-row { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; text-align: start; padding: 6px 10px; border-radius: 10px; }
     .dir-picker-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     @media (pointer: coarse), (max-width: 760px) {
+        .subtab-bar { width: 100%; }
+        .subtab-bar button { flex: 1 1 0; min-width: 0; padding-inline: 4px; overflow-wrap: anywhere; hyphens: auto; }
         .subtab-bar button,
         .segmented button,
         .pref-row select,

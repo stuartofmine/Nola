@@ -669,10 +669,9 @@ private struct IOSHostHandoffView: View {
 
     private func bubble(_ message: ChatMessage, live: Bool) -> some View {
         ChatBubble(conversationID: nil, message: message, isLatestAssistant: live, isStreaming: live,
-            isRetrieving: false, pendingHostPermissionRequest: nil,
+            isRetrieving: false,
             hasPendingUserQuestion: live && session.pending?.kind == "user_question",
-            hasHandoffApproval: live && session.pending?.kind == "approval",
-            onHostPermissionDecision: { _, _ in },
+            awaitingApproval: live && session.pending?.kind == "approval",
             surfaceInteractionsEnabled: false, readOnlyHistoryOwner: row.id)
     }
 
@@ -689,22 +688,7 @@ private struct IOSHostHandoffView: View {
             if let pending = session.pending {
                 IOSHandoffInteraction(pending: pending, session: session).id(pending.requestID)
             }
-            if let items = session.snapshot?.queuedMessages, let first = items.first {
-                HStack {
-                    Text(verbatim: AppleQueueCopy.queuedHeader(count: items.count)).font(.footnote)
-                    Text(verbatim: first.content).font(.subheadline).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if !session.busy {
-                        Button(AppleQueueCopy.steerNow) { session.send(locale: locale, queued: first) }
-                            .frame(minHeight: 44)
-                    }
-                    Button { session.mutate { try await $0.removeQueued(first) } } label: {
-                        Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(AppleQueueCopy.queueRemove)
-                }
-                .disabled(session.changing || session.warning == "uncertain")
-            }
+            AppleHandoffQueue(session: session, editing: focused)
             HStack(alignment: .bottom, spacing: 8) {
                 TextField("chat.input.placeholder", text: $session.draft,
                           prompt: .nolaFieldPrompt(L10n.chatInputPlaceholder), axis: .vertical)
@@ -753,54 +737,15 @@ private struct IOSHandoffInteraction: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if pending.kind == "approval" {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("chat.host_tool.permission.title").font(.headline)
-                        if let tool = pending.toolName { Text(verbatim: localizedHostToolDisplayName(tool)).font(.subheadline.weight(.medium)) }
-                        if let reason = pending.reason { Text(verbatim: reason) }
-                        if let target = pending.targetPreview { Text(verbatim: target) }
-                        let arguments = IOSHostHandoffSession.json(pending.arguments)
-                        if !arguments.isEmpty {
-                            Text(verbatim: arguments).font(.callout.monospaced()).textSelection(.enabled)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                AppleHandoffApproval(pending: pending) { allow in
+                    session.mutate { try await $0.resolve(pending, allow: allow) }
                 }
-                .frame(maxHeight: 156)
-                HStack {
-                    Button("chat.host_tool.permission.reject", role: .destructive) {
-                        session.mutate { try await $0.resolve(pending, allow: false) }
-                    }
-                    Spacer()
-                    Button("chat.host_tool.permission.allow_once") {
-                        session.mutate { try await $0.resolve(pending, allow: true) }
-                    }
-                    .accessibilityIdentifier("chat.handoff.approve")
-                }
-                .buttonStyle(.bordered)
             } else if pending.kind == "user_question", let question = pending.question {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(verbatim: question).font(.subheadline.weight(.semibold))
-                        ForEach(Array((pending.options ?? []).enumerated()), id: \.offset) { index, option in
-                            Button { session.mutate { try await $0.resolve(pending, answer: option) } } label: {
-                                Text(verbatim: option).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                            }
-                            .buttonStyle(.bordered).accessibilityIdentifier("chat.handoff.option.\(index)")
-                        }
+                AppleInteractionScroll {
+                    IOSQuestionCard(question: question, options: pending.options ?? [], answer: $answer,
+                                    submitting: session.changing, optionPrefix: "chat.handoff.option") { response in
+                        session.mutate { try await $0.resolve(pending, answer: response) }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 146)
-                HStack {
-                    TextField("chat.input.placeholder", text: $answer,
-                              prompt: .nolaFieldPrompt(L10n.chatInputPlaceholder), axis: .vertical)
-                        .lineLimit(1...3).textFieldStyle(.roundedBorder)
-                    Button("chat.send") {
-                        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-                        session.mutate { try await $0.resolve(pending, answer: text) }
-                    }.disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("common.skip") { session.mutate { try await $0.resolve(pending) } }
                 }
             }
         }

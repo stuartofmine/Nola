@@ -9,9 +9,13 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,9 +29,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +47,69 @@ import com.nola.ui.theme.nolaSurface
 
 // Design Tokens — matching iOS DesignSystem.swift
 val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
+
+internal val nolaAccentColors = linkedMapOf(
+    "red" to Color(0xFFC63746), "orange" to Color(0xFFC05011), "yellow" to Color(0xFF997009),
+    "green" to Color(0xFF178255), "teal" to Color(0xFF0F8080), "blue" to Color(0xFF2563EB),
+    "purple" to Color(0xFF7144C6), "pink" to Color(0xFFBD357D),
+)
+
+/** Keep all tap targets intact and rows balanced as the editor changes width. */
+@Composable
+internal fun NolaAccentPicker(
+    selected: String,
+    enabled: Boolean,
+    tag: String,
+    label: @Composable (String) -> String,
+    onSelect: (String) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val touch = 48.dp
+        val count = nolaAccentColors.size
+        val capacity = (maxWidth / touch).toInt().coerceIn(1, count)
+        val columns = (capacity downTo 1).first { count % it == 0 }
+        val rows = remember(columns) { nolaAccentColors.entries.chunked(columns) }
+        Column(Modifier.fillMaxWidth().selectableGroup()) {
+            for (row in rows) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for ((id, color) in row) key(id) {
+                        val name = label(id)
+                        val active = selected == id
+                        val interaction = remember { MutableInteractionSource() }
+                        val progress by animateFloatAsState(
+                            if (active) 1f else 0f, nolaTween(NolaMotion.controlState), label = "accent selection",
+                        )
+                        Box(
+                            Modifier.size(touch).testTag("$tag.$id").clip(CircleShape)
+                                .semantics { contentDescription = name }
+                                .selectable(
+                                    selected = active, enabled = enabled, role = Role.RadioButton,
+                                    interactionSource = interaction, indication = null,
+                                ) { if (!active) onSelect(id) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.size(38.dp).nolaTactilePress(interaction)
+                                    .border(2.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = progress), CircleShape)
+                                    .padding(4.dp).background(color, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Filled.Check, null, tint = if (color.luminance() > 0.3f) Color.Black else Color.White,
+                                    modifier = Modifier.size(18.dp).graphicsLayer {
+                                        alpha = progress
+                                        scaleX = 0.8f + 0.2f * progress
+                                        scaleY = scaleX
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 object NolaColors {
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -58,10 +128,10 @@ object NolaColors {
     val bgLight = Color(0xFFF6F6F8)
     val bgDark = Color(0xFF000000)
     val chrome: Color @Composable get() = if (isDark) Color(0xFF1A1A1E) else Color(0xFFEFEFF2)
-    val userBubble: Color @Composable get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFF18181B)
-    val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF3A3A3D) else Color(0xFF18181B)
-    val userBubbleText: Color @Composable get() = if (isDark) Color(0xFFF5F5F7) else Color(0xFFFFFFFF)
-    val userBubbleMention: Color @Composable get() = if (isDark) Color(0xFF6CA8FF) else Color(0xFF93C5FD)
+    val userBubble: Color @Composable get() = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE8E8ED)
+    val userBubbleBorder: Color @Composable get() = if (isDark) Color(0xFF3E3E44) else Color(0xFFE5E5EA)
+    val userBubbleText: Color @Composable get() = if (isDark) Color(0xFFF5F5F7) else Color(0xFF18181B)
+    val userBubbleMention: Color @Composable get() = if (isDark) Color(0xFF94C4FF) else Color(0xFF1D4ED8)
     val surfaceElevated: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerHigh
     val rowFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
     val mutedFill: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainer
@@ -384,18 +454,62 @@ fun NolaSectionTitle(icon: ImageVector? = null, title: String, modifier: Modifie
 }
 
 @Composable
+internal fun NolaSetupRow(
+    icon: ImageVector, title: String, detail: String?, modifier: Modifier = Modifier,
+    trailing: @Composable () -> Unit = {
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    },
+) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).padding(NolaSpacing.lg),
+        horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (LocalDensity.current.fontScale < 1.6f) {
+            Box(
+                Modifier.background(NolaColors.segmentTrack, RoundedCornerShape(NolaRadius.md)).padding(10.dp),
+            ) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface)
+            if (!detail.isNullOrBlank()) {
+                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+internal fun NolaEmptyAction(
+    text: String, icon: androidx.compose.ui.graphics.painter.Painter, onClick: () -> Unit,
+    modifier: Modifier = Modifier, enabled: Boolean = true,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Button(
+        onClick = onClick, enabled = enabled, interactionSource = interaction, shape = CircleShape,
+        border = nolaPrimaryButtonBorder(enabled), colors = nolaPrimaryButtonColors(), elevation = nolaFlatButtonElevation(),
+        modifier = modifier.heightIn(min = 48.dp).nolaTactilePress(interaction, NolaMotion.tactileRowScale),
+    ) {
+        Icon(icon, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(NolaSpacing.sm))
+        Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
 fun NolaEmptyState(icon: ImageVector, title: String, message: String? = null, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
     Column(modifier.fillMaxWidth().padding(NolaSpacing.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, null, Modifier.size(26.dp), tint = NolaColors.inkMuted)
         Spacer(Modifier.height(NolaSpacing.md))
-        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.widthIn(max = 520.dp))
         if (!message.isNullOrBlank()) {
-            Spacer(Modifier.height(NolaSpacing.xs))
+            Spacer(Modifier.height(NolaSpacing.sm))
             Text(message, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.widthIn(max = 520.dp))
         }
-        if (action != null) { Spacer(Modifier.height(NolaSpacing.md)); action() }
+        if (action != null) { Spacer(Modifier.height(NolaSpacing.lg)); action() }
     }
 }
 

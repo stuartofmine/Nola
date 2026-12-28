@@ -76,19 +76,18 @@ extension ChatManager {
         if case .error = processingState {
             processingState = .idle
         }
-        if persistAsDefault { ModelSelectionManager.saveSelectedModel(model) }
+        if persistAsDefault { ModelSelectionManager.saveSelectedModel(model, using: container.applicationRuntime) }
         applyModelToContainer(model)
         if !isConversationExecution, let session = selectedExecution,
            !session.processingState.blocksInput, session.activeCoreAgentTurnTask == nil {
             session.selectedModelInfo = model
-            session.modelFallbackNotice = nil
+            session.modelFallbackNotice = modelFallbackNotice
             session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
                 ?? ModelService(provider: container.llmClient)
         }
         logger.log(.info, "ChatManager", "Model selected", metadata: [
             "model": model.name,
-            "isLocal": String(model.isLocal),
-            "containerModel": container.model
+            "isLocal": String(model.isLocal)
         ])
     }
 
@@ -147,60 +146,9 @@ extension ChatManager {
 
     func applyModelToContainer(_ model: ModelInfo) {
         guard !isConversationExecution else { return }
-        container.useLocalModel = model.isLocal
-        if model.isWebBackend {
-            let connection = model.pairedHostConnection
-            let baseURL = connection?.baseURL.absoluteString ?? ""
-            let token = connection?.token ?? ""
-            let upstreamId = (model.upstreamModelId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            container.baseURLString = baseURL
-            container.model = upstreamId.isEmpty ? "web-host" : upstreamId
-            container.apiKey = token
-            if baseURL.isEmpty || token.isEmpty {
-                self.modelFallbackNotice = NSLocalizedString(
-                    "chat.web_host.missing_config_notice",
-                    value: "The host is not configured. Pair this device from Nola on your Mac before using host tools.",
-                    comment: "Incomplete host configuration notice"
-                )
-                logger.log(.warn, "ChatManager", "Selected Web Host model has incomplete config", metadata: [
-                    "hasBaseURL": String(!baseURL.isEmpty),
-                    "hasToken": String(!token.isEmpty)
-                ])
-            } else {
-                self.modelFallbackNotice = nil
-            }
-        } else if !model.isLocal {
-            let configured = try? ModelSelectionManager.resolvedCloudModelForRun(model)
-            let baseURL = (configured?.baseURL ?? model.baseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let upstreamId = (configured ?? model).effectiveUpstreamModelId.trimmingCharacters(in: .whitespacesAndNewlines)
-            let apiKey = configured?.apiKey ?? ""
-
-            if configured == nil || baseURL.isEmpty || upstreamId.isEmpty ||
-                (apiKey.isEmpty && configured?.cloudCredential != .anonymous) {
-                container.baseURLString = baseURL
-                container.model = upstreamId
-                container.apiKey = ""
-                self.modelFallbackNotice = NSLocalizedString("chat.model.missing_config_notice", value: "Model is not fully configured: add Base URL, upstream model ID, and API Key", comment: "Incomplete selected model configuration")
-                logger.log(.warn, "ChatManager", "Selected cloud model has incomplete config", metadata: [
-                    "modelName": model.name,
-                    "modelId": model.id,
-                    "hasBaseURL": String(!baseURL.isEmpty),
-                    "hasUpstreamId": String(!upstreamId.isEmpty),
-                    "hasApiKey": String(!apiKey.isEmpty)
-                ])
-            } else {
-                container.baseURLString = baseURL
-                container.model = upstreamId
-                container.apiKey = apiKey
-                self.modelFallbackNotice = nil
-            }
-        } else {
-            self.modelFallbackNotice = nil
-        }
-
-        container.reconfigureIfPossible(selectedModel: model)
+        modelFallbackNotice = container.reconfigureIfPossible(selectedModel: model)
     }
-    
+
     public func getCurrentModel() -> ModelInfo? {
         if let roomPreparedModel { return roomPreparedModel.displayModel }
         if let currentConversationId { return conversation(for: currentConversationId)?.selectedModelInfo }

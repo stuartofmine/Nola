@@ -268,19 +268,7 @@ struct MacHandedOffConversation: View {
             if let pending = session.pending {
                 MacHandoffInteraction(pending: pending, session: session).id(pending.requestID)
             }
-            if let items = session.snapshot?.queuedMessages, let first = items.first {
-                HStack {
-                    Text(verbatim: AppleQueueCopy.queuedHeader(count: items.count)).font(.callout)
-                    Text(verbatim: first.content).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if !session.busy {
-                        Button(AppleQueueCopy.steerNow) { session.send(locale: locale, queued: first) }
-                    }
-                    Button { session.mutate { try await $0.removeQueued(first) } } label: {
-                        Image(systemName: "xmark")
-                    }.help(AppleQueueCopy.queueRemove)
-                }.disabled(session.changing || session.warning == "uncertain")
-            }
+            AppleHandoffQueue(session: session, editing: composing)
             HStack(alignment: .bottom, spacing: 10) {
                 TextField("Your message", text: $session.draft, axis: .vertical)
                     .lineLimit(1...6).textFieldStyle(.plain).focused($composing)
@@ -316,33 +304,22 @@ private struct MacHandoffInteraction: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if pending.kind == "approval" {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Allow this operation?").font(.headline)
-                        if let name = pending.toolName { Text(verbatim: name).fontWeight(.semibold) }
-                        if let reason = pending.reason { Text(verbatim: reason) }
-                        if let target = pending.targetPreview { Text(verbatim: target) }
-                        let arguments = MacHandoffSession.json(pending.arguments)
-                        if !arguments.isEmpty { Text(verbatim: arguments).font(.callout.monospaced()) }
-                    }
-                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 150)
-                HStack {
-                    Button("Deny", role: .destructive) { session.mutate { try await $0.resolve(pending, allow: false) } }
-                    Spacer()
-                    Button("Allow Once") { session.mutate { try await $0.resolve(pending, allow: true) } }
+                AppleHandoffApproval(pending: pending) { allow in
+                    session.mutate { try await $0.resolve(pending, allow: allow) }
                 }
             } else if pending.kind == "user_question", let question = pending.question {
-                ScrollView {
+                AppleInteractionScroll {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(verbatim: question).font(.headline)
-                        ForEach(Array((pending.options ?? []).enumerated()), id: \.offset) { _, option in
-                            Button(option) { session.mutate { try await $0.resolve(pending, answer: option) } }
+                        AppleBadgeFlowLayout(spacing: 8) {
+                            ForEach(Array((pending.options ?? []).enumerated()), id: \.offset) { _, option in
+                                Button { session.mutate { try await $0.resolve(pending, answer: option) } } label: {
+                                    Text(verbatim: option).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                .frame(maxHeight: 136)
                 HStack {
                     TextField("Your message", text: $answer, axis: .vertical).lineLimit(1...3)
                     Button("Send") {

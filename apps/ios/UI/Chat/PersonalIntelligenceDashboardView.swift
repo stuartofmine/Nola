@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SwiftUI
 import UniformTypeIdentifiers
-import SafariServices
 
 @MainActor
 private enum IOSPersonalIntelligenceCache {
@@ -407,23 +406,32 @@ struct PersonalIntelligenceDashboardView: View {
     }
 }
 
-private enum PersonalCapabilityKind: String, CaseIterable, Identifiable {
+enum PersonalCapabilityKind: String, CaseIterable, Identifiable {
     case skills
     case mcp
     case tools
     case plugins
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .skills: piText("personal.capabilities.skills", "Skills")
+        case .mcp: "MCP"
+        case .tools: piText("personal.capabilities.tools", "Tools")
+        case .plugins: piText("harness.plugins", "Plugins")
+        }
+    }
 }
 
 enum PersonalCapabilityEditorItem: Identifiable {
-    case skill(Int?, UserUploadedContextItem)
-    case mcp(Int?, UserMCPServer)
+    case skill(AppleCanonicalSkillEditor?, UserUploadedContextItem)
+    case mcp(IOSCanonicalMCPServer?, UserMCPServer)
 
     var id: String {
         switch self {
-        case .skill(let index, let item): return "skill-\(index.map(String.init) ?? "new")-\(item.id)"
-        case .mcp(let index, let item): return "mcp-\(index.map(String.init) ?? "new")-\(item.id)"
+        case .skill(_, let item): return "skill-\(item.id)"
+        case .mcp(_, let item): return "mcp-\(item.id)"
         }
     }
 }
@@ -447,9 +455,9 @@ private enum PersonalCapabilityDeleteTarget: Identifiable {
 }
 
 struct PersonalCapabilitiesLibraryView: View {
+    private let onLibraryReloaded: ((ChatCapabilityLibrarySnapshot) -> Void)?
     var hostSkills: [UserUploadedContextItem] = []
     var onUseSkill: ((String) -> Void)? = nil
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @EnvironmentObject private var container: ServiceContainer
     private enum ActiveSheet: Identifiable {
         case pairPluginHost
@@ -467,35 +475,32 @@ struct PersonalCapabilitiesLibraryView: View {
         }
     }
 
-    @MainActor
-    private static var cachedProfile: ChatCapabilityLibrarySnapshot?
-
-    @State private var profile: ChatCapabilityLibrarySnapshot
-    @State private var libraryLoaded: Bool
+    @State private var profile = ChatCapabilityLibrarySnapshot.empty
+    @State private var libraryLoaded = false
     @State private var libraryReadFailed = false
+    @State private var loadGeneration = 0
+    @State private var showLoader = false
+    @State private var pendingEdits: Set<UUID> = []
+    @State private var openingEditor = false
 
     init(
+        initialKind: PersonalCapabilityKind = .skills,
+        onLibraryReloaded: ((ChatCapabilityLibrarySnapshot) -> Void)? = nil,
         hostSkills: [UserUploadedContextItem] = [],
         onUseSkill: ((String) -> Void)? = nil
     ) {
+        _selectedKind = State(initialValue: initialKind)
+        self.onLibraryReloaded = onLibraryReloaded
         self.hostSkills = hostSkills
         self.onUseSkill = onUseSkill
-        let cached = Self.cachedProfile
-        _profile = State(initialValue: cached ?? .empty)
-        _libraryLoaded = State(initialValue: cached != nil)
     }
 
-    private var hasLoadedCapabilityData: Bool {
-        libraryLoaded || !profile.uploadedSkills.isEmpty || !profile.mcpServers.isEmpty
-    }
-    @State private var selectedKind: PersonalCapabilityKind = .skills
+    @State private var selectedKind: PersonalCapabilityKind
     @State private var activeSheet: ActiveSheet?
     @State private var pluginHosts: [ModelInfo] = []
     @State private var newlyPairedPluginHost: (model: ModelInfo, identity: String)?
     @State private var openingPluginHost = false
     @State private var query = ""
-    @State private var skillEditorSnapshot: AppleCanonicalSkillEditor?
-    @State private var mcpEditorSnapshot: IOSCanonicalMCPServer?
     @State private var showSkillImporter = false
     @State private var skillImportTask: Task<Void, Never>?
     @State private var deleteTarget: PersonalCapabilityDeleteTarget?
@@ -508,64 +513,79 @@ struct PersonalCapabilitiesLibraryView: View {
         return false
     }
 
-    private let columns = [GridItem(.adaptive(minimum: 250), spacing: 12)]
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var columns: [GridItem] {
+        if horizontalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize {
+            return [GridItem(.flexible(minimum: 0))]
+        }
+        return [GridItem(.adaptive(minimum: 300), spacing: 16, alignment: .top)]
+    }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                Picker(piText("personal.capabilities.type", "Capability type"), selection: $selectedKind) {
-                    Text(piText("personal.capabilities.skills", "Skills")).tag(PersonalCapabilityKind.skills)
-                    Text(verbatim: "MCP").tag(PersonalCapabilityKind.mcp)
-                    Text(piText("personal.capabilities.tools", "Tools")).tag(PersonalCapabilityKind.tools)
-                    Text(piText("harness.plugins", "Plugins")).tag(PersonalCapabilityKind.plugins)
-                }
-                .pickerStyle(.segmented).accessibilityIdentifier("intelligence.capabilities.kind")
-
                 if selectedKind == .plugins { pluginHostList }
                 else if selectedKind == .tools { AppleCustomToolsAndToolsetsView() }
                 else { localLibraryControls }
-
-                if selectedKind == .skills {
-                    Button { showSkillImporter = true } label: {
-                        Label(piText("chat.context.skills.upload_file", "Import Skill file"), systemImage: "square.and.arrow.down")
-                            .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("intelligence.capabilities.importSkill").disabled(!hasLoadedCapabilityData || libraryReadFailed)
-
-                    Button { notice = nil; errorMessage = nil; activeSheet = .githubSkillInstall } label: {
-                        Label(piText("personal.capabilities.github.install_button", "Install from GitHub"), systemImage: "arrow.down.circle")
-                            .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                    }.accessibilityIdentifier("intelligence.capabilities.installGitHubSkill")
-
-                    if let onUseSkill {
-                        ForEach(profile.uploadedSkills.filter(\.enabled)) { skill in
-                            Button { onUseSkill(skill.name) } label: {
-                                Text(skill.name).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                            }
-                        }
-                    }
-                    ForEach(hostSkills) { skill in
-                        DisclosureGroup(skill.name) {
-                            GitHubSkillSourceLink(reference: skill.packageReference)
-                            Text(skill.description).foregroundStyle(.secondary)
-                            Text(skill.content).textSelection(.enabled)
-                            Text(piText("chat.more_settings.skills.host_managed", "Provided by the host; manage it in the Mac skill library.")).font(.caption).foregroundStyle(.secondary)
-                            if let onUseSkill, skill.enabled {
-                                Button { onUseSkill(skill.name) } label: {
-                                    Text(skill.name).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                                }
-                            }
-                        }.disclosureGroupStyle(NolaRowDisclosureStyle())
-                    }
-                }
             }
-            .frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity).padding(.horizontal, 18).padding(.vertical, 16)
+            .frame(maxWidth: DesignTokens.pageMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity).padding(DesignTokens.spacing_lg)
+        }
+        .id(selectedKind)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            NolaSlidingTabs(
+                items: PersonalCapabilityKind.allCases, selected: selectedKind, title: \.title,
+                identifier: { "intelligence.capabilities.kind." + $0.rawValue },
+                select: { selectedKind = $0 }
+            )
+            .frame(maxWidth: DesignTokens.pageMaxWidth)
+            .padding(.horizontal, DesignTokens.spacing_lg)
+            .padding(.vertical, DesignTokens.spacing_sm)
+            .frame(maxWidth: .infinity)
+            .background(DesignTokens.backgroundColor)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(piText("personal.capabilities.type", "Capability type"))
+            .accessibilityIdentifier("intelligence.capabilities.kind")
         }
         .background(NolaPageBackground()).accessibilityElement(children: .contain).accessibilityIdentifier("intelligence.capabilities.screen")
         .navigationTitle(piText("personal.capabilities.title", "Capability library")).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if hasEntries && (selectedKind == .skills || selectedKind == .mcp) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    addCapabilityAction(compact: true)
+                }
+            }
+        }
         .task { await reloadAsync() }
+        .task(id: libraryLoaded || libraryReadFailed) {
+            guard !libraryLoaded && !libraryReadFailed else { return }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            showLoader = true
+        }
+        .overlay(alignment: .bottom) {
+            if let notice, !libraryReadFailed {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
+                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .background(.regularMaterial, in: Capsule()).padding()
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeOut(duration: NolaReplyMotion.handoff), value: notice)
+        .task(id: notice) {
+            guard notice != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            notice = nil
+        }
         .refreshable { if selectedKind == .plugins { refreshPluginHosts() } else { await reloadAsync() } }
-        .onChange(of: selectedKind) { _, kind in query = ""; if kind == .plugins { refreshPluginHosts() } }
+        .onChange(of: selectedKind) { _, kind in
+            query = ""
+            notice = nil
+            if kind == .plugins { refreshPluginHosts() }
+        }
         .onDisappear { skillImportTask?.cancel(); skillImportTask = nil }
         .fileImporter(isPresented: $showSkillImporter, allowedContentTypes: [.data]) { result in
             skillImportTask?.cancel()
@@ -576,7 +596,7 @@ struct PersonalCapabilitiesLibraryView: View {
                     guard !Task.isCancelled else { return }
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled, !showSkillImporter else { return }
-                    errorMessage = nil; skillEditorSnapshot = nil; mcpEditorSnapshot = nil
+                    errorMessage = nil
                     activeSheet = .editor(.skill(nil, UserUploadedContextItem(name: url.lastPathComponent, content: text)))
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -589,7 +609,7 @@ struct PersonalCapabilitiesLibraryView: View {
             }
         }
         .sheet(item: $activeSheet, onDismiss: {
-            errorMessage = nil; skillEditorSnapshot = nil; mcpEditorSnapshot = nil
+            errorMessage = nil
             if selectedKind == .plugins || newlyPairedPluginHost != nil {
                 refreshPluginHosts()
                 if let paired = newlyPairedPluginHost {
@@ -602,7 +622,7 @@ struct PersonalCapabilitiesLibraryView: View {
             case .pairPluginHost:
                 NavigationStack { WebHostConfigurationView(existingModel: nil) { model, id in ModelSelectionManager.addModel(model); newlyPairedPluginHost = (model, id) } }
             case .pluginManagement(let page):
-                PluginManagementBrowser(url: page.url) { activeSheet = nil }.ignoresSafeArea()
+                IOSSafariBrowser(url: page.url) { activeSheet = nil }.ignoresSafeArea()
             case .editor(let item):
                 PersonalCapabilityEditorView(item: item, errorMessage: errorMessage, isSaving: isSaving) { saveEditor(item, name: $0, detail: $1, primary: $2) }
             case .githubSkillInstall:
@@ -652,18 +672,28 @@ struct PersonalCapabilitiesLibraryView: View {
     @ViewBuilder
     private var pluginHostList: some View {
         if pluginHosts.isEmpty {
-            Text(piText("harness.device_note", "Connect the computer that runs your plugins to use them here.")).font(.subheadline).foregroundStyle(.secondary)
+            NolaEmptyPage(icon: "puzzlepiece.extension", title: "personal.capabilities.plugins.computer", message: "harness.device_note") {
+                Button { activeSheet = .pairPluginHost } label: {
+                    Label("hub.pairHostTitle", systemImage: "desktopcomputer")
+                }
+                .accessibilityIdentifier("intelligence.harness.plugins")
+            }
         } else {
             ForEach(pluginHosts) { model in
                 Button { Task { await openPluginManager(model) } } label: {
-                    Label(model.baseURL ?? model.name, systemImage: "desktopcomputer").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    HStack {
+                        Label(model.baseURL ?? model.name, systemImage: "desktopcomputer")
+                            .foregroundStyle(DesignTokens.contentColor)
+                        Spacer()
+                        Image(systemName: "arrow.up.right").foregroundStyle(DesignTokens.secondaryContentColor)
+                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }.disabled(openingPluginHost).accessibilityIdentifier("intelligence.harness.host." + model.id)
             }
+            Button { activeSheet = .pairPluginHost } label: {
+                Label("harness.pair", systemImage: "plus")
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.disabled(openingPluginHost).accessibilityIdentifier("intelligence.harness.plugins")
         }
-        Button { activeSheet = .pairPluginHost } label: {
-            Label(pluginHosts.isEmpty ? piText("harness.connect", "Connect desktop Host") : piText("harness.pair", "Connect desktop Host"), systemImage: "plus")
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-        }.disabled(openingPluginHost).accessibilityIdentifier("intelligence.harness.plugins")
         if openingPluginHost { ProgressView().accessibilityLabel(Text("model.web_host.checking")) }
     }
 
@@ -676,15 +706,25 @@ struct PersonalCapabilitiesLibraryView: View {
         }
     }
 
+    private var hasEntries: Bool {
+        switch selectedKind {
+        case .skills: return !profile.uploadedSkills.isEmpty || !hostSkills.isEmpty
+        case .mcp: return !profile.mcpServers.isEmpty
+        case .tools, .plugins: return false
+        }
+    }
+
     @ViewBuilder
     private var localLibraryControls: some View {
-        Group {
-            if selectedKind == .mcp { Text("mcp.mobile.http_execution") }
-            else { Text(piText("personal.capabilities.subtitle", "Reusable workflows and connected tools available across conversations.")) }
-        }.font(.subheadline).foregroundStyle(.secondary)
-        if horizontalSizeClass == .compact { VStack(spacing: 10) { capabilitySearchField; addCapabilityButton } }
-        else { HStack(spacing: 10) { capabilitySearchField; addCapabilityButton } }
-        if let notice { Label(notice, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green).transition(.opacity) }
+        if hasEntries {
+            IOSHubSearchField(searchText: $query,
+                              prompt: piText("personal.capabilities.search", "Search capabilities"),
+                              identifier: "intelligence.capabilities.search")
+            if selectedKind == .mcp {
+                Text("mcp.mobile.http_execution").font(.subheadline)
+                    .foregroundStyle(DesignTokens.contentColor).lineSpacing(2)
+            }
+        }
         if libraryReadFailed {
             VStack(alignment: .leading, spacing: 8) {
                 Text(piText("personal.capabilities.load_failed", "Could not load capabilities. Previous results are retained; reload before editing.")).foregroundStyle(.red)
@@ -692,66 +732,123 @@ struct PersonalCapabilitiesLibraryView: View {
                     .accessibilityIdentifier("intelligence.capabilities.retry")
             }
         }
-        if hasLoadedCapabilityData { capabilityGallery.disabled(libraryReadFailed) }
-        else if !libraryReadFailed { ProgressView() }
-    }
-
-    private var capabilitySearchField: some View {
-        IOSHubSearchField(
-            searchText: $query,
-            prompt: piText("personal.capabilities.search", "Search capabilities"),
-            identifier: "intelligence.capabilities.search"
-        )
-    }
-
-    private var addCapabilityButton: some View {
-        let label = selectedKind == .skills ? piText("personal.capabilities.add_skill", "Add Skill") : piText("personal.capabilities.add_mcp", "Add MCP")
-        return Button { addCapability() } label: {
-            Label(label, systemImage: "plus").font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        if hasEntries {
+            capabilityGallery.disabled(libraryReadFailed || openingEditor)
+        } else if !libraryReadFailed {
+            if libraryLoaded {
+                let skills = selectedKind == .skills
+                NolaEmptyPage(icon: skills ? "doc.text" : "server.rack",
+                              title: skills ? "chat.context.skills.empty_title" : "personal.capabilities.mcp.empty",
+                              message: skills ? "chat.context.skills.empty" : "mcp.mobile.http_execution") {
+                    addCapabilityAction(compact: false)
+                }
+            } else if showLoader {
+                ProgressView().frame(maxWidth: .infinity).padding()
+            }
         }
-        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12)).frame(maxWidth: horizontalSizeClass == .compact ? .infinity : nil)
-        .accessibilityLabel(label).accessibilityIdentifier("intelligence.capabilities.add").disabled(!hasLoadedCapabilityData || libraryReadFailed)
+    }
+
+    @ViewBuilder
+    private func addCapabilityAction(compact: Bool) -> some View {
+        let skill = selectedKind == .skills
+        let title: LocalizedStringKey = skill ? "personal.capabilities.add_skill" : "personal.capabilities.add_mcp"
+        Group {
+            if skill {
+                Menu {
+                    Button(action: addCapability) { Label("chat.context.skills.create_template", systemImage: "square.and.pencil") }
+                        .accessibilityIdentifier("intelligence.capabilities.createSkill")
+                    Button { showSkillImporter = true } label: {
+                        Label("chat.context.skills.upload_file", systemImage: "square.and.arrow.down")
+                    }.accessibilityIdentifier("intelligence.capabilities.importSkill")
+                    Button { notice = nil; errorMessage = nil; activeSheet = .githubSkillInstall } label: {
+                        Label("personal.capabilities.github.install_button", systemImage: "arrow.down.circle")
+                    }.accessibilityIdentifier("intelligence.capabilities.installGitHubSkill")
+                } label: {
+                    if compact { Image(systemName: "plus") } else { Label(title, systemImage: "plus") }
+                }
+            } else {
+                Button(action: addCapability) {
+                    if compact { Image(systemName: "plus") } else { Label(title, systemImage: "plus") }
+                }
+            }
+        }
+        .accessibilityLabel(Text(title))
+        .accessibilityIdentifier("intelligence.capabilities.add")
+        .disabled(!libraryLoaded || libraryReadFailed || openingEditor)
     }
 
     @ViewBuilder
     private var capabilityGallery: some View {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         switch selectedKind {
         case .plugins, .tools: EmptyView()
         case .skills:
-            let entries = profile.uploadedSkills.enumerated().filter { _, item in
-                query.isEmpty || [item.name, profile.skillSummary(item), item.content].contains { $0.localizedCaseInsensitiveContains(query) }
+            let entries = profile.uploadedSkills.filter { item in
+                search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
+                    || profile.skillSummary(item).localizedCaseInsensitiveContains(search)
+                    || item.content.localizedCaseInsensitiveContains(search)
             }
-            if entries.isEmpty { emptyState(isFiltered: !query.isEmpty, icon: "nola-file") }
-            else {
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(entries, id: \.offset) { index, item in
+            let remote = hostSkills.filter { item in
+                search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
+                    || item.description.localizedCaseInsensitiveContains(search)
+                    || item.content.localizedCaseInsensitiveContains(search)
+            }
+            if entries.isEmpty && remote.isEmpty { noMatches }
+            if !entries.isEmpty {
+                LazyVGrid(columns: columns, spacing: 4) {
+                    ForEach(entries) { item in
+                        let summary = profile.skillSummary(item)
                         PersonalCapabilityCard(
                             title: item.name.isEmpty ? piText("personal.capabilities.untitled_skill", "Untitled Skill") : item.name,
-                            detail: profile.skillSummary(item).isEmpty ? skillPreview(item.content) : profile.skillSummary(item),
+                            detail: summary.isEmpty ? skillPreview(item.content) : summary,
                             icon: "nola-file", enabled: item.enabled,
-                            onToggle: { toggleSkill(item, enabled: $0) }, onEdit: { openSkill(item, index: index) },
-                            onDelete: { prepareSkillDeletion(item) }, identifier: "intelligence.capabilities.skill.\(item.id.uuidString)"
+                            onToggle: { toggleSkill(item, enabled: $0) }, onEdit: { openSkill(item) },
+                            onDelete: { prepareSkillDeletion(item) }, identifier: "intelligence.capabilities.skill.\(item.id.uuidString)",
+                            onUse: item.enabled ? onUseSkill.map { use in { use(item.name) } } : nil
                         )
+                        .disabled(pendingEdits.contains(item.id))
                     }
                 }
             }
-        case .mcp:
-            let entries = profile.mcpServers.enumerated().filter { _, item in
-                query.isEmpty || [item.name, item.description, item.endpoint].contains { $0.localizedCaseInsensitiveContains(query) }
+            ForEach(remote) { skill in
+                DisclosureGroup(skill.name) {
+                    GitHubSkillSourceLink(reference: skill.packageReference)
+                    Text(skill.description).foregroundStyle(.secondary)
+                    Text(skill.content).textSelection(.enabled)
+                    Text("chat.more_settings.skills.host_managed").font(.subheadline).foregroundStyle(DesignTokens.contentColor)
+                    if let onUseSkill, skill.enabled {
+                        Button("chat.context.skills.use") { onUseSkill(skill.name) }
+                            .frame(minHeight: 44)
+                    }
+                }.disclosureGroupStyle(NolaRowDisclosureStyle())
             }
-            if entries.isEmpty { emptyState(isFiltered: !query.isEmpty, icon: "nola-link") }
+        case .mcp:
+            let entries = profile.mcpServers.filter { item in
+                search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
+                    || item.description.localizedCaseInsensitiveContains(search)
+                    || item.endpoint.localizedCaseInsensitiveContains(search)
+            }
+            if entries.isEmpty { noMatches }
             else {
-                LazyVGrid(columns: columns, spacing: 12) {
-                    ForEach(entries, id: \.offset) { index, item in
+                LazyVGrid(columns: columns, spacing: 4) {
+                    ForEach(entries) { item in
                         PersonalCapabilityCard(
                             title: item.name.isEmpty ? "MCP" : item.name, detail: item.description.isEmpty ? item.endpoint : item.description,
                             icon: "nola-link", enabled: item.enabled,
-                            onToggle: { toggleMCP(item, enabled: $0) }, onEdit: { openMCP(item, index: index) },
+                            onToggle: { toggleMCP(item, enabled: $0) }, onEdit: { openMCP(item) },
                             onDelete: { prepareMCPDeletion(item) }, identifier: "intelligence.capabilities.mcp.\(item.id.uuidString)"
                         )
+                        .disabled(pendingEdits.contains(item.id))
                     }
                 }
             }
+        }
+    }
+
+    private var noMatches: some View {
+        NolaEmptyPage(icon: "magnifyingglass", title: "personal.capabilities.no_results", message: "personal.capabilities.no_results.detail") {
+            Button("chat.history.search.clear") { query = "" }
+                .accessibilityIdentifier("intelligence.capabilities.resetSearch")
         }
     }
 
@@ -761,28 +858,14 @@ struct PersonalCapabilitiesLibraryView: View {
             .prefix(3).joined(separator: " ")
     }
 
-    private func emptyState(isFiltered: Bool, icon: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(icon).renderingMode(.template).resizable().scaledToFit().frame(width: 24, height: 24).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(isFiltered ? piText("personal.capabilities.no_results", "No matching capabilities") : piText("personal.capabilities.empty", "No capabilities yet")).font(.subheadline.weight(.semibold))
-                if isFiltered || selectedKind == .skills {
-                    Text(isFiltered ? piText("personal.capabilities.no_results.detail", "Try a different search term.") : piText("personal.capabilities.empty.detail", "Create one to make it available across conversations.")).font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 16)
-    }
-
     private func addCapability() {
         guard libraryLoaded, !libraryReadFailed else { return }
         notice = nil
         errorMessage = nil
-        skillEditorSnapshot = nil
-        mcpEditorSnapshot = nil
         switch selectedKind {
         case .plugins, .tools: return
         case .skills:
-            activeSheet = .editor(.skill(nil, UserUploadedContextItem(name: "", content: "# Skill\n\n## Workflow\n\n1. ", enabled: true)))
+            activeSheet = .editor(.skill(nil, UserUploadedContextItem(name: "", content: "", enabled: true)))
         case .mcp:
             activeSheet = .editor(.mcp(nil, UserMCPServer(name: "", endpoint: "", enabled: true)))
         }
@@ -790,12 +873,23 @@ struct PersonalCapabilitiesLibraryView: View {
 
     private func runStoreAction<T: Sendable>(
         tracksSaving: Bool = false,
+        opensEditor: Bool = false,
+        pendingID: UUID? = nil,
         _ work: @escaping @Sendable () throws -> T,
         onSuccess: @escaping @MainActor (T) async -> Void
     ) {
+        if let pendingID, !pendingEdits.insert(pendingID).inserted { return }
+        if opensEditor {
+            guard !openingEditor, activeSheet == nil else { return }
+            openingEditor = true
+        }
         if tracksSaving { isSaving = true }
         Task { @MainActor in
-            defer { if tracksSaving { isSaving = false } }
+            defer {
+                if tracksSaving { isSaving = false }
+                if opensEditor { openingEditor = false }
+                if let pendingID { pendingEdits.remove(pendingID) }
+            }
             do {
                 let result = try await Task.detached(priority: .userInitiated) { try work() }.value
                 await onSuccess(result)
@@ -806,25 +900,30 @@ struct PersonalCapabilitiesLibraryView: View {
     private func saveEditor(_ item: PersonalCapabilityEditorItem, name: String, detail: String, primary: String) {
         guard !isSaving else { return }
         switch item {
-        case .skill(let index, let original):
+        case .skill(let expected, let original):
             do {
-                guard index == nil || skillEditorSnapshot != nil else { throw IOSApplicationRuntimeError.rejected("Reload the Skill before editing") }
-                let store = try skillStore(), expected = skillEditorSnapshot
+                let store = try skillStore()
                 let value = UserUploadedContextItem(id: original.id, name: name, content: primary, description: detail, enabled: original.enabled)
                 runStoreAction(tracksSaving: true, { _ = try store.saveSkill(value, expected: expected) }) { _ in
-                    await reloadAsync(); notice = piText("personal.capabilities.saved", "Changes saved"); activeSheet = nil
+                    await finishEditing()
                 }
             } catch { errorMessage = error.localizedDescription }
-        case .mcp(let index, let original):
+        case .mcp(let expected, let original):
             do {
-                guard index == nil || mcpEditorSnapshot != nil else { throw IOSApplicationRuntimeError.rejected("Reload the MCP server before editing") }
-                let store = try mcpStore(), expected = mcpEditorSnapshot
+                let store = try mcpStore()
                 let value = UserMCPServer(id: original.id, name: name, endpoint: primary, description: detail, enabled: original.enabled)
                 runStoreAction(tracksSaving: true, { _ = try store.saveMCP(value, expected: expected) }) { _ in
-                    await reloadAsync(); notice = piText("personal.capabilities.saved", "Changes saved"); activeSheet = nil
+                    await finishEditing()
                 }
             } catch { errorMessage = error.localizedDescription }
         }
+    }
+
+    private func finishEditing() async {
+        await reloadAsync()
+        query = ""
+        notice = piText("personal.capabilities.saved", "Changes saved")
+        activeSheet = nil
     }
 
     private func skillStore() throws -> any ChatSkillEditingStore {
@@ -841,15 +940,15 @@ struct PersonalCapabilitiesLibraryView: View {
         return store
     }
 
-    private func openSkill(_ item: UserUploadedContextItem, index: Int) {
+    private func openSkill(_ item: UserUploadedContextItem) {
         do {
             let store = try skillStore(), itemID = item.id
-            runStoreAction({
+            runStoreAction(opensEditor: true, {
                 let snapshot = try store.loadSkillEditor(id: itemID)
                 guard let current = snapshot.record.uploadedContextItem else { throw IOSApplicationRuntimeError.invalidResponse }
                 return (snapshot, current)
             }) { snapshot, current in
-                errorMessage = nil; skillEditorSnapshot = snapshot; activeSheet = .editor(.skill(index, current))
+                errorMessage = nil; activeSheet = .editor(.skill(snapshot, current))
             }
         } catch { errorMessage = error.localizedDescription }
     }
@@ -864,21 +963,21 @@ struct PersonalCapabilitiesLibraryView: View {
     private func toggleSkill(_ item: UserUploadedContextItem, enabled: Bool) {
         do {
             let store = try skillStore(), itemID = item.id
-            runStoreAction({ _ = try store.setSkillEnabled(enabled, expected: store.loadSkillEditor(id: itemID)) }) { _ in
-                await reloadAsync(); notice = piText("personal.capabilities.saved", "Changes saved")
+            runStoreAction(pendingID: itemID, { _ = try store.setSkillEnabled(enabled, expected: store.loadSkillEditor(id: itemID)) }) { _ in
+                await reloadAsync()
             }
         } catch { errorMessage = error.localizedDescription }
     }
 
-    private func openMCP(_ item: UserMCPServer, index: Int) {
+    private func openMCP(_ item: UserMCPServer) {
         do {
             let store = try mcpStore(), itemID = item.id
-            runStoreAction({
+            runStoreAction(opensEditor: true, {
                 let snapshot = try store.loadMCPEditor(id: itemID)
                 guard let current = snapshot.userMCPServer else { throw IOSApplicationRuntimeError.invalidResponse }
                 return (snapshot, current)
             }) { snapshot, current in
-                errorMessage = nil; mcpEditorSnapshot = snapshot; activeSheet = .editor(.mcp(index, current))
+                errorMessage = nil; activeSheet = .editor(.mcp(snapshot, current))
             }
         } catch { errorMessage = error.localizedDescription }
     }
@@ -893,8 +992,8 @@ struct PersonalCapabilitiesLibraryView: View {
     private func toggleMCP(_ item: UserMCPServer, enabled: Bool) {
         do {
             let store = try mcpStore(), itemID = item.id
-            runStoreAction({ _ = try store.setMCPEnabled(enabled, expected: store.loadMCPEditor(id: itemID)) }) { _ in
-                await reloadAsync(); notice = piText("personal.capabilities.saved", "Changes saved")
+            runStoreAction(pendingID: itemID, { _ = try store.setMCPEnabled(enabled, expected: store.loadMCPEditor(id: itemID)) }) { _ in
+                await reloadAsync()
             }
         } catch { errorMessage = error.localizedDescription }
     }
@@ -923,6 +1022,8 @@ struct PersonalCapabilitiesLibraryView: View {
 
     @MainActor
     private func reloadAsync() async {
+        loadGeneration &+= 1
+        let request = loadGeneration
         do {
             guard let store = container.chatMemoryProfileStore as? any ChatCapabilityLibraryStore else {
                 throw IOSApplicationRuntimeError.applicationUnavailable
@@ -930,13 +1031,13 @@ struct PersonalCapabilitiesLibraryView: View {
             let snapshot = try await Task.detached(priority: .userInitiated) {
                 try store.loadCapabilityLibrary()
             }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loadGeneration == request else { return }
             profile = snapshot
-            Self.cachedProfile = snapshot
+            onLibraryReloaded?(snapshot)
             libraryLoaded = true
             libraryReadFailed = false
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loadGeneration == request else { return }
             libraryReadFailed = true
             notice = nil
         }
@@ -949,40 +1050,60 @@ private struct PersonalCapabilityCard: View {
     let onToggle: (Bool) -> Void
     let onEdit, onDelete: () -> Void
     let identifier: String
+    var onUse: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Image(icon).renderingMode(.template).resizable().scaledToFit().frame(width: 18, height: 18).foregroundStyle(DesignTokens.secondaryContentColor)
+            HStack(alignment: .top, spacing: DesignTokens.spacing_sm) {
                 Button(action: onEdit) {
-                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                Toggle("", isOn: Binding(get: { enabled }, set: onToggle))
-                    .labelsHidden().accessibilityLabel(title).accessibilityIdentifier("\(identifier).enabled").frame(minWidth: 44, minHeight: 44)
-            }
-            if !detail.isEmpty {
-                Text(detail.replacingOccurrences(of: "\n", with: " ")).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
-                    .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack {
-                Button(action: onEdit) {
-                    HStack(spacing: 5) {
-                        Text(piText("personal.capabilities.edit", "Edit"))
-                        Image("nola-chevron").renderingMode(.template).resizable().scaledToFit().frame(width: 12, height: 12)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Image(icon).renderingMode(.template).resizable().scaledToFit()
+                                .frame(width: 16, height: 16).accessibilityHidden(true)
+                            Text(title).font(.body.weight(.semibold))
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .accessibilityHidden(true)
+                        }
+                        if !detail.isEmpty {
+                            Text(detail.replacingOccurrences(of: "\n", with: " "))
+                                .font(.subheadline).lineSpacing(2).lineLimit(3)
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                        }
                     }
-                    .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.actionColor).frame(minHeight: 44).contentShape(Rectangle())
+                    .foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.leading)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(NolaPressableStyle()).accessibilityIdentifier("\(identifier).edit")
-                Spacer()
+                .buttonStyle(NolaPressableStyle())
+                .accessibilityLabel(Text(title))
+                .accessibilityHint(Text("personal.capabilities.edit"))
+                .accessibilityIdentifier("\(identifier).edit")
+                Toggle(title, isOn: Binding(get: { enabled }, set: onToggle))
+                    .labelsHidden().accessibilityIdentifier("\(identifier).enabled").frame(minWidth: 44, minHeight: 44)
                 Menu {
-                    Button(role: .destructive, action: onDelete) { Label(piText("personal.capabilities.delete", "Delete"), systemImage: "trash") }
-                } label: { Image(systemName: "ellipsis").font(.caption.weight(.semibold)).frame(width: 44, height: 44) }
-                .accessibilityIdentifier("\(identifier).menu")
+                    Button(action: onEdit) { Label("personal.capabilities.edit", systemImage: "square.and.pencil") }
+                    Button(role: .destructive, action: onDelete) { Label("personal.capabilities.delete", systemImage: "trash") }
+                } label: {
+                    Image(systemName: "ellipsis").font(.body.weight(.medium))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text("More")).accessibilityIdentifier("\(identifier).menu")
             }
+            if let onUse {
+                Button(action: onUse) {
+                    Label("chat.context.skills.use", systemImage: "arrow.turn.down.left")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.actionColor)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(NolaPressableStyle()).accessibilityIdentifier("\(identifier).use")
+            }
+            Divider()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) { VStack { Divider() } }
         .accessibilityElement(children: .contain).accessibilityIdentifier(identifier)
     }
 }
@@ -1029,6 +1150,8 @@ struct PersonalCapabilityEditorView: View {
                     Section {
                         if case .skill(_, let skill) = item { GitHubSkillSourceLink(reference: skill.packageReference) }
                         TextField(piText("personal.capabilities.name", "Name"), text: $name)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .submitLabel(.next).onSubmit { focusedField = .detail }
                             .focused($focusedField, equals: .name).accessibilityIdentifier("intelligence.capabilities.editor.name")
                         TextField(piText("personal.capabilities.description", "Description"), text: $detail, axis: .vertical)
                             .focused($focusedField, equals: .detail).accessibilityIdentifier("intelligence.capabilities.editor.description").lineLimit(2...5)
@@ -1036,23 +1159,34 @@ struct PersonalCapabilityEditorView: View {
                     Section(isSkill ? piText("personal.capabilities.instructions", "Skill instructions") : piText("personal.capabilities.endpoint", "Endpoint")) {
                         if isSkill {
                             TextEditor(text: $primary).focused($focusedField, equals: .primary).accessibilityIdentifier("intelligence.capabilities.editor.instructions")
-                                .font(.body.monospaced()).frame(minHeight: 260).scrollContentBackground(.hidden).background(DesignTokens.cardBackgroundColor)
+                                .font(.body).frame(minHeight: 260).scrollContentBackground(.hidden)
+                                .accessibilityLabel(Text("personal.capabilities.instructions"))
+                                .overlay(alignment: .topLeading) {
+                                    if primary.isEmpty {
+                                        Text("chat.context.skills.new_skill_description")
+                                            .foregroundStyle(DesignTokens.secondaryContentColor)
+                                            .padding(.horizontal, 5).padding(.vertical, 8)
+                                            .allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
                             Text("\(primary.count.formatted()) \(piText("personal.capabilities.characters", "characters"))")
                                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
                         } else {
                             TextField("https://example.com/mcp", text: $primary).focused($focusedField, equals: .primary)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("intelligence.capabilities.editor.endpoint")
                             if !primary.isEmpty && !endpointIsValid {
-                                Text(piText("personal.capabilities.invalid_endpoint", "Enter a valid HTTP or HTTPS endpoint.")).font(.caption).foregroundStyle(.red)
+                                Text(piText("personal.capabilities.invalid_endpoint", "Enter a valid HTTP or HTTPS endpoint.")).font(.subheadline).foregroundStyle(.red)
+                                    .accessibilityIdentifier("intelligence.capabilities.editor.invalidEndpoint")
                             }
                         }
                     }
                 }
                 .listRowBackground(DesignTokens.surfaceColor).listRowSeparatorTint(DesignTokens.borderColor)
+                .disabled(isSaving)
             }
             .nolaGroupedSurface()
             .navigationTitle(isSkill ? piText("personal.capabilities.skill", "Skill") : "MCP").navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(isDirty)
+            .interactiveDismissDisabled(isDirty || isSaving)
             .alert(NSLocalizedString("common.discard_changes", value: "Discard Changes?", comment: "Discard changes confirmation"), isPresented: $showDiscardConfirmation) {
                 Button(NSLocalizedString("common.discard", value: "Discard", comment: "Discard changes"), role: .destructive) { dismiss() }
                 Button(String(localized: "model.setup.keep_editing"), role: .cancel) {}
@@ -1060,6 +1194,7 @@ struct PersonalCapabilityEditorView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(piText("personal.capabilities.cancel", "Cancel")) { focusedField = nil; if isDirty { showDiscardConfirmation = true } else { dismiss() } }
+                        .disabled(isSaving)
                         .accessibilityIdentifier("intelligence.capabilities.editor.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -1103,21 +1238,6 @@ nonisolated extension AgentCoreJSONValue {
 }
 
 private struct PluginManagementPage: Identifiable { let url: URL; let id = UUID() }
-
-private struct PluginManagementBrowser: UIViewControllerRepresentable {
-    let url: URL
-    let close: () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(close: close) }
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        let browser = SFSafariViewController(url: url); browser.dismissButtonStyle = .done; browser.delegate = context.coordinator; return browser
-    }
-    func updateUIViewController(_ browser: SFSafariViewController, context: Context) {}
-    final class Coordinator: NSObject, SFSafariViewControllerDelegate {
-        let close: () -> Void
-        init(close: @escaping () -> Void) { self.close = close }
-        func safariViewControllerDidFinish(_ controller: SFSafariViewController) { close() }
-    }
-}
 
 private struct GitHubSkillInstallSheet: View {
     let onInstalled: (IOSHostGitHubSkillInstallResult) -> Void

@@ -289,8 +289,11 @@ extension ChatManager {
         guard activeCoreAgentTurnTask == nil, let conversationID = currentConversationId,
               let conversation = try? container.conversationStore?.getConversation(conversationId: conversationID),
               conversation.selectedModelInfo?.isWebBackend != true,
-              let projection = try? container.applicationRuntime.loadConversationProjectionV1(id: conversationID.uuidString) else { return }
-        if projection.activeRun == nil { queuedSuccessorReady = true; scheduleQueuedSuccessorIfReady() }
+              let active = try? await container.applicationRuntime.hasActiveConversationRun(id: conversationID),
+              !Task.isCancelled, currentConversationId == conversationID,
+              activeCoreAgentTurnTask == nil, !active else { return }
+        queuedSuccessorReady = true
+        scheduleQueuedSuccessorIfReady()
     }
 
     @discardableResult
@@ -302,11 +305,16 @@ extension ChatManager {
               conversation.selectedModelInfo?.isWebBackend == true,
               let provider = resolveWebProvider(conversationIDs: [conversationID.uuidString]),
               let store = container.conversationStore as? any ConversationRemoteTurnStore else { return false }
+        if pendingRemoteRecovery == remoteRecoveryGeneration || remoteRunObserver.isRunning { return true }
         remoteRecoveryGeneration &+= 1
         let recoveryGeneration = remoteRecoveryGeneration
+        pendingRemoteRecovery = recoveryGeneration
         remoteObservationUnresolved = true
         var startedObservation = false
-        defer { if !startedObservation, recoveryGeneration == remoteRecoveryGeneration { remoteObservationUnresolved = false } }
+        defer {
+            if pendingRemoteRecovery == recoveryGeneration { pendingRemoteRecovery = nil }
+            if !startedObservation, recoveryGeneration == remoteRecoveryGeneration { remoteObservationUnresolved = false }
+        }
         permissionHydration[conversationID, default: .init()].invalidate(forgetSuccess: true)
         refreshPermissionOwnerProjection(conversationID: conversationID)
         let fence = IOSRecoveryObservationFence(conversationID: conversationID, generation: activeGenerationId)
@@ -343,7 +351,10 @@ extension ChatManager {
                           fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
                     await refreshRemoteJournalPresentation(consumer, forceWindow: true)
                 } catch is CancellationError { throw CancellationError() }
-                catch { logger.log(.warn, "ChatManager", "Visible journal owner remains recoverable", metadata: ["runId": owner.run, "error": error.localizedDescription]) }
+                catch {
+                    if IOSHostReadGate.offlineCode(error) != nil { throw error }
+                    logger.log(.warn, "ChatManager", "Visible journal owner remains recoverable", metadata: ["runId": owner.run, "error": error.localizedDescription])
+                }
             }
             guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
             if let active, let assistant = active.assistant_message_id {
@@ -351,7 +362,20 @@ extension ChatManager {
                 observeCommittedAssistant(conversationID: conversationID.uuidString, assistantMessageID: assistant, generation: activeGenerationId)
                 refreshCommittedAssistant(); applyCommittedJournalText()
             }
-        } catch { logger.log(.warn, "ChatManager", "Remote journal remains recoverable", metadata: ["error": error.localizedDescription]) }
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard !Task.isCancelled, recoveryGeneration == remoteRecoveryGeneration, remoteObservationForeground,
+                  fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
+            if IOSHostReadGate.offlineCode(error) != nil {
+                // Every owner and both observation channels require this same
+                // computer. Keep the durable journal intact for the next retry.
+                remoteRunObservationError = error.localizedDescription
+                processingState = .error(error.localizedDescription)
+                return false
+            }
+            logger.log(.warn, "ChatManager", "Remote journal remains recoverable", metadata: ["error": error.localizedDescription])
+        }
         if recoveryGeneration == remoteRecoveryGeneration,
            fence.accepts(conversationID: currentConversationId, generation: activeGenerationId, coordinatorIsAvailable: activeCoreAgentTurnTask == nil),
            remoteObservationForeground {
@@ -365,7 +389,6 @@ extension ChatManager {
     func startRemoteRunObservation(provider: WebAgentProvider, store: any ConversationRemoteTurnStore, conversationID: UUID) -> Bool {
         guard remoteObservationForeground, remoteResumeTask == nil, let host = provider.journalSourceHostID else { return false }
         remoteSubmissionProviders[conversationID.uuidString] = provider
-        observeRemoteAgentTasks(conversationId: conversationID.uuidString)
         let generation = activeGenerationId, client = provider.observationClientID
         let isCurrent = { [weak self] in
             self?.currentConversationId == conversationID && self?.activeGenerationId == generation && self?.remoteObservationForeground == true
@@ -384,6 +407,7 @@ extension ChatManager {
             remoteRunObservationError = error.localizedDescription; processingState = .error(error.localizedDescription); return false
         }
         var consumer: IOSAssistantJournalConsumer?
+        var observingTasks = false
         remoteRunObserver.start(initial: observedRemoteRun, read: { previous in
             guard isCurrent() else { throw CancellationError() }
             if let intent = try store.remoteSubmissionIntent(conversationID: conversationID.uuidString), intent.phase != "admitted" {
@@ -406,7 +430,12 @@ extension ChatManager {
                     throw IOSApplicationRuntimeError.rejected("Known Host Run disappeared or changed identity")
                 }
             }
+            guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
             try result?.validate(conversation: conversationID.uuidString, client: client, previous: previous)
+            if !observingTasks {
+                self.observeRemoteAgentTasks(conversationId: conversationID.uuidString)
+                observingTasks = true
+            }
             if let result {
                 guard let receipt = result.submission_receipt else { throw IOSApplicationRuntimeError.rejected("Observed Run has no registered source submission receipt") }
                 guard receipt.identity.source_host_id == host, receipt.identity.client_id == client,
@@ -496,8 +525,15 @@ extension ChatManager {
     public func retryRemoteRunObservation() {
         if !isConversationExecution { selectedExecution?.retryRemoteRunObservation(); return }
         permissionObservedIdentity = nil; permissionObservedRecovery = nil
-        if let owner = currentConversationId { permissionHydration[owner, default: .init()].invalidate(forgetSuccess: true) }
-        Task { [weak self] in await self?.restoreRemoteJournalIfNeeded() }
+        guard let owner = currentConversationId else { return }
+        // A successful manual reconnect also supersedes the permission
+        // owner's short negative cache. Surfaces must not block the run.
+        permissionHydration[owner] = nil
+        Task { [weak self] in await self?.hydrateV2UiSurfacesIfNeeded(conversationID: owner) }
+        Task { [weak self] in
+            guard let self, self.currentConversationId == owner else { return }
+            await self.restoreRemoteJournalIfNeeded()
+        }
     }
 
     func refreshRemoteSubmission(provider: WebAgentProvider, store: any ConversationRemoteTurnStore, conversationID: String, cancel: Bool, expectedIdentity: IOSRemoteSubmissionIdentity? = nil) async throws -> IOSRemoteSubmissionIntent? {

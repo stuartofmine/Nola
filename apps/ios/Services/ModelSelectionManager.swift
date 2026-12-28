@@ -67,6 +67,67 @@ nonisolated public struct ModelInfo: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+nonisolated struct IOSChatGPTPlanModel: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+
+    var modelInfo: ModelInfo? {
+        let parts = id.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].hasPrefix("chatgpt-plan:"), !parts[1].isEmpty else { return nil }
+        return ModelInfo(id: id, name: name, source: "ChatGPT", isLocal: false, baseURL: String(parts[0]),
+                         upstreamModelId: id, wireProtocol: .responses)
+    }
+}
+
+/// Public execution facts only. The account token stays in the Core vault.
+nonisolated struct IOSChatGPTPlanRoute: Sendable {
+    let application: IOSApplicationRuntime
+    let account: String
+    let endpoint: String
+    let wireProtocol: String
+    let model: String
+    let capabilities: ModelExecutionCapabilities
+
+    init(selection: ModelInfo, resolved: AgentCoreJSONValue?, using application: IOSApplicationRuntime) throws {
+        let fields = resolved?.objectFields
+        guard let account = selection.baseURL, account.hasPrefix("chatgpt-plan:"),
+              selection.wireProtocol == .responses, selection.cloudCredential == nil,
+              selection.apiKey == nil, selection.effectiveUpstreamModelId == selection.id,
+              let model = fields?["model"]?.stringScalar, selection.id == "\(account)/\(model)",
+              let endpoint = fields?["endpoint"]?.stringScalar, URL(string: endpoint)?.scheme == "https",
+              let wire = fields?["wire_protocol"]?.stringScalar, ["siwc_responses", "responses"].contains(wire),
+              let capabilities = fields?["runtime"]?.objectFields?["model_capabilities"],
+              let decoded = try? AppleJSONCodec.decoder.decode(ModelExecutionCapabilities.self,
+                  from: AppleJSONCodec.encoder.encode(capabilities)) else { throw IOSChatGPTPlanError.unavailable }
+        self.application = application
+        self.account = account
+        self.endpoint = endpoint
+        self.wireProtocol = wire
+        self.model = model
+        self.capabilities = decoded
+    }
+}
+
+nonisolated enum IOSChatGPTPlanError: LocalizedError, Equatable {
+    case unavailable, expired, failed
+
+    init(coreCode: String) {
+        switch coreCode.split(separator: " ").last {
+        case "chatgpt_plan_reauthorization_required", "invalid_token_response": self = .expired
+        case "chatgpt_model_unavailable": self = .unavailable
+        default: self = .failed
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: NSLocalizedString("model.chatgpt.unavailable", comment: "Saved ChatGPT model unavailable")
+        case .expired: NSLocalizedString("model.chatgpt.expired", comment: "ChatGPT sign-in required")
+        case .failed: NSLocalizedString("model.chatgpt.failed", comment: "ChatGPT account request failed")
+        }
+    }
+}
+
 nonisolated struct IOSResolvedCloudRunProfile {
     let model: ModelInfo
     let profileID: String
@@ -75,6 +136,7 @@ nonisolated struct IOSResolvedCloudRunProfile {
     var reasoningSummarySupported: Bool? = nil
     var reasoningSelection: AgentCoreJSONValue? = nil
     var reasoningTier: String = "balanced"
+    var chatGPTPlan: IOSChatGPTPlanRoute? = nil
 }
 
 enum WebHostPairingFailure: Error {
@@ -246,6 +308,7 @@ public final class ModelSelectionManager {
               let current = modelInfo(from: profile), !current.isLocal, !current.isWebBackend,
               current.id == profile.id, current.source == profile.provider,
               current.effectiveUpstreamModelId == profile.modelName else {
+            if selected.isChatGPTPlan { throw IOSChatGPTPlanError.unavailable }
             throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 3, userInfo: [NSLocalizedDescriptionKey: "The selected cloud model profile is no longer available."])
         }
         var request: [String: AgentCoreJSONValue] = [:]
@@ -264,16 +327,24 @@ public final class ModelSelectionManager {
                 request["reasoning_tier"] = .string(tier)
             }
         }
-        let resolution = try store.executeAgentCommand(.object([
-            "type": .string("resolve_remote_model_profile"), "profile_id": .string(profile.id),
-            "expected_revision": .signedInteger(profile.revision), "request": .object(request)
-        ]))
-        let runtime = resolution.objectFields?["resolved"]?.objectFields?["runtime"]?.objectFields
+        let resolved: AgentCoreJSONValue?
+        do {
+            resolved = try store.executeAgentCommand(.object([
+                "type": .string("resolve_remote_model_profile"), "profile_id": .string(profile.id),
+                "expected_revision": .signedInteger(profile.revision), "request": .object(request)
+            ])).objectFields?["resolved"]
+        } catch IOSApplicationRuntimeError.rejected(let reason) where current.isChatGPTPlan && reason.contains("chatgpt_model_unavailable") {
+            throw IOSChatGPTPlanError.unavailable
+        }
+        let runtime = resolved?.objectFields?["runtime"]?.objectFields
         let selection = runtime?["reasoning_selection"] ?? .null
+        let plan = current.isChatGPTPlan ? try IOSChatGPTPlanRoute(selection: current, resolved: resolved, using: store) : nil
         let key: String?
         var binding = current.cloudCredential
         do {
-            if let source = try JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any],
+            if plan != nil {
+                key = nil
+            } else if let source = try JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any],
                let connectionID = source["connectionID"] as? String {
                 guard let endpoint = current.baseURL, let wire = current.wireProtocol else { throw IOSCloudCredentialError.unavailable }
                 let credential = try IOSModelConnectionService(application: store, credentials: credentials).credential(
@@ -292,7 +363,7 @@ public final class ModelSelectionManager {
             model: current.withCloudCredential(binding, apiKey: key),
             profileID: profile.id, revision: profile.revision, parametersJSON: profile.parametersJSON,
             reasoningSummarySupported: summarySupported, reasoningSelection: selection == .null ? nil : selection,
-            reasoningTier: runtime?["reasoning_tier"]?.stringScalar ?? "balanced"
+            reasoningTier: runtime?["reasoning_tier"]?.stringScalar ?? "balanced", chatGPTPlan: plan
         )
     }
 
@@ -333,6 +404,10 @@ public final class ModelSelectionManager {
 
     public static func saveSelectedModel(_ model: ModelInfo) {
         guard let store = IOSApplicationRuntime.shared else { return }
+        saveSelectedModel(model, using: store)
+    }
+
+    static func saveSelectedModel(_ model: ModelInfo, using store: IOSApplicationRuntime) {
         let secured = persistWebHostTokens(in: [model])[0]
         do { try commitSelectedModel(secured, using: store) }
         catch {
@@ -362,9 +437,21 @@ public final class ModelSelectionManager {
             throw IOSApplicationRuntimeError.rejected("The selected default chat model is unavailable.")
         }
         let managedConnection = existing.flatMap { try? JSONSerialization.jsonObject(with: Data($0.sourceJSON.utf8)) as? [String: Any] }?["connectionID"] as? String
-        if managedConnection != nil {
+        if model.isChatGPTPlan {
+            if existing == nil {
+                let status = try store.chatgptPlanStatus()
+                guard status.state == "connected",
+                      let current = status.models?.first(where: { $0.id == model.id })?.modelInfo else {
+                    throw IOSChatGPTPlanError.unavailable
+                }
+                _ = try store.upsertModelProfileCAS(canonicalProfile(for: current, selected: false, existing: nil), expectedRevision: 0)
+            }
+            // Re-selecting must not replace a saved account profile, reset its
+            // parameters, or make an obsolete account the default.
             _ = try resolvedCloudProfileForRun(model, using: store)
-        } else if !model.isLocal, !model.isWebBackend, !model.isChatGPTPlan {
+        } else if managedConnection != nil {
+            _ = try resolvedCloudProfileForRun(model, using: store)
+        } else if !model.isLocal, !model.isWebBackend {
             _ = try publishCloudModel(model, existing: existing, selected: existing?.selected ?? false, using: store)
         } else {
             guard let expected = UInt64(exactly: existing?.revision ?? 0) else {
@@ -736,8 +823,12 @@ nonisolated public extension ModelInfo {
     var isWebBackend: Bool { id.hasPrefix(ModelSelectionManager.webBackendIdPrefix) }
 }
 
-nonisolated struct IOSCloudRunCredentialResolutionError: Error {
+nonisolated struct IOSCloudRunCredentialResolutionError: LocalizedError {
     let underlyingError: Error
+
+    var errorDescription: String? {
+        ((underlyingError as? IOSCloudCredentialError) ?? .unavailable).errorDescription
+    }
 }
 
 nonisolated public struct IOSPairedHostProfile: Codable, Identifiable, Equatable, Sendable {

@@ -63,7 +63,10 @@ async function update() {
             document.title = doc.title;
         }
         const detail = document.querySelector(".detail");
-        if (detail) detail.textContent = state.failure ?? "";
+        if (detail) {
+            detail.textContent = state.failure ?? "";
+            if (!detail.textContent.trim()) detail.closest("details")?.remove();
+        }
         function bindAction(id, command) {
             const button = document.getElementById(id);
             if (!button) return;

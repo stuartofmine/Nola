@@ -40,13 +40,14 @@ internal fun cloudTurnModelSnapshot(
         apiKey = endpoint.apiKey,
         model = model.id,
         wireProtocol = endpoint.wireProtocol,
-        executionCapabilities = model.executionCapabilities,
+        chatGptPlan = endpoint.chatGptPlan,
+        executionCapabilities = endpoint.chatGptPlan?.capabilities ?: model.executionCapabilities,
         temperature = parameters.temperature,
         topP = parameters.topP,
         maxCompletionTokens = parameters.maxCompletionTokens,
     ).withParameters(parameters).withResolvedRuntime(endpoint.resolvedRuntime)
     return AndroidTurnModelSnapshot(
-        model = model,
+        model = if (endpoint.chatGptPlan == null) model else model.copy(executionCapabilities = config.executionCapabilities),
         parameters = parameters,
         client = provider.clientForTurn(config),
         route = androidHttpModelRoute(config),

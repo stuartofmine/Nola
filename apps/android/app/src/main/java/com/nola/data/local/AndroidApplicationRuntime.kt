@@ -1,6 +1,7 @@
 package com.nola.data.local
 
 import android.content.Context
+import com.nola.R
 import com.nola.core.AgentCoreNative
 import com.nola.core.CoreAgentTurnClient
 import com.nola.core.CoreAgentTurnSession
@@ -153,7 +154,25 @@ class AndroidApplicationRuntime(
 
     fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = rwLock.read {
         check(handle != 0L) { "Application is closed" }
-        CoreAgentTurnClient.start(handle, input)
+        withPlanErrors { CoreAgentTurnClient.start(handle, input) }
+    }
+
+    internal fun startAccountStream(input: ByteArray): Long = rwLock.read {
+        check(handle != 0L) { "Application is closed" }
+        withPlanErrors { AgentCoreNative.nativeApplicationLlmStreamStart(handle, input) }
+    }
+
+    private inline fun <T> withPlanErrors(start: () -> T): T = try {
+        start()
+    } catch (error: IllegalStateException) {
+        val message = error.message ?: throw error
+        if (!message.startsWith("chatgpt_plan route unavailable: ")) throw error
+        val resource = when (message.substringAfterLast(": ")) {
+            "chatgpt_plan_reauthorization_required", "invalid_token_response" -> R.string.models_chatgpt_expired
+            "chatgpt_model_unavailable" -> R.string.models_chatgpt_unavailable
+            else -> R.string.models_chatgpt_failed
+        }
+        throw IllegalStateException(applicationContext.getString(resource), error)
     }
 
     private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json")) { runId ->
@@ -614,8 +633,10 @@ class AndroidApplicationRuntime(
     }
     fun deleteProductSetting(key: String): Boolean = mutate("delete_product_setting") { put("key", key) }.extractOkBoolean()
 
-    fun upsertModelProfile(profile: CanonicalModelProfile) {
-        execDomain("model", "upsert_profile") { put("input", json.encodeToJsonElement(CanonicalModelProfile.serializer(), profile)) }
+    fun upsertModelProfile(profile: CanonicalModelProfile, expectedRevision: Long? = null) {
+        mutate("model", expectedRevision = expectedRevision) {
+            put("command", cmd("upsert_profile") { put("input", json.encodeToJsonElement(CanonicalModelProfile.serializer(), profile)) })
+        }
     }
     fun modelProfile(id: String): CanonicalModelProfile? =
         execDomain("model", "get_profile") { put("id", id) }.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }

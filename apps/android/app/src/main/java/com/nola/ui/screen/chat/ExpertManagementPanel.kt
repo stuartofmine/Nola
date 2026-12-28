@@ -51,6 +51,7 @@ import com.nola.data.repository.conversationModelIdentity
 import com.nola.data.repository.expertRoleText
 import com.nola.domain.model.ModelInfo
 import com.nola.ui.components.BuiltinToolNames
+import com.nola.ui.components.NolaAccentPicker
 import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaBadge
 import com.nola.ui.components.NolaChoiceFilterChip
@@ -333,18 +334,10 @@ internal fun ExpertManagementPanel(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        FlowRow(Modifier.fillMaxWidth()) {
-                            ExpertBubbleColor.entries.forEach { swatch ->
-                                val selectedSwatch = swatch == draftColor
-                                Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(enabled = !busy) { draftColorKey = swatch.key }.testTag("expert.editor.color.${swatch.key}"), contentAlignment = Alignment.Center) {
-                                    Box(
-                                        Modifier.size(28.dp).clip(CircleShape).background(swatch.background(darkAppearance))
-                                            .border(if (selectedSwatch) 2.dp else 0.75.dp, if (selectedSwatch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape),
-                                        contentAlignment = Alignment.Center,
-                                    ) { if (selectedSwatch) Icon(Icons.Filled.Check, stringResource(swatch.label), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp)) }
-                                }
-                            }
-                        }
+                        NolaAccentPicker(
+                            draftColor.key, !busy, "expert.editor.color",
+                            label = { stringResource(ExpertBubbleColor.fromKey(it).label) },
+                        ) { draftColorKey = it }
                     }
                 }
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("expert.editor.name"), enabled = !busy,

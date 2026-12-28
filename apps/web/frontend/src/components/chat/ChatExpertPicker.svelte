@@ -1,9 +1,11 @@
 <script lang="ts">
     import { locale, t } from '../../lib/i18n';
-    import type { V2Expert } from '../../lib/v2Chat';
+    import { expertDisplay, type V2Expert, type ExpertLabels } from '../../lib/v2Chat';
 
     let {
         experts,
+        labels,
+        hasFilter,
         loading,
         failed,
         highlightIdx,
@@ -14,6 +16,8 @@
         onmanage,
     }: {
         experts: V2Expert[];
+        labels: ExpertLabels;
+        hasFilter: boolean;
         loading: boolean;
         failed: boolean;
         highlightIdx: number;
@@ -29,38 +33,40 @@
     } = $props();
 </script>
 
-<div bind:this={popupEl} class="expert-popup" role="listbox" aria-label={t($locale, 'rooms.experts')}>
-    {#if loading}
+<div bind:this={popupEl} class="expert-popup" role="listbox" aria-label={t($locale, 'rooms.experts')} aria-busy={loading}>
+    {#if loading && (!experts.length || !labels.size)}
         <p class="expert-popup-empty">{t($locale, 'rooms.loading')}</p>
     {:else if failed}
         <p class="expert-popup-empty">{t($locale, 'rooms.expertCatalogUnavailable')}</p>
         <button type="button" onclick={onrefresh}>{t($locale, 'rooms.refresh')}</button>
     {:else if experts.length === 0}
-        <p class="expert-popup-empty">{t($locale, 'rooms.noExperts')}</p>
+        <p class="expert-popup-empty">{t($locale, hasFilter ? 'capability.noMatches' : 'rooms.noExperts')}</p>
     {:else}
         {#each experts as exp, idx (exp.id)}
+            {@const display = expertDisplay(exp, labels, $locale)}
             {@const expPalette = resolveAccent(exp.id, exp.name, exp.color)}
             <button
                 type="button"
                 role="option"
                 class="expert-option"
+                disabled={loading}
                 class:highlighted={idx === highlightIdx}
                 aria-selected={idx === highlightIdx}
                 style:--expert-accent={expPalette.accent}
                 onclick={() => onselect(exp)}
             >
                 <span class="expert-option-avatar" aria-hidden="true">
-                    {(exp.name.trim() || 'E').slice(0, 1).toUpperCase()}
+                    {(Array.from(display.name.trim())[0] || 'E').toUpperCase()}
                 </span>
                 <span class="expert-option-body">
                     <span class="expert-option-name">
-                        @{exp.name}
+                        {#if display.name !== exp.name}{display.name} · {/if}@{exp.name}
                         {#if exp.executionBackend && exp.executionBackend !== 'nola'}
                             <span class="expert-backend-pill">{exp.executionBackend}</span>
                         {/if}
                     </span>
-                    {#if exp.description}
-                        <small class="muted">{exp.description}</small>
+                    {#if display.description}
+                        <small class="muted">{display.description}</small>
                     {/if}
                 </span>
             </button>

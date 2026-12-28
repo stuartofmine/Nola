@@ -59,6 +59,13 @@ export async function ensureLocaleLoaded(language: Locale): Promise<void> {
     await Promise.all([loadSingleLocale('en'), loadSingleLocale(language)]);
 }
 
+const namedEfforts = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+export function localizedReasoningEffort(language: Locale, level: string): string {
+    const key = level.toLowerCase();
+    if (key === 'automatic') return t(language, 'chatSession.automatic');
+    return namedEfforts.has(key) ? t(language, 'modelDisplay.effort.' + key) : level;
+}
+
 export function localizedToolName(language: Locale, name: string): string {
     const canonical = toolAliases.get(name) ?? name;
     return toolLabels.get(language)?.[canonical] ?? toolLabels.get('en')?.[canonical] ?? name;

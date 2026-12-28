@@ -1570,13 +1570,13 @@ struct MacBotsCenterView: View {
                                 // Card 1: Core Identity
                                 VStack(alignment: .leading, spacing: 12) {
                                     Text(botCopy("identity"))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
+                                        .font(.callout.weight(.semibold))
+                                        .foregroundStyle(.primary)
 
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(botCopy("botName"))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(.primary)
                                         MacBotAppKitTextField(
                                             text: $form.name,
                                             placeholder: botCopy("botNamePlaceholder"),
@@ -1586,22 +1586,22 @@ struct MacBotsCenterView: View {
 
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(botCopy("botRole"))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(.primary)
                                         MacBotAppKitTextField(
                                             text: $form.description,
-                                            placeholder: botCopy("botRole")
+                                            placeholder: botCopy("roleExample")
                                         )
                                         Text(botCopy("roleHint"))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                            .font(.callout)
+                                            .foregroundStyle(.primary)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
 
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(botCopy("accentColor"))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(.secondary)
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(.primary)
                                         HStack(spacing: 12) {
                                             AppleBotAvatarBadge(
                                                 bot: AppleBotReplyIdentity(
@@ -1665,13 +1665,13 @@ struct MacBotsCenterView: View {
                                 // Card 2: Host & Mobile Access
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(botCopy("hostMobileAccess"))
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
+                                        .font(.callout.weight(.semibold))
+                                        .foregroundStyle(.primary)
                                     Toggle(botCopy("allowMobileToggle"), isOn: $form.mobileAccessible)
                                         .toggleStyle(.macSwitch)
                                     Text(botCopy("allowMobileHint"))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .font(.callout)
+                                        .foregroundStyle(.primary)
                                 }
                                 .padding(16)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1722,8 +1722,8 @@ struct MacBotsCenterView: View {
 
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(botCopy("tagsLabel"))
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(.secondary)
+                                                .font(.callout.weight(.medium))
+                                                .foregroundStyle(.primary)
                                             HStack(spacing: 6) {
                                                 MacBotAppKitTextField(
                                                     text: $form.tagInput,
@@ -1759,8 +1759,8 @@ struct MacBotsCenterView: View {
 
                                         VStack(alignment: .leading, spacing: 5) {
                                             Text(botCopy("workspacePath"))
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(.secondary)
+                                                .font(.callout.weight(.medium))
+                                                .foregroundStyle(.primary)
                                             MacBotAppKitTextField(
                                                 text: $form.workspace,
                                                 placeholder: "~/.nola/bots/..."
@@ -1770,8 +1770,8 @@ struct MacBotsCenterView: View {
                                         HStack(spacing: 12) {
                                             VStack(alignment: .leading, spacing: 5) {
                                                 Text(botCopy("executionEngine"))
-                                                    .font(.caption.weight(.medium))
-                                                    .foregroundStyle(.secondary)
+                                                    .font(.callout.weight(.medium))
+                                                    .foregroundStyle(.primary)
                                                 Picker(botCopy("executionEngine"), selection: $form.backend) {
                                                     Text("Nola (Default)").tag("")
                                                     Text(verbatim: "Codex").tag("codex")
@@ -1791,8 +1791,8 @@ struct MacBotsCenterView: View {
 
                                             VStack(alignment: .leading, spacing: 5) {
                                                 Text(botCopy("modelOverride"))
-                                                    .font(.caption.weight(.medium))
-                                                    .foregroundStyle(.secondary)
+                                                    .font(.callout.weight(.medium))
+                                                    .foregroundStyle(.primary)
                                                 MacBotAppKitTextField(
                                                     text: $form.model,
                                                     placeholder: botCopy("modelPlaceholder")
@@ -1803,8 +1803,8 @@ struct MacBotsCenterView: View {
                                         HStack(spacing: 12) {
                                             VStack(alignment: .leading, spacing: 5) {
                                                 Text(botCopy("reasoningEffort"))
-                                                    .font(.caption.weight(.medium))
-                                                    .foregroundStyle(.secondary)
+                                                    .font(.callout.weight(.medium))
+                                                    .foregroundStyle(.primary)
                                                 Picker(botCopy("reasoningEffort"), selection: $form.reasoningEffort) {
                                                     Text(botCopy("automatic")).tag("")
                                                     Text(String(localized: "reasoning.effort.none", table: "Reasoning")).tag("none")
@@ -1820,8 +1820,8 @@ struct MacBotsCenterView: View {
 
                                             VStack(alignment: .leading, spacing: 5) {
                                                 Text(botCopy("permissionProfile"))
-                                                    .font(.caption.weight(.medium))
-                                                    .foregroundStyle(.secondary)
+                                                    .font(.callout.weight(.medium))
+                                                    .foregroundStyle(.primary)
                                                 Picker(botCopy("permissionProfile"), selection: $form.permissionProfile) {
                                                     Text(botCopy("inheritHostDefault")).tag("")
                                                     ForEach(MacPermissionMode.allCases) { mode in

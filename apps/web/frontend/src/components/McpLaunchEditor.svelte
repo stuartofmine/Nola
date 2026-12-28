@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { slideTabs } from '../lib/slideTabs';
     import { parseMcpLaunch } from '../lib/capabilities';
     import { locale, t } from '../lib/i18n';
 
@@ -23,7 +24,7 @@
 </script>
 
 <div class="launch-fields">
-    <div class="tabs" role="group" aria-label={t($locale, 'capability.launch')}>
+    <div class="tabs" use:slideTabs={jsonMode} role="group" aria-label={t($locale, 'capability.launch')}>
         <button type="button" disabled={!fields} aria-pressed={!jsonMode} onclick={() => showJson = false}>{t($locale, 'capability.launchForm')}</button>
         <button type="button" aria-pressed={jsonMode} onclick={() => showJson = true}>JSON</button>
     </div>
@@ -57,7 +58,7 @@
     .launch-fields { display: grid; gap: 12px; min-width: 0; }
     .launch-fields label { font-weight: 550; gap: 6px; }
     .launch-fields input, .launch-fields textarea { min-height: var(--control-hit-size); font-weight: 400; font-family: var(--font-mono, ui-monospace, monospace); }
-    .launch-fields .tabs { max-width: 100%; border-radius: 12px; }
+    .launch-fields .tabs { --tab-radius: 9px; max-width: 100%; border-radius: 12px; }
     .launch-fields .tabs button { min-height: 30px; border-radius: 9px; }
     @media (pointer: coarse), (max-width: 760px) {
         .launch-fields .tabs button { min-height: 44px; }

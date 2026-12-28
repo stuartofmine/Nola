@@ -3,6 +3,7 @@ import type { Locale } from '../i18n';
 const languages: readonly Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 type Translations = readonly [string, string, string, string, string, string, string, string, string];
 const entries: Record<string, Translations> = {
+    'local.searchCompact': ["搜索模型或粘贴链接", "Model name or link", "Modellname oder Link", "Nombre o enlace", "Nom ou lien du modèle", "モデル名またはリンク", "Название или ссылка", "搜尋模型或貼上連結", "모델 이름 또는 링크"],
     'local.find': ['查找本地模型', 'Find a local model', 'Lokales Modell suchen', 'Buscar un modelo local', 'Rechercher un modèle local', 'ローカルモデルを探す', 'Найти локальную модель', '尋找本機模型', '로컬 모델 찾기'],
     'local.engine': ['推理引擎', 'Inference engine', 'Inferenz-Engine', 'Motor de inferencia', 'Moteur d’inférence', '推論エンジン', 'Движок инференса', '推論引擎', '추론 엔진'],
     'local.source': ['下载来源', 'Download source', 'Downloadquelle', 'Fuente de descarga', 'Source de téléchargement', 'ダウンロード元', 'Источник загрузки', '下載來源', '다운로드 소스'],

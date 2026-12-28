@@ -311,11 +311,7 @@ internal fun ConversationListScreen(
                                     if (onCancelSelection != null) {
                                         TextButton(onClick = onCancelSelection) { Text(stringResource(R.string.common_back)) }
                                     } else {
-                                        TextButton(onClick = onNewConversation) {
-                                            Icon(painterResource(R.drawable.nola_edit), null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(stringResource(R.string.chat_new_chat))
-                                        }
+                                        NolaEmptyAction(stringResource(R.string.chat_new_chat), painterResource(R.drawable.nola_edit), onNewConversation)
                                     }
                                     if (onConnectHost != null && onHandoff == null) {
                                         OutlinedButton(onClick = onConnectHost, modifier = Modifier.testTag("chat.empty.connectHost")) {
@@ -325,7 +321,20 @@ internal fun ConversationListScreen(
                                         }
                                     }
                                 }
-                            }) else null,
+                            }) else ({
+                                Button(
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                        needsResponseOnly = false
+                                        onSearchChange("")
+                                    },
+                                    modifier = Modifier.testTag("chat.conversations.reset"),
+                                    colors = nolaPrimaryButtonColors(), elevation = nolaFlatButtonElevation(),
+                                ) {
+                                    Text(stringResource(if (needsResponseOnly) R.string.notifications_reset_filters else R.string.notifications_clear_search))
+                                }
+                            }),
                         )
                     }
                 }

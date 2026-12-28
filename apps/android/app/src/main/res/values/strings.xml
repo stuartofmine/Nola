@@ -204,11 +204,11 @@
     <string name="chat_memory_saved">Memory saved.</string>
     <string name="chat_run_compact">Run compact</string>
     <string name="chat_mcp_endpoints">MCP endpoints</string>
-    <string name="chat_no_mcp_endpoints">No MCP endpoints configured yet.</string>
+    <string name="chat_no_mcp_endpoints">No MCP servers yet</string>
     <string name="chat_endpoint_url">Endpoint URL</string>
     <string name="chat_mcp_endpoint_placeholder">http://10.0.2.2:3000</string>
     <string name="chat_new_mcp_server">New MCP Server</string>
-    <string name="chat_add_mcp_endpoint">Add MCP endpoint</string>
+    <string name="chat_add_mcp_endpoint">Add MCP server</string>
     <string name="chat_user_documents">User documents</string>
     <string name="chat_no_documents">No documents uploaded yet.</string>
     <string name="chat_characters_format">%1$d characters</string>
@@ -501,7 +501,7 @@
     <string name="intelligence_preferences_subtitle">How you want Nola to work and respond</string>
     <string name="intelligence_preferences_empty">No durable preferences yet. Add one directly or let Nola learn naturally.</string>
     <string name="intelligence_empty_title">Nothing saved yet</string>
-    <string name="intelligence_capability_empty_title">No capability added yet</string>
+    <string name="intelligence_capability_empty_title">No skills yet</string>
     <string name="intelligence_memories_title">Long-term memory</string>
     <string name="intelligence_memories_subtitle">Facts worth carrying into future conversations</string>
     <string name="intelligence_memories_empty">No long-term facts have been saved yet.</string>
@@ -972,7 +972,7 @@
     <string name="chat_search_loaded_scope">Searches messages currently loaded on this device.</string>
     <string name="tab_activity">Activity</string>
     <string name="models_saved_not_activated">Model saved but not activated. Review its settings and model capabilities.</string>
-    <string name="mcp_mobile_http_execution">HTTP MCP runs on this device after approval. Each tool call sends its result to the selected model. Process servers require a connected Host.</string>
+    <string name="mcp_mobile_http_execution">With your approval, this device calls tools over HTTP and sends the results to the current model. Process-based servers run on a connected computer.</string>
     <string name="mcp_permission_http_server">Configured HTTP server</string>
     <string name="mcp_permission_server_and_model">HTTP server and selected model</string>
     <string name="models_reasoning_effort">Reasoning effort</string>
@@ -1087,7 +1087,7 @@
     <string name="chat_permission_install_github_skill">Download and enable a Skill from %1$s for future chats on this phone.</string>
     <string name="harness_plugins">Plugins</string>
     <string name="harness_device_note">Connect the computer that runs your plugins to use them here.</string>
-    <string name="harness_connect">Connect desktop Host</string>
+    <string name="harness_connect">Connect a computer</string>
     <string name="harness_changed">Host pairing changed. Open plugin management again.</string>
     <string name="chat_role_user">You</string>
     <string name="chat_ui_entry_unavailable">Interactive entry is unavailable.</string>
@@ -1126,7 +1126,7 @@
     <string name="chat_role_system">System</string>
     <string name="activity_technical_details">Technical details</string>
     <string name="scheduled_required_fields_hint">Fill in the name, instructions, and a valid schedule time to save.</string>
-    <string name="knowledge_search_hint">Search knowledge</string>
+    <string name="knowledge_search_hint">Search titles, key points or wikis</string>
     <string name="knowledge_search_empty">No matching knowledge found</string>
     <string name="expert_empty_title">No experts yet</string>
     <string name="expert_empty_message">Create an expert to reuse custom instructions, models, and tools.</string>
@@ -1175,6 +1175,7 @@
     <string name="models_device_fit_best">Best fit</string>
     <string name="models_device_fit_light">Fast &amp; light</string>
     <string name="models_device_fit_large">Large</string>
+    <string name="markdown_table_title">Table</string>
     <string name="markdown_code_block_default_label">Code</string>
     <string name="chat_access_title">Conversation access</string>
     <string name="chat_access_host">Nola runs this chat on your computer. Manage tool and data access on that computer.</string>
@@ -1334,10 +1335,18 @@
     <string name="reply_attribution_external_agent">External Agent</string>
     <string name="reply_attribution_via_backend">via %1$s</string>
     <string name="models_chatgpt_title">Sign in with ChatGPT</string>
-    <string name="models_chatgpt_subtitle">Import your ChatGPT account to use GPT models directly without an API key.</string>
+    <string name="models_chatgpt_subtitle">No separate API key needed.</string>
+    <string name="models_connections_api_title">Add a model via API</string>
+    <string name="models_connections_api_detail">Choose a provider or enter a custom endpoint.</string>
     <string name="models_chatgpt_sign_in_button">Sign in with ChatGPT</string>
     <string name="models_chatgpt_pending">Waiting for browser authorization…</string>
     <string name="models_chatgpt_reopen">Open</string>
+    <string name="models_chatgpt_expired">Your ChatGPT session has expired. Sign in again under Connections.</string>
+    <string name="models_chatgpt_unavailable">This model is unavailable for the current ChatGPT account. Check your sign-in under Connections or choose another model.</string>
+    <string name="models_chatgpt_invalid">Couldn’t verify the sign-in details from ChatGPT. Please sign in again.</string>
+    <string name="models_chatgpt_incomplete">ChatGPT authorization didn’t finish. Please sign in again.</string>
+    <string name="models_chatgpt_failed">Couldn’t complete the ChatGPT account request. Please try again later.</string>
+    <string name="models_chatgpt_browser">Couldn’t open the ChatGPT sign-in page. Check your browser settings and try again.</string>
     <string name="models_chatgpt_refresh">Refresh models</string>
     <string name="models_chatgpt_sign_out">Sign Out</string>
     <string name="models_chatgpt_use">Use</string>
@@ -1355,7 +1364,7 @@
     <string name="policy_reason_computer_control">Controlling the desktop requires your approval.</string>
     <string name="policy_reason_delete_file">Deleting files requires your approval.</string>
     <string name="policy_reason_cautious_overwrite">Overwriting an existing file via %1$s requires your approval in Cautious mode.</string>
-    <string name="policy_reason_cautious_tool">Running %1$s requires your approval.</string>
+    <string name="policy_reason_cautious_tool">Confirm whether to allow “%1$s”.</string>
     <string name="policy_reason_outside_workspace">Running %1$s outside the workspace requires your approval.</string>
     <string name="policy_reason_mutating_mcp">Running mutating MCP tool %1$s requires your approval.</string>
     <string name="policy_reason_network_tool">Running network tool %1$s requires your approval.</string>
@@ -1875,4 +1884,12 @@
     <string name="chat_copy_session_id">Copy conversation ID</string>
     <string name="chat_session_id_copied">ID copied. Paste it into another chat to refer to this one.</string>
     <string name="chat_session_id_failed">Couldn’t get the conversation ID. Check the connection.</string>
+    <string name="intelligence_capability_search">Search capabilities</string>
+    <string name="intelligence_capability_no_match">No matching capabilities</string>
+    <string name="intelligence_plugins_title">Use your computer’s plugins in chat</string>
+    <string name="intelligence_plugins_manage">Manage plugins</string>
+    <string name="intelligence_skills_help">Save repeatable steps as a skill, then enable it to use it in chat.</string>
+    <string name="chat_queue_to_first">Go to first</string>
+    <string name="chat_queue_to_last">Go to last</string>
+    <string name="host_model_inherited">Use computer settings</string>
 </resources>

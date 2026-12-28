@@ -172,6 +172,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         #endif
     }
 
+    @MainActor
     func testManualConnectionReopensWithOneAccountAndCoreProfiles() throws {
         #if targetEnvironment(simulator)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -208,6 +209,15 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             XCTAssertEqual(source["credentialAccount"] as? String, current.reference)
             XCTAssertEqual(source["connectionID"] as? String, first.id)
             XCTAssertFalse(profile.sourceJSON.contains("ios-isolated"))
+            let model = try XCTUnwrap(ModelSelectionManager.modelInfo(from: profile))
+            let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: reopened.application)
+            XCTAssertNil(resolved.chatGPTPlan)
+            XCTAssertTrue(resolved.model.apiKey == current.secret)
+        }
+        service.credentials.delete(current.reference)
+        let model = try XCTUnwrap(profiles.first.flatMap(ModelSelectionManager.modelInfo(from:)))
+        XCTAssertThrowsError(try ModelSelectionManager.resolvedCloudProfileForRun(model, using: reopened.application)) {
+            XCTAssertTrue($0 is IOSCloudRunCredentialResolutionError)
         }
         #else
         throw XCTSkip("Simulator only")
@@ -741,6 +751,77 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testPagedConversationAndArchivedSearchAfterReopening() async throws {
+        #if targetEnvironment(simulator)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("archived-search.db")
+        let id: UUID
+        let marker = "FOLDED-QA-245"
+        let family = "👩🏽‍💻"
+        let archived = String(repeating: family, count: 210) + marker
+        do {
+            let runtime = try IOSApplicationRuntime(databaseURL: url)
+            let store = try LocalConversationStore(applicationRuntime: runtime)
+            id = try store.createConversation(title: "归档检索", language: "zh-Hans").id
+            let rows = (0..<265).map { index -> ConversationMessage in
+                let text: String
+                switch index {
+                case 0: text = "SNAP-104"
+                case 1: text = archived
+                case 264: text = "Active \(marker)"
+                default: text = "第 \(index) 条消息"
+                }
+                return ConversationMessage(
+                    conversationId: id, role: index.isMultiple(of: 2) ? .user : .assistant,
+                    text: text,
+                    createdAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(index))
+                )
+            }
+            try store.importMessages(conversationId: id, messages: rows, source: .externalArchive)
+            let history = try store.getMessages(conversationId: id, limit: 0)
+            XCTAssertEqual(history.map(\.text), rows.map(\.text))
+            let source = try store.prepareContextCompaction(conversationId: id)
+            let input = AgentCoreContextPrepareInput(
+                messages: history.map {
+                    AgentCoreContextPrepareMessage(id: $0.canonicalMessageID, role: $0.role.rawValue, content: $0.text)
+                },
+                platform: .ios, budget: .init(contextWindowTokens: 32_768), mode: .forceSummary
+            )
+            let plan = try store.prepareContextMaintenance(source: source, input: input)
+            let archive = try XCTUnwrap(plan.output.archiveRequest)
+            XCTAssertTrue(archive.messageIds.contains(history[1].canonicalMessageID))
+            XCTAssertFalse(archive.messageIds.contains(history[264].canonicalMessageID))
+            try store.commitContextMaintenance(plan: plan, validatedSource: store.prepareContextCompaction(conversationId: id),
+                                               currentInput: input, summary: "保留会话摘要 ATLAS-607")
+        }
+        let runtime = try IOSApplicationRuntime(databaseURL: url)
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let manager = DefaultContextManager(store: store, profileStore: CanonicalChatMemoryProfileStore(applicationRuntime: runtime))
+        let active = try await runtime.hasActiveConversationRun(id: id)
+        XCTAssertFalse(active)
+        let tail = try store.getMessages(conversationId: id, limit: 130)
+        XCTAssertEqual(tail.count, 130)
+        XCTAssertEqual(tail.first?.text, "第 135 条消息")
+        XCTAssertEqual(tail.last?.text, "Active \(marker)")
+        let matches = try await manager.searchRawMemory(for: id, query: marker.lowercased())
+        XCTAssertEqual(matches.map(\.source), [.archivedMessage])
+        let preview = try XCTUnwrap(matches.first?.preview)
+        XCTAssertTrue(preview.hasPrefix("…" + family))
+        XCTAssertTrue(preview.hasSuffix(marker))
+        let snapshot = try await manager.searchRawMemory(for: id, query: "SNAP-104")
+        let summary = try await manager.searchRawMemory(for: id, query: "ATLAS-607")
+        let missing = try await manager.searchRawMemory(for: id, query: "UNMATCHED-245")
+        XCTAssertTrue(snapshot.contains { $0.source == .compactSnapshot })
+        XCTAssertTrue(summary.contains { $0.source == .sessionMemory })
+        XCTAssertTrue(missing.isEmpty)
+        #else
+        throw XCTSkip("Uses an isolated simulator database")
+        #endif
+    }
+
+    @MainActor
     func testLocalConversationExportsCompleteUTF8Transcript() async throws {
         #if targetEnvironment(simulator)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1210,6 +1291,371 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testRefusedHostCoalescesReadsAndManualRetryReconnects() async throws {
+        guard let cfg = loadBootstrapEnv(),
+              let port = ProcessInfo.processInfo.environment["NOLA_REAL_E2E_RECONNECT_PORT"].flatMap(UInt16.init),
+              let base = URL(string: "http://127.0.0.1:\(port)") else {
+            throw XCTSkip("Requires an isolated real Host started after the first refused connection")
+        }
+        actor Attempts {
+            var count = 0
+            func record() { count += 1 }
+        }
+        let attempts = Attempts()
+        let probe = base.appendingPathComponent("api/health")
+        // A closed loopback port refuses the real URLSession connection.
+        // Count physical reads across concurrent callers, not UI error events.
+        let failures = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<29 {
+                group.addTask {
+                    do {
+                        try await IOSHostReadGate.read(from: base) {
+                            await attempts.record()
+                            _ = try await URLSession.shared.data(from: probe)
+                        }
+                        return false
+                    } catch {
+                        return IOSHostReadGate.offlineCode(error) == .cannotConnectToHost
+                    }
+                }
+            }
+            var count = 0
+            for await refused in group where refused { count += 1 }
+            return count
+        }
+        XCTAssertEqual(failures, 29)
+        let physical = await attempts.count
+        XCTAssertEqual(physical, 1)
+
+        let fixtures = URL(filePath: cfg.fixture_dir)
+        try Data().write(to: fixtures.appendingPathComponent("reconnect-start"))
+        let ready = fixtures.appendingPathComponent("reconnect-ready").path
+        for _ in 0..<150 where !FileManager.default.fileExists(atPath: ready) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard FileManager.default.fileExists(atPath: ready) else { return XCTFail("The real Host did not start") }
+        let provider = WebAgentProvider(config: .init(baseURL: base, token: cfg.token))
+        let automatic = await WebAgentProvider.probeHostLatency(baseURL: base, token: cfg.token)
+        XCTAssertFalse(automatic.isReachable, "A background probe bypassed the backoff")
+        let owner = UUID().uuidString
+        let host = try AppleContinuityHost(endpoint: WebAgentProvider.makeEndpoint(baseURL: base, token: cfg.token),
+                                           hostID: "reconnect-test", displayName: "Test")
+        let source = IOSConversationSource.host(try AppleHostConversationClient(host: host, owner: owner))
+        let pins = WebAgentProvider(config: .init(baseURL: base, token: cfg.token, expectedHostId: host.hostID))
+        do {
+            _ = try await source.status()
+            XCTFail("Handoff status bypassed backoff")
+        } catch { XCTAssertEqual(IOSHostReadGate.offlineCode(error), .cannotConnectToHost) }
+        do {
+            _ = try await pins.conversationPins([owner])
+            XCTFail("Directory pins bypassed backoff")
+        } catch { XCTAssertEqual(IOSHostReadGate.offlineCode(error), .cannotConnectToHost) }
+        do {
+            _ = try await provider.hostAgentSettings()
+            XCTFail("Settings bypassed the refusal on the same origin")
+        } catch { XCTAssertFalse(error is CancellationError) }
+
+        _ = try await provider.hostAgentSettings(retry: true)
+        let recovered = await WebAgentProvider.probeHostLatency(baseURL: base, token: cfg.token)
+        XCTAssertTrue(recovered.isReachable)
+        let denied = await WebAgentProvider.probeHostLatency(baseURL: base, token: UUID().uuidString)
+        XCTAssertFalse(denied.isReachable, "Authenticated responses must not be shared")
+        let accepted = await WebAgentProvider.probeHostLatency(baseURL: base, token: cfg.token)
+        XCTAssertTrue(accepted.isReachable, "A rejected credential must not mark the Host offline")
+        print("NOLA_HOST_RECONNECT callers=\(failures) physical=\(physical) recovered=\(recovered.isReachable)")
+    }
+
+    @MainActor
+    func testConversationWorkspaceFollowsAppContainerAfterRelaunch() async throws {
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: temp) }
+        let containers = temp.appendingPathComponent("Containers/Data/Application")
+        let old = containers.appendingPathComponent(UUID().uuidString)
+        let new = containers.appendingPathComponent(UUID().uuidString)
+        func root(_ container: URL) -> URL {
+            container.appendingPathComponent("Library/Application Support/Nola")
+        }
+        func open(_ container: URL) throws -> IOSApplicationRuntime {
+            try IOSApplicationRuntime(databaseURL: root(container).appendingPathComponent("nola-product.db"))
+        }
+        let project = root(old).appendingPathComponent("Project")
+        try files.createDirectory(at: project, withIntermediateDirectories: true)
+        let chat = UUID().uuidString, explicit = UUID().uuidString
+        let botChat = UUID().uuidString, unbound = UUID().uuidString, inherited = UUID().uuidString
+        func review(_ runtime: IOSApplicationRuntime, _ id: String) throws -> String {
+            let result = try runtime.executeAgentCommand(.object([
+                "type": .string("workspace_review"), "conversation_id": .string(id)
+            ]))
+            return try XCTUnwrap(result.objectFields?["workspace_root"]?.stringScalar)
+        }
+        func createHistory() throws -> (id: String, folder: String) {
+            let runtime = try open(old)
+            try runtime.createConversation(id: chat, title: "History", settingsJSON: "{}",
+                                           createdAtMs: 1_000, updatedAtMs: 1_000)
+            _ = try runtime.executeAgentCommand(.object([
+                "type": .string("create_conversation"),
+                "input": .object(["id": .string(inherited), "title": .string("Inherited"),
+                                  "workspace_root": .string("")])
+            ]))
+            _ = try runtime.executeAgentCommand(.object([
+                "type": .string("create_conversation"),
+                "input": .object(["id": .string(explicit), "title": .string("Project"),
+                                  "workspace_root": .string(project.path)])
+            ]))
+            let bot = try runtime.executeAgentCommand(.object([
+                "type": .string("bot_upsert"), "name": .string("Research")
+            ]))
+            let id = try XCTUnwrap(bot.objectFields?["bot"]?.objectFields?["id"]?.stringScalar)
+            _ = try runtime.executeAgentCommand(.object([
+                "type": .string("bot_conversation_create"), "bot_id": .string(id),
+                "conversation_id": .string(botChat)
+            ]))
+            let workspace = try review(runtime, botChat)
+            _ = try runtime.executeAgentCommand(.object([
+                "type": .string("bot_doc_write"), "bot_id": .string(id),
+                "doc": .string("memory.md"), "content": .string("Remember across launches")
+            ]))
+            // The same path alone does not confer a binding to this Bot.
+            _ = try runtime.executeAgentCommand(.object([
+                "type": .string("create_conversation"),
+                "input": .object(["id": .string(unbound), "title": .string("Unbound"),
+                                  "workspace_root": .string(workspace)])
+            ]))
+            return (id, URL(fileURLWithPath: workspace).lastPathComponent)
+        }
+        let bot = try createHistory()
+        // A normal cold start keeps the original directory.
+        XCTAssertEqual(try review(open(old), chat), root(old).resolvingSymlinksInPath().path)
+        XCTAssertEqual(try review(open(old), explicit), project.resolvingSymlinksInPath().path)
+        // Move the real store and all its siblings under a new data-container UUID.
+        try files.moveItem(at: old, to: new)
+        let reopened = try open(new)
+        XCTAssertEqual(try review(reopened, chat), root(new).resolvingSymlinksInPath().path)
+        XCTAssertEqual(try review(reopened, inherited), root(new).resolvingSymlinksInPath().path)
+        _ = try reopened.executeAgentCommand(.object([
+            "type": .string("read_conversation_tool_sources"), "conversation_id": .string(chat)
+        ]))
+        // Explicit project roots do not silently move to another folder, even
+        // when an identically named folder exists in the new container.
+        XCTAssertTrue(files.fileExists(atPath: root(new).appendingPathComponent("Project").path))
+        XCTAssertThrowsError(try review(reopened, explicit)) { error in
+            XCTAssertTrue(String(describing: error).contains("workspace_unavailable"), "\(error)")
+            XCTAssertEqual(error.localizedDescription, String(localized: "runtime.error.workspace_unavailable"))
+        }
+        let moved = root(new).appendingPathComponent("bots").appendingPathComponent(bot.folder)
+        XCTAssertEqual(try review(reopened, botChat), moved.resolvingSymlinksInPath().path)
+        XCTAssertThrowsError(try review(reopened, unbound))
+        let doc = try reopened.executeAgentCommand(.object([
+            "type": .string("bot_doc_read"), "bot_id": .string(bot.id), "doc": .string("memory.md")
+        ]))
+        XCTAssertEqual(doc.objectFields?["content"]?.stringScalar, "Remember across launches")
+        _ = try reopened.executeAgentCommand(.object([
+            "type": .string("bot_doc_write"), "bot_id": .string(bot.id), "doc": .string("memory.md"),
+            "expected_content": .string("Remember across launches"), "content": .string("After relaunch")
+        ]))
+        // The Bot now records the new location, while the original session still holds the old path.
+        XCTAssertEqual(try review(reopened, botChat), moved.resolvingSymlinksInPath().path)
+        XCTAssertThrowsError(try review(reopened, unbound))
+        let stored = root(new).appendingPathComponent("preserved")
+        try files.moveItem(at: moved, to: stored)
+        XCTAssertThrowsError(try review(reopened, botChat))
+        try files.createSymbolicLink(at: moved, withDestinationURL: root(new).appendingPathComponent("Project"))
+        XCTAssertThrowsError(try review(reopened, botChat))
+        try files.removeItem(at: moved)
+        try files.moveItem(at: stored, to: moved)
+        XCTAssertEqual(try review(reopened, botChat), moved.resolvingSymlinksInPath().path)
+        let rows = try IOSWorkspaceReadFacts.conversationDirectory(runtime: reopened)
+        XCTAssertEqual(Set(rows.map(\.canonicalID)), [chat, inherited, explicit, botChat, unbound])
+
+        // Reach the real embedded send boundary on an offline device. Stop
+        // after Core commits the input, without a provider or an API key.
+        for id in [explicit, unbound, chat, inherited, botChat] {
+            let turn = IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
+            let input: [String: Any] = [
+                "conversation_id": id, "run_id": turn.submissionID, "user_message_id": turn.userMessageID,
+                "assistant_message_id": turn.assistantMessageID, "prompt": "Reopen", "resume": true,
+                "publish_live_journal": true, "persist_user_message": true, "permission_profile": "cautious",
+                "mobile_safe_builtins": true, "network_allowed": false,
+                "route": ["protocol": "openai_responses", "endpoint": "http://127.0.0.1:1/v1",
+                          "model": "gpt-4.1-mini", "context_window": 16_384, "max_output_tokens": 512]
+            ]
+            let pump = try XCTUnwrap(reopened.withStreamHandle { AppleCoreAgentTurnPump(application: $0, request: input) })
+            let result = await Task.detached(priority: .utility) { () -> String in
+                defer { pump.close() }
+                let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+                while ContinuousClock.now < deadline {
+                    guard let row = pump.poll(), let name = row["kind"] as? String else { continue }
+                    switch name {
+                    case "user_message_committed": return row["message_id"] as? String ?? name
+                    case "turn_failed", "eof", "turn_completed": return row["error"] as? String ?? name
+                    default: continue
+                    }
+                }
+                return "timeout"
+            }.value
+            let history = try XCTUnwrap(reopened.loadConversation(id: id))
+            let sent = history.messages.filter { $0.role == "user" }.map(\.id)
+            if id == explicit || id == unbound {
+                XCTAssertEqual(result, "workspace_unavailable")
+                XCTAssertTrue(sent.isEmpty)
+            } else {
+                XCTAssertEqual(result, turn.userMessageID)
+                XCTAssertEqual(sent, [turn.userMessageID])
+            }
+        }
+    }
+
+    @MainActor
+    func testChatGPTAccountSelectionReopensWithoutAnAPIKey() async throws {
+        #if targetEnvironment(simulator)
+        guard let cfg = loadBootstrapEnv() else { throw XCTSkip("Requires the isolated mobile vault fixture") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = URL(filePath: cfg.fixture_dir).appendingPathComponent("chatgpt-expired")
+        for file in ["vault.chatgpt-plan.json", "vault.chatgpt-plan.json.key"] {
+            try FileManager.default.copyItem(at: fixture.appendingPathComponent(file), to: dir.appendingPathComponent(file))
+        }
+        let database = dir.appendingPathComponent("account.db")
+        let runtime = try IOSApplicationRuntime(databaseURL: database)
+        let status = try runtime.chatgptPlanStatus()
+        XCTAssertEqual(status.state, "connected")
+        let model = try XCTUnwrap(status.models?.first?.modelInfo)
+        let params = ModelParameters.defaults(isLocal: false)
+        try ModelSelectionManager.commitSelectedModel(model, using: runtime)
+        let originalRevision = try XCTUnwrap(runtime.modelProfile(id: model.id)?.revision)
+        try ModelSelectionManager.commitSelectedModel(model, using: runtime)
+        XCTAssertEqual(try runtime.modelProfile(id: model.id)?.revision, originalRevision)
+        let store = try LocalConversationStore(applicationRuntime: runtime)
+        let conversation = try store.createConfiguredConversation(title: "Account", language: nil, model: model,
+                                                                  parameters: params, permission: nil)
+        let reopened = try IOSApplicationRuntime(databaseURL: database)
+        let app = ServiceContainer(applicationRuntime: reopened)
+        let manager = try XCTUnwrap(app.chatManager)
+        manager.currentConversationId = conversation.id
+        let saved = try XCTUnwrap(manager.getCurrentModel())
+        XCTAssertEqual(saved.id, model.id)
+        XCTAssertNil(saved.apiKey)
+        XCTAssertNil(saved.cloudCredential)
+        XCTAssertNil(manager.modelFallbackNotice)
+        XCTAssertTrue((app.llmClient as? ModelService)?.currentProvider() is OpenAIProvider)
+        let prepared = try IOSPreparedRunModel.prepare(model: saved, parameters: params, using: reopened)
+        let payload = IOSCoreAgentTurnRunner.buildRoutePayload(preparedModel: prepared, enableThinking: true)
+        XCTAssertNil(payload["api_key"])
+        XCTAssertEqual(payload["model"] as? String, model.id)
+        XCTAssertEqual(payload["endpoint"] as? String, model.baseURL)
+        let route = try prepared.prepareHostInvocation().route.objectFields
+        XCTAssertEqual(route?["protocol"], .string("siwc_responses"))
+        XCTAssertEqual(route?["credential_source"]?.objectFields?["account_id"]?.stringScalar, model.baseURL)
+        XCTAssertTrue(prepared.supportsToolCalls)
+
+        // The catalog is intact but the credential expired and has no refresh
+        // token. Admission must stop in Core before contacting a provider.
+        do {
+            _ = try await prepared.client.chat(message: "E2E", systemPrompt: nil, enableThinking: false, timeout: 10)
+            XCTFail("A stale account must not be used")
+        } catch { XCTAssertEqual(error as? IOSChatGPTPlanError, .expired, "\(error)") }
+        do {
+            _ = try await manager.processMessage("E2E")
+            XCTFail("The agent must require sign-in for this expired account")
+        } catch { XCTAssertEqual(error as? IOSChatGPTPlanError, .expired, "\(error)") }
+        XCTAssertFalse(manager.processingState.blocksInput)
+        XCTAssertEqual(try reopened.chatgptPlanAction("disconnect").state, "signed_out")
+        XCTAssertThrowsError(try ModelSelectionManager.commitSelectedModel(saved, using: reopened)) {
+            XCTAssertEqual($0 as? IOSChatGPTPlanError, .unavailable)
+        }
+        manager.currentConversationId = nil
+        manager.currentConversationId = conversation.id
+        XCTAssertEqual(manager.modelFallbackNotice, IOSChatGPTPlanError.unavailable.localizedDescription)
+        XCTAssertFalse((manager.selectedExecution?.effectiveLLMClient as? ModelService)?.currentProvider() is OpenAIProvider)
+        manager.selectModel(saved, persistAsDefault: false)
+        XCTAssertEqual(manager.modelFallbackNotice, IOSChatGPTPlanError.unavailable.localizedDescription)
+        XCTAssertFalse((app.llmClient as? ModelService)?.currentProvider() is OpenAIProvider)
+        XCTAssertThrowsError(try ModelSelectionManager.resolvedCloudProfileForRun(saved, using: reopened)) {
+            XCTAssertEqual($0 as? IOSChatGPTPlanError, .unavailable, "\($0)")
+        }
+        XCTAssertNotNil(try store.getConversation(conversationId: conversation.id))
+        #else
+        throw XCTSkip("Simulator only")
+        #endif
+    }
+
+    @MainActor
+    func testChatGPTLoopbackSignInLifecycle() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("login.db"))
+        let start = try runtime.chatgptPlanAction("start")
+        let first = try XCTUnwrap(start.attemptId)
+        let page = try XCTUnwrap(start.authorizationPage)
+        let pending = try runtime.chatgptPlanStatus()
+        XCTAssertNil(pending.authorizationUrl)
+        XCTAssertTrue(pending.preservingAuthorization(from: start).authorizationPage?.url == page.url)
+        let cancelled = try runtime.chatgptPlanAction("cancel", attemptId: first)
+        XCTAssertNil(cancelled.failureMessage)
+        XCTAssertNil(cancelled.preservingAuthorization(from: start).authorizationPage)
+        // Immediately restarting must still use a registered redirect.
+        let next = try runtime.chatgptPlanAction("start")
+        let nextPage = try XCTUnwrap(next.authorizationPage)
+        XCTAssertNotEqual(first, nextPage.id)
+        let stale = try runtime.chatgptPlanAction("cancel", attemptId: first)
+        XCTAssertEqual(stale.state, "pending")
+        XCTAssertNil(stale.preservingAuthorization(from: start).authorizationPage)
+        let fields = try XCTUnwrap(URLComponents(url: nextPage.url, resolvingAgainstBaseURL: false)?.queryItems)
+        let redirect = try XCTUnwrap(fields.first { $0.name == "redirect_uri" }?.value)
+        let state = try XCTUnwrap(fields.first { $0.name == "state" }?.value)
+        let destination = try XCTUnwrap(URLComponents(string: redirect))
+        XCTAssertEqual(destination.scheme, "http")
+        XCTAssertEqual(destination.host, "localhost")
+        XCTAssertTrue([1455, 1457].contains(destination.port ?? 0))
+        XCTAssertEqual(destination.path, "/auth/callback")
+        XCTAssertEqual(fields.first { $0.name == "code_challenge_method" }?.value, "S256")
+        // Exercise the real Core HTTP listener, without obtaining or logging
+        // credentials. A mismatched callback cannot end a live sign-in.
+        for match in [false, true] {
+            var callback = destination
+            callback.queryItems = [URLQueryItem(name: "error", value: "access_denied"),
+                                   URLQueryItem(name: "state", value: match ? state : "stale")]
+            let url = try XCTUnwrap(callback.url)
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, match ? 200 : 400)
+            XCTAssertEqual((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Connection"), "close")
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(state))
+            if !match { XCTAssertEqual(try runtime.chatgptPlanStatus().state, "pending") }
+        }
+        var result = try runtime.chatgptPlanStatus()
+        for _ in 0..<30 where result.state == "pending" {
+            try await Task.sleep(for: .milliseconds(100))
+            result = try runtime.chatgptPlanStatus()
+        }
+        XCTAssertEqual(result.state, "signed_out")
+        XCTAssertEqual(result.error, "authorization_declined")
+        XCTAssertNil(result.preservingAuthorization(from: next).authorizationPage)
+        XCTAssertNotNil(result.failureMessage)
+        XCTAssertNotEqual(result.failureMessage, result.error)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            let root = IOSChatGPTAccountCard(runtime: runtime, selectedModelID: nil, onSelectModel: { _ in })
+                .padding().environment(\.colorScheme, scheme)
+            window.rootViewController = UIHostingController(rootView: root)
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(600))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "chatgpt-declined-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    @MainActor
     func testDirectoryKeepsDisconnectedHostHistoryVisible() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1244,12 +1690,16 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             defer { window.isHidden = true }
             try await Task.sleep(for: .milliseconds(700))
             let collection = try XCTUnwrap(list(in: window))
-            // Search and the computer conversation entry precede two local rows and one offline host.
-            let expectedCells = 2 + 3
-            for _ in 0..<30 where collection.visibleCells.count < expectedCells {
+            // The three conversations share a section. Toolbar and search
+            // placement must not affect whether the offline history is visible.
+            func visibleConversations() -> Int {
+                Dictionary(grouping: collection.indexPathsForVisibleItems, by: \.section)
+                    .values.map(\.count).max() ?? 0
+            }
+            for _ in 0..<30 where visibleConversations() < 3 {
                 try await Task.sleep(for: .milliseconds(100))
             }
-            XCTAssertEqual(collection.visibleCells.count, expectedCells)
+            XCTAssertEqual(visibleConversations(), 3)
             let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
@@ -1267,7 +1717,8 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     func testAutomationHistoryOpensWithoutChangingChat() async throws {
         struct TabsHost: View {
             @State private var tab = NolaTab.chat.rawValue
-            var body: some View { IOSMainTabs(selectedTabRawValue: $tab) }
+            @State private var workspacePage = IOSWorkspacePage.activity
+            var body: some View { IOSMainTabs(selectedTabRawValue: $tab, workspacePage: $workspacePage) }
         }
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -1458,6 +1909,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 "|正在更新的较长字段名称及其内容|数字|说明|已完成|\n",
                 "\n这是一段很长的文字", String(repeating: "Nola", count: 60)]
             var tableWidths: [CGFloat] = []
+            var columnOrigins: [CGFloat] = []
             for (i, chunk) in chunks.enumerated() {
                 if i == 1 { focused = true }
                 if i == 7 { focused = false }
@@ -1470,11 +1922,17 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 }
                 if i == 15 || i == 16 {
                     // The table follows the code block. Adding a long row must not move existing columns.
-                    let horizontal = scrollViews(in: scroll).filter { $0.contentSize.width > $0.bounds.width + 1 }
-                    let table = try XCTUnwrap(horizontal.max {
-                        $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
+                    // The table may fit the screen without scrolling. Find its
+                    // status cell so the preceding code cannot pass this test.
+                    let views = scrollViews(in: scroll)
+                    let status = try XCTUnwrap(views.compactMap { $0 as? UITextView }.first {
+                        $0.attributedText?.string == "完成"
+                    })
+                    let table = try XCTUnwrap(views.last {
+                        $0 !== scroll && $0 !== status && status.isDescendant(of: $0)
                     })
                     tableWidths.append(table.contentSize.width)
+                    columnOrigins.append(status.convert(status.bounds, to: window).minX)
                 }
                 if [1, 9, 12, 15, 16, 18].contains(i) {
                     let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
@@ -1487,6 +1945,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 }
             }
             XCTAssertEqual(tableWidths.first, tableWidths.last)
+            XCTAssertEqual(columnOrigins.first, columnOrigins.last)
         }
     }
 

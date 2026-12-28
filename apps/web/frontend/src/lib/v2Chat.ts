@@ -26,6 +26,7 @@ import {
     conversationUrl,
     type ChatConversation,
 } from './chatConversations';
+import { knowledgeDocument, type ConversationKnowledge } from './chatKnowledge';
 import type { UiInteraction, UiSnapshot, UiSubmissionOutcome } from './generativeUi';
 import {
     parseReplyAttribution,
@@ -585,8 +586,26 @@ export function formatPermissionSummary(prompt: V2PermissionPrompt): {
     return { headline: prompt.tool, target: previewPairs.length ? previewPairs.join(' · ') : undefined };
 }
 
+function conversationHeaders(signal?: AbortSignal) {
+    return api<{conversations: unknown[]}>('/api/chat/conversations?header_only=true', { signal });
+}
+
 export async function listV2Conversations(signal?: AbortSignal): Promise<ChatConversation[]> {
-    return parseChatConversations(await api('/api/chat/conversations?header_only=true', { signal }));
+    return parseChatConversations(await conversationHeaders(signal));
+}
+
+// Core already includes both saved documents in its batched header projection.
+// Keep the regular chat directory lean and do not fetch each chat's configuration.
+export async function listV2ConversationKnowledge(signal?: AbortSignal): Promise<ConversationKnowledge[]> {
+    const headers = await conversationHeaders(signal);
+    const rows = parseChatConversations(headers);
+    const result: ConversationKnowledge[] = [];
+    for (const [index, row] of rows.entries()) {
+        const {document} = knowledgeDocument(headers.conversations[index], row.conversationId);
+        if (!document.knowledgePoints.trim() && !document.wiki.trim()) continue;
+        result.push({conversationId: row.conversationId, title: row.title, updatedAt: row.updatedAt, document});
+    }
+    return result;
 }
 
 export async function createV2Conversation(
@@ -1168,7 +1187,38 @@ function parseRoomItem(raw: unknown): V2AgentRoom | null {
 }
 
 export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<V2AgentRoomsDirectory> {
-    const res = await api<Obj>('/api/agent-rooms', { signal });
+    return parseAgentDirectory(await api<Obj>('/api/agent-rooms', { signal }));
+}
+
+// The existing read-only template command returns the directory in the same
+// response. Keep display translations separate from saved handles and drafts.
+export type ExpertLabels = ReadonlyMap<string, { name: Obj; description: Obj }>;
+
+export async function fetchV2ExpertCatalog(signal?: AbortSignal) {
+    const res = await postJson<Obj>('/api/agent-rooms', { command: { type: 'list_role_templates' } }, signal);
+    const catalog = pickObj(res, 'result');
+    const labels = new Map<string, { name: Obj; description: Obj }>();
+    for (const raw of catalog ? pickArr(catalog, 'templates') ?? [] : []) {
+        const item = asObj(raw);
+        if (!item) continue;
+        const id = pickStr(item, 'id'), name = pickObj(item, 'name'), description = pickObj(item, 'description');
+        if (id && name && description) labels.set(id, { name, description });
+    }
+    return { ...parseAgentDirectory(res), labels };
+}
+
+export function expertDisplay(expert: V2Expert, labels: ExpertLabels, language: string) {
+    const id = expert.defaults?.roleTemplateId;
+    const template = typeof id === 'string' && expert.revision === 1 ? labels.get(id) : undefined;
+    const localized = (field: 'name' | 'description') => {
+        const copy = template?.[field];
+        const original = expert[field];
+        return copy && original === copy.en ? pickStr(copy, language) ?? original : original;
+    };
+    return { name: localized('name') ?? expert.name, description: localized('description') };
+}
+
+function parseAgentDirectory(res: Obj): V2AgentRoomsDirectory {
     const roleTemplates = mapObjList<V2RoleTemplate>(pickArr(res, 'roleTemplates', 'role_templates'), t => {
         const id = String(t.id ?? '');
         if (!id) return null;

@@ -35,6 +35,12 @@
     {#each $toasts as item (item.replaceKey ?? item.id)}
         <div class="toast" data-tone={item.tone} role={item.tone === 'error' ? 'alert' : 'status'}
             in:fly={{ y: -8, duration: 180 }} out:fade={{ duration: 100 }}>
+            {#if item.tone !== 'info'}
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <circle cx="10" cy="10" r="8" />
+                    <path d={item.tone === 'error' ? 'M10 6v5m0 3v.1' : 'M6 10l2.6 2.6L14 7'} />
+                </svg>
+            {/if}
             <span>{item.message}</span>
             <button type="button" class="toast-close" aria-label={t($locale, 'shell.dismiss')} onclick={() => dismissToast(item.id)}>×</button>
         </div>
@@ -78,15 +84,22 @@
         border-radius: var(--radius-card);
         background: var(--dialog-bg, var(--surface));
         color: var(--content);
-        font-size: .875rem;
+        font-size: .9375rem;
+        line-height: 1.5;
         box-shadow: var(--dialog-shadow);
     }
     .toast > span {
+        flex: 1;
         min-width: 0;
         overflow-wrap: anywhere;
+        text-wrap: pretty;
     }
-    .toast[data-tone='error'] { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); color: var(--danger); }
-    .toast[data-tone='success'] { border-color: color-mix(in srgb, var(--success) 55%, var(--border)); }
+    .toast svg {
+        flex: none; width: 1.25em; height: 1.25em; fill: none;
+        stroke: var(--toast-tint, currentColor); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+    }
+    .toast[data-tone='error'] { --toast-tint: var(--danger); }
+    .toast[data-tone='success'] { --toast-tint: var(--success); }
     .toast-close {
         min-width: 28px;
         min-height: 28px;

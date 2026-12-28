@@ -5,12 +5,16 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -99,11 +104,18 @@ fun IntelligenceScreen(
     var savedMcpEditorOpen by rememberSaveable { mutableStateOf(false) }
     var savedMcpServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var savedMcpRevision by rememberSaveable { mutableStateOf<Long?>(null) }
-    val mcpEditor: McpEditor? = if (!savedMcpEditorOpen) null else savedMcpServerId?.let { id ->
-        val idx = profile.mcpServers.indexOfFirst { it.serverId == id }
-        val access = state.mcpAccess.getOrNull(idx)
-        profile.mcpServers.getOrNull(idx)?.takeIf { access?.canReadContent == true }?.let { McpEditor(idx, it, access?.canEditContent == true) }
-    } ?: McpEditor(null, McpServerConfig(name = "", url = ""), isEditable = true)
+    // An existing server may still be loading, be deleted, or lose access.
+    // Only an explicit Add action is allowed to create a blank editor.
+    val mcpEditor = when {
+        !savedMcpEditorOpen -> null
+        savedMcpServerId == null -> McpEditor(null, McpServerConfig(name = "", url = ""))
+        else -> {
+            val idx = profile.mcpServers.indexOfFirst { it.serverId == savedMcpServerId }
+            val access = state.mcpAccess.getOrNull(idx)
+            if (idx >= 0 && access?.canReadContent == true) McpEditor(idx, profile.mcpServers[idx], access.canEditContent)
+            else null
+        }
+    }
 
     LaunchedEffect(savedSkillEditorOpen, savedSkillEditorResourceId, profile.uploadedSkills, state.isLoadingProfile, state.profileLoadError) {
         if (!savedSkillEditorOpen || skillEditor != null) return@LaunchedEffect
@@ -124,8 +136,16 @@ fun IntelligenceScreen(
     }
     var pendingDeletion by remember { mutableStateOf<CapabilityDeletion?>(null) }
     var pendingEntryDeletion by rememberSaveable(stateSaver = intelligenceEditorSaver) { mutableStateOf<IntelligenceEditor?>(null) }
+    fun beginEntryDeletion(kind: IntelligenceEntryKind, index: Int, value: String) {
+        val record = profile.entryRecord(kind, index)
+        pendingEntryDeletion = IntelligenceEditor(kind, index, value, record?.id, record?.updatedAt)
+    }
     var activeSection by rememberSaveable(section) { mutableStateOf(section ?: IntelligenceSection.MEMORY) }
     var activeCapabilitySection by rememberSaveable { mutableStateOf(CapabilitySection.SKILLS) }
+    var skillQuery by rememberSaveable { mutableStateOf("") }
+    var mcpQuery by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val focus = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(savedMcpEditorOpen, savedMcpServerId, mcpEditor, state.isLoadingProfile, state.profileLoadError) {
@@ -135,13 +155,19 @@ fun IntelligenceScreen(
     }
     val savedSnackbarMessage = stringResource(R.string.intelligence_changes_saved)
     var lastShownSaveRevision by remember { mutableStateOf(state.saveRevision) }
-    LaunchedEffect(state.saveRevision) {
+    LaunchedEffect(state.saveRevision, activeSection, activeCapabilitySection) {
         if (state.saveRevision > lastShownSaveRevision) { lastShownSaveRevision = state.saveRevision; snackbarHostState.showSnackbar(savedSnackbarMessage) }
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val columns = when {
+            maxWidth >= 880.dp -> 3
+            maxWidth >= 600.dp -> 2
+            else -> 1
+        }
         LazyColumn(
             modifier = Modifier.widthIn(max = 1_020.dp).fillMaxWidth(),
+            state = listState,
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = if (showHeaderTitle) 20.dp else 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -175,7 +201,13 @@ fun IntelligenceScreen(
             if (activeSection == IntelligenceSection.EXTENSIONS) {
                 stickyHeader {
                     Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                        CapabilityTypeSwitcher(activeCapabilitySection) { activeCapabilitySection = it }
+                        CapabilityTypeSwitcher(activeCapabilitySection) {
+                            if (activeCapabilitySection != it) {
+                                focus.clearFocus()
+                                activeCapabilitySection = it
+                                listState.requestScrollToItem(0)
+                            }
+                        }
                     }
                 }
             }
@@ -201,7 +233,7 @@ fun IntelligenceScreen(
                         Icons.Filled.Lightbulb, MaterialTheme.colorScheme.tertiary, profile.userPreferences, stringResource(R.string.intelligence_preferences_empty),
                         onAdd = { editor = IntelligenceEditor(IntelligenceEntryKind.Preference, null, "") },
                         onEdit = { i, v -> val r = profile.entryRecord(IntelligenceEntryKind.Preference, i); editor = IntelligenceEditor(IntelligenceEntryKind.Preference, i, v, r?.id, r?.updatedAt) },
-                        onDelete = { pendingEntryDeletion = IntelligenceEditor(IntelligenceEntryKind.Preference, it, profile.userPreferences[it]) },
+                        onDelete = { beginEntryDeletion(IntelligenceEntryKind.Preference, it, profile.userPreferences[it]) },
                     )
                 }
                 item {
@@ -210,28 +242,34 @@ fun IntelligenceScreen(
                         Icons.Filled.Psychology, MaterialTheme.colorScheme.primary, profile.longTermMemory, stringResource(R.string.intelligence_memories_empty),
                         onAdd = { editor = IntelligenceEditor(IntelligenceEntryKind.Memory, null, "") },
                         onEdit = { i, v -> val r = profile.entryRecord(IntelligenceEntryKind.Memory, i); editor = IntelligenceEditor(IntelligenceEntryKind.Memory, i, v, r?.id, r?.updatedAt) },
-                        onDelete = { pendingEntryDeletion = IntelligenceEditor(IntelligenceEntryKind.Memory, it, profile.longTermMemory[it]) },
+                        onDelete = { beginEntryDeletion(IntelligenceEntryKind.Memory, it, profile.longTermMemory[it]) },
                     )
                 }
                 item { KnowledgeAssetsCard(profile.uploadedDocuments.count { it.enabled }) }
                 item { HowLearningWorksCard() }
             } else when (activeCapabilitySection) {
-                CapabilitySection.PLUGINS -> item {
-                    if (pluginHost.isBlank()) Text(stringResource(R.string.harness_device_note), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(
-                        enabled = !state.openingPlugins,
-                        onClick = { viewModel.openPlugins(pluginHost, { pairingHost = true }, uriHandler::openUri) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("intelligence.harness.plugins"),
+                CapabilitySection.PLUGINS -> item(key = "plugins") {
+                    val connected = pluginHost.isNotBlank()
+                    NolaEmptyState(
+                        Icons.Filled.Extension, stringResource(R.string.intelligence_plugins_title),
+                        if (connected) runCatching { URI(pluginHost).host }.getOrNull() else stringResource(R.string.harness_device_note),
                     ) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(pluginHost.ifBlank { stringResource(R.string.harness_connect) }, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                            if (state.openingPlugins) CircularProgressIndicator(Modifier.size(20.dp))
-                        }
+                        NolaEmptyAction(
+                            stringResource(if (connected) R.string.intelligence_plugins_manage else R.string.harness_connect),
+                            painterResource(if (connected) R.drawable.nola_link else R.drawable.nola_host),
+                            { viewModel.openPlugins(pluginHost, { pairingHost = true }, uriHandler::openUri) },
+                            Modifier.testTag("intelligence.harness.plugins"), enabled = !state.openingPlugins,
+                        )
+                        if (state.openingPlugins) CircularProgressIndicator(Modifier.padding(top = 12.dp).size(20.dp))
                     }
                 }
-                CapabilitySection.SKILLS -> item {
-                    SkillLibraryCard(
-                        skills = profile.uploadedSkills, access = state.skillAccess,
+                CapabilitySection.SKILLS -> {
+                    managedCapabilityLibrary(
+                        kind = CapabilitySection.SKILLS, columns = columns, entries = profile.uploadedSkills, access = state.skillAccess,
+                        query = skillQuery, onQuery = { skillQuery = it }, busy = state.isSaving,
+                        identity = { it.resourceId },
+                        name = { it.name }, enabled = { it.enabled },
+                        detail = { it.description.ifBlank { skillGalleryPreview(it.content) } },
                         onAdd = {
                             val id = UUID.randomUUID().toString()
                             savedSkillEditorOpen = true; savedSkillEditorIndex = null; savedSkillEditorResourceId = id
@@ -249,12 +287,14 @@ fun IntelligenceScreen(
                         onDelete = { _, skill -> viewModel.openSkill(skill) { loaded, snap -> pendingDeletion = CapabilityDeletion.Skill(loaded, snap) } },
                     )
                 }
-                CapabilitySection.TOOLS -> item {
+                CapabilitySection.TOOLS -> item(key = "toolsets") {
                     CustomToolsAndToolsetsPanel(onShowMessage = { msg -> coroutineScope.launch { snackbarHostState.showSnackbar(msg) } })
                 }
-                CapabilitySection.MCP -> item {
-                    McpLibraryCard(
-                        servers = profile.mcpServers, access = state.mcpAccess,
+                CapabilitySection.MCP -> {
+                    managedCapabilityLibrary(
+                        kind = CapabilitySection.MCP, columns = columns, entries = profile.mcpServers, access = state.mcpAccess,
+                        query = mcpQuery, onQuery = { mcpQuery = it }, busy = state.isSaving,
+                        identity = { it.serverId }, name = { it.name }, enabled = { it.enabled }, detail = { it.url },
                         onAdd = { savedMcpServerId = null; savedMcpRevision = null; savedMcpEditorOpen = true },
                         onEdit = { _, s -> savedMcpServerId = s.serverId; savedMcpRevision = s.canonicalRevision; savedMcpEditorOpen = true },
                         onToggle = viewModel::setMcpEnabled,
@@ -266,15 +306,20 @@ fun IntelligenceScreen(
         SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(16.dp))
     }
 
-    pendingEntryDeletion?.let { target ->
-        val entries = if (target.kind == IntelligenceEntryKind.Preference) profile.userPreferences else profile.longTermMemory
-        val unchanged = target.index != null && entries.getOrNull(target.index) == target.initialValue
+    pendingEntryDeletion?.takeIf { !state.isLoadingProfile }?.let { target ->
+        val unchanged = target.index != null && state.profileLoadError == null &&
+            profile.matchesEntry(target.kind, target.index, target.recordId, target.initialValue, target.updatedAt)
         NolaConfirmDialog(
             title = stringResource(R.string.common_delete),
             message = "${target.initialValue}\n${stringResource(if (unchanged) R.string.ui_delete_entry_message else R.string.ui_entry_changed)}",
             confirmLabel = stringResource(R.string.common_delete), enabled = unchanged,
             onDismiss = { pendingEntryDeletion = null },
-            onConfirm = { if (target.index != null) viewModel.deleteEntry(target.kind, target.index, target.initialValue); pendingEntryDeletion = null },
+            onConfirm = {
+                if (unchanged) {
+                    viewModel.deleteEntry(target.kind, target.index, target.recordId, target.initialValue, target.updatedAt)
+                }
+                pendingEntryDeletion = null
+            },
         )
     }
     editor?.let { active ->
@@ -341,23 +386,28 @@ fun IntelligenceScreen(
 
 @Composable
 private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (CapabilitySection) -> Unit) {
-    NolaListTabs {
-        CapabilitySection.entries.forEach { section ->
-            val label = when (section) {
+    NolaSlidingTabs(
+        items = CapabilitySection.entries,
+        selected = selected,
+        title = { section ->
+            when (section) {
                 CapabilitySection.SKILLS -> stringResource(R.string.chat_control_skills)
                 CapabilitySection.TOOLS -> stringResource(R.string.custom_tools_tab_title)
                 CapabilitySection.MCP -> "MCP"
                 CapabilitySection.PLUGINS -> stringResource(R.string.harness_plugins)
             }
-            val tag = when (section) {
+        },
+        tag = { section ->
+            when (section) {
                 CapabilitySection.SKILLS -> INTELLIGENCE_CAPABILITY_SKILLS_TAB_TAG
                 CapabilitySection.TOOLS -> INTELLIGENCE_CAPABILITY_TOOLS_TAB_TAG
                 CapabilitySection.MCP -> INTELLIGENCE_CAPABILITY_MCP_TAB_TAG
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }
-            NolaListTab(label, section == selected, { onSelect(section) }, modifier = Modifier.testTag(tag))
-        }
-    }
+        },
+        modifier = Modifier.padding(top = 6.dp),
+        onSelect = onSelect,
+    )
 }
 
 @Composable
@@ -488,91 +538,128 @@ private fun KnowledgeAssetsCard(documentCount: Int) {
     }
 }
 
-@Composable
-private fun SkillLibraryCard(
-    skills: List<UploadedContent>, access: List<AndroidManagedResourceAccessProjection>,
-    onAdd: () -> Unit, onInstallFromGitHub: () -> Unit, onEdit: (Int, UploadedContent) -> Unit,
-    onToggle: (UploadedContent, Boolean) -> Unit, onDelete: (Int, UploadedContent) -> Unit,
-) {
-    ManagedCapabilityLibrary(
-        title = stringResource(R.string.chat_skill_library), detail = stringResource(R.string.chat_skill_library_desc),
-        addLabel = stringResource(R.string.chat_create_template_skill), emptyText = stringResource(R.string.chat_no_skill_help),
-        items = skills, access = access, icon = R.drawable.nola_file,
-        itemTitle = { it.name.ifBlank { stringResource(R.string.chat_untitled_skill) } },
-        itemDetail = { skillGalleryPreview(it.content) }, itemEnabled = { it.enabled },
-        onAdd = onAdd, onEdit = onEdit, onToggle = onToggle, onDelete = onDelete,
-        secondaryAction = {
-            OutlinedButton(onInstallFromGitHub, shape = CircleShape, modifier = Modifier.heightIn(min = 44.dp).testTag("intelligence.skills.github.open")) {
-                Text(stringResource(R.string.skill_github_install_button))
-            }
-        },
-    )
-}
+private data class CapabilityEntry<T>(
+    val key: String,
+    val index: Int,
+    val item: T,
+    val access: AndroidManagedResourceAccessProjection,
+)
 
-@Composable
-private fun McpLibraryCard(
-    servers: List<McpServerConfig>, access: List<AndroidManagedResourceAccessProjection>,
-    onAdd: () -> Unit, onEdit: (Int, McpServerConfig) -> Unit,
-    onToggle: (McpServerConfig, Boolean) -> Unit, onDelete: (Int, McpServerConfig) -> Unit,
+private fun <T> LazyListScope.managedCapabilityLibrary(
+    kind: CapabilitySection,
+    columns: Int,
+    entries: List<T>,
+    access: List<AndroidManagedResourceAccessProjection>,
+    query: String,
+    onQuery: (String) -> Unit,
+    busy: Boolean,
+    identity: (T) -> String?,
+    name: (T) -> String,
+    enabled: (T) -> Boolean,
+    detail: (T) -> String,
+    onAdd: () -> Unit,
+    onInstallFromGitHub: (() -> Unit)? = null,
+    onEdit: (Int, T) -> Unit,
+    onToggle: (T, Boolean) -> Unit,
+    onDelete: (Int, T) -> Unit,
 ) {
-    ManagedCapabilityLibrary(
-        title = stringResource(R.string.chat_mcp_endpoints), detail = stringResource(R.string.mcp_mobile_http_execution),
-        addLabel = stringResource(R.string.chat_add_mcp_endpoint), emptyText = stringResource(R.string.chat_no_mcp_endpoints),
-        items = servers, access = access, icon = R.drawable.nola_link,
-        itemTitle = { it.name.ifBlank { stringResource(R.string.chat_new_mcp_server) } },
-        itemDetail = { it.url.ifBlank { stringResource(R.string.chat_mcp_endpoint_placeholder) } }, itemEnabled = { it.enabled },
-        onAdd = onAdd, onEdit = onEdit, onToggle = onToggle, onDelete = onDelete,
-    )
-}
-
-@Composable
-private fun <T> ManagedCapabilityLibrary(
-    title: String, detail: String, addLabel: String, emptyText: String,
-    items: List<T>, access: List<AndroidManagedResourceAccessProjection>, icon: Int,
-    itemTitle: @Composable (T) -> String, itemDetail: @Composable (T) -> String, itemEnabled: (T) -> Boolean,
-    onAdd: () -> Unit, onEdit: (Int, T) -> Unit, onToggle: (T, Boolean) -> Unit, onDelete: (Int, T) -> Unit,
-    secondaryAction: (@Composable () -> Unit)? = null,
-) {
-    val visible = items.withIndex().filter { access.getOrNull(it.index)?.canReadMetadata == true }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (visible.isEmpty()) {
-            NolaEmptyState(Icons.Filled.Extension, stringResource(R.string.intelligence_capability_empty_title), emptyText) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onAdd, shape = CircleShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
-                        elevation = nolaFlatButtonElevation(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp), modifier = Modifier.heightIn(min = 48.dp)) { Text(addLabel) }
-                    secondaryAction?.invoke()
+    val skills = kind == CapabilitySection.SKILLS
+    val addLabel = if (skills) R.string.chat_new_skill else R.string.chat_add_mcp_endpoint
+    val visible = entries.mapIndexedNotNull { index, item ->
+        val permission = access.getOrNull(index)?.takeIf { it.canReadMetadata } ?: return@mapIndexedNotNull null
+        val id = identity(item) ?: return@mapIndexedNotNull null
+        CapabilityEntry("$kind.$id", index, item, permission)
+    }
+    if (visible.isEmpty()) {
+        item(key = "$kind.empty") {
+            NolaEmptyState(
+                if (skills) Icons.Filled.Extension else Icons.Filled.Storage,
+                stringResource(if (skills) R.string.intelligence_capability_empty_title else R.string.chat_no_mcp_endpoints),
+                stringResource(if (skills) R.string.intelligence_skills_help else R.string.mcp_mobile_http_execution),
+            ) {
+                NolaEmptyAction(
+                    stringResource(addLabel), painterResource(R.drawable.nola_plus), onAdd,
+                    Modifier.testTag("intelligence.capabilities.add"), enabled = !busy,
+                )
+                if (onInstallFromGitHub != null) {
+                    TextButton(
+                        onInstallFromGitHub, enabled = !busy,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("intelligence.skills.github.open"),
+                    ) { Text(stringResource(R.string.skill_github_install_button)) }
                 }
             }
-        } else {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val cols = when { maxWidth >= 760.dp -> 3; maxWidth >= 460.dp -> 2; else -> 1 }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    visible.chunked(cols).forEach { rowItems ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-                            rowItems.forEach { (index, item) ->
-                                val perm = access.getOrNull(index)
-                                CapabilityTile(
-                                    title = itemTitle(item),
-                                    detail = if (perm?.canReadContent == true) itemDetail(item) else stringResource(R.string.intelligence_resource_content_locked),
-                                    icon = icon, enabled = itemEnabled(item),
-                                    canReadContent = perm?.canReadContent == true, canEdit = perm?.canEditContent == true, canDelete = perm?.canDelete == true,
-                                    modifier = Modifier.weight(1f),
-                                    onToggle = { onToggle(item, it) }, onEdit = { onEdit(index, item) }, onDelete = { onDelete(index, item) },
-                                )
-                            }
-                            repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                        }
+        }
+        return
+    }
+    item(key = "$kind.actions") {
+        val focus = LocalFocusManager.current
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            NolaListSearch(
+                query, stringResource(R.string.intelligence_capability_search), onQuery,
+                onSearch = { focus.clearFocus() }, onClear = { onQuery("") },
+                modifier = Modifier.weight(1f).testTag("intelligence.capabilities.search"),
+            )
+            if (onInstallFromGitHub == null) {
+                IconButton(onClick = onAdd, enabled = !busy, modifier = Modifier.testTag("intelligence.capabilities.add")) {
+                    Icon(Icons.Filled.Add, stringResource(addLabel))
+                }
+            } else {
+                var expanded by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(
+                        onClick = { focus.clearFocus(); expanded = true }, enabled = !busy,
+                        modifier = Modifier.testTag("intelligence.skills.actions"),
+                    ) {
+                        Icon(Icons.Filled.Add, stringResource(R.string.intelligence_more))
+                    }
+                    DropdownMenu(expanded, { expanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(addLabel)) }, onClick = { expanded = false; onAdd() },
+                            leadingIcon = { Icon(Icons.Filled.Add, null) },
+                            modifier = Modifier.testTag("intelligence.capabilities.add"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.skill_github_install_button)) },
+                            onClick = { expanded = false; onInstallFromGitHub() },
+                            leadingIcon = { Icon(painterResource(R.drawable.nola_link), null) },
+                            modifier = Modifier.testTag("intelligence.skills.github.open"),
+                        )
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onAdd) { Text(addLabel) }
-                secondaryAction?.invoke()
+        }
+    }
+    val term = query.trim()
+    val matches = if (term.isEmpty()) visible else visible.filter {
+        name(it.item).contains(term, ignoreCase = true) ||
+            (it.access.canReadContent && detail(it.item).contains(term, ignoreCase = true))
+    }
+    if (matches.isEmpty()) {
+        item(key = "$kind.noMatches") {
+            NolaEmptyState(Icons.Filled.Search, stringResource(R.string.intelligence_capability_no_match)) {
+                NolaEmptyAction(stringResource(R.string.notifications_clear_search), painterResource(R.drawable.nola_close),
+                    { onQuery("") }, Modifier.testTag("intelligence.capabilities.clear"))
             }
+        }
+        return
+    }
+    // Compose only rows in the viewport. Retain the original index for the
+    // permission projection, even after searching or changing column count.
+    items(matches.chunked(columns), key = { it.first().key }, contentType = { kind.name }) { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
+            for ((id, index, entry, permission) in row) key(id) {
+                val description = if (permission.canReadContent) remember(entry) { detail(entry) }
+                    else stringResource(R.string.intelligence_resource_content_locked)
+                CapabilityTile(
+                    title = name(entry).ifBlank { stringResource(if (skills) R.string.chat_untitled_skill else R.string.chat_new_mcp_server) },
+                    detail = description, icon = if (skills) R.drawable.nola_file else R.drawable.nola_link,
+                    enabled = enabled(entry), canReadContent = permission.canReadContent,
+                    canEdit = permission.canEditContent && !busy, canDelete = permission.canDelete, busy = busy,
+                    modifier = Modifier.weight(1f).testTag("intelligence.capabilities.row.$id"),
+                    onToggle = { onToggle(entry, it) }, onEdit = { onEdit(index, entry) }, onDelete = { onDelete(index, entry) },
+                )
+            }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
@@ -580,41 +667,51 @@ private fun <T> ManagedCapabilityLibrary(
 @Composable
 private fun CapabilityTile(
     title: String, detail: String, icon: Int, enabled: Boolean,
-    canReadContent: Boolean, canEdit: Boolean, canDelete: Boolean,
+    canReadContent: Boolean, canEdit: Boolean, canDelete: Boolean, busy: Boolean,
     modifier: Modifier = Modifier, onToggle: (Boolean) -> Unit, onEdit: () -> Unit, onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    Surface(onClick = { if (canReadContent) onEdit() }, enabled = canReadContent, modifier = modifier, color = Color.Transparent) {
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(painterResource(icon), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                NolaSwitch(enabled, onToggle, Modifier.semantics { contentDescription = title }, enabled = canEdit)
-            }
-            if (detail.isNotBlank()) {
-                Text(detail.replace("\n", " ").trim(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    stringResource(when { !canReadContent -> R.string.intelligence_locked; canEdit -> R.string.intelligence_edit; else -> R.string.intelligence_view }),
-                    Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
-                )
-                if (canDelete) Box {
-                    NolaIconButton(stringResource(R.string.intelligence_more), { menuExpanded = true }, Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.nola_more), stringResource(R.string.intelligence_more))
-                    }
-                    DropdownMenu(menuExpanded, { menuExpanded = false }) {
-                        DropdownMenuItem({ Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }, { menuExpanded = false; onDelete() },
-                            leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) })
-                    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier.weight(1f).clickable(
+                    enabled = canReadContent && !busy, onClick = onEdit,
+                    onClickLabel = stringResource(if (canEdit) R.string.intelligence_edit else R.string.intelligence_view),
+                ).heightIn(min = 48.dp).padding(vertical = 6.dp, horizontal = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Icon(painterResource(icon), null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (canReadContent) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (detail.isNotBlank()) {
+                    val preview = remember(detail) { detail.take(512).replace('\n', ' ').trim() }
+                    Text(preview, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            NolaSwitch(enabled, onToggle, Modifier.semantics { contentDescription = title }, enabled = canEdit)
+            if (canDelete) Box {
+                IconButton(onClick = { menuExpanded = true }, enabled = !busy) {
+                    Icon(painterResource(R.drawable.nola_more), stringResource(R.string.intelligence_more))
+                }
+                DropdownMenu(menuExpanded, { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
+                        onClick = { menuExpanded = false; onDelete() }, enabled = !busy,
+                        leadingIcon = { Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                    )
+                }
+            }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
-private fun skillGalleryPreview(content: String): String = content.lineSequence().map(String::trim)
+private fun skillGalleryPreview(content: String): String = content.take(4096).lineSequence().map(String::trim)
     .filter { it.isNotBlank() && it != "---" && !it.startsWith("#") && !it.startsWith("name:", true) && !it.startsWith("description:", true) }
     .take(3).joinToString(" ").replace(Regex("\\s+"), " ").trim()
 

@@ -89,6 +89,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -202,6 +203,20 @@ internal fun replyProseStyle(): androidx.compose.ui.text.TextStyle {
     )
 }
 
+// Inspect only the adjoining lines. A paragraph can start with a heading
+// and end in ordinary prose, and "#123" is not an ATX heading.
+private fun String.hasEdgeHeading(last: Boolean): Boolean {
+    val end = if (last) indexOfLast { !it.isWhitespace() } + 1 else length
+    if (end == 0) return false
+    var start = if (last) lastIndexOf('\n', end - 1) + 1 else 0
+    if (!last) while (start < end && (this[start] == '\n' || this[start] == '\r')) start++
+    var cursor = start
+    while (cursor < end && cursor - start < 3 && this[cursor] == ' ') cursor++
+    val marker = cursor
+    while (cursor < end && cursor - marker < 6 && this[cursor] == '#') cursor++
+    return cursor > marker && (cursor == end || this[cursor].isWhitespace())
+}
+
 @Composable
 private fun MarkdownTextSegments(
     text: String,
@@ -214,8 +229,7 @@ private fun MarkdownTextSegments(
     val segments = remember(text, streamInProgress) {
         val projection = cache.project(text, complete = !streamInProgress)
         val tail = projection.mutableTail
-        // Keep the exact same per-block Column structure and 10.dp spacing both during
-        // streaming and after completion so stream end never collapses blocks or jumps vertically.
+        // Preserve per-block keys and spacing on the last frame.
         if (tail == null) {
             projection.committedBlocks
         } else {
@@ -235,12 +249,10 @@ private fun MarkdownTextSegments(
         verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         segments.forEachIndexed { index, segment ->
-            val prevIsHeading = index > 0 && segments[index - 1].markdown.trimStart().startsWith("#")
-            val currIsHeading = segment.markdown.trimStart().startsWith("#")
             val topGap = when {
                 index == 0 -> 0.dp
-                prevIsHeading -> 6.dp
-                currIsHeading -> 20.dp
+                segments[index - 1].markdown.hasEdgeHeading(last = true) -> 6.dp
+                segment.markdown.hasEdgeHeading(last = false) -> 20.dp
                 else -> 12.dp
             }
             if (topGap > 0.dp) Spacer(Modifier.height(topGap))
@@ -254,8 +266,9 @@ private fun MarkdownTextSegments(
                 ) else Modifier
                 val structured = remember(segment.markdown) {
                     val source = segment.markdown.trimStart()
+                    val divider = source.indexOf('|')
                     if (source.startsWith("```") || source.startsWith("~~~") ||
-                        hasEstablishedMarkdownTable(source)) {
+                        (divider >= 0 && divider < source.indexOf('\n'))) {
                         parseSingleStructuredMarkdownBlock(source)
                     } else null
                 }
@@ -1396,6 +1409,16 @@ private fun RichMarkdownRenderer(
             textView.onContentHeightChanged = { h -> if (h > 0 && h != measuredContentHeightPx) measuredContentHeightPx = h }
             if (textView.isTextSelectable != !streamInProgress) textView.setTextIsSelectable(!streamInProgress)
             textView.onFormulaClick = { enlarged = it }
+            // Recycled rich cells can move between a numeric column and normal prose.
+            val gravity = android.view.Gravity.TOP or when (textStyle.textAlign) {
+                TextAlign.Center -> android.view.Gravity.CENTER_HORIZONTAL
+                TextAlign.End -> android.view.Gravity.END
+                else -> android.view.Gravity.START
+            }
+            if (textView.gravity != gravity) textView.gravity = gravity
+            if (textView.fontFeatureSettings != textStyle.fontFeatureSettings) {
+                textView.fontFeatureSettings = textStyle.fontFeatureSettings
+            }
             textView.applyTypographyIfNeeded(bodyTextSizePx, bodyLineHeightPx, textColor, linkColor, resolvedTypeface)
             textView.renderMarkdown(markwon, normalizedText, renderKey, revealAppendedText, streamInProgress)
         },
@@ -1403,6 +1426,22 @@ private fun RichMarkdownRenderer(
 }
 
 private val StaticMarkdownSpannedCache = android.util.LruCache<String, android.text.Spanned>(384)
+
+// A newline has no visible glyph: shrinking the font alone can still leave
+// the full fallback-font metrics on the empty line. Keep paragraph spacing
+// proportional, in addition to TextView's normal interline leading.
+private class MarkdownParagraphGap : android.text.style.LineHeightSpan {
+    override fun chooseHeight(
+        text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int,
+        fm: android.graphics.Paint.FontMetricsInt,
+    ) {
+        if (end != start + 1 || text[start] != '\n') return
+        fm.top = (fm.ascent * 0.14f).roundToInt()
+        fm.ascent = fm.top
+        fm.bottom = (fm.descent * 0.14f).roundToInt()
+        fm.descent = fm.bottom
+    }
+}
 
 private class MeasuredMarkdownTextView(
     context: Context,
@@ -1483,6 +1522,9 @@ private class MeasuredMarkdownTextView(
     }
 
     private val appends = ArrayDeque<AppendedText>()
+    private val graphemes by lazy(LazyThreadSafetyMode.NONE) {
+        android.icu.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
+    }
     private var appendAfter = 0L
     private val visibleBounds = android.graphics.Rect()
 
@@ -1509,9 +1551,14 @@ private class MeasuredMarkdownTextView(
         }
         // If the new text extends the old trailing grapheme, settle that cluster
         // and start at the first whole new character. Never split emoji or marks.
-        val boundary = android.icu.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
+        val boundary = graphemes
         boundary.setText(rendered.toString())
-        val from = if (boundary.isBoundary(old.length)) old.length else boundary.following(old.length)
+        val from = try {
+            if (boundary.isBoundary(old.length)) old.length else boundary.following(old.length)
+        } finally {
+            // A pooled view must not retain a previous message through ICU.
+            boundary.setText("")
+        }
         if (from !in 0 until rendered.length) {
             clearAppends()
             return rendered
@@ -1601,9 +1648,6 @@ private class MeasuredMarkdownTextView(
         val cachedParsed = cacheKey?.let { StaticMarkdownSpannedCache.get(it) }
         val parsed = cachedParsed ?: markwon.toMarkdown(delimitBareWebURLs(markdown))
         val formulas = if (cachedParsed != null) emptyArray() else parsed.getSpans(0, parsed.length, JLatexAsyncDrawableSpan::class.java)
-        if (cachedParsed == null && cacheKey != null && formulas.isEmpty()) {
-            StaticMarkdownSpannedCache.put(cacheKey, parsed)
-        }
         // Reuse only resolved spans in the same view, at the same offset and
         // with the same renderer. Never share a drawable between attached views.
         val previous = (text as? android.text.Spanned)?.takeIf {
@@ -1613,15 +1657,18 @@ private class MeasuredMarkdownTextView(
             ?.filter { it.drawable.hasResult() }
             ?.associateBy { previous.getSpanStart(it) }
         currentRenderer = markwon
-        // Markwon inserts a full blank line between paragraphs. Scale only
-        // that separator so copying and streaming offsets remain unchanged.
-        val compactBreaks = typeface == android.graphics.Typeface.SERIF && parsed.contains("\n\n")
+        // Markwon inserts a blank line between prose and lists. Keep the
+        // separator proportional across reading fonts, without touching
+        // literal code, selection ranges or streaming offsets.
+        val compactBreaks = cachedParsed == null && parsed.contains("\n\n")
         val rendered = if (formulas.isEmpty() && !compactBreaks) parsed else android.text.SpannableStringBuilder(parsed).apply {
             if (compactBreaks) {
                 for (index in 1 until parsed.length) {
-                    if (parsed[index] == '\n' && parsed[index - 1] == '\n') {
+                    if (parsed[index] == '\n' && parsed[index - 1] == '\n' &&
+                        parsed.getSpans(index, index + 1, io.noties.markwon.core.spans.CodeBlockSpan::class.java).isEmpty()
+                    ) {
                         setSpan(
-                            android.text.style.RelativeSizeSpan(0.32f),
+                            MarkdownParagraphGap(),
                             index, index + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                         )
                     }
@@ -1649,6 +1696,9 @@ private class MeasuredMarkdownTextView(
                 }
                 removeSpan(formula)
             }
+        }
+        if (cachedParsed == null && cacheKey != null && formulas.isEmpty()) {
+            StaticMarkdownSpannedCache.put(cacheKey, rendered)
         }
         markwon.setParsedMarkdown(this, if (animateAppend) fadeVisibleAppend(rendered) else rendered)
         // Markwon replaces the selection movement method on every render.
@@ -2186,39 +2236,37 @@ internal fun splitMarkdownTableRow(line: String): List<String> {
     return cells.subList(from, to).toList()
 }
 
-/** Shared per-column width estimate (in dp) so every row of a table aligns. */
-internal fun markdownTableColumnWidthsDp(header: List<String>, rows: List<List<String>>): List<Int> {
-    val columns = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0)
-    return List(columns) { col ->
-        val longest = (listOf(header) + rows).maxOf { (it.getOrNull(col) ?: "").length }
-        (longest * 8 + 16).coerceIn(84, 220)
+// Use the immutable header as the width reference. Long rows wrap without
+// moving the columns the reader is looking at, including during streaming.
+private fun tableColumnWidths(block: MarkdownBlock.Table, fontSize: Float, padding: Float): List<Int> {
+    val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = fontSize
+        isFakeBoldText = true
+    }
+    val limit = fontSize * 14
+    return block.header.mapIndexed { column, title ->
+        val minimum = when (block.alignments[column]) {
+            TextAlign.Center, TextAlign.End -> 3 * fontSize
+            else -> 5 * fontSize
+        }
+        val extent = if (title.length > 128) limit else paint.measureText(title)
+        kotlin.math.ceil(extent.coerceIn(minimum, limit) + padding * 2).toInt()
     }
 }
 
-private fun hasEstablishedMarkdownTable(source: String): Boolean {
-    if (!source.contains('|') || !source.contains("---")) return false
-    var prevHasPipe = false
-    var lineStart = 0
-    val len = source.length
-    while (lineStart <= len) {
-        val nl = source.indexOf('\n', lineStart)
-        val lineEnd = if (nl == -1) len else nl
-        val trimmedEnd = if (lineEnd > lineStart && source[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
-        val hasPipe = (lineStart until trimmedEnd).any { source[it] == '|' }
-        if (prevHasPipe && hasPipe && isMarkdownTableDivider(source.substring(lineStart, trimmedEnd))) return true
-        prevHasPipe = hasPipe
-        if (nl == -1) break
-        lineStart = nl + 1
-    }
-    return false
-}
-
-internal fun isMarkdownTableDivider(line: String): Boolean {
-    if (!line.contains('|')) return false
-    val cells = splitMarkdownTableRow(line)
-    return cells.isNotEmpty() && cells.all { cell ->
-        val core = cell.trim().trim(':')
-        core.length >= 3 && core.all { it == '-' }
+private fun tableAlignments(line: String): List<TextAlign>? {
+    if ('|' !in line) return null
+    return splitMarkdownTableRow(line).map { cell ->
+        val left = cell.startsWith(':')
+        val right = cell.endsWith(':')
+        val dashes = cell.removePrefix(":").removeSuffix(":")
+        if (dashes.isEmpty() || dashes.any { it != '-' }) return null
+        when {
+            left && right -> TextAlign.Center
+            right -> TextAlign.End
+            left -> TextAlign.Left
+            else -> TextAlign.Start
+        }
     }
 }
 
@@ -2226,7 +2274,11 @@ internal fun isMarkdownTableDivider(line: String): Boolean {
 
 sealed class MarkdownBlock {
     data class CodeBlock(val language: String?, val code: String) : MarkdownBlock()
-    data class Table(val header: List<String>, val rows: List<List<String>>) : MarkdownBlock()
+    data class Table(
+        val header: List<String>,
+        val rows: List<List<String>>,
+        val alignments: List<TextAlign>,
+    ) : MarkdownBlock()
 }
 
 private fun parseSingleStructuredMarkdownBlock(text: String): MarkdownBlock? {
@@ -2248,17 +2300,17 @@ private fun parseSingleStructuredMarkdownBlock(text: String): MarkdownBlock? {
             if (i < lines.size) i++
             MarkdownBlock.CodeBlock(lang.ifEmpty { null }, codeLines.joinToString("\n"))
         }
-        (line.startsWith("|") && line.endsWith("|")) ||
-            (line.contains('|') && i + 1 < lines.size && isMarkdownTableDivider(lines[i + 1])) -> {
+        '|' in line && i + 1 < lines.size -> {
+            val alignments = tableAlignments(lines[i + 1]) ?: return null
             val header = splitMarkdownTableRow(line).map(::normalizeHtmlLineBreaks)
-            i++
-            if (i < lines.size && isMarkdownTableDivider(lines[i])) i++
+            if (header.isEmpty() || header.size != alignments.size) return null
+            i += 2
             val rows = mutableListOf<List<String>>()
             while (i < lines.size && lines[i].isNotBlank() && lines[i].contains('|')) {
                 rows.add(splitMarkdownTableRow(lines[i]).map(::normalizeHtmlLineBreaks))
                 i++
             }
-            MarkdownBlock.Table(header, rows)
+            MarkdownBlock.Table(header, rows, alignments)
         }
         else -> return null
     }
@@ -2297,113 +2349,117 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     }
 }
 
+private val tableCellPadding = 12.dp
+
 @Composable
-private fun MarkdownTableCell(text: String, width: Dp, header: Boolean) {
+private fun MarkdownTableCell(text: String, width: Dp, alignment: TextAlign, header: Boolean) {
     val normalized = remember(text) { normalizeHtmlLineBreaks(text) }
-    val modifier = Modifier.width(width).padding(horizontal = 12.dp)
-    val style = if (header) MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    else MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum", color = MaterialTheme.colorScheme.onSurface)
+    val modifier = Modifier.width(width).padding(horizontal = tableCellPadding)
+    val style = if (header) MaterialTheme.typography.labelLarge.copy(
+        fontWeight = FontWeight.SemiBold, textAlign = alignment, color = MaterialTheme.colorScheme.onSurface,
+    ) else MaterialTheme.typography.bodyMedium.copy(
+        fontFeatureSettings = "tnum", textAlign = alignment, color = MaterialTheme.colorScheme.onSurface,
+    )
     if (normalized.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,，。%±:：/()-" } && !normalized.contains("://")) Text(normalized, modifier = modifier, style = style)
     else RichMarkdownRenderer(if (header) "**$normalized**" else normalized, modifier = modifier, textStyle = style)
 }
 
-private fun serializeAndroidMarkdownTable(header: List<String>, rows: List<List<String>>): String {
+private fun MarkdownBlock.Table.markdownSource(): String {
     fun escapeCell(cell: String) = cell.replace("\n", "<br>").replace("|", "\\|").trim()
     val head = "| ${header.joinToString(" | ", transform = ::escapeCell)} |"
-    val sep = "| ${header.joinToString(" | ") { "---" }} |"
+    val separator = alignments.map {
+        when (it) {
+            TextAlign.Left -> ":---"
+            TextAlign.Center -> ":---:"
+            TextAlign.End -> "---:"
+            else -> "---"
+        }
+    }
+    val sep = "| ${separator.joinToString(" | ")} |"
     val body = rows.map { row -> "| ${header.indices.joinToString(" | ") { escapeCell(row.getOrNull(it).orEmpty()) }} |" }
     return (listOf(head, sep) + body).joinToString("\n")
 }
 
 @Composable
 fun MarkdownTable(block: MarkdownBlock.Table) {
-    val scrollState = rememberScrollState()
-    val intrinsic = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
-    if (intrinsic.isEmpty()) return
-    val markdownSource = remember(block) { serializeAndroidMarkdownTable(block.header, block.rows) }
-    var isExpanded by remember(block) { mutableStateOf(false) }
-    val density = LocalDensity.current; val shape = RoundedCornerShape(14.dp)
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), shape)) {
-        val viewport = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
-        val widths = remember(intrinsic, viewport, density) {
-            with(density) {
-                val pixels = intrinsic.map { it.dp.roundToPx() }
-                val extra = (viewport - pixels.sum()).coerceAtLeast(0)
-                pixels.mapIndexed { idx, w -> (w + extra / pixels.size + if (idx < extra % pixels.size) 1 else 0).toDp() }
-            }
-        }
-        val tableWidth = widths.fold(0.dp) { acc, w -> acc + w }
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f))
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                MessageCopyAction(markdownSource, compact = true)
-                IconButton(onClick = { isExpanded = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        imageVector = Icons.Filled.OpenInFull,
-                        contentDescription = stringResource(R.string.common_expand),
-                        modifier = Modifier.size(17.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            Column(Modifier.horizontalScroll(scrollState)) {
-                Row(Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)).padding(vertical = 10.dp)) {
-                    widths.forEachIndexed { col, w -> MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true) }
-                }
-                androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
-                block.rows.forEachIndexed { i, row ->
-                    Row(Modifier.padding(vertical = 9.dp)) {
-                        widths.forEachIndexed { col, w -> MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false) }
-                    }
-                    if (i < block.rows.lastIndex) androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                }
-            }
-        }
+    val density = LocalDensity.current
+    val fontSize = MaterialTheme.typography.bodyMedium.fontSize
+    val intrinsic = remember(block.header, block.alignments, density, fontSize) {
+        with(density) { tableColumnWidths(block, fontSize.toPx(), tableCellPadding.toPx()) }
     }
+    if (intrinsic.isEmpty()) return
+    var isExpanded by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    MarkdownTableContent(
+        block, intrinsic, expanded = false,
+        modifier = Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), shape),
+    ) { isExpanded = true }
 
     if (isExpanded) {
         Dialog(onDismissRequest = { isExpanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            val modalHScroll = rememberScrollState()
-            val modalVScroll = rememberScrollState()
-            val expandedWidths = remember(intrinsic) { intrinsic.map { it.dp } }
-            val expandedTableWidth = expandedWidths.fold(0.dp) { acc, w -> acc + w }
-            Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    MessageCopyAction(markdownSource, compact = true)
-                    IconButton(onClick = { isExpanded = false }, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.common_close),
-                            modifier = Modifier.size(19.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
+            MarkdownTableContent(
+                block, intrinsic, expanded = true,
+                modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
+            ) { isExpanded = false }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableContent(
+    block: MarkdownBlock.Table,
+    intrinsic: List<Int>,
+    expanded: Boolean,
+    modifier: Modifier,
+    onToggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    Column(modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(colors.surfaceVariant.copy(alpha = 0.22f))
+                .padding(start = tableCellPadding, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.markdown_table_title), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+            MessageCopyAction(block, Modifier.testTag("chat.table.copy"), compact = true) { it.markdownSource() }
+            IconButton(
+                onClick = onToggle,
+                modifier = Modifier.size(48.dp).testTag(if (expanded) "chat.table.close" else "chat.table.expand"),
+            ) {
+                Icon(
+                    if (expanded) Icons.Filled.Close else Icons.Filled.OpenInFull,
+                    stringResource(if (expanded) R.string.common_close else R.string.common_expand),
+                    Modifier.size(18.dp), tint = colors.onSurface,
+                )
+            }
+        }
+        androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+        BoxWithConstraints(if (expanded) Modifier.weight(1f).padding(12.dp) else Modifier) {
+            val viewport = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
+            val widths = remember(intrinsic, viewport, density) {
+                val extra = (viewport - intrinsic.sum()).coerceAtLeast(0)
+                intrinsic.mapIndexed { index, width ->
+                    val share = extra / intrinsic.size + if (index < extra % intrinsic.size) 1 else 0
+                    with(density) { (width + share).toDp() }
+                }
+            }
+            val tableWidth = widths.fold(0.dp) { total, width -> total + width }
+            val scroll = if (expanded) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            Column(scroll.horizontalScroll(rememberScrollState())) {
+                Row(Modifier.background(colors.surfaceVariant.copy(alpha = 0.28f)).padding(vertical = 9.dp)) {
+                    widths.forEachIndexed { col, width ->
+                        MarkdownTableCell(block.header[col], width, block.alignments[col], header = true)
                     }
                 }
-                androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                Column(Modifier.fillMaxSize().verticalScroll(modalVScroll).horizontalScroll(modalHScroll).padding(12.dp)) {
-                    Row(Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)).padding(vertical = 10.dp)) {
-                        expandedWidths.forEachIndexed { col, w -> MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true) }
-                    }
-                    androidx.compose.material3.HorizontalDivider(Modifier.width(expandedTableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
-                    block.rows.forEachIndexed { i, row ->
-                        Row(Modifier.padding(vertical = 9.dp)) {
-                            expandedWidths.forEachIndexed { col, w -> MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false) }
+                for (row in block.rows) {
+                    androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = colors.outlineVariant)
+                    Row(Modifier.padding(vertical = 9.dp)) {
+                        widths.forEachIndexed { col, width ->
+                            MarkdownTableCell(row.getOrNull(col).orEmpty(), width, block.alignments[col], header = false)
                         }
-                        if (i < block.rows.lastIndex) androidx.compose.material3.HorizontalDivider(Modifier.width(expandedTableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     }
                 }
             }

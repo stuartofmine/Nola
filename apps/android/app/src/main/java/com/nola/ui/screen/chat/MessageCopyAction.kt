@@ -63,11 +63,23 @@ internal fun Context.copyReaderText(text: String, label: String): Boolean {
 /** Persistent external action; copy failures retain selectable text instead of claiming success. */
 @Composable
 internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
+    MessageCopyAction(text, modifier, compact, enabled = text.isNotBlank()) { it }
+}
+
+/** Serialize structured content only at the tap, using the revision currently on screen. */
+@Composable
+internal fun <T> MessageCopyAction(
+    value: T,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    enabled: Boolean = true,
+    serialize: (T) -> String,
+) {
     val context = LocalContext.current
     val haptics = rememberNolaHaptics()
-    var manualText by remember(text) { mutableStateOf<String?>(null) }
-    var copied by remember(text) { mutableStateOf(false) }
-    var copyAttempt by remember(text) { mutableStateOf(0) }
+    var manualText by remember { mutableStateOf<String?>(null) }
+    var copied by remember(value) { mutableStateOf(false) }
+    var copyAttempt by remember { mutableStateOf(0) }
     LaunchedEffect(copied, copyAttempt) {
         if (copied) { kotlinx.coroutines.delay(1800); copied = false }
     }
@@ -76,7 +88,7 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
     } else null
     TextButton(onClick = {
         copyAttempt += 1
-        val captured = text
+        val captured = serialize(value)
         // setPrimaryClip throwing is the only failure signal; reading the clip back triggers the
         // Android 12+ "pasted from clipboard" privacy toast and is unnecessary.
         val success = clipboardCopySucceeded {
@@ -85,7 +97,7 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
         }
         copied = success
         if (success) haptics.success() else manualText = captured
-    }, enabled = text.isNotBlank(), modifier = modifier
+    }, enabled = enabled, modifier = modifier
         .then(if (compact) Modifier.size(48.dp) else Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp))
         .then(if (compactDescription != null) Modifier.semantics { contentDescription = compactDescription } else Modifier),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),

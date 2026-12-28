@@ -200,11 +200,11 @@
     <string name="chat_memory_saved">已儲存記憶。</string>
     <string name="chat_run_compact">立即壓縮</string>
     <string name="chat_mcp_endpoints">MCP 端點</string>
-    <string name="chat_no_mcp_endpoints">尚未設定 MCP 端點。</string>
+    <string name="chat_no_mcp_endpoints">還沒加入 MCP 伺服器</string>
     <string name="chat_endpoint_url">端點 URL</string>
     <string name="chat_mcp_endpoint_placeholder">http://10.0.2.2:3000</string>
     <string name="chat_new_mcp_server">新增 MCP 伺服器</string>
-    <string name="chat_add_mcp_endpoint">新增 MCP 端點</string>
+    <string name="chat_add_mcp_endpoint">加入 MCP</string>
     <string name="chat_user_documents">使用者文件</string>
     <string name="chat_no_documents">尚未上傳任何文件。</string>
     <string name="chat_characters_format">%1$d 個字元</string>
@@ -490,7 +490,7 @@
     <string name="intelligence_preferences_subtitle">你希望 Nola 如何工作與回應</string>
     <string name="intelligence_preferences_empty">尚未設定長期偏好。你可以直接新增，或讓 Nola 自然學習。</string>
     <string name="intelligence_empty_title">尚未儲存任何內容</string>
-    <string name="intelligence_capability_empty_title">尚未新增任何能力</string>
+    <string name="intelligence_capability_empty_title">還沒有技能</string>
     <string name="intelligence_memories_title">長期記憶</string>
     <string name="intelligence_memories_subtitle">值得帶入未來對話的事實</string>
     <string name="intelligence_memories_empty">尚未儲存任何長期事實。</string>
@@ -953,7 +953,7 @@
     <string name="chat_search_loaded_scope">僅搜尋這台裝置目前已載入的訊息。</string>
     <string name="tab_activity">活動</string>
     <string name="models_saved_not_activated">模型已儲存但尚未啟用。請檢視其設定與模型能力。</string>
-    <string name="mcp_mobile_http_execution">HTTP MCP 經核准後會在此裝置上執行。每次工具呼叫的結果都會傳送至所選模型。處理程序型伺服器需要已連線的主機才能執行。</string>
+    <string name="mcp_mobile_http_execution">經你核准，本機會透過 HTTP 呼叫工具，並將結果傳給目前的模型。需要啟動程序的伺服器會在已連接的電腦上執行。</string>
     <string name="mcp_permission_http_server">已設定的 HTTP 伺服器</string>
     <string name="mcp_permission_server_and_model">HTTP 伺服器與所選模型</string>
     <string name="models_reasoning_effort">推理強度</string>
@@ -1067,7 +1067,7 @@
     <string name="chat_permission_install_github_skill">從 %1$s 下載並啟用 Skill，供這支手機日後的對話使用。</string>
     <string name="harness_plugins">外掛程式</string>
     <string name="harness_device_note">連線執行外掛程式的電腦，即可在此使用這些外掛程式。</string>
-    <string name="harness_connect">連線桌面主機</string>
+    <string name="harness_connect">連接電腦</string>
     <string name="harness_changed">主機配對已變更，請重新開啟外掛程式管理。</string>
     <string name="chat_role_user">你</string>
     <string name="chat_ui_entry_unavailable">互動入口無法使用。</string>
@@ -1106,7 +1106,7 @@
     <string name="chat_role_system">系統</string>
     <string name="activity_technical_details">技術詳細資訊</string>
     <string name="scheduled_required_fields_hint">請填寫名稱、任務說明及有效的排程時間後再儲存。</string>
-    <string name="knowledge_search_hint">搜尋知識</string>
+    <string name="knowledge_search_hint">搜尋標題、重點或 Wiki</string>
     <string name="knowledge_search_empty">找不到相符的知識內容</string>
     <string name="expert_empty_title">尚無專家</string>
     <string name="expert_empty_message">建立專家以重複使用自訂指令、模型與工具設定。</string>
@@ -1155,6 +1155,7 @@
     <string name="models_device_fit_best">最適合本機</string>
     <string name="models_device_fit_light">輕量流暢</string>
     <string name="models_device_fit_large">大型參數</string>
+    <string name="markdown_table_title">表格</string>
     <string name="markdown_code_block_default_label">程式碼</string>
     <string name="chat_access_title">對話存取權限</string>
     <string name="chat_access_host">這次對話由電腦上的 Nola 執行。請在電腦上管理工具和資料存取權限。</string>
@@ -1314,10 +1315,18 @@
     <string name="reply_attribution_external_agent">外部代理</string>
     <string name="reply_attribution_via_backend">經由 %1$s</string>
     <string name="models_chatgpt_title">使用 ChatGPT 帳號登入</string>
-    <string name="models_chatgpt_subtitle">匯入你的 ChatGPT 帳號，無需填寫 API Key 即可直接使用 GPT 模型。</string>
+    <string name="models_chatgpt_subtitle">無需另行輸入 API 金鑰。</string>
+    <string name="models_connections_api_title">透過 API 加入模型</string>
+    <string name="models_connections_api_detail">選擇服務供應商，或輸入自訂網址。</string>
     <string name="models_chatgpt_sign_in_button">登入 ChatGPT 帳號</string>
     <string name="models_chatgpt_pending">等待瀏覽器完成授權…</string>
     <string name="models_chatgpt_reopen">重新開啟</string>
+    <string name="models_chatgpt_expired">ChatGPT 登入已過期。請在「連線」中重新登入。</string>
+    <string name="models_chatgpt_unavailable">目前的 ChatGPT 帳號無法使用此模型。請在「連線」中確認登入的帳號，或選擇其他模型。</string>
+    <string name="models_chatgpt_invalid">無法驗證 ChatGPT 傳回的登入資訊。請重新登入。</string>
+    <string name="models_chatgpt_incomplete">未完成 ChatGPT 授權。請重新登入。</string>
+    <string name="models_chatgpt_failed">暫時無法完成 ChatGPT 帳號操作，請稍後再試。</string>
+    <string name="models_chatgpt_browser">無法開啟 ChatGPT 登入頁面。請檢查瀏覽器設定後再試。</string>
     <string name="models_chatgpt_refresh">重新整理模型</string>
     <string name="models_chatgpt_sign_out">登出</string>
     <string name="models_chatgpt_use">使用</string>
@@ -1335,7 +1344,7 @@
     <string name="policy_reason_computer_control">控制桌面介面需要您的明確核准。</string>
     <string name="policy_reason_delete_file">刪除檔案需要您的明確核准。</string>
     <string name="policy_reason_cautious_overwrite">謹慎模式下，透過 %1$s 覆寫現有檔案需要您的核准。</string>
-    <string name="policy_reason_cautious_tool">執行 %1$s 需要您的核准。</string>
+    <string name="policy_reason_cautious_tool">請確認是否允許「%1$s」。</string>
     <string name="policy_reason_outside_workspace">在工作區之外執行 %1$s 需要您的核准。</string>
     <string name="policy_reason_mutating_mcp">呼叫會產生變更的 MCP 工具 %1$s 需要您的核准。</string>
     <string name="policy_reason_network_tool">呼叫聯網工具 %1$s 需要您的核准。</string>
@@ -1855,4 +1864,12 @@
     <string name="chat_copy_session_id">複製對話 ID</string>
     <string name="chat_session_id_copied">已複製對話 ID。可貼到其他對話以引用這段記錄。</string>
     <string name="chat_session_id_failed">無法取得對話 ID，請檢查連線。</string>
+    <string name="intelligence_capability_search">搜尋能力</string>
+    <string name="intelligence_capability_no_match">沒有符合的能力</string>
+    <string name="intelligence_plugins_title">在對話中使用電腦上的外掛程式</string>
+    <string name="intelligence_plugins_manage">管理外掛程式</string>
+    <string name="intelligence_skills_help">將常用步驟儲存為技能，啟用後就能在對話中使用。</string>
+    <string name="chat_queue_to_first">回到第一則</string>
+    <string name="chat_queue_to_last">查看最後一則</string>
+    <string name="host_model_inherited">跟隨電腦設定</string>
 </resources>

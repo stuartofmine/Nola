@@ -77345,6 +77345,65 @@
         }
       }
     },
+    "mac.extensions.action.failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktion fehlgeschlagen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t complete the action"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo completar la acción"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de terminer l’action"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作を完了できませんでした"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "작업을 완료할 수 없습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось выполнить действие"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作未完成"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作未完成"
+          }
+        }
+      }
+    },
     "mac.extensions.action.install_github_skill" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -81422,55 +81481,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Konfigurieren Sie den verbundenen Host und aktualisieren Sie anschließend, um dessen verwaltete Erweiterungen zu laden."
+            "value" : "Verbinde einen Computer, um seine Skills und MCP-Server zu sehen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configure Connected Host, then refresh to load its managed extensions."
+            "value" : "Connect a computer to see its skills and MCP servers."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configura el host conectado y actualiza para cargar las extensiones que administra."
+            "value" : "Conecta un equipo para ver sus habilidades y servidores MCP."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Configurez l’hôte connecté, puis actualisez pour charger les extensions qu’il gère."
+            "value" : "Connectez un ordinateur pour voir ses compétences et ses serveurs MCP."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "接続先ホストを設定してから更新し、ホストが管理する拡張機能を読み込んでください。"
+            "value" : "コンピュータを接続すると、そのスキルと MCP サーバーを確認できます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "연결된 호스트를 설정한 뒤 새로 고침하여 호스트가 관리하는 확장 프로그램을 불러오세요."
+            "value" : "컴퓨터를 연결하면 해당 컴퓨터의 스킬과 MCP 서버가 표시됩니다."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Настройте подключённый хост и обновите страницу, чтобы загрузить управляемые им расширения."
+            "value" : "Подключите компьютер, чтобы увидеть его навыки и серверы MCP."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请先配置已连接主机，然后刷新以加载其管理的扩展。"
+            "value" : "连接后，就能查看那台电脑上的技能和 MCP 服务器。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "請先配置已連線主機，然後重新整理以載入其管理的擴充功能。"
+            "value" : "連接後，就能查看那台電腦上的技能和 MCP 伺服器。"
           }
         }
       }
@@ -81530,6 +81589,242 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "內建技能和所選工作區中的擴充功能會顯示在這裡。"
+          }
+        }
+      }
+    },
+    "mac.extensions.empty.mcp" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine MCP-Server eingerichtet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No MCP servers yet"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aún no hay servidores MCP"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun serveur MCP configuré"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MCP サーバーが未設定です"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "설정된 MCP 서버가 없어요"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нет настроенных серверов MCP"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有配置 MCP 服务器"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還沒有設定 MCP 伺服器"
+          }
+        }
+      }
+    },
+    "mac.extensions.empty.mcp.detail" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verbinde einen Server, um seine Werkzeuge in Chats zu nutzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect a server to use its tools in your conversations."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conecta un servidor para usar sus herramientas en tus conversaciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connectez un serveur pour utiliser ses outils dans vos conversations."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サーバーに接続すると、会話でそのツールを使えます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "서버를 연결하면 대화에서 해당 도구를 사용할 수 있어요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подключите сервер, чтобы использовать его инструменты в чатах."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接服务器后，就可以在对话中使用它提供的工具。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接伺服器後，就能在對話中使用它提供的工具。"
+          }
+        }
+      }
+    },
+    "mac.extensions.empty.remote" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf dem verbundenen Computer ist hier nichts verfügbar."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing in this category on the connected computer"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay elementos en esta categoría en el ordenador conectado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun élément de cette catégorie sur l’ordinateur connecté"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接続先のコンピュータにはこの種類の項目がありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "연결된 컴퓨터에 이 유형의 항목이 없어요"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "На подключённом компьютере в этой категории ничего нет"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所连电脑上暂无此类内容"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連接的電腦上暫無這類內容"
+          }
+        }
+      }
+    },
+    "mac.extensions.host.missing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kein Computer verbunden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No computer connected"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No hay ningún equipo conectado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun ordinateur connecté"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "コンピュータ未接続"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "연결된 컴퓨터 없음"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Компьютер не подключён"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没连接电脑"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還沒連接電腦"
           }
         }
       }
@@ -81599,55 +81894,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erweiterungsfehler"
+            "value" : "Erweiterungen konnten nicht geladen werden"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Extensions Error"
+            "value" : "Couldn’t load extensions"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Error de extensiones"
+            "value" : "No se pudieron cargar las extensiones"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erreur d’extension"
+            "value" : "Impossible de charger les extensions"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拡張機能エラー"
+            "value" : "拡張機能を読み込めませんでした"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "확장 프로그램 오류"
+            "value" : "확장 기능을 불러올 수 없습니다"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ошибка расширений"
+            "value" : "Не удалось загрузить расширения"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "扩展错误"
+            "value" : "无法加载扩展"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "擴充功能錯誤"
+            "value" : "無法載入擴充功能"
           }
         }
       }
@@ -87497,55 +87792,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Host hat HTTP %d zurückgegeben. Prüfe Agent Host und versuche es erneut."
+            "value" : "Anfrage an den Host fehlgeschlagen (HTTP %d). Versuche es erneut."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The host returned HTTP %d. Check Agent Host and try again."
+            "value" : "The host couldn’t complete the request (HTTP %d). Try again."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El host devolvió HTTP %d. Comprueba Agent Host e inténtalo de nuevo."
+            "value" : "El equipo no pudo completar la solicitud (HTTP %d). Vuelve a intentarlo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’hôte a renvoyé HTTP %d. Vérifiez Agent Host, puis réessayez."
+            "value" : "L’hôte n’a pas pu traiter la demande (HTTP %d). Réessayez."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ホストがHTTP %dを返しました。Agent Hostを確認して再試行してください。"
+            "value" : "ホストがリクエストを処理できませんでした（HTTP %d）。もう一度お試しください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "호스트가 HTTP %d을(를) 반환했습니다. Agent Host를 확인한 후 다시 시도하세요."
+            "value" : "호스트에서 요청을 처리하지 못했습니다(HTTP %d). 다시 시도하세요."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Хост вернул HTTP %d. Проверьте Agent Host и повторите попытку."
+            "value" : "Компьютер не смог выполнить запрос (HTTP %d). Повторите попытку."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宿主机返回 HTTP %d。请检查 Agent Host 后重试。"
+            "value" : "电脑未能完成请求（HTTP %d）。请重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宿主機回傳 HTTP %d。請檢查 Agent Host 後再試一次。"
+            "value" : "電腦無法完成請求（HTTP %d）。請再試一次。"
           }
         }
       }
@@ -87613,55 +87908,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Host hat nicht rechtzeitig geantwortet. Prüfe, ob Agent Host läuft, und versuche es erneut."
+            "value" : "Der Host antwortet nicht. Prüfe, ob er online ist, und versuche es erneut."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The host did not respond in time. Check that Agent Host is running and try again."
+            "value" : "The host didn’t respond in time. Make sure it’s online and try again."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El host no respondió a tiempo. Comprueba que Agent Host esté en ejecución e inténtalo de nuevo."
+            "value" : "El equipo tardó demasiado en responder. Comprueba que esté en línea e inténtalo de nuevo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’hôte n’a pas répondu à temps. Vérifiez qu’Agent Host est actif, puis réessayez."
+            "value" : "L’hôte n’a pas répondu à temps. Vérifiez sa connexion et réessayez."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ホストから時間内に応答がありませんでした。Agent Hostが実行中か確認して再試行してください。"
+            "value" : "ホストの応答がありません。接続先がオンラインか確認してから、もう一度お試しください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "호스트가 제때 응답하지 않았습니다. Agent Host가 실행 중인지 확인한 후 다시 시도하세요."
+            "value" : "호스트가 제때 응답하지 않았습니다. 호스트가 온라인인지 확인한 후 다시 시도하세요."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Хост не ответил вовремя. Убедитесь, что Agent Host запущен, и повторите попытку."
+            "value" : "Компьютер не ответил вовремя. Проверьте, в сети ли он, и повторите попытку."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宿主机未及时响应。请确认 Agent Host 正在运行后重试。"
+            "value" : "电脑未及时响应。请确认它仍在线，然后重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宿主機未及時回應。請確認 Agent Host 正在執行後再試一次。"
+            "value" : "電腦未及時回應。請確認它仍在線上，然後再試一次。"
           }
         }
       }
@@ -87671,55 +87966,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Host hat das Zugriffstoken abgelehnt. Kopiere ein aktuelles Token aus Agent Host und versuche es erneut."
+            "value" : "Der Host hat das Token abgelehnt. Kopiere das aktuelle Zugriffstoken vom Host und versuche es erneut."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The host rejected the access token. Copy a current token from Agent Host and try again."
+            "value" : "The host rejected this token. Copy the current access token from the host and try again."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El host rechazó el token de acceso. Copia un token actual de Agent Host e inténtalo de nuevo."
+            "value" : "El equipo rechazó el token. Copia el token de acceso vigente del equipo e inténtalo de nuevo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’hôte a refusé le jeton d’accès. Copiez le jeton actuel depuis Agent Host, puis réessayez."
+            "value" : "L’hôte a refusé ce jeton. Copiez le jeton d’accès actuel sur l’hôte et réessayez."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ホストがアクセストークンを拒否しました。Agent Hostから現在のトークンをコピーして再試行してください。"
+            "value" : "ホストがトークンを拒否しました。接続先から現在のアクセストークンをコピーし、もう一度お試しください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "호스트가 액세스 토큰을 거부했습니다. Agent Host에서 현재 토큰을 복사한 후 다시 시도하세요."
+            "value" : "호스트에서 토큰을 거부했습니다. 호스트의 현재 액세스 토큰을 복사한 후 다시 시도하세요."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Хост отклонил токен доступа. Скопируйте актуальный токен из Agent Host и повторите попытку."
+            "value" : "Компьютер отклонил токен. Скопируйте с него действующий токен доступа и повторите попытку."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宿主机拒绝了访问令牌。请从 Agent Host 复制当前令牌后重试。"
+            "value" : "访问令牌无效。请从要连接的电脑上复制当前令牌，然后重试。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宿主機拒絕了存取權杖。請從 Agent Host 複製目前的權杖後再試一次。"
+            "value" : "存取權杖無效。請從要連接的電腦複製目前的權杖，然後再試一次。"
           }
         }
       }
@@ -87729,55 +88024,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Host ist nicht erreichbar. Prüfe Adresse, Netzwerk und den Status von Agent Host."
+            "value" : "Keine Verbindung zum Host. Prüfe die Adresse, das Netzwerk und ob die Freigabe aktiviert ist."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The host is unreachable. Check its address, network, and Agent Host status."
+            "value" : "Can’t connect to the host. Check the address and network, then make sure sharing is on."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se puede acceder al host. Comprueba la dirección, la red y el estado de Agent Host."
+            "value" : "No se pudo conectar al equipo. Revisa la dirección y la red y comprueba que esté activado el acceso compartido."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’hôte est inaccessible. Vérifiez son adresse, le réseau et l’état d’Agent Host."
+            "value" : "Connexion à l’hôte impossible. Vérifiez l’adresse, le réseau et l’activation du partage."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ホストに接続できません。アドレス、ネットワーク、Agent Hostの状態を確認してください。"
+            "value" : "ホストに接続できません。アドレスとネットワークを確認し、接続先で共有をオンにしてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "호스트에 연결할 수 없습니다. 주소, 네트워크 및 Agent Host 상태를 확인하세요."
+            "value" : "호스트에 연결할 수 없습니다. 주소와 네트워크를 확인하고 호스트에서 공유를 켜세요."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Хост недоступен. Проверьте адрес, сеть и состояние Agent Host."
+            "value" : "Не удалось подключиться к компьютеру. Проверьте адрес, сеть и доступ к компьютеру."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法连接宿主机。请检查地址、网络和 Agent Host 运行状态。"
+            "value" : "无法连接这台电脑。请核对地址和网络，并确认电脑已开启共享。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法連線宿主機。請檢查位址、網路和 Agent Host 執行狀態。"
+            "value" : "無法連接這部電腦。請核對位址和網路，並確認電腦已開啟共享。"
           }
         }
       }

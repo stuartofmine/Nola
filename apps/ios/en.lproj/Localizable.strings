@@ -882,6 +882,7 @@
 "chat.history.short" = "History";
 "chat.markdown.code" = "Code";
 "chat.markdown.code.copied" = "Copied";
+"chat.markdown.table.title" = "Table";
 "chat.markdown.code.copy" = "Copy";
 "chat.markdown.expand" = "Expand";
 "chat.message.copied" = "Copied";
@@ -2142,7 +2143,8 @@
 "information.knowledge" = "Knowledge points";
 "information.memory" = "Long-term memory";
 "information.activity" = "Activity";
-"information.knowledge.empty" = "No conversation knowledge points yet.";
+"information.knowledge.empty" = "No saved knowledge yet";
+"information.knowledge.guide" = "Save key points or a wiki in a chat, then return to that chat from here.";
 
 /* Information reading hierarchy */
 "information.knowledge.detail" = "Conversation insights, with their sources preserved";
@@ -2155,7 +2157,7 @@
 
 "chat.permission_state.next_message" = "Saved; applies to the next message";
 
-"information.activity.empty" = "No runs yet.";
+"information.activity.empty" = "No runs yet";
 
 // Application appearance
 "appearance.title" = "Appearance";
@@ -2191,7 +2193,7 @@
 "activity.status.running" = "Running";
 "activity.status.waiting_input" = "Waiting for input";
 
-"activity.emptyResponse" = "Nothing needs a response right now.";
+"activity.emptyResponse" = "Nothing needs a response right now";
 
 "activity.search" = "Search title, source or result status";
 "activity.result" = "Result";
@@ -2257,7 +2259,7 @@
 "chat.search.loaded.title" = "Search this conversation";
 "chat.search.loaded.scope" = "Searches messages currently loaded on this device.";
 
-"mcp.mobile.http_execution" = "HTTP MCP runs on this device after approval. Each tool call sends its result to the selected model. Process servers require a connected Host.";
+"mcp.mobile.http_execution" = "With your approval, this device calls tools over HTTP and sends results to the selected model. Servers that start a process run on a connected computer.";
 
 "mcp.permission.http_server" = "Configured HTTP server";
 "mcp.permission.server_and_model" = "HTTP server and selected model";
@@ -2441,10 +2443,10 @@
 "experts.executor.requiresHost" = "Connect to the host that runs this coding agent, then select the expert in a host conversation.";
 
 "harness.plugins" = "Plugins";
-"harness.host" = "Choose a desktop Host";
-"harness.device_note" = "Connect the computer that runs your plugins to use them here.";
-"harness.connect" = "Connect a desktop Host";
-"harness.pair" = "Connect another Host";
+"harness.host" = "Choose a connected computer";
+"harness.device_note" = "Connect the computer that runs your plugins to manage them here.";
+"harness.connect" = "Connect a computer";
+"harness.pair" = "Connect another computer";
 
 "Keep names as plain text" = "Keep names as plain text";
 "The expert selection changed. Remove the mention and select the expert again." = "The expert selection changed. Remove the mention and select the expert again.";
@@ -2458,7 +2460,7 @@
 "chat.permission.add_guidance" = "Add guidance";
 "chat.permission.details" = "Details";
 "information.knowledge.open_conversation" = "Open conversation";
-"information.knowledge.search" = "Search knowledge points";
+"information.knowledge.search" = "Search titles, key points or wikis";
 "model.center.active" = "Active";
 "model.center.more_actions" = "Model actions";
 "model.download.source.label" = "Download Source";
@@ -2801,10 +2803,17 @@
 "reply.attribution.via_backend" = "via %@";
 "model.chatgpt.account" = "ChatGPT account";
 "model.chatgpt.title" = "Sign in with ChatGPT";
-"model.chatgpt.subtitle" = "Import your ChatGPT account to use GPT models directly without an API key.";
+"model.chatgpt.subtitle" = "No separate API key needed.";
+"model.connections.api_title" = "Add a model via API";
+"model.connections.api_detail" = "Choose a provider or enter a custom endpoint.";
 "model.chatgpt.sign_in_button" = "Sign in with ChatGPT";
 "model.chatgpt.pending" = "Waiting for browser authorization…";
 "model.chatgpt.reopen" = "Open";
+"model.chatgpt.invalid" = "Couldn’t verify the sign-in details from ChatGPT. Please sign in again.";
+"model.chatgpt.incomplete" = "ChatGPT authorization didn’t finish. Please sign in again.";
+"model.chatgpt.expired" = "Your ChatGPT session has expired. Sign in again under Connections.";
+"model.chatgpt.unavailable" = "This model is unavailable for the current ChatGPT account. Check your sign-in under Connections or choose another model.";
+"model.chatgpt.failed" = "Couldn’t complete the ChatGPT account request. Please try again later.";
 "model.chatgpt.refresh" = "Refresh models";
 "model.chatgpt.sign_out" = "Sign Out";
 
@@ -2820,7 +2829,7 @@
 "chat.permission.copy" = "Copy";
 "chat.permission.high_risk" = "High Risk";
 "policy.reason.cautious_overwrite" = "Cautious mode requires your approval to overwrite an existing file via %@.";
-"policy.reason.cautious_tool" = "Cautious mode requires your approval before running %@.";
+"policy.reason.cautious_tool" = "Allow “%@”?";
 "policy.reason.computer_control" = "Desktop control requires your explicit approval.";
 "policy.reason.dangerous_shell" = "Potentially dangerous shell command (%@) requires your approval.";
 "policy.reason.delete_file" = "Deleting files requires your explicit approval.";
@@ -3153,6 +3162,7 @@
 "runtime.error.incompatible_abi" = "The Nola Application runtime ABI is incompatible (received %u).";
 "runtime.error.incompatible_service_protocol" = "The Nola Application service protocol is incompatible (expected %u, received %u).";
 "runtime.error.open_failed" = "The Nola Application store could not be opened: %@";
+"runtime.error.workspace_unavailable" = "This conversation’s working folder is unavailable. Check that the original folder still exists and is accessible.";
 "runtime.error.invalid_response" = "The Nola Application runtime returned an invalid response.";
 "chat.message.raw_output" = "Raw Output";
 
@@ -3387,3 +3397,20 @@
 "activity.automationTabFallback" = "Automation Session";
 "scheduled.timeline.firstSource" = "Add the data source you want to check regularly. After saving it, choose when to run.";
 "scheduled.timeline.noUpcomingRun" = "Open an automation to check that it’s enabled and has a schedule.";
+"personal.capabilities.plugins.computer" = "Use your computer’s plugins in chat";
+"personal.capabilities.mcp.empty" = "No MCP servers yet";
+"skills.builtin.nola-plugin-builder" = "Build, configure, update and verify Nola plugin bundles.";
+"sources.file.missing" = "Couldn’t find “%@”. Choose the file or folder again.";
+"sources.folder.unreadable" = "Can’t read “%@”. Choose the folder again.";
+"sources.editor.name_hint" = "For example, Weekly report";
+"sources.editor.address" = "Source address";
+"sources.editor.verify_first" = "Enter a name and address, then validate the source before saving.";
+"sources.editor.file_hint" = "The file or folder is checked when you select it.";
+"sources.editor.contract_details" = "Show validation details";
+"chat.context.mcp.manage_local" = "Manage MCP servers on this device";
+"url_fetcher.error.limit" = "You can add up to %ld sources. Remove an unused source first.";
+"url_fetcher.error.rss" = "Couldn’t read the RSS feed. Check the feed URL and format. %@";
+"url_fetcher.error.http.missing" = "Source not found (HTTP %ld). Check the full URL and try again.";
+"url_fetcher.error.http.access" = "Access denied (HTTP %ld). Check that the link opens without signing in.";
+"url_fetcher.error.http.retry" = "Source unavailable (HTTP %ld). Try again later.";
+"url_fetcher.error.http.other" = "Couldn’t read this source (HTTP %ld). Check its URL.";

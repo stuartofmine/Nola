@@ -574,6 +574,50 @@ def wait_for_health(url: str, timeout_secs: float = 20.0):
     raise RuntimeError(f"nola web failed to become healthy at {url}: {last_err}")
 
 
+@contextlib.contextmanager
+def ios_reconnect_host(binary: Path, fixtures: Path, token: str):
+    """Use a closed loopback port, then bring a real Host up on the same port."""
+    stop = threading.Event()
+    with tempfile.TemporaryDirectory(prefix="nola-reconnect-") as home:
+        # On Darwin an open socket bound without listen() can time out instead
+        # of returning ECONNREFUSED. Release it before the simulator connects.
+        port = find_free_port()
+
+        def run():
+            while not stop.wait(0.05):
+                if (fixtures / "reconnect-start").exists():
+                    break
+            else:
+                return
+            env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=home, NOLA_HOME=home,
+                       NOLA_DB_PATH=str(Path(home) / "reconnect.db"), NOLA_WEB_ACCESS_TOKEN=token,
+                       NOLA_PROJECT_ROOT=home, NOLA_CLI_PROJECT_ROOT=home)
+            with subprocess.Popen(
+                [str(binary), "web", "--host", "127.0.0.1", "--port", str(port),
+                 "--web-root", str(ROOT_DIR / "apps/web")],
+                cwd=home, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ) as server:
+                try:
+                    wait_for_health(f"http://127.0.0.1:{port}/api/health", timeout_secs=10)
+                    (fixtures / "reconnect-ready").touch()
+                    stop.wait()
+                finally:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            yield str(port)
+        finally:
+            stop.set()
+            worker.join()
+
+
 def find_available_ios_simulator() -> str | None:
     try:
         out = subprocess.check_output(
@@ -744,6 +788,39 @@ def android_test_overlay(apk: Path, avd: str, mode: str, offset: int):
         yield adb, run_id, stage
 
 
+def prepare_expired_chatgpt_fixture(fixture_dir: Path) -> Path:
+    """Use a disposable, encrypted Core vault with no working credentials."""
+    destination = fixture_dir / "chatgpt-expired"
+    subprocess.run(
+        ["cargo", "test", "--locked", "-p", "nola-app", "--test", "real_runtime_e2e",
+         "real_chatgpt_plan_saved_selection_and_expired_session"],
+        cwd=ROOT_DIR, stdin=subprocess.DEVNULL, check=True,
+        env={**os.environ, "NOLA_REAL_E2E_CHATGPT_FIXTURE": str(destination)},
+    )
+    return destination
+
+
+def verify_android_chatgpt_account(apk: Path, avd: str, fixture: Path, mode: str, offset: int, out: Path) -> None:
+    with android_test_overlay(apk, avd, mode, offset) as (adb, run_id, stage):
+        for name in ("vault.chatgpt-plan.json", "vault.chatgpt-plan.json.key"):
+            stage(name + ".b64", base64.b64encode((fixture / name).read_bytes()).decode("ascii"))
+        for case, suffix in (("chatGptSignInLoopbackAndCancellation", "declined"),
+                             ("chatGptAccountSelectionReopensWithoutAnApiKey", "selected")):
+            result = subprocess.run([
+                *adb, "shell", "am", "instrument", "-w", "-r", "-e", "class", f"com.nola.RealModelE2EAndroidTest#{case}",
+                "-e", "isolatedUserId", "0", "-e", "isolatedAvdRunId", run_id, "-e", "isolatedAvdName", avd,
+                "com.nola.test/androidx.test.runner.AndroidJUnitRunner",
+            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+            if result.returncode or "OK (1 test)" not in result.stdout:
+                raise RuntimeError(f"Android {case} failed\n" + result.stdout[:3000])
+            image = subprocess.check_output([*adb, "exec-out", "run-as", "com.nola", "cat",
+                                             f"files/e2e-screenshots/android-chatgpt-{suffix}.png"])
+            if not image.startswith(b"\x89PNG"):
+                raise RuntimeError(f"Missing Android {case} screenshot")
+            (out / f"android-chatgpt-{suffix}-{'dark' if mode == 'yes' else 'light'}.png").write_bytes(image)
+            print(f"==> Android {case} passed")
+
+
 def run_android_host_ui(port: int, token: str, out: Path, avd: str, photo: Path, repo: Path, model_port: int) -> None:
     """Open the actual Host form and nodes sheet on a disposable emulator overlay."""
     from run_mobile_visual_e2e import adb_screencap
@@ -753,6 +830,7 @@ def run_android_host_ui(port: int, token: str, out: Path, avd: str, photo: Path,
     apk = android / "app/build/outputs/apk"
     out.mkdir(parents=True, exist_ok=True)
     for scheme, mode, offset in (("light", "no", 0), ("dark", "yes", 2)):
+        verify_android_chatgpt_account(apk, avd, photo.parent / "chatgpt-expired", mode, offset + 8, out)
         # Never let an active paired route, an existing grant or an old draft change
         # which Core executes the local first-turn approval and cancellation cases.
         with android_test_overlay(apk, avd, mode, offset + 4) as (adb, run_id, _):
@@ -1152,6 +1230,9 @@ def main() -> int:
         e2e_env["NOLA_REAL_E2E_MODEL_URL"] = model_url
         e2e_env["NOLA_REAL_E2E_MODEL_ID"] = model_id
 
+        if args.platform in ("all", "ios") or args.android_host_ui:
+            prepare_expired_chatgpt_fixture(fixture_dir)
+
         if args.platform in ("all", "android"):
             print("==> Running Android Real-Host Complex Scenario E2E...")
             subprocess.run(
@@ -1194,26 +1275,28 @@ def main() -> int:
                     ios_env[f"TEST_RUNNER_{k}"] = e2e_env[k]
                 # Keep credentials within this test process. A shared /tmp bootstrap
                 # can be picked up by a different test or an overlapping run.
-                subprocess.run(
-                    [
-                        "xcodebuild",
-                        "test",
-                        "-project", str(ROOT_DIR / "apple" / "Nola.xcodeproj"),
-                        "-scheme", "Nola",
-                        "-configuration", "Test",
-                        "-destination", f"platform=iOS Simulator,id={sim_id}",
-                        "-parallel-testing-enabled", "NO",
-                        "-collect-test-diagnostics", "on-failure" if os.getenv("NOLA_E2E_FULL_DIAGNOSTICS") == "1" else "never",
-                        "-testLanguage", "zh-Hans", "-testRegion", "CN",
-                        "-only-testing:NolaTests/IOSRealHostComplexScenarioTests",
-                        # The Test host must have an application identifier to use its
-                        # own simulator Keychain. Leave NolaCore's signing switch alone.
-                        "CODE_SIGN_IDENTITY=-",
-                    ],
-                    cwd=str(ROOT_DIR),
-                    env=ios_env,
-                    check=True,
-                )
+                with ios_reconnect_host(nola_bin, fixture_dir, mobile_token) as port:
+                    ios_env["TEST_RUNNER_NOLA_REAL_E2E_RECONNECT_PORT"] = port
+                    subprocess.run(
+                        [
+                            "xcodebuild",
+                            "test",
+                            "-project", str(ROOT_DIR / "apple" / "Nola.xcodeproj"),
+                            "-scheme", "Nola",
+                            "-configuration", "Test",
+                            "-destination", f"platform=iOS Simulator,id={sim_id}",
+                            "-parallel-testing-enabled", "NO",
+                            "-collect-test-diagnostics", "on-failure" if os.getenv("NOLA_E2E_FULL_DIAGNOSTICS") == "1" else "never",
+                            "-testLanguage", "zh-Hans", "-testRegion", "CN",
+                            "-only-testing:NolaTests/IOSRealHostComplexScenarioTests",
+                            # The Test host must have an application identifier to use its
+                            # own simulator Keychain. Leave NolaCore's signing switch alone.
+                            "CODE_SIGN_IDENTITY=-",
+                        ],
+                        cwd=str(ROOT_DIR),
+                        env=ios_env,
+                        check=True,
+                    )
                 if os.getenv("NOLA_DATA_TOOLS_SIMULATOR"):
                     if not any(req["last_user_text"] == "[E2E_DEVICE_READ]" and req["has_tool_result"]
                                for req in model_server.requests_log):

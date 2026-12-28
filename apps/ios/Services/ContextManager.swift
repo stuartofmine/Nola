@@ -614,9 +614,9 @@ nonisolated public struct ConversationContextUsage {
     }
 }
 
-nonisolated public struct ContextMemorySearchHit: Identifiable, Equatable {
-    nonisolated public enum Source: String { case sessionMemory = "session_memory", compactSnapshot = "compact_snapshot", archivedMessage = "archived_message" }
-    public var id: String { "\(source.rawValue)-\(referenceID)-\(score)-\(createdAt?.timeIntervalSince1970 ?? 0)" }
+nonisolated public struct ContextMemorySearchHit: Identifiable, Equatable, Sendable {
+    nonisolated public enum Source: String, Sendable { case sessionMemory = "session_memory", compactSnapshot = "compact_snapshot", archivedMessage = "archived_message" }
+    public var id: String { "\(source.rawValue)-\(referenceID)" }
     public let source: Source
     public let sourceLabel, preview, referenceID: String
     public let score: Int
@@ -666,7 +666,7 @@ public final class DefaultContextManager {
         }
     }
     
-    private func contextInput(
+    nonisolated private static func contextInput(
         activeMessages: [ConversationMessage],
         components: [AgentCoreContextComponent],
         tools: [AgentCoreJSONValue],
@@ -886,13 +886,41 @@ public final class DefaultContextManager {
         return components
     }
 
+    private func history(for id: UUID) async throws -> [ConversationMessage] {
+        guard let local = store as? LocalConversationStore else {
+            return try store.getMessages(conversationId: id, limit: 0)
+        }
+        return try await Self.history(in: local, for: id)
+    }
+
+    // Paging, decoding and token accounting can be substantial for an imported
+    // conversation. Keep the original task so cancellation reaches each page.
+    @concurrent
+    nonisolated private static func history(in store: LocalConversationStore, for id: UUID) async throws -> [ConversationMessage] {
+        try store.getMessages(conversationId: id, limit: 0)
+    }
+
+    @concurrent
+    nonisolated private static func prepareContext(
+        activeMessages: [ConversationMessage], components: [AgentCoreContextComponent],
+        tools: [AgentCoreJSONValue], budget: AgentCoreContextPrepareBudget, existingSummary: String
+    ) async throws -> AgentCoreContextPrepareResponse? {
+        try Task.checkCancellation()
+        let response = AgentCoreContextEngine.contextPrepare(contextInput(
+            activeMessages: activeMessages, components: components, tools: tools, budget: budget,
+            mode: .normal, existingSummary: existingSummary
+        ))
+        try Task.checkCancellation()
+        return response
+    }
+
     private func buildOutboundPayload(
         for conversationId: UUID,
         budget: AgentCoreContextPrepareBudget,
         additionalComponents: [AgentCoreContextComponent],
         tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
     ) async throws -> CorePreparedOutboundPayload {
-        let messages = try store.getMessages(conversationId: conversationId, limit: 0)
+        let messages = try await history(for: conversationId)
         guard let conversation = try store.getConversation(conversationId: conversationId) else {
             throw ContextOutboundPreparationError.cannotFit
         }
@@ -905,14 +933,13 @@ public final class DefaultContextManager {
         ) + additionalComponents
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
         let activeMessages = messages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
-        guard let prepared = AgentCoreContextEngine.contextPrepare(contextInput(
+        guard let prepared = try await Self.prepareContext(
             activeMessages: activeMessages,
             components: components,
             tools: tools,
             budget: budget,
-            mode: .normal,
             existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
-        )) else {
+        ) else {
             throw ContextOutboundPreparationError.coreUnavailable
         }
         return try CorePreparedOutboundPayload(
@@ -1024,7 +1051,7 @@ public final class DefaultContextManager {
         return suggestions.sorted { $0.severity.priority != $1.severity.priority ? $0.severity.priority > $1.severity.priority : $0.estimatedSavingsTokens > $1.estimatedSavingsTokens }
     }
 
-    private func memoryQueryTerms(_ query: String) -> [String] {
+    nonisolated private static func memoryQueryTerms(_ query: String) -> [String] {
         let normalized = query
             .lowercased()
             .split(whereSeparator: { $0.isWhitespace })
@@ -1033,7 +1060,7 @@ public final class DefaultContextManager {
         return Array(Set(normalized)).sorted { $0.count > $1.count }
     }
 
-    private func memoryMatchScore(text: String, query: String, terms: [String]) -> Int {
+    nonisolated private static func memoryMatchScore(text: String, query: String, terms: [String]) -> Int {
         let candidate = text.lowercased()
         guard !candidate.isEmpty else { return 0 }
         var score = 0
@@ -1041,56 +1068,57 @@ public final class DefaultContextManager {
             score += 8
         }
         for term in terms where term.count >= 2 {
-            let count = candidate.components(separatedBy: term).count - 1
-            if count > 0 {
-                score += min(6, count * 2)
+            var start = candidate.startIndex
+            for _ in 0..<3 {
+                guard let range = candidate.range(of: term, range: start..<candidate.endIndex),
+                      range.upperBound > start else { break }
+                score += 2
+                start = range.upperBound
             }
         }
         return max(0, score)
     }
 
-    private func memoryPreview(text: String, query: String, terms: [String], maxChars: Int = 220) -> String {
+    nonisolated private static func memoryPreview(text: String, query: String, terms: [String], maxChars: Int = 220) -> String {
         let source = text
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\t", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { return "" }
-        let lower = source.lowercased()
-        var pivot = -1
-        if !query.isEmpty {
-            pivot = lower.range(of: query)?.lowerBound.utf16Offset(in: lower) ?? -1
-        }
-        if pivot < 0 {
+        // Search in the displayed string. A UTF-16 offset in a lowercased
+        // copy cannot be used as a Character offset after emoji or case folding.
+        var pivot = query.isEmpty ? nil : source.range(of: query, options: .caseInsensitive)?.lowerBound
+        if pivot == nil {
             for term in terms where term.count >= 2 {
-                if let range = lower.range(of: term) {
-                    pivot = range.lowerBound.utf16Offset(in: lower)
+                if let hit = source.range(of: term, options: .caseInsensitive) {
+                    pivot = hit.lowerBound
                     break
                 }
             }
         }
-        if pivot < 0 {
-            return source.count > maxChars ? String(source.prefix(maxChars)) + "…" : source
-        }
-        let half = max(40, maxChars / 2)
-        let start = max(0, pivot - half)
-        let end = min(source.count, start + maxChars)
-        let startIndex = source.index(source.startIndex, offsetBy: start)
-        let endIndex = source.index(source.startIndex, offsetBy: end)
-        var snippet = String(source[startIndex..<endIndex])
-        if start > 0 {
-            snippet = "…" + snippet
-        }
-        if end < source.count {
-            snippet += "…"
-        }
-        return snippet
+        let start = source.index(pivot ?? source.startIndex, offsetBy: -(maxChars / 2),
+                                 limitedBy: source.startIndex) ?? source.startIndex
+        let end = source.index(start, offsetBy: maxChars, limitedBy: source.endIndex) ?? source.endIndex
+        return (start > source.startIndex ? "…" : "") + String(source[start..<end]) + (end < source.endIndex ? "…" : "")
     }
 
     public func searchRawMemory(for conversationId: UUID, query: String, limit: Int = 12) async throws -> [ContextMemorySearchHit] {
+        guard let local = store as? LocalConversationStore else {
+            return try Self.searchRawMemory(store: store, conversationId: conversationId, query: query, limit: limit)
+        }
+        let worker = Task.detached(priority: .userInitiated) {
+            try Self.searchRawMemory(store: local, conversationId: conversationId, query: query, limit: limit)
+        }
+        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+    }
+
+    nonisolated private static func searchRawMemory(
+        store: ConversationStore, conversationId: UUID, query: String, limit: Int
+    ) throws -> [ContextMemorySearchHit] {
+        try Task.checkCancellation()
         guard let conversation = try store.getConversation(conversationId: conversationId) else { return [] }
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let terms = memoryQueryTerms(normalized), hasQuery = !normalized.isEmpty, safeLimit = max(1, min(limit, 50))
-        let messages = try store.getMessages(conversationId: conversationId, limit: 0)
         var hits: [ContextMemorySearchHit] = []
         func appendHit(_ source: ContextMemorySearchHit.Source, label: String, text: String, at: Date?, score: Int, ref: String) {
             let preview = memoryPreview(text: text, query: normalized, terms: terms)
@@ -1100,9 +1128,10 @@ public final class DefaultContextManager {
         let sessionText = conversation.sessionMemory.trimmingCharacters(in: .whitespacesAndNewlines)
         let sessionScore = hasQuery ? memoryMatchScore(text: sessionText, query: normalized, terms: terms) : 0
         if !sessionText.isEmpty && (sessionScore > 0 || !hasQuery) {
-            appendHit(.sessionMemory, label: "Session memory", text: sessionText, at: conversation.lastCompactedAt ?? conversation.lastActiveAt, score: sessionScore, ref: conversation.id.uuidString)
+            appendHit(.sessionMemory, label: String(localized: "chat.context.session.header"), text: sessionText, at: conversation.lastCompactedAt ?? conversation.lastActiveAt, score: sessionScore, ref: conversation.id.uuidString)
         }
         for entry in conversation.compactedMemoryEntries.reversed() {
+            try Task.checkCancellation()
             let combined = [entry.summary, entry.rawExcerpt].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
             guard !combined.isEmpty else { continue }
             let score = hasQuery ? memoryMatchScore(text: combined, query: normalized, terms: terms) : 0
@@ -1110,8 +1139,18 @@ public final class DefaultContextManager {
                 appendHit(.compactSnapshot, label: NSLocalizedString("context.search.source.compact_snapshot", value: "Compact snapshot", comment: ""), text: combined, at: entry.createdAt, score: score, ref: entry.id.uuidString)
             }
         }
-        let archivedIDs = archivedMessageIDs(in: conversation)
-        for msg in messages where archivedIDs.contains(msg.canonicalMessageID) {
+        let archivedIDs = Set(conversation.compactedMemoryEntries.flatMap(\.archivedMessageIDs))
+        let messages: [ConversationMessage]
+        if archivedIDs.isEmpty || !hasQuery {
+            messages = []
+        } else if let local = store as? LocalConversationStore {
+            messages = try local.readMessages(conversationID: conversationId, limit: 0, matching: archivedIDs)
+        } else {
+            messages = try store.getMessages(conversationId: conversationId, limit: 0)
+                .filter { archivedIDs.contains($0.canonicalMessageID) }
+        }
+        for msg in messages {
+            try Task.checkCancellation()
             let content = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { continue }
             let score = hasQuery ? memoryMatchScore(text: content, query: normalized, terms: terms) : 0
@@ -1123,7 +1162,7 @@ public final class DefaultContextManager {
     }
 
     public func estimateContextUsage(for conversationId: UUID, maxTokens: Int) async throws -> ConversationContextUsage {
-        let messages = try store.getMessages(conversationId: conversationId, limit: 0)
+        let messages = try await history(for: conversationId)
         guard let conversation = try store.getConversation(conversationId: conversationId) else {
             return ConversationContextUsage(estimatedTokenLimit: maxTokens, totalTokens: 0, percentage: 0, activeMessageTokens: 0, sessionMemoryTokens: 0, longTermMemoryTokens: 0,
                 userPreferencesTokens: 0, mcpServersTokens: 0, uploadedSkillsTokens: 0, uploadedDocumentsTokens: 0, supplementalTokens: 0,
@@ -1136,11 +1175,11 @@ public final class DefaultContextManager {
         let archivedCount = messages.count - activeMessages.count
         let access = try (store as? LocalConversationStore)?.conversationAccess(for: conversation.id)
         let usageComponents = try await coreComponents(conversation: conversation, profile: profile, access: access)
-        guard let prepared = AgentCoreContextEngine.contextPrepare(contextInput(
+        guard let prepared = try await Self.prepareContext(
             activeMessages: activeMessages, components: usageComponents, tools: [],
-            budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens), mode: .normal,
+            budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens),
             existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
-        )) else { throw ContextOutboundPreparationError.coreUnavailable }
+        ) else { throw ContextOutboundPreparationError.coreUnavailable }
         func componentTokens(_ kinds: Set<AgentCoreContextComponentKind>) -> Int {
             prepared.componentMetrics.filter { kinds.contains($0.kind) }.reduce(0) { $0 + $1.usedTokens }
         }
@@ -1202,7 +1241,7 @@ public final class DefaultContextManager {
             return try await estimateContextUsage(for: conversationId, maxTokens: maxTokens)
         }
 
-        let allMessages = try store.getMessages(conversationId: conversationId, limit: 0)
+        let allMessages = try await history(for: conversationId)
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
         let activeMessages = allMessages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
         let profile = profileStore.loadProfile()
@@ -1213,7 +1252,7 @@ public final class DefaultContextManager {
             access: access
         ) + additionalComponents
         func maintenanceInput(_ messages: [ConversationMessage], summary: String?) -> AgentCoreContextPrepareInput {
-            contextInput(activeMessages: messages, components: components, tools: tools, budget: budget,
+            Self.contextInput(activeMessages: messages, components: components, tools: tools, budget: budget,
                          mode: force ? .forceSummary : .normal,
                          existingSummary: summary)
         }
@@ -1243,7 +1282,7 @@ public final class DefaultContextManager {
             throw ContextOutboundPreparationError.cannotFit
         }
         let existingArchivedIDs = self.archivedMessageIDs(in: current)
-        let currentMessages = try store.getMessages(conversationId: conversationId, limit: 0)
+        let currentMessages = try await history(for: conversationId)
             .filter { !existingArchivedIDs.contains($0.canonicalMessageID) }
         try contextStore.commitContextMaintenance(plan: plan, validatedSource: validatedSource,
             currentInput: maintenanceInput(currentMessages, summary: try contextStore.conversationAccess(for: conversationId).blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : current.sessionMemory), summary: summary)

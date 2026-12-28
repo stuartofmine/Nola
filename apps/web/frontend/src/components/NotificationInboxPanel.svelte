@@ -10,6 +10,7 @@
     import { onDestroy, onMount } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import {
@@ -31,6 +32,7 @@
     let loading = $state(false);
     let busy = $state(false);
     let error = $state('');
+    let expanded = $state(cachedUnreadCount > 0);
     let mounted = true;
     let pending: AbortController | undefined;
 
@@ -39,6 +41,10 @@
         if (filter === 'attention') return items.filter(i => i.tier === 'critical' || i.tier === 'actionable');
         return items;
     });
+
+    export function refresh() {
+        if (mounted && !busy && !loading) return load();
+    }
 
     async function load() {
         pending?.abort();
@@ -51,6 +57,9 @@
             items = res.items ?? [];
             unreadCount = res.unread_count ?? 0;
             unreadNotificationCount.set(unreadCount);
+            // Only open for unread mail on the initial visit. A background poll or
+            // marking the last item read must not move the activity list.
+            if (!loaded && unreadCount > 0) expanded = true;
             loaded = true;
             cachedItems = items;
             cachedUnreadCount = unreadCount;
@@ -107,10 +116,10 @@
 
     onMount(() => {
         const onUpdated = () => {
-            if (mounted && !loading && !busy) void load();
+            void refresh();
         };
         const onVisible = () => {
-            if (mounted && !document.hidden && !loading && !busy) void load();
+            if (!document.hidden) void refresh();
         };
         window.addEventListener(coreNotificationsUpdatedEvent, onUpdated);
         document.addEventListener('visibilitychange', onVisible);
@@ -129,98 +138,111 @@
 </script>
 
 <ConfirmationDialog bind:this={confirmation} />
-<section class="card notif-inbox" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
-    <header class="inbox-head">
-        <div class="inbox-title">
-            <h2>{t($locale, 'settings.notifications.inboxTitle')}</h2>
-            {#if unreadCount > 0}
-                <span class="badge accent">{unreadCount}</span>
-            {/if}
-        </div>
-        <div class="actions">
-            <button type="button" disabled={loading || busy} onclick={() => void load()}>
-                {t($locale, 'rooms.refresh')}
-            </button>
-            {#if unreadCount > 0}
-                <button type="button" disabled={busy} onclick={() => void markRead()}>
-                    {t($locale, 'settings.notifications.markAllRead')}
-                </button>
-            {/if}
-            {#if items.length > 0}
-                <button type="button" disabled={busy} onclick={() => void clearAll()}>
-                    {t($locale, 'settings.notifications.clearAll')}
-                </button>
-            {/if}
-        </div>
-    </header>
-
-    <div class="filter-row" role="tablist">
-        <button type="button" role="tab" aria-selected={filter === 'all'} class="filter-chip" class:active={filter === 'all'} onclick={() => (filter = 'all')}>
-            {t($locale, 'settings.notifications.filterAll')} ({items.length})
-        </button>
-        <button type="button" role="tab" aria-selected={filter === 'unread'} class="filter-chip" class:active={filter === 'unread'} onclick={() => (filter = 'unread')}>
-            {t($locale, 'settings.notifications.filterUnread')} ({unreadCount})
-        </button>
-        <button type="button" role="tab" aria-selected={filter === 'attention'} class="filter-chip" class:active={filter === 'attention'} onclick={() => (filter = 'attention')}>
-            {t($locale, 'settings.notifications.filterAttention')}
-        </button>
+<details class="card disclosure notif-inbox" bind:open={expanded}>
+    <summary>
+        <PrototypeIcon name="bell" size={18} />
+        <span>{t($locale, 'settings.notifications.inboxTitle')}</span>
+        {#if unreadCount > 0}
+            <span class="badge accent">{t($locale, 'settings.notifications.filterUnread')} {unreadCount}</span>
+        {/if}
+    </summary>
+    <div class="inbox-body" aria-busy={loading}>
+        {#if items.length > 0}
+            <div class="inbox-head">
+                <div class="filter-row" role="group" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
+                    <button type="button" aria-pressed={filter === 'all'} class="filter-chip" class:active={filter === 'all'} onclick={() => (filter = 'all')}>
+                        {t($locale, 'settings.notifications.filterAll')} ({items.length})
+                    </button>
+                    <button type="button" aria-pressed={filter === 'unread'} class="filter-chip" class:active={filter === 'unread'} onclick={() => (filter = 'unread')}>
+                        {t($locale, 'settings.notifications.filterUnread')} ({unreadCount})
+                    </button>
+                    <button type="button" aria-pressed={filter === 'attention'} class="filter-chip" class:active={filter === 'attention'} onclick={() => (filter = 'attention')}>
+                        {t($locale, 'settings.notifications.filterAttention')}
+                    </button>
+                </div>
+                <div class="actions">
+                    {#if unreadCount > 0}
+                        <button type="button" disabled={busy} onclick={() => void markRead()}>
+                            {t($locale, 'settings.notifications.markAllRead')}
+                        </button>
+                    {/if}
+                    <button type="button" disabled={busy} onclick={() => void clearAll()}>
+                        {t($locale, 'settings.notifications.clearAll')}
+                    </button>
+                </div>
+            </div>
+        {/if}
+        {#if loading && !loaded && !items.length}
+            <p class="muted" role="status">{t($locale, 'rooms.loading')}</p>
+        {:else if visibleItems.length === 0 && !error}
+            <p class="muted">{t($locale, 'settings.notifications.inboxEmpty')}</p>
+        {:else if visibleItems.length > 0}
+            <ul class="inbox-list">
+                {#each visibleItems as item (item.id)}
+                    <li class="inbox-item" class:unread={!item.is_read}>
+                        <div class="item-head">
+                            <div class="item-badges">
+                                <span class="badge" class:critical={item.tier === 'critical'} class:actionable={item.tier === 'actionable'}>
+                                    {t($locale, tierLabelKey(item.tier))}
+                                </span>
+                                {#if item.count > 1}
+                                    <span class="badge">×{item.count}</span>
+                                {/if}
+                                <strong>{item.title}</strong>
+                            </div>
+                            <div class="actions">
+                                {#if item.conversation_id}
+                                    <button type="button" class="compact-btn" onclick={() => openItem(item)}>
+                                        {t($locale, 'settings.notifications.openConversation')}
+                                    </button>
+                                {/if}
+                                {#if !item.is_read}
+                                    <button type="button" class="compact-btn" disabled={busy} onclick={() => void markRead(item.id)}>
+                                        {t($locale, 'settings.notifications.markRead')}
+                                    </button>
+                                {/if}
+                                <button type="button" class="compact-btn" disabled={busy} onclick={() => void mutate(() => deleteCoreNotification(item.id))}>
+                                    {t($locale, 'chatInspector.worktreeRemove')}
+                                </button>
+                            </div>
+                        </div>
+                        <p class="item-body">{item.body}</p>
+                    </li>
+                {/each}
+            </ul>
+        {/if}
     </div>
-
-    {#if error}<p role="alert" class="error">{error}</p>{/if}
-
-    {#if loading && !loaded && !items.length}
-        <p class="muted" role="status">{t($locale, 'chatPage.loading')}</p>
-    {:else if visibleItems.length === 0}
-        <p class="muted">{t($locale, 'settings.notifications.inboxEmpty')}</p>
-    {:else}
-        <ul class="inbox-list">
-            {#each visibleItems as item (item.id)}
-                <li class="inbox-item" class:unread={!item.is_read}>
-                    <div class="item-head">
-                        <div class="item-badges">
-                            <span class="badge" class:critical={item.tier === 'critical'} class:actionable={item.tier === 'actionable'}>
-                                {t($locale, tierLabelKey(item.tier))}
-                            </span>
-                            {#if item.count > 1}
-                                <span class="badge">×{item.count}</span>
-                            {/if}
-                            <strong>{item.title}</strong>
-                        </div>
-                        <div class="actions">
-                            {#if item.conversation_id}
-                                <button type="button" class="compact-btn" onclick={() => openItem(item)}>
-                                    {t($locale, 'settings.notifications.openConversation')}
-                                </button>
-                            {/if}
-                            {#if !item.is_read}
-                                <button type="button" class="compact-btn" disabled={busy} onclick={() => void markRead(item.id)}>
-                                    {t($locale, 'settings.notifications.markRead')}
-                                </button>
-                            {/if}
-                            <button type="button" class="compact-btn" disabled={busy} onclick={() => void mutate(() => deleteCoreNotification(item.id))}>
-                                {t($locale, 'chatInspector.worktreeRemove')}
-                            </button>
-                        </div>
-                    </div>
-                    <p class="item-body">{item.body}</p>
-                </li>
-            {/each}
-        </ul>
-    {/if}
-</section>
+</details>
+{#if error}<p role="alert" class="error">{error}</p>{/if}
 
 <style>
     .notif-inbox {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        padding: 14px 18px;
+        padding: 0;
         border: 0;
         border-radius: var(--panel-radius);
         background: var(--group-bg);
         box-shadow: none;
         backdrop-filter: none;
+        margin: 0;
+    }
+    .notif-inbox > summary {
+        justify-content: flex-start;
+        background: transparent;
+        border: 0;
+        border-radius: inherit;
+        padding: 12px 16px;
+        min-height: 44px;
+        color: var(--content);
+        font-size: .9375rem;
+        font-weight: 600;
+        line-height: 1.4;
+    }
+    .notif-inbox > summary:hover { background: var(--row-hover); }
+    .inbox-body {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        padding: 0 16px 14px;
         gap: 10px;
-        margin-bottom: 0;
     }
     .inbox-head {
         display: flex;
@@ -229,16 +251,7 @@
         justify-content: space-between;
         gap: 10px;
     }
-    .inbox-head button { font-size: 13px; min-height: var(--control-hit-size); }
-    .inbox-title {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .inbox-title h2 {
-        margin: 0;
-        font-size: 1rem;
-    }
+    .inbox-head button { font-size: .8125rem; min-height: var(--control-hit-size); }
     .filter-row {
         display: flex;
         justify-self: start;
@@ -249,9 +262,11 @@
         background: var(--glass-track-bg);
         border: 1px solid var(--glass-track-border);
     }
-    .notif-inbox > p.muted { font-size: 13px; line-height: 1.55; margin: 0; }
+    .inbox-body > p.muted { font-size: .875rem; line-height: 1.55; margin: 0; text-wrap: pretty; }
     .filter-chip {
         padding: 4px 11px;
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
         min-width: var(--control-hit-size);
         min-height: var(--control-hit-size);
         text-wrap: balance;

@@ -2,6 +2,7 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.data.local.QueuedMessageItem
 import com.nola.ui.theme.toComposeFontFamily
 
 import android.content.ClipData
@@ -232,6 +233,7 @@ import com.nola.ui.components.NolaIconButton
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaSpacing
+import com.nola.ui.components.NolaSetupRow
 import com.nola.ui.components.NolaSwitch
 import com.nola.ui.components.PermissionDialog
 import com.nola.ui.components.ReplyActivityLabel
@@ -1439,8 +1441,7 @@ internal fun ChatScreen(
                     ?: ov
             }
                 ?: state.hostDefaultModelName?.takeIf { it.isNotBlank() }
-                // A computer is a destination, not a reported model profile.
-                ?: stringResource(R.string.onboarding_choose_model)
+                ?: stringResource(if (handoff?.held == true) R.string.host_model_inherited else R.string.onboarding_choose_model)
         }
         val efforts = state.availableReasoningEfforts
         val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
@@ -1901,6 +1902,7 @@ internal fun ChatScreen(
             ChatTranscript(
             activeBot = activeBotConversation,
             state = state,
+            hostDisplayName = displayComputerName,
             openingConversation = opening != null,
             streamingState = viewModel.streamingState,
             onEarlierHistory = viewModel::loadEarlierHistory,
@@ -2376,7 +2378,7 @@ internal fun ChatScreen(
                     ?: attachmentMessage,
                 isImportingAttachments = isImportingAttachments || composerDraft.loading.value || composerDrafts.initializing.value,
                 enabled = !preparingExpertPicker && !state.processingState.blocksInput && !state.executionTeardownPending && !state.permissionBlocksSubmission && !composerDrafts.initializing.value,
-                showGoalProgress = state.hostGoalInProgress,
+                awaitingAnswer = state.userQuestionQueue.isNotEmpty(),
                 isGenerating = stopRecoveredRun != null || (presentationReady && state.processingState.isGenerating && ComposerCommand.parse(inputText) == null),
                 onAttach = {
                     if (canMutateDraft() && !isImportingAttachments) {
@@ -2524,6 +2526,7 @@ internal fun ChatScreen(
 internal fun ChatTranscript(
     state: ChatUiState,
     activeBot: com.nola.domain.model.Conversation? = null,
+    hostDisplayName: String? = state.hostDisplayName,
     streamingState: kotlinx.coroutines.flow.StateFlow<StreamingTurnState>? = null,
     expertReplies: Map<String, List<ChatViewModel.ConversationExpertReply>> = emptyMap(),
     resumableExpertMessages: Set<String> = emptySet(),
@@ -2757,7 +2760,7 @@ internal fun ChatTranscript(
 
     // Follow measured overflow, including late Markdown/tool reflow. Text deltas
     // that fit the current viewport need no scroll or timed follow-up passes.
-    LaunchedEffect(listState, state.compactionSourceStatus, state.activeResponseId, state.processingState.isGenerating, density) {
+    LaunchedEffect(listState, state.compactionSourceStatus, state.activeResponseId, state.processingState.isGenerating, rows.endsWithQuestion, density) {
         if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
         fun shouldFollow() = followsLatest && !userScrollSession && !reviewingPermission &&
             !listState.isScrollInProgress && listState.canScrollForward
@@ -2767,7 +2770,9 @@ internal fun ChatTranscript(
             .collect { layout ->
                 if (layout == null) return@collect
                 val activeId = state.activeResponseId
-                if ((state.processingState.isGenerating || activeId != null) && !explicitLiveFollow) {
+                // The keyboard and the queue shrink the viewport independently.
+                // Keep a pending answer in view until the reader takes over.
+                if (!rows.endsWithQuestion && !explicitLiveFollow && (state.processingState.isGenerating || activeId != null)) {
                     val activeKey = activeId?.let { ChatTimelineMotionPolicy.itemKey(state.conversationId, it) }
                     val activeItem = activeKey?.let { key -> layout.visibleItemsInfo.firstOrNull { it.key == key } }
                     val viewportHeight = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(1)
@@ -2790,10 +2795,19 @@ internal fun ChatTranscript(
 
     Column(modifier = modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-        val canScrollToBottom by remember(listState) {
-            derivedStateOf { listState.canScrollForward }
+        val canShowLatestShortcut by remember(listState) {
+            derivedStateOf {
+                if (!listState.canScrollForward) return@derivedStateOf false
+                // IME resizing can leave a few scrollable pixels at the end of a
+                // question. Keep the floating shortcut off the inline actions.
+                when (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.contentType) {
+                    "user_question", "host_permission", "local_permission",
+                    "unknown_effects", "error", "tail" -> false
+                    else -> true
+                }
+            }
         }
-        val showLatest = !openingConversation && !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty()
+        val showLatest = !openingConversation && !followsLatest && canShowLatestShortcut && timelineMessages.isNotEmpty()
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -2803,7 +2817,7 @@ internal fun ChatTranscript(
                     this[ChatTranscriptMessageIds] = currentTimelineIds
                 },
             state = listState,
-            contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp),
+            contentPadding = PaddingValues(top = 10.dp, bottom = if (rows.endsWithQuestion) 0.dp else 20.dp),
             verticalArrangement = Arrangement.spacedBy(
                 8.dp,
                 if (rows.empty) Alignment.CenterVertically
@@ -3036,6 +3050,7 @@ internal fun ChatTranscript(
                         onAllowAlways = onAllowAlwaysHostPermission,
                         taskAttribution = taskAttribution,
                         pendingCount = state.hostPermissionQueue.size,
+                        hostDisplayName = hostDisplayName,
                     )
                 }
             }
@@ -3067,7 +3082,7 @@ internal fun ChatTranscript(
                 Spacer(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(12.dp)
+                        .height(if (rows.endsWithQuestion) NolaSpacing.xs else 12.dp)
                         .testTag(CHAT_TRANSCRIPT_TAIL_TEST_TAG)
                 )
             }
@@ -3357,7 +3372,7 @@ internal fun ChatComposerBar(
     onPasteAttachments: (ClipData?) -> Boolean,
     onRemoveAttachment: (String) -> Unit,
     onSendOrStop: () -> Unit,
-    showGoalProgress: Boolean = false,
+    awaitingAnswer: Boolean = false,
     onFocusChange: (Boolean) -> Unit = {},
     onMentionKey: (Key) -> Boolean = { false },
     editorFocus: FocusRequester = remember { FocusRequester() },
@@ -3368,13 +3383,13 @@ internal fun ChatComposerBar(
     topToolbar: (@Composable () -> Unit)? = null,
     permissionControl: (@Composable () -> Unit)? = null,
     placeholderText: String? = null,
-    queuedMessages: List<com.nola.data.local.QueuedMessageItem> = emptyList(),
+    queuedMessages: List<QueuedMessageItem> = emptyList(),
     queueInterrupts: Boolean = false,
     queueBusy: Boolean = false,
     queueTextOnlyHint: Boolean = false,
     onQueueMessage: (() -> Unit)? = null,
-    onSteerQueuedNow: ((com.nola.data.local.QueuedMessageItem) -> Unit)? = null,
-    onRemoveQueued: ((com.nola.data.local.QueuedMessageItem) -> Unit)? = null,
+    onSteerQueuedNow: ((QueuedMessageItem) -> Unit)? = null,
+    onRemoveQueued: ((QueuedMessageItem) -> Unit)? = null,
 ) {
     val haptics = rememberNolaHaptics()
     var inputFocused by remember { mutableStateOf(false) }
@@ -3400,57 +3415,28 @@ internal fun ChatComposerBar(
             .fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        topToolbar?.invoke()
+        if (topToolbar != null) {
+            // When the keyboard and queue share the viewport, give the inline
+            // question priority over the model and workspace shortcuts.
+            val ime = WindowInsets.ime
+            val density = LocalDensity.current
+            val keyboardVisible by remember(ime, density) {
+                derivedStateOf { ime.getBottom(density) > 0 }
+            }
+            AnimatedVisibility(
+                visible = !awaitingAnswer || !keyboardVisible,
+                enter = expandVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)) +
+                    fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)),
+                exit = shrinkVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)) +
+                    fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)),
+            ) { topToolbar() }
+        }
         AnimatedVisibility(
             visible = queuedMessages.isNotEmpty(),
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)) + expandVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
             exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) + shrinkVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
         ) {
-            val trayShape = com.nola.ui.theme.NolaContinuousShape(12.dp)
-            Column(
-                Modifier.fillMaxWidth().testTag("chat.composer.queued-tray").clip(trayShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow, trayShape)
-                    .border(0.75.dp, NolaColors.hairlineBorder, trayShape).padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(stringResource(R.string.chat_queue_header, queuedMessages.size), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val maxTrayHeight = (LocalConfiguration.current.screenHeightDp / 4).coerceIn(56, 144).dp
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxTrayHeight).testTag("chat.queue.list")) {
-                    itemsIndexed(queuedMessages, key = { _, item -> item.id }) { index, item ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text((index + 1).toString(), style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(item.content, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            if (onSteerQueuedNow != null) {
-                                TextButton(
-                                    onClick = { haptics.send(); onSteerQueuedNow(item) },
-                                    enabled = !queueBusy,
-                                    modifier = Modifier.widthIn(max = 148.dp).testTag("chat.queue.steer.${item.id}"),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                ) {
-                                    Text(
-                                        stringResource(if (queueInterrupts) R.string.chat_queue_interrupt_send else R.string.chat_queue_steer_now),
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = { onRemoveQueued?.invoke(item) },
-                                enabled = !queueBusy && onRemoveQueued != null,
-                                modifier = Modifier.testTag("chat.queue.remove.${item.id}"),
-                            ) {
-                                Icon(Icons.Filled.Close, stringResource(R.string.chat_queue_remove),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
+            ComposerQueueTray(queuedMessages, queueInterrupts, queueBusy, onSteerQueuedNow, onRemoveQueued)
         }
         val composerShape = com.nola.ui.theme.NolaContinuousShape(NolaRadius.card)
         Column(
@@ -3592,6 +3578,95 @@ internal fun ChatComposerBar(
 }
 
 @Composable
+private fun ComposerQueueTray(
+    queuedMessages: List<QueuedMessageItem>,
+    queueInterrupts: Boolean,
+    queueBusy: Boolean,
+    onSteerQueuedNow: ((QueuedMessageItem) -> Unit)?,
+    onRemoveQueued: ((QueuedMessageItem) -> Unit)?,
+) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val haptics = rememberNolaHaptics()
+    val overflow by remember(list) { derivedStateOf { list.canScrollBackward || list.canScrollForward } }
+    val atEnd by remember(list) { derivedStateOf { list.canScrollBackward && !list.canScrollForward } }
+    val trayShape = com.nola.ui.theme.NolaContinuousShape(NolaRadius.card)
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().testTag("chat.composer.queued-tray").clip(trayShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(0.75.dp, NolaColors.hairlineBorder, trayShape),
+    ) {
+        // The dock already consumes IME insets. Budget whole touch targets out of
+        // its actual remaining space, including split screen and floating windows.
+        val row = 48.dp
+        val rows = (maxHeight * 0.20f / row).toInt().coerceIn(1, 3)
+        val actionWidth = maxWidth * 0.45f
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().then(
+                    if (overflow) Modifier.testTag("chat.queue.jump")
+                        .clickable(role = Role.Button) {
+                            val target = if (atEnd) 0 else queuedMessages.lastIndex
+                            if (target >= 0) scope.launch { list.animateScrollToItem(target) }
+                        }.heightIn(min = row)
+                    else Modifier.padding(top = 8.dp)
+                ).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(stringResource(R.string.chat_queue_header, queuedMessages.size),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f))
+                if (overflow) {
+                    Text(stringResource(if (atEnd) R.string.chat_queue_to_first else R.string.chat_queue_to_last),
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Icon(if (atEnd) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                }
+            }
+            LazyColumn(
+                Modifier.fillMaxWidth().padding(start = 12.dp).heightIn(max = row * rows).testTag("chat.queue.list"),
+                state = list,
+            ) {
+                itemsIndexed(queuedMessages, key = { _, item -> item.id }) { index, item ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text((index + 1).toString(), style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(item.content, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (onSteerQueuedNow != null) {
+                            TextButton(
+                                onClick = { haptics.send(); onSteerQueuedNow(item) },
+                                enabled = !queueBusy,
+                                modifier = Modifier.widthIn(max = actionWidth).testTag("chat.queue.steer.${item.id}"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    stringResource(if (queueInterrupts) R.string.chat_queue_interrupt_send else R.string.chat_queue_steer_now),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onRemoveQueued?.invoke(item) },
+                            enabled = !queueBusy && onRemoveQueued != null,
+                            modifier = Modifier.testTag("chat.queue.remove.${item.id}"),
+                        ) {
+                            Icon(Icons.Filled.Close, stringResource(R.string.chat_queue_remove),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AttachmentChip(attachment: AndroidChatAttachment, enabled: Boolean, onRemove: () -> Unit) {
     val shape = RoundedCornerShape(999.dp)
     Row(
@@ -3666,20 +3741,26 @@ fun ChatEmptyState(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
-                ChatSetupOption(
-                    icon = Icons.Filled.AutoAwesome,
-                    title = stringResource(R.string.chat_add_model_cta),
-                    detail = stringResource(R.string.chat_empty_no_models),
-                    modifier = Modifier.testTag("chat.configureModel"),
-                    onClick = onPrimaryAction,
-                )
-                ChatSetupOption(
-                    icon = Icons.Filled.QrCodeScanner,
-                    title = stringResource(R.string.chat_setup_host),
-                    detail = stringResource(R.string.chat_setup_host_body),
-                    modifier = Modifier.testTag("chat.connectHost"),
-                    onClick = onOpenHost,
-                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.card),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Column {
+                        NolaSetupRow(
+                            icon = Icons.Filled.Add,
+                            title = stringResource(R.string.chat_add_model_cta),
+                            detail = stringResource(R.string.chat_empty_no_models),
+                            modifier = Modifier.testTag("chat.configureModel").clickable(role = Role.Button, onClick = onPrimaryAction),
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = NolaSpacing.lg), color = NolaColors.hairlineBorder)
+                        NolaSetupRow(
+                            icon = Icons.Filled.Computer,
+                            title = stringResource(R.string.chat_setup_host),
+                            detail = stringResource(R.string.chat_setup_host_body),
+                            modifier = Modifier.testTag("chat.connectHost").clickable(role = Role.Button, onClick = onOpenHost),
+                        )
+                    }
+                }
             }
             return@Box
         }
@@ -3739,37 +3820,6 @@ fun ChatEmptyState(
                     Text(stringResource(R.string.onboarding_choose_model), style = MaterialTheme.typography.labelLarge)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ChatSetupOption(
-    icon: ImageVector,
-    title: String,
-    detail: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, NolaColors.glassBorder),
-        modifier = modifier.fillMaxWidth().heightIn(min = 64.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(detail, style = MaterialTheme.typography.bodyMedium)
-            }
-            Icon(Icons.Filled.NorthEast, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -3857,10 +3907,6 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
 }
 
 @Composable
-private fun permissionGuidanceBlock(instructions: List<com.nola.core.AgentPermissionInstruction>): String =
-    if (instructions.isEmpty()) "" else stringResource(R.string.permission_guidance_recorded) + "\n" + instructions.joinToString("\n") { it.instruction }
-
-@Composable
 private fun HostPermissionCard(
     request: com.nola.domain.model.HostAgentPermissionRequest,
     onDecision: (String, Boolean, Boolean) -> Unit,
@@ -3868,6 +3914,7 @@ private fun HostPermissionCard(
     onAllowAlways: ((String) -> Unit)? = null,
     taskAttribution: String? = request.taskId,
     pendingCount: Int = 1,
+    hostDisplayName: String? = null,
 ) {
     val canAllowAlways = !request.deviceBridge && request.allowConversation && onAllowAlways != null
     val prefix = request.suggestedPrefix?.trim()?.takeIf { it.isNotEmpty() }
@@ -3875,13 +3922,13 @@ private fun HostPermissionCard(
         if (prefix != null) stringResource(R.string.permission_allow_always_prefix, prefix)
         else stringResource(R.string.permission_allow_always)
     } else null
-    val guidanceBlock = permissionGuidanceBlock(request.permissionInstructions)
     PermissionDialog(toolName = request.toolName,
-        message = listOf(request.safeReviewText.orEmpty(), request.message, guidanceBlock).filter { it.isNotBlank() }.joinToString("\n\n"),
+        message = request.message,
         reason = request.message.takeIf { it.isNotBlank() },
-        commandPreview = listOf(request.safeReviewText.orEmpty(), guidanceBlock).filter { it.isNotBlank() }.joinToString("\n\n").takeIf { it.isNotBlank() },
+        commandPreview = request.safeReviewText,
         executionLocation = if (request.deviceBridge) stringResource(R.string.permission_location_device)
-            else stringResource(R.string.permission_location_host, stringResource(R.string.permission_connected_host)),
+            else if (!hostDisplayName.isNullOrBlank()) stringResource(R.string.permission_location_host, hostDisplayName)
+            else stringResource(R.string.permission_connected_host),
         dataBoundary = stringResource(if (request.deviceBridge) R.string.permission_data_device else R.string.permission_data_host),
         validity = stringResource(if (request.deviceBridge) R.string.permission_valid_once else R.string.permission_valid_choice),
         allowLabel = permissionAllowLabel(request.toolName),
@@ -3932,71 +3979,76 @@ private fun UserQuestionCard(
         border = BorderStroke(1.dp, NolaDialogTokens.borderColor),
         shape = NolaDialogTokens.shape,
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.QuestionAnswer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                Text(question, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(question, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f).padding(vertical = 10.dp))
                 if (pendingCount > 1) {
-                    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.testTag("chat.v2.userQuestionCountBadge")) {
-                        Text("1/$pendingCount", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.testTag("chat.v2.userQuestionCountBadge")) {
+                        Text("1/$pendingCount", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                     }
                 }
+                TextButton(
+                    enabled = !isSubmitting, modifier = Modifier.testTag("chat.v2.question.skip"),
+                    onClick = { onRespond(requestId, null) },
+                ) { Text(stringResource(R.string.chat_v2_question_skip)) }
             }
             if (options.isNotEmpty()) {
-                val optionRowShape = NolaDialogTokens.optionShape
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val shape = NolaDialogTokens.optionShape
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     options.forEach { option ->
-                        val isSelected = selectedOption == option || answerText == option
-                        val optionInteraction = remember { MutableInteractionSource() }
+                        val selected = selectedOption == option || answerText == option
+                        val interaction = remember { MutableInteractionSource() }
                         Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .nolaTactilePress(interactionSource = optionInteraction, pressedScale = NolaMotion.tactileRowScale)
-                                .clip(optionRowShape)
-                                .background(if (isSelected) NolaDialogTokens.optionSelectedContainerColor else NolaDialogTokens.optionContainerColor, optionRowShape)
-                                .border(1.dp, if (isSelected) NolaColors.composerBorderFocused else NolaDialogTokens.optionBorderColor, optionRowShape)
-                                .clickable(enabled = !isSubmitting, interactionSource = optionInteraction, indication = null, role = Role.Button) {
-                                    if (!isSubmitting) { selectedOption = option; onRespond(requestId, option) }
+                            Modifier.nolaTactilePress(interaction, pressedScale = NolaMotion.tactileRowScale)
+                                .clip(shape)
+                                .background(if (selected) NolaDialogTokens.optionSelectedContainerColor else NolaDialogTokens.optionContainerColor)
+                                .border(1.dp, if (selected) NolaColors.composerBorderFocused else NolaDialogTokens.optionBorderColor, shape)
+                                .clickable(enabled = !isSubmitting, interactionSource = interaction, indication = null, role = Role.Button) {
+                                    selectedOption = option
+                                    onRespond(requestId, option)
                                 }
-                                .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                                .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                option, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f),
-                            )
+                            Text(option, style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f, fill = false))
                             if (isSubmitting && selectedOption == option) {
-                                Spacer(Modifier.width(8.dp))
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             }
+            val canSubmit = !isSubmitting && answerText.isNotBlank()
             OutlinedTextField(
-                value = answerText, onValueChange = { answerText = it }, enabled = !isSubmitting, modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(stringResource(R.string.chat_v2_question_placeholder)) }, singleLine = false, maxLines = 4,
-            )
-            val submitInteraction = remember { MutableInteractionSource() }
-            val submitEnabled = !isSubmitting && answerText.isNotBlank()
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = !isSubmitting, modifier = Modifier.heightIn(min = 44.dp), onClick = { if (!isSubmitting) onRespond(requestId, null) }) {
-                    Text(stringResource(R.string.chat_v2_question_skip))
-                }
-                Button(
-                    enabled = submitEnabled, interactionSource = submitInteraction, shape = NolaDialogTokens.buttonShape,
-                    colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(enabled = submitEnabled), elevation = nolaFlatButtonElevation(),
-                    modifier = Modifier.nolaTactilePress(interactionSource = submitInteraction, pressedScale = NolaMotion.tactileControlScale).heightIn(min = 46.dp),
-                    onClick = { if (!isSubmitting) onRespond(requestId, answerText.trim()) },
-                ) {
-                    if (isSubmitting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                        Spacer(Modifier.width(8.dp))
+                value = answerText, onValueChange = { answerText = it }, enabled = !isSubmitting,
+                modifier = Modifier.fillMaxWidth().testTag("chat.v2.question.input"),
+                placeholder = { Text(stringResource(R.string.chat_v2_question_placeholder), style = MaterialTheme.typography.bodyMedium) },
+                shape = NolaDialogTokens.optionShape, maxLines = 4,
+                trailingIcon = {
+                    ComposerCircleButton(
+                        enabled = canSubmit,
+                        background = if (canSubmit) MaterialTheme.colorScheme.primary else NolaColors.composerDisabledFill,
+                        contentColor = if (canSubmit) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = { onRespond(requestId, answerText.trim()) },
+                    ) {
+                        if (isSubmitting && selectedOption == null) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                        } else {
+                            Icon(painterResource(R.drawable.nola_arrow), stringResource(R.string.chat_v2_question_submit), Modifier.size(19.dp))
+                        }
                     }
-                    Text(stringResource(R.string.chat_v2_question_submit))
-                }
-            }
+                },
+            )
         }
     }
 }
@@ -4018,12 +4070,11 @@ private fun LocalPermissionCard(request: com.nola.core.AndroidAgentPermissionReq
     }
     val message = if (packageUrl != null) stringResource(R.string.chat_permission_install_github_skill, packageUrl)
         else request.rationale.ifBlank { request.scope.orEmpty() }
-    val guidanceBlock = permissionGuidanceBlock(request.permissionInstructions)
     PermissionDialog(toolName = request.toolName,
-        message = listOf(message, guidanceBlock).filter { it.isNotBlank() }.joinToString("\n\n"),
+        message = message,
         reason = if (packageUrl != null) message else request.rationale.takeIf { it.isNotBlank() },
         targetPreview = request.targetPreview,
-        commandPreview = listOf(if (packageUrl != null) "" else request.scope.orEmpty(), guidanceBlock).filter { it.isNotBlank() }.joinToString("\n\n").takeIf { it.isNotBlank() },
+        commandPreview = request.scope.takeIf { packageUrl == null },
         executionLocation = stringResource(if(request.originKind=="mcp") R.string.mcp_permission_http_server else R.string.permission_location_device),
         dataBoundary = stringResource(if(request.originKind=="mcp") R.string.mcp_permission_server_and_model else R.string.permission_data_device),
         validity = stringResource(R.string.permission_valid_choice), allowLabel = permissionAllowLabel(request.toolName),

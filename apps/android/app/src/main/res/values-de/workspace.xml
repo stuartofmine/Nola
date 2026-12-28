@@ -9,7 +9,8 @@
     <string name="composer_command_invalid">Ungültiger Befehl oder Parameter. / zeigt Befehle.</string>
     <string name="composer_command_no_run">Keine Aufgabe läuft.</string>
     <string name="workspace_knowledge">Wissen</string>
-    <string name="workspace_knowledge_empty">Es wurde noch kein Gesprächswissen gespeichert.</string>
+    <string name="workspace_knowledge_empty">Noch kein Wissen gespeichert</string>
+    <string name="workspace_knowledge_guide">Speichere Notizen oder ein Wiki im Chat. Hier kannst du den Chat wieder öffnen.</string>
     <string name="workspace_knowledge_failed">Gesprächswissen konnte nicht geladen werden. Versuche es erneut.</string>
     <string name="workspace_knowledge_open">Ursprüngliches Gespräch öffnen</string>
     <string name="tab_information_short">Sammlung</string>

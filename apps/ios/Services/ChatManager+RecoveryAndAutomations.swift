@@ -350,8 +350,7 @@ extension ChatManager {
         thinkingFinished = false
         hostToolEvents = []
         let parameters = try generationParameters(for: model, conversationID: nil)
-        let preparedModel = try IOSPreparedRunModel.prepare(model: model, parameters: parameters,
-            resolveCloud: { try ModelSelectionManager.resolvedCloudProfileForRun($0, using: self.container.applicationRuntime, parameters: parameters) })
+        let preparedModel = try IOSPreparedRunModel.prepare(model: model, parameters: parameters, using: store)
         return try await runDeviceAgentTurn(
             sessionId: execution.conversationID,
             input: prompt,

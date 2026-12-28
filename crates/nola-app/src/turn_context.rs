@@ -997,22 +997,52 @@ pub(crate) fn checked_workspace(path: &Path) -> Result<PathBuf, (&'static str, S
         .ok_or_else(|| ("not_found", "workspace_unavailable".into()))
 }
 
-pub(crate) fn session_workspace(store: &Store, id: &str) -> Result<PathBuf, (&'static str, String)> {
+fn checked_session_workspace(
+    _store: &Store, session: &nola_types::Session, _admitted: &Path,
+) -> Result<PathBuf, (&'static str, String)> {
+    let saved = Path::new(&session.workspace_root);
+    #[cfg(target_os = "ios")]
+    if saved != _admitted && nola_modules::ios_workspace::is_app_root(_admitted) {
+        use nola_modules::ios_workspace;
+        // A data-container UUID can change without changing this database.
+        // Never redirect arbitrary projects under the app directory.
+        if saved.as_os_str().is_empty() || ios_workspace::is_app_root(saved) {
+            return checked_workspace(_admitted);
+        }
+        if ios_workspace::bot_app_root(saved).is_some_and(|app| app != _admitted) {
+            // The session and its live Bot binding must agree on the exact
+            // directory, even if a document edit has already moved the Bot.
+            if let Some(bot) = crate::bot_conversation::conversation_bot_record(_store, &session.id) {
+                let target = checked_workspace(Path::new(&bot.workspace_path))?;
+                let bots = checked_workspace(_admitted)?.join("bots");
+                if target.parent() == Some(bots.as_path()) && target.file_name() == saved.file_name() {
+                    return Ok(target);
+                }
+            }
+            return Err(("not_found", "workspace_unavailable".into()));
+        }
+    }
+    checked_workspace(saved)
+}
+
+pub(crate) fn session_workspace(
+    store: &Store, id: &str, admitted: &Path,
+) -> Result<PathBuf, (&'static str, String)> {
     let session = crate::runtime_state::get_session_case_insensitive(store, id)
         .map_err(|e| ("storage_error", e.to_string()))?
         .ok_or_else(|| ("not_found", "conversation_not_found".to_owned()))?;
-    checked_workspace(Path::new(&session.workspace_root))
+    checked_session_workspace(store, &session, admitted)
 }
 
 /// Unbound / newly-created conversations inherit the admitted workspace. An explicit
 /// binding remains authoritative even after the original directory goes away.
 pub(crate) fn turn_workspace(
-    session: Option<&nola_types::Session>, admitted: &Path,
+    store: &Store, session: Option<&nola_types::Session>, admitted: &Path,
 ) -> Result<PathBuf, (&'static str, String)> {
-    let root = session.map(|s| Path::new(&s.workspace_root))
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(admitted);
-    checked_workspace(root)
+    match session.filter(|s| !s.workspace_root.is_empty()) {
+        Some(session) => checked_session_workspace(store, session, admitted),
+        None => checked_workspace(admitted),
+    }
 }
 
 pub(crate) fn live_turn_workspace(
@@ -1020,7 +1050,7 @@ pub(crate) fn live_turn_workspace(
 ) -> Result<PathBuf, (&'static str, String)> {
     let session = crate::runtime_state::get_session_case_insensitive(store, id)
         .map_err(|e| ("storage_error", e.to_string()))?;
-    turn_workspace(session.as_ref(), admitted)
+    turn_workspace(store, session.as_ref(), admitted)
 }
 
 /// Prefer the actual tool's workspace, including nested and switched workspaces.

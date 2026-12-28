@@ -15,6 +15,7 @@ nonisolated enum IOSContainerCloudConfigurationFailure: String, Error {
         guard let selected, !selected.isLocal, !selected.isWebBackend else { throw IOSContainerCloudConfigurationFailure.profile }
         let resolved: IOSResolvedCloudRunProfile
         do { resolved = try resolve(selected) }
+        catch let error as IOSChatGPTPlanError { throw error }
         catch is IOSCloudRunCredentialResolutionError { throw IOSContainerCloudConfigurationFailure.credential }
         catch is IOSCloudCredentialError { throw IOSContainerCloudConfigurationFailure.credential }
         catch { throw IOSContainerCloudConfigurationFailure.profile }
@@ -22,12 +23,7 @@ nonisolated enum IOSContainerCloudConfigurationFailure: String, Error {
         do { parameters = try ModelParameters.decodeProfile(resolved.parametersJSON) }
         catch { throw IOSContainerCloudConfigurationFailure.parameters }
         do {
-            var configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(
-                model: resolved.model, parameters: parameters,
-                reasoningSelection: resolved.reasoningSelection, reasoningTier: resolved.reasoningTier
-            )
-            configuration.reasoningSummarySupported = resolved.reasoningSummarySupported
-            return configuration
+            return try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
         } catch { throw IOSContainerCloudConfigurationFailure.providerValidation }
     }
 }
@@ -92,17 +88,18 @@ public final class ServiceContainer: ObservableObject {
     @Published var promptTemplates: PromptTemplateService?
     @Published var useLocalModel = false
     @Published var localModelStatus: LocalModelStatus? = nil
-    @Published var baseURLString = "https://api-inference.modelscope.cn/v1"
-    @Published var apiKey = ""
-    @Published var model = "deepseek-ai/DeepSeek-V3.2"
 
     enum LocalModelStatus { case checking, available, notAvailable, downloadRequired }
 
     private let mainActorWatchdog = MainActorWatchdog(thresholdSeconds: 8)
     private var notificationObserverTokens: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
-    private var lastConfigSignature: String? = nil
-    private var lastCloudConfiguration: OpenAIProvider.Config?
+    private enum InstalledProvider: Equatable {
+        case local(String)
+        case host(WebAgentProvider.Config)
+        case cloud(OpenAIProvider.Config)
+    }
+    private var installedProvider: InstalledProvider?
     var configurationModel: ModelInfo?
     private var isReconfiguring = false
 
@@ -245,9 +242,6 @@ public final class ServiceContainer: ObservableObject {
         self.dataManager.attachCanonicalServices(applicationRuntime: applicationRuntime, conversationStore: self.conversationStore, promptTemplates: self.promptTemplates)
 
         if !isRunningUnitTests {
-            loadInitialConfig()
-            if ModelSelectionManager.getLastSelectedModel()?.isLocal == true { useLocalModel = true }
-            reconfigureIfPossible()
             _ = self.scheduler
         }
 
@@ -400,78 +394,73 @@ public final class ServiceContainer: ObservableObject {
     }
 
     private func resetToPlaceholderProvider() {
+        installedProvider = nil
         if let service = llmClient as? ModelService { service.usePlaceholderProvider() }
         else { llmClient = ModelService(provider: PlaceholderLocalProvider.shared) }
     }
 
-    func reconfigureIfPossible(selectedModel: ModelInfo? = nil) {
-        guard !isReconfiguring else { return }
-        if let selectedModel { configurationModel = selectedModel }
-        let selected = configurationModel ?? (try? ModelSelectionManager.lastSelectedModel(using: applicationRuntime))
-        if !useLocalModel && selected?.isWebBackend != true {
-            isReconfiguring = true; defer { isReconfiguring = false }
-            guard let selected else {
-                resetToPlaceholderProvider(); lastCloudConfiguration = nil; lastConfigSignature = nil; return
-            }
-            do {
-                let config = try IOSContainerCloudConfiguration.prepare(selected: selected) {
-                    try ModelSelectionManager.resolvedCloudProfileForRun($0, using: self.applicationRuntime)
-                }
-                guard lastCloudConfiguration != config else { return }
-                if let service = llmClient as? ModelService { try service.useOpenAIProvider(config: config) }
-                else { llmClient = ModelService(provider: OpenAIProvider(config: config)) }
-                lastCloudConfiguration = config; lastConfigSignature = nil
-            } catch {
-                resetToPlaceholderProvider(); lastCloudConfiguration = nil; lastConfigSignature = nil
-                let stage = (error as? IOSContainerCloudConfigurationFailure)?.rawValue ?? "unknown"
-                logger.log(.warn, "config", "Cloud configuration rejected at \(stage); provider cleared", metadata: ["modelId": selected.id])
-            }
-            return
+    /// Install only a fully resolved provider. In particular, a restored Host
+    /// must never inherit a direct model's endpoint, name or credentials.
+    @discardableResult
+    func reconfigureIfPossible(selectedModel: ModelInfo? = nil) -> String? {
+        guard !isReconfiguring else { return nil }
+        isReconfiguring = true
+        defer { isReconfiguring = false }
+        if let selectedModel { configurationModel = selectedModel.redactedForPersistence }
+        guard let selected = configurationModel ?? (try? ModelSelectionManager.lastSelectedModel(using: applicationRuntime)) else {
+            resetToPlaceholderProvider()
+            return nil
         }
-        lastCloudConfiguration = nil
-
-        let desiredSignature: String
-        if useLocalModel {
-            desiredSignature = "local:true|selected:\(selected?.id ?? "(unknown)")"
-        } else if let selected, selected.isWebBackend {
-            desiredSignature = "web:\(baseURLString)|tokenHash:\(apiKey.hashValue)|model:\(model)|selected:\(selected.id)|pin:\(selected.tlsCertificateSHA256 ?? "")"
-        } else {
-            desiredSignature = "remote:\(baseURLString)|apiKeyHash:\(apiKey.hashValue)|model:\(model)|protocol:\(selected?.wireProtocol?.rawValue ?? "chat_completions")"
+        if useLocalModel != selected.isLocal { useLocalModel = selected.isLocal }
+        if selected.isLocal {
+            guard installedProvider != .local(selected.id) else { return nil }
+            let name = ModelDownloader.ModelType(rawValue: selected.id)?.mlxModelName
+            let desired = name.flatMap { name in MLXService.availableModels.first { $0.name == name } }
+                ?? MLXService.availableModels.first { $0.id == selected.id || $0.name == selected.id }
+            if let service = llmClient as? ModelService { service.useLocalProvider(model: desired) }
+            else { llmClient = ModelService(provider: Self.isSimulator ? PlaceholderLocalProvider.shared : LocalProvider(model: desired)) }
+            installedProvider = .local(selected.id)
+            return nil
         }
-        guard desiredSignature != lastConfigSignature else { return }
-
-        isReconfiguring = true; defer { isReconfiguring = false }
-
-        if useLocalModel {
-            var desiredLMModel: LMModel? = nil
-            if let sel = selected, sel.isLocal {
-                if let mtype = ModelDownloader.ModelType(rawValue: sel.id), let mlxName = mtype.mlxModelName {
-                    desiredLMModel = MLXService.availableModels.first { $0.name == mlxName }
-                }
-                if desiredLMModel == nil { desiredLMModel = MLXService.availableModels.first { $0.id == sel.id || $0.name == sel.id } }
-            }
-            if let svc = llmClient as? ModelService { svc.useLocalProvider(model: desiredLMModel) }
-            else { llmClient = ModelService(provider: Self.isSimulator ? PlaceholderLocalProvider.shared : LocalProvider(model: desiredLMModel)) }
-            logger.log(.info, "config", "Using LocalProvider (local mode)", metadata: ["selectedModel": selected?.id ?? "(none)"])
-            lastConfigSignature = desiredSignature
-            return
-        }
-
-        if let selected, selected.isWebBackend {
-            guard let url = URL(string: baseURLString), !apiKey.isEmpty else {
+        if selected.isWebBackend {
+            guard let connection = selected.pairedHostConnection else {
                 resetToPlaceholderProvider()
-                logger.log(.warn, "config", "Tearing down WebAgentProvider; missing URL or token", metadata: ["baseURLLength": "\(baseURLString.count)", "tokenLength": "\(apiKey.count)"])
-                lastConfigSignature = desiredSignature; return
+                return NSLocalizedString("chat.web_host.missing_config_notice", comment: "Incomplete host configuration notice")
             }
+            let upstream = (selected.upstreamModelId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let config = WebAgentProvider.Config(
-                baseURL: url, token: apiKey, model: model,
-                pinnedCertificateSHA256: selected.tlsCertificateSHA256,
-                expectedHostId: ModelSelectionManager.pairedWebHostIdentity(for: url)
+                baseURL: connection.baseURL, token: connection.token, model: upstream.isEmpty ? "web-host" : upstream,
+                pinnedCertificateSHA256: selected.tlsCertificateSHA256, expectedHostId: connection.hostID
             )
-            if let svc = llmClient as? ModelService { svc.useWebAgentProvider(config: config) }
+            guard installedProvider != .host(config) else { return nil }
+            if let service = llmClient as? ModelService { service.useWebAgentProvider(config: config) }
             else { llmClient = ModelService(provider: WebAgentProvider(config: config)) }
-            logger.log(.info, "config", "Configured WebAgentProvider", metadata: ["baseURL": url.absoluteString, "model": model])
-            lastConfigSignature = desiredSignature
+            installedProvider = .host(config)
+            logger.log(.info, "config", "Configured WebAgentProvider", metadata: ["model": config.model])
+            return nil
+        }
+        do {
+            let config = try IOSContainerCloudConfiguration.prepare(selected: selected) {
+                try ModelSelectionManager.resolvedCloudProfileForRun($0, using: self.applicationRuntime)
+            }
+            guard installedProvider != .cloud(config) else { return nil }
+            if let service = llmClient as? ModelService {
+                try service.useOpenAIProvider(config: config, application: applicationRuntime)
+            } else {
+                llmClient = ModelService(provider: OpenAIProvider(config: config, application: applicationRuntime))
+            }
+            installedProvider = .cloud(config)
+            return nil
+        } catch {
+            resetToPlaceholderProvider()
+            let stage = (error as? IOSContainerCloudConfigurationFailure)?.rawValue ?? "account"
+            logger.log(.warn, "config", "Cloud configuration rejected at \(stage)", metadata: ["modelId": selected.id])
+            if let accountError = error as? IOSChatGPTPlanError { return accountError.localizedDescription }
+            if selected.isChatGPTPlan { return IOSChatGPTPlanError.failed.localizedDescription }
+            if error as? IOSContainerCloudConfigurationFailure == .credential {
+                return IOSCloudCredentialError.unavailable.localizedDescription
+            }
+            return NSLocalizedString("chat.model.missing_config_notice", comment: "Incomplete selected model configuration")
         }
     }
 
@@ -481,14 +470,5 @@ public final class ServiceContainer: ObservableObject {
         let downloaded = modelDownloader.computeDownloadedModels()
         modelDownloader.applyDownloadedModels(downloaded)
         localModelStatus = downloaded.isEmpty ? .downloadRequired : .available
-    }
-
-    private func loadInitialConfig() {
-        if let dataURL = KeychainService.read(service: "nola.llm", account: "baseURL"), let savedURL = String(data: dataURL, encoding: .utf8),
-           let dataKey = KeychainService.read(service: "nola.llm", account: "apiKey"), let savedKey = String(data: dataKey, encoding: .utf8) {
-            baseURLString = savedURL; apiKey = savedKey
-        } else {
-            baseURLString = "https://api-inference.modelscope.cn/v1"; apiKey = ""
-        }
     }
 }

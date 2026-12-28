@@ -1,12 +1,11 @@
 <script lang="ts">
-    import { onDestroy, untrack } from 'svelte';
+    import { untrack } from 'svelte';
     import { SvelteMap } from 'svelte/reactivity';
     import { formatToolArguments, formatToolInlinePreview } from '../../lib/chatHelpers';
-    import { copyTextToClipboard } from '../../lib/clipboard';
-    import { classifyToolCallStage, formatElapsedDuration, toolCommand } from '../../lib/executionStages';
+    import ToolPayloadCopy from './ToolPayloadCopy.svelte';
+    import { classifyToolCallStage, commandNote, commandPayload, formatElapsedDuration, toolCommand } from '../../lib/executionStages';
     import { locale, localizedToolName, t } from '../../lib/i18n';
     import { localizedToolSummary } from '../../lib/toolSummary';
-    import { pushToast } from '../../lib/toast';
     import type { V2ToolCall } from '../../lib/v2Chat';
 
     let { toolCalls, singleCall, onreveal }: {
@@ -36,16 +35,6 @@
         if (tc.status !== 'running') return 'auto';
         return toolDetails(tc, toolCommand(tc), '').available[0] ?? 'auto';
     }
-    let copiedKey = $state<string | null>(null);
-    let copyTimer: ReturnType<typeof setTimeout> | undefined;
-    async function copyToolPayload(key: string, text: string) {
-        if (!(await copyTextToClipboard(text))) { pushToast(t($locale, 'chatPage.copyFailed'), 'error'); return; }
-        clearTimeout(copyTimer);
-        copiedKey = key;
-        copyTimer = setTimeout(() => { if (copiedKey === key) copiedKey = null; }, 1800);
-    }
-    onDestroy(() => clearTimeout(copyTimer));
-
     // Keep the copy action scoped to the command. A short description is
     // prose, while cwd, env and other execution options need the full input.
     function toolDetails(tc: V2ToolCall, command: string, summary: string) {
@@ -55,12 +44,10 @@
         const args = tc.arguments;
         let note = '';
         if (args && typeof args === 'object') {
-            const fields = args as Record<string, unknown>;
+            const fields = commandPayload(args)?.fields ?? args as Record<string, unknown>;
             const keys = Object.keys(fields);
-            if (command && keys.length === 2 && typeof fields.description === 'string'
-                && fields.description.length <= 1024 && new TextEncoder().encode(fields.description).length <= 1024) {
-                note = fields.description;
-            } else if (keys.length && (!command || keys.length > 1)) {
+            if (command && keys.length === 2) note = commandNote(fields);
+            if (keys.length && !note && (!command || keys.length > 1)) {
                 available.push('in');
             }
         } else if (args != null && args !== '') {
@@ -106,7 +93,6 @@
                     {@const { available, note } = toolDetails(tc, command, summary)}
                     {@const active = pane !== 'auto' && available.includes(pane) ? pane : tc.status === 'failed' && summary ? 'out' : available[0]}
                     {@const text = active === 'command' ? command : active === 'in' ? formatToolArguments(tc.arguments) : summary}
-                    {@const copyKey = tc.callId + ':' + active}
                     {#if text}
                         <div class="tool-detail-section">
                             <div class="tool-detail-head">
@@ -120,12 +106,7 @@
                                         <span class="tool-detail-label">{t($locale, labels[value])}</span>
                                     {/if}
                                 {/each}
-                                <button type="button" class="tool-copy-btn" class:copied={copiedKey === copyKey}
-                                    aria-label={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')}
-                                    title={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')}
-                                    onclick={() => void copyToolPayload(copyKey, text)}>
-                                    <svg viewBox="0 0 24 24" aria-hidden="true">{#if copiedKey === copyKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
-                                </button>
+                                <ToolPayloadCopy {text} />
                             </div>
                             <pre role="region" aria-label={t($locale, labels[active])} class:tool-summary={active === 'out'} class:interactive-args={active === 'in'} class:tool-command={active === 'command'}>{text}</pre>
                             {#if active === 'command' && note}<p class="command-note">{note}</p>{/if}
@@ -161,11 +142,6 @@
     .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; }
     .tool-detail-head button { cursor: pointer; box-shadow: none; color: var(--content); } .tool-detail-head button:hover, .tool-switch[aria-pressed='true'], .tool-detail-label { color: var(--content); }
     .tool-switch[aria-pressed='true'] { font-weight: 600; box-shadow: inset 0 -2px currentColor; }
-    .tool-detail-head .tool-copy-btn { margin-inline-start: auto; justify-content: center; width: 30px; min-width: 30px; border-radius: 7px; transition: background-color 140ms ease, color 140ms ease; }
-    .tool-copy-btn:hover, .tool-copy-btn:focus-visible { background: var(--composer-pill-hover-bg); }
-    .tool-copy-btn.copied { color: var(--success); }
-    .tool-copy-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
-    @media (pointer: coarse), (max-width: 760px) { .tool-detail-head .tool-copy-btn { width: 44px; min-width: 44px; } }
     .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--font-code, monospace); color: var(--content); max-block-size: var(--reply-detail-limit); overflow-y: auto; tab-size: 2; }
     .direct .tool-detail-section { margin-inline: 0; }
     .tool-detail-head .tool-switch { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

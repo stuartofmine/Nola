@@ -9,7 +9,8 @@
     <string name="composer_command_invalid">Commande ou paramètres invalides. Saisissez /.</string>
     <string name="composer_command_no_run">Aucune tâche en cours.</string>
     <string name="workspace_knowledge">Connaissances</string>
-    <string name="workspace_knowledge_empty">Aucune connaissance issue des conversations n’a encore été enregistrée.</string>
+    <string name="workspace_knowledge_empty">Aucune connaissance enregistrée</string>
+    <string name="workspace_knowledge_guide">Enregistre des notes ou un wiki dans une conversation. Tu pourras la retrouver ici.</string>
     <string name="workspace_knowledge_failed">Impossible de charger les connaissances de la conversation. Réessayez.</string>
     <string name="workspace_knowledge_open">Ouvrir la conversation d’origine</string>
     <string name="tab_information_short">Bibliothèque</string>

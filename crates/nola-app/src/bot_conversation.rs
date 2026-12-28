@@ -36,7 +36,24 @@ fn bound_bot(store: &Store, canonical: &str) -> Option<BotRecord> {
     let id = store
         .with_kv_snapshot(|get| binding_id(get, canonical))
         .ok()??;
-    bots::get_bot(store, &id)
+    let bot = bots::get_bot(store, &id)?;
+    #[cfg(target_os = "ios")]
+    let bot = {
+        use nola_modules::ios_workspace;
+        let mut bot = bot;
+        // Project only the bound Bot. Keep its persisted revision and the
+        // original record intact for subsequent compare-and-swap edits.
+        if let Some(saved) = ios_workspace::bot_app_root(std::path::Path::new(&bot.workspace_path)) {
+            let database = store.database_path().ok()??;
+            let app = database.parent()?;
+            if saved != app && ios_workspace::is_app_root(app) {
+                let moved = bots::existing_bot_workspace(&app.join("bots"), &bot).ok()?;
+                bot.workspace_path = moved.to_string_lossy().into_owned();
+            }
+        }
+        bot
+    };
+    Some(bot)
 }
 
 /// Keep the existing directory and preview limits. Bound each batch because

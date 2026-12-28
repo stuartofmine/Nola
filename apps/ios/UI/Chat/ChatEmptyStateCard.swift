@@ -64,14 +64,16 @@ struct ChatEmptyStateCard: View {
                 Text("chat.setup.title")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
-                VStack(spacing: 12) {
-                    setupOption("chat.setup.add", description: "chat.setup.addBody", icon: "cpu",
+                VStack(spacing: 0) {
+                    setupOption("chat.setup.add", description: "chat.setup.addBody", icon: "plus",
                                 identifier: "chat.configureModel", action: onPrimaryAction)
                     if let onOpenHost {
+                        Divider().padding(.horizontal, DesignTokens.spacing_lg)
                         setupOption("chat.setup.host", description: "chat.setup.hostBody", icon: "desktopcomputer",
                                     identifier: "chat.connectHost", action: onOpenHost)
                     }
                 }
+                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("chat.empty.greeting")
@@ -111,36 +113,17 @@ struct ChatEmptyStateCard: View {
     }
 
     private func setupOption(
-        _ title: LocalizedStringKey, description: LocalizedStringKey, icon: String,
+        _ title: String.LocalizationValue, description: String.LocalizationValue, icon: String,
         identifier: String, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(alignment: .center, spacing: 12) {
-                if !typeSize.isAccessibilitySize {
-                    Image(systemName: icon)
-                        .font(.title3.weight(.medium))
-                        .frame(width: 32, height: 36)
-                        .accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.body.weight(.semibold))
-                    Text(description).font(.subheadline)
-                }
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                    .accessibilityHidden(true)
+            NolaSetupLabel(icon: icon, title: String(localized: title), detail: String(localized: description)) {
+                Image(systemName: "chevron.forward").accessibilityHidden(true)
             }
-            .foregroundStyle(DesignTokens.contentColor)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 16)
-            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .padding(DesignTokens.spacing_lg)
             .contentShape(Rectangle())
         }
         .buttonStyle(.nolaTactileCard)
-        .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: false)
         .accessibilityIdentifier(identifier)
     }
 

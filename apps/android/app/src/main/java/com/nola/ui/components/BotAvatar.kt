@@ -55,12 +55,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal val botAccentColors = linkedMapOf(
-    "red" to Color(0xFFC63746), "orange" to Color(0xFFC05011), "yellow" to Color(0xFF997009),
-    "green" to Color(0xFF178255), "teal" to Color(0xFF0F8080), "blue" to Color(0xFF2563EB),
-    "purple" to Color(0xFF7144C6), "pink" to Color(0xFFBD357D),
-)
-
 private fun botAccentColor(key: String?): Color {
     val normalized = when (val value = key?.lowercase()) {
         "indigo" -> "purple"
@@ -69,7 +63,7 @@ private fun botAccentColor(key: String?): Color {
         "rose" -> "pink"
         else -> value
     }
-    return botAccentColors[normalized] ?: botAccentColors.getValue("teal")
+    return nolaAccentColors[normalized] ?: nolaAccentColors.getValue("teal")
 }
 
 private object BotAvatarCache : LruCache<String, Bitmap>(4 * 1024 * 1024) {

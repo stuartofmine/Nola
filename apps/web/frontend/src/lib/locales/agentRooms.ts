@@ -1,6 +1,7 @@
 import type { Locale } from '../i18n';
 const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 const entries: Record<string, string[]> = {
+    toolsIncluded: ['工具 {count}', 'Tools {count}', 'Werkzeuge {count}', 'Herramientas {count}', 'Outils {count}', 'ツール {count}', 'Инструменты {count}', '工具 {count}', '도구 {count}'],
     expertIntro: ['在对话中输入 @专家名，邀请专家参与当前任务。', 'Type @Name in a chat to invite an expert to the current task.', 'Gib im Chat @Name ein, um einen Experten zur aktuellen Aufgabe einzuladen.', 'Escribe @Nombre en el chat para invitar a un experto a la tarea actual.', 'Saisissez @Nom dans la conversation pour inviter un expert à participer à la tâche en cours.', 'チャットで @専門家名 を入力すると、現在のタスクに専門家を招待できます。', 'Введите @Имя в чате, чтобы пригласить эксперта к текущей задаче.', '在對話中輸入 @專家名稱，邀請專家參與目前的任務。', '대화에서 @이름을 입력해 현재 작업에 전문가를 초대하세요.'],
     expertRoleKey: ['角色标识', 'Role ID', 'Rollen-ID', 'ID del rol', 'Identifiant du rôle', 'ロール ID', 'Идентификатор роли', '角色識別碼', '역할 ID'],
     expertUnsaved: ['有未保存更改', 'Unsaved changes', 'Ungespeicherte Änderungen', 'Cambios sin guardar', 'Modifications non enregistrées', '未保存の変更', 'Несохранённые изменения', '有未儲存的變更', '저장되지 않은 변경 사항'],

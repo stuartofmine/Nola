@@ -6,6 +6,7 @@
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import ChatGPTPlan from './ChatGPTPlan.svelte';
+    import ModelSetupLabel from './ModelSetupLabel.svelte';
     let { onChanged }: { onChanged: () => void } = $props();
     let management = $state<'checking' | 'local' | 'remote' | 'unavailable'>('checking');
     async function checkManagement() {
@@ -24,13 +25,17 @@
     onMount(() => { void checkManagement(); });
 </script>
 
-{#if management === 'remote'}
-    <p class="muted" role="status">{t($locale, 'sourceAccounts.manageOnHost')}</p>
-{:else if management === 'unavailable'}
-    <p role="alert" class="error">{t($locale, 'settings.sessionError')}</p>
-    <button type="button" onclick={checkManagement}>{t($locale, 'models.reload')}</button>
-{:else if management === 'local'}
+{#if management === 'local'}
     <ChatGPTPlan {onChanged} />
+{:else if management === 'unavailable'}
+    <div class="account-entry provider-row">
+        <p role="alert" class="error">{t($locale, 'settings.sessionError')}</p>
+        <button type="button" onclick={checkManagement}>{t($locale, 'models.reload')}</button>
+    </div>
+{:else}
+    <div class="account-entry provider-row" aria-busy={management === 'checking'}>
+        <ModelSetupLabel icon="person" title="ChatGPT" detail={t($locale, management === 'remote' ? 'sourceAccounts.manageOnHost' : 'sourceAccounts.planIntro')} />
+    </div>
 {/if}
 
 <style>p { overflow-wrap: anywhere; }</style>

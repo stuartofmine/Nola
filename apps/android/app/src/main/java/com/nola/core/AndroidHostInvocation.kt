@@ -28,15 +28,21 @@ internal fun androidHttpModelRoute(config: OpenAiProvider.Config): JsonObject {
     val host = uri.host.lowercase().let { if (':' in it && !it.startsWith("[")) "[$it]" else it }
     val endpoint = "$scheme://$host${port?.let { ":$it" }.orEmpty()}${uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/"}"
     fun source(present: Boolean) = buildJsonObject { put("kind", if (present) "ephemeral" else "none") }
+    val plan = config.chatGptPlan
+    if (plan != null) require(config.apiKey.isEmpty() && config.model == "${plan.account}/${plan.model}")
     return buildJsonObject {
-        put("kind", "http"); put("protocol", config.wireProtocol.wireValue)
+        put("kind", "http"); put("protocol", plan?.protocol ?: config.wireProtocol.wireValue)
         put("output_token_field", if (config.wireProtocol == ModelWireProtocol.Responses) "max_output_tokens"
             else config.executionCapabilities.chatOutputTokenField.requestKey(config.baseUrl))
-        put("provider", JsonNull); put("endpoint", endpoint); put("model", config.model)
+        put("provider", if (plan == null) JsonNull else JsonPrimitive("ChatGPT"))
+        put("endpoint", endpoint); put("model", plan?.model ?: config.model)
         put("siwc_account", JsonNull)
         put("endpoint_query_sha256", uri.rawQuery?.let { JsonPrimitive(invocationSha256(it)) } ?: JsonNull)
         put("endpoint_query_source", source(uri.rawQuery != null))
-        put("credential_sha256", invocationSha256(config.apiKey)); put("credential_source", source(config.apiKey.isNotEmpty()))
+        put("credential_sha256", invocationSha256(config.apiKey))
+        put("credential_source", if (plan == null) source(config.apiKey.isNotEmpty()) else buildJsonObject {
+            put("kind", "account"); put("account_id", plan.account)
+        })
     }
 }
 

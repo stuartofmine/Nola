@@ -2870,7 +2870,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let id = args.str_or(&["conversation_id"], "workspace");
             let host_id = store.kv_str("host_id").unwrap_or_else(|| "local-host".into());
             let ws_root = if args.get("conversation_id").is_some_and(|v| !v.is_null()) {
-                crate::turn_context::session_workspace(store, id)?
+                crate::turn_context::session_workspace(store, id, &suite.workspace_root)?
             } else {
                 crate::turn_context::checked_workspace(&suite.workspace_root)?
             };

@@ -9,6 +9,7 @@
     import MobileSections from '../components/MobileSections.svelte';
     const page = workspacePageLocation();
     const hostedInWorkspace = Boolean(page.key);
+    let inbox: NotificationInboxPanel;
     let width = $state(window.innerWidth);
     const title = $derived(t($locale, !hostedInWorkspace && width <= 760 ? 'shell.mobileWorkspace' : 'chatInspector.list.activity'));
     const requestedOwner = $derived(activityOwner(page.read()));
@@ -30,8 +31,8 @@
 {#if width <= 760}<MobileSections page="activity" />{/if}
 {/if}
 <div class="content management-content activity-content" class:hosted-in-workspace={hostedInWorkspace}>
-    <NotificationInboxPanel onopen={navigateWorkspace} />
-    <WorkspaceActivityList full {requestedOwner} onopen={navigateWorkspace} />
+    <NotificationInboxPanel bind:this={inbox} onopen={navigateWorkspace} />
+    <WorkspaceActivityList full {requestedOwner} onopen={navigateWorkspace} onrefresh={() => inbox.refresh()} />
 </div>
 <style>
     .hosted-in-workspace { padding-top: 16px; }

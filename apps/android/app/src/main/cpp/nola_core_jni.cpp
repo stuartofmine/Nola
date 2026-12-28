@@ -155,6 +155,10 @@ JNI_METHOD(jlong, LlmStreamStart)(JNIEnv* env, jobject, jbyteArray input) {
     return start(env, input, nola_core_llm_stream_start);
 }
 
+JNI_METHOD(jlong, ApplicationLlmStreamStart)(JNIEnv* env, jobject, jlong application, jbyteArray input) {
+    return application ? start(env, input, nola_core_application_llm_stream_start, from_handle<NolaCoreApplication>(application)) : 0;
+}
+
 JNI_METHOD(jbyteArray, ExtractDocument)(
     JNIEnv* env, jobject, jbyteArray metadata, jbyteArray input
 ) {

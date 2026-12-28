@@ -56,6 +56,7 @@
             ? [...BASE_AUTO_COMPACT_OPTIONS]
             : [...BASE_AUTO_COMPACT_OPTIONS, webPrefs.autoCompactTriggerPercent].sort((a, b) => a - b)
     );
+    const dayCount = $derived(new Intl.NumberFormat($locale, { style: 'unit', unit: 'day', unitDisplay: 'long' }));
     const autoArchiveOptions = $derived(
         BASE_AUTO_ARCHIVE_OPTIONS.includes(webPrefs.conversationAutoArchiveDays)
             ? [...BASE_AUTO_ARCHIVE_OPTIONS]
@@ -388,6 +389,7 @@
             {/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
+            <a href="/bots"><PrototypeIcon name="person" /><span><strong>{t($locale, 'shell.nav.bots')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
             <a href="/capabilities"><PrototypeIcon name="puzzle" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
             <a href="/scheduled-actions"><PrototypeIcon name="automation" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
         </nav>
@@ -435,19 +437,25 @@
     </select></label>
     </section>
     <section class="card preferences-card">
-    <label>{t($locale, 'settings.sendShortcut')}<select value={webPrefs.sendShortcut} onchange={e => updateWebPref('sendShortcut', e.currentTarget.value as SendShortcutMode)}>
-        <option value="enter">{t($locale, 'settings.sendShortcutEnter')}</option>
-        <option value="mod_enter">{t($locale, 'settings.sendShortcutModEnter')}</option>
+    <label>{t($locale, 'settings.sendShortcut')}<select aria-describedby="settings-send-hint" value={webPrefs.sendShortcut} onchange={e => updateWebPref('sendShortcut', e.currentTarget.value as SendShortcutMode)}>
+        <option value="enter">{t($locale, 'settings.key.enter')}</option>
+        <option value="mod_enter">{t($locale, 'settings.key.modEnter')}</option>
     </select></label>
+    <p id="settings-send-hint" class="preference-hint">{t($locale, webPrefs.sendShortcut === 'enter' ? 'settings.sendShortcutEnter' : 'settings.sendShortcutModEnter')}</p>
     <label class="preference-switch-row">
         <span>{t($locale, 'settings.conversations.groupByWorkspace')}</span>
         <input type="checkbox" role="switch" data-testid="settings-group-workspace" checked={webPrefs.groupConversationsByWorkspace} onchange={e => updateWebPref('groupConversationsByWorkspace', e.currentTarget.checked)} />
     </label>
-    <label>{t($locale, 'settings.conversations.autoArchive')}<select data-testid="settings-archive-days" value={String(webPrefs.conversationAutoArchiveDays)} onchange={e => updateWebPref('conversationAutoArchiveDays', Number(e.currentTarget.value))}>
+    <label>{t($locale, 'settings.conversations.autoArchive')}<select data-testid="settings-archive-days"
+        aria-describedby={webPrefs.conversationAutoArchiveDays > 0 ? 'settings-archive-hint' : undefined}
+        value={String(webPrefs.conversationAutoArchiveDays)} onchange={e => updateWebPref('conversationAutoArchiveDays', Number(e.currentTarget.value))}>
         {#each autoArchiveOptions as days (days)}
-            <option value={String(days)}>{days === 0 ? t($locale, 'settings.conversations.autoArchiveOff') : t($locale, 'settings.conversations.autoArchiveDays', { days })}</option>
+            <option value={String(days)}>{days === 0 ? t($locale, 'settings.conversations.autoArchiveOff') : dayCount.format(days)}</option>
         {/each}
     </select></label>
+    {#if webPrefs.conversationAutoArchiveDays > 0}
+        <p class="preference-hint" id="settings-archive-hint">{t($locale, 'settings.conversations.autoArchiveDays', { days: webPrefs.conversationAutoArchiveDays })}</p>
+    {/if}
     {#if generalPrefError}<p role="alert" class="error">{generalPrefError}</p>{/if}</section>
     <div id="settings-notifications" class="settings-notifications"><NotificationSettings /></div>
     <div id="settings-updates"><SoftwareUpdateSettings /></div>
@@ -455,7 +463,6 @@
 
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
-        {#if narrow}<nav class="settings-child-links" aria-label={t($locale, 'settings.workspace')}><a class="button" href="/capabilities">{t($locale, 'shell.quickNav.expertsSkills')}</a><a class="button" href="/scheduled-actions">{t($locale, 'shell.nav.automation')}</a></nav>{/if}
         {#if visited.has('agent')}
             <section class="card preferences-card">
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
@@ -498,7 +505,6 @@
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-hooks" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-hooks"} hidden={selected !== 'hooks'}>
         {#if visited.has('hooks')}
             <section class="card preferences-card">
-                <h2>{t($locale, 'settings.hooks.title')}</h2>
                 <label class="preference-switch-row">
                     <span>{t($locale, 'settings.hooks.enable')}</span>
                     <input type="checkbox" role="switch" checked={hooksEnabled} disabled={hooksBusy} onchange={e => void updateHookSetting({ hooks_enabled: e.currentTarget.checked })} />
@@ -574,13 +580,13 @@
         {#if visited.has('providers')}<ProviderSettings />{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" class="settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
-        {#if visited.has('diagnostics')}<HostDiagnostics />{/if}
+        {#if selected === 'diagnostics' && !showMobileOverview && pageLocation.active()}<HostDiagnostics />{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" class="about-panel settings-grouped" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
         <section class="card preferences-card about-card">
             <dl class="about-dl">
                 <dt>{t($locale, 'settings.about.github')}</dt>
-                <dd><a href="https://github.com/stuartofmine/Nola" target="_blank" rel="noopener noreferrer">https://github.com/stuartofmine/Nola</a></dd>
+                <dd><a href="https://github.com/stuartofmine/Nola" target="_blank" rel="noopener noreferrer">stuartofmine/Nola</a></dd>
                 <dt>{t($locale, 'settings.about.platform')}</dt>
                 <dd>{platformLabel}</dd>
                 <dt>{t($locale, 'settings.about.version')}</dt>
@@ -635,7 +641,12 @@
     .preferences-card > :global(label + p.muted) {
         margin: -2px 0 10px; font-size: var(--text-panel); line-height: 1.45;
     }
+    .preference-hint {
+        color: var(--content); margin: 0 0 12px; line-height: 1.5;
+        font-size: var(--text-panel); text-wrap: pretty; overflow-wrap: anywhere;
+    }
     .preferences-card > :global(label select) {
+        field-sizing: content;
         width: auto; min-width: 0; max-width: min(100%, 20rem); margin-inline-start: auto;
         min-height: 32px; padding: 5px 28px 5px 9px; text-overflow: ellipsis;
         background-color: transparent; background-position: right 8px center;
@@ -672,9 +683,9 @@
     .hook-add-form label.preference-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding-block:4px}
     .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
     .about-card,.about-me-card{padding:16px 18px !important}
-    .about-dl{margin:0;display:grid;grid-template-columns:minmax(110px,auto) minmax(0,1fr);gap:12px 20px;align-items:center}
+    .about-dl{margin:0;display:grid;grid-template-columns:minmax(min-content,auto) minmax(0,1fr);gap:12px 16px;align-items:center}
     .about-dl dt{color:var(--muted);font-size:13.5px}
-    .about-dl dd{margin:0;font-size:14px;word-break:break-all}
+    .about-dl dd{margin:0;font-size:var(--text-panel);overflow-wrap:anywhere}
     .about-dl a{color:var(--accent);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:3px}
     .about-dl a:hover{text-decoration-color:var(--accent)}
     .about-creator{margin:8px 0 2px;font-size:14.5px;color:var(--content)}
@@ -712,9 +723,8 @@
     .settings-sidebar button:focus-visible { outline-offset: -2px; }
     .settings-panels [role=tabpanel] { outline-offset: 4px; }
     .settings-panels > div:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
-    .settings-panels > div.about-panel:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: calc(100dvh - 120px); }
+    .settings-panels > div.about-panel:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; }
     .settings-panels[hidden], .settings-panels > div[hidden] { display: none; }
-    .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
     .settings-overview-groups { display: grid; gap: 16px; }
     .settings-overview { display: grid; gap: 0; background: var(--group-bg); border-radius: var(--panel-radius); overflow: hidden; }
     .settings-overview a { display: flex; align-items: center; position: relative; gap: 14px; padding: 14px; min-height: 56px; border: 0; outline-offset: -3px; border-radius: 0; transition: background-color var(--motion-fast) ease; }

@@ -219,29 +219,42 @@ fn regular_document_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Resolve a moved app container only when the old directory is absent and
-/// its managed counterpart actually exists. A bad file or a permission error
-/// must never cause a Bot to switch to a new, empty memory directory.
+// A renamed Bot keeps its original directory, including existing v2 folder names.
+fn owns_workspace_leaf(bot_id: &str, leaf: &std::ffi::OsStr) -> bool {
+    let Some(name) = leaf.to_str() else { return false };
+    let old_suffix = bot_id.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16).collect::<String>();
+    (!old_suffix.is_empty() && name.ends_with(&format!("-{old_suffix}")))
+        || name.ends_with(&format!("-{}", workspace_id_suffix(bot_id)))
+}
+
+/// Resolve a moved app container only when its managed counterpart actually
+/// exists. Never create a replacement for unavailable Bot documents.
 pub fn existing_bot_workspace(bots_root: &Path, bot: &BotRecord) -> Result<PathBuf, String> {
     let current = Path::new(&bot.workspace_path);
+    #[cfg(target_os = "ios")]
+    if let (Some(saved), Some(app)) = (crate::ios_workspace::bot_app_root(current), bots_root.parent()) {
+        // iOS can deny even stat() outside the current container. Do not probe
+        // the previous sandbox or search for directories by the Bot's display name.
+        if saved != app && bots_root.ends_with("bots") && crate::ios_workspace::is_app_root(app) {
+            if let Some(leaf) = current.file_name().filter(|name| owns_workspace_leaf(&bot.id, name)) {
+                let moved = bots_root.join(leaf);
+                if workspace_exists(bots_root)? && workspace_exists(&moved)? {
+                    return Ok(moved);
+                }
+            }
+            return Err("workspace_unavailable".into());
+        }
+    }
     if !current.as_os_str().is_empty() && workspace_exists(current)? {
         return Ok(current.to_owned());
     }
     if current.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("bots")) {
         let target = default_bot_workspace_path(bots_root, &bot.id, &bot.name);
         if let Some(leaf) = current.file_name() {
-            // A renamed Bot keeps its original directory when a mobile
-            // container UUID changes. Preserve pre-existing v2 folder names.
             let moved = bots_root.join(leaf);
-            let old_suffix = bot.id.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .take(16).collect::<String>();
-            let suffix = workspace_id_suffix(&bot.id);
-            let owned = leaf.to_str().is_some_and(|name| {
-                (!old_suffix.is_empty() && name.ends_with(&format!("-{old_suffix}"))) ||
-                    name.ends_with(&format!("-{suffix}"))
-            });
-            if owned && moved != current && workspace_exists(&moved)? {
+            if owns_workspace_leaf(&bot.id, leaf) && moved != current && workspace_exists(&moved)? {
                 return Ok(moved);
             }
         }

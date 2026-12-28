@@ -122,8 +122,12 @@ struct ApplePermissionsAndDataView: View {
                 Spacer(minLength: 0)
             }
             #else
-            Picker("", selection: $selectedTab) { ForEach(ApplePermissionsTab.allCases) { Text($0.title).tag($0) } }
-                .pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("settings.permissions.tab_picker")
+            NolaSlidingTabs(
+                items: ApplePermissionsTab.allCases, selected: selectedTab, title: \.title,
+                identifier: { "settings.permissions.tab." + $0.rawValue }, select: { selectedTab = $0 }
+            )
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("settings.permissions.tab_picker")
             #endif
             if let errorMessage, !errorMessage.isEmpty {
                 #if os(macOS)
@@ -138,7 +142,8 @@ struct ApplePermissionsAndDataView: View {
             }
             #endif
             if policy.usingLocalFallback {
-                Text(applePermText("settings.permissions.fallback_notice", "Showing local defaults. Changes will sync once the Nola Application Service is running.")).font(.caption).foregroundStyle(.secondary)
+                Text(applePermText("settings.permissions.fallback_notice", "Showing local defaults. Changes will sync once the Nola Application Service is running."))
+                    .font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             }
         }
         #if os(macOS)

@@ -6,7 +6,6 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { onMount, tick } from 'svelte';
-    import SourceAccounts from './SourceAccounts.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { api as unscopedApi } from '../lib/api';
@@ -14,7 +13,6 @@
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
     import type { ConnectionInventory } from '../lib/modelConnections';
-    let { onChanged }: { onChanged?: () => Promise<void> | void } = $props();
     let confirmation: ConfirmationHandle;
     let inventory = $state<ConnectionInventory>({connections: [], accounts: [], selections: []});
     let busy = $state(false);
@@ -87,14 +85,13 @@
     <section class="integrations" aria-label={t($locale, 'connections.manage')}>
         <h3>{t($locale, 'connections.manage')}</h3>
         <div class="integration-list">
-            <details><summary>{t($locale, 'connections.gateway')}</summary>
+            <details class="disclosure"><summary>{t($locale, 'connections.gateway')}</summary>
                 <p>{t($locale, 'connections.gatewayHint')}</p><code>{typeof location === 'undefined' ? '' : location.origin}/gateway/v1</code>
                 <p><button type="button" aria-label={t($locale, 'connections.issueToken')} disabled={busy} onclick={() => configureGateway(false)}>{t($locale, 'connections.issueToken')}</button>
                 {#if gateway.enabled}<button type="button" class="danger" aria-label={t($locale, 'connections.revokeToken')} disabled={busy} onclick={() => configureGateway(true)}>{t($locale, 'connections.revokeToken')}</button>{/if}</p>
                 {#if gatewayToken}<div class="gateway-token"><label>{t($locale, 'connections.tokenOnce')}<input readonly type="text" class="token-value" value={gatewayToken} onclick={event => event.currentTarget.select()} /></label><button type="button" aria-label={t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')} onclick={copyGatewayToken}>{t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')}</button></div>{/if}
             </details>
-            <SourceAccounts onChanged={() => { void onChanged?.(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} />
-            <details><summary>{t($locale, 'connections.gatewayUsage')}</summary>
+            <details class="disclosure"><summary>{t($locale, 'connections.gatewayUsage')}</summary>
                 <button type="button" aria-label={t($locale, 'rooms.refresh')} disabled={busy} onclick={readAttempts}>{t($locale, 'rooms.refresh')}</button>
                 {#each attempts as attempt (attempt.record.id)}<p>{attemptLabel(attempt.record.profile_id)} · {attempt.record.outcome} · {attempt.record.usage?.input_tokens ?? '—'} / {attempt.record.usage?.output_tokens ?? '—'}</p>{/each}
             </details>
@@ -116,20 +113,14 @@
     .integration-list > :global(details > summary) {
         display: flex; align-items: center; justify-content: space-between; gap: 10px;
         min-height: 48px; width: calc(100% + 32px); margin-inline: -16px; padding: 10px 16px;
-        border-radius: var(--field-radius); list-style: none; cursor: pointer; outline-offset: -2px;
+        border-radius: var(--field-radius); background: transparent; border: 0; outline-offset: -2px;
         font-size: var(--text-panel); font-weight: 550; color: var(--content);
         transition: background-color var(--motion-fast) ease;
     }
     .integration-list > :global(details > summary:hover) { background: var(--row-hover); }
-    .integration-list > :global(details > summary::-webkit-details-marker) { display: none; }
-    .integration-list > :global(details > summary::after) {
-        content: ''; width: 7px; height: 7px; margin-inline-end: 4px; flex: none;
-        color: var(--muted); border: solid currentColor; border-width: 1.5px 1.5px 0 0;
-        transform: rotate(45deg); transition: transform var(--motion-fast) ease;
-    }
-    .integration-list > :global(details[open] > summary::after) { transform: rotate(135deg); }
-    .integration-list > :global(p) { margin: 0; padding: 10px 16px; font-size: var(--text-panel); }
-    .integration-list > :global(button) { justify-self: start; margin: 0 16px 10px; }
+    .integration-list > :global(details > summary::after) { margin-inline-end: 2px; }
+    .integration-list p { overflow-wrap: anywhere; line-height: 1.5; margin: 6px 0; }
+    .integration-list p:has(button) { display: flex; flex-wrap: wrap; gap: 8px; }
     .integration-list code { user-select: text; font-size: var(--text-panel); }
     .gateway-token { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
     .gateway-token label { flex: 1 1 240px; min-width: 0; }

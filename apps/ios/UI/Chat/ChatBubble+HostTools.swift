@@ -70,7 +70,7 @@ struct HostToolActivityHeader: View {
     private let incomplete: Bool
     private let activity: CorePresentationPolicy.ReplyActivity
     private let activityTitle: String?
-    @State private var visibleRunningID: String?
+    @State private var visibleCaptionID: String?
 
     init(events: [HostAgentToolEvent], parts: [IOSConversationProjectionV1.Part], currentToolCallID: String?,
          hasPendingUserQuestion: Bool, hasPendingPermission: Bool, isLive: Bool, standalone: Bool = false,
@@ -128,20 +128,27 @@ struct HostToolActivityHeader: View {
         )
     }
 
-    private var runningID: String? { activity == .executing && running > 0 ? event?.id : nil }
+    private var liveCaptionID: String? { activity == .executing || waiting != nil ? event?.id : nil }
 
     private var status: String? {
         if let waiting { return ChatExecutionProcessPolicy.activityTitle(waiting) }
         guard stepCount > 0 else { return nil }
-        if running > 0 { return String(format: String(localized: "chat.tool_activity.running_format"), running) }
+        if running > 0 {
+            return stepCount == 1 ? String(localized: "chat.host_tool.status.running")
+                : String(format: String(localized: "chat.tool_activity.running_format"), running)
+        }
         if queued { return String(localized: "chat.host_tool.status.pending") }
-        if cancelled > 0 { return String(format: String(localized: "chat.tool_activity.cancelled_format"), cancelled) }
+        if cancelled > 0 {
+            return stepCount == 1 ? String(localized: "chat.host_tool.status.cancelled")
+                : String(format: String(localized: "chat.tool_activity.cancelled_format"), cancelled)
+        }
         if incomplete { return String(localized: "activity.status.incomplete") }
         if hasFailedStep {
             if standalone { return String(localized: "chat.step.failed") }
             return String(format: String(localized: "chat.execution.steps_count"), stepCount)
         }
         if completed == 0 { return String(localized: "chat.host_tool.status.sealed") }
+        if stepCount == 1 { return String(localized: "chat.task.state.completed") }
         return String(format: String(localized: "chat.tool_activity.completed_format"), completed)
     }
 
@@ -161,7 +168,9 @@ struct HostToolActivityHeader: View {
     }
 
     var body: some View {
-        let visible = runningID == nil || visibleRunningID == runningID ? event : nil
+        let delayNewCaption = activity == .executing && running > 0 && waiting == nil
+        let visible = !delayNewCaption || visibleCaptionID == liveCaptionID ? event : nil
+        let question = waiting == .waitingForInput && (event == nil || event?.name == "request_user_input")
         let command = activityTitle == nil ? visible?.commandPreview(tool) : nil
         let title: String = if let activityTitle { activityTitle }
             else if stepCount == 0 { L10n.chatThinkingProcess }
@@ -169,9 +178,11 @@ struct HostToolActivityHeader: View {
         let active = activity == .thinking || activity == .executing
         let caption = status
         HStack(spacing: 7) {
-            AppleReplyActivityTitle(title, active: active,
-                color: active || waiting != nil ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
-                .font(command == nil ? .subheadline.weight(.medium) : .subheadline.monospaced())
+            if !question {
+                AppleReplyActivityTitle(title, active: active,
+                    color: active || waiting != nil ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                    .font(command == nil ? .subheadline.weight(.medium) : .subheadline.monospaced())
+            }
             if waiting != nil && running > 1 {
                 marker("ellipsis.circle", running, "chat.tool_activity.running_format", DesignTokens.secondaryContentColor)
             }
@@ -183,18 +194,25 @@ struct HostToolActivityHeader: View {
                     if let decisionIcon {
                         Image(systemName: decisionIcon).accessibilityHidden(true)
                     }
-                    AppleReplyActivityTitle(caption, active: false, color: statusColor)
+                    AppleReplyActivityTitle(caption, active: false, color: question ? DesignTokens.contentColor : statusColor)
                 }
-                .font(.footnote.monospacedDigit()).foregroundStyle(statusColor)
+                .font(question ? .subheadline.weight(.medium) : .footnote.monospacedDigit())
+                .foregroundStyle(statusColor)
                 .layoutPriority(waiting != nil ? 1 : 0)
                 .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: runningID) {
-            guard let runningID else { visibleRunningID = nil; return }
-            try? await Task.sleep(for: .seconds(NolaReplyMotion.delay))
-            if !Task.isCancelled { visibleRunningID = runningID }
+        .task(id: liveCaptionID) {
+            // Keep the name the user just approved. Only a new call needs
+            // a delay to avoid flashing a succession of short-lived previews.
+            if delayNewCaption {
+                do { try await Task.sleep(for: .seconds(NolaReplyMotion.delay)) }
+                catch { return }
+            }
+            if !Task.isCancelled, visibleCaptionID != liveCaptionID {
+                visibleCaptionID = liveCaptionID
+            }
         }
     }
 
@@ -641,16 +659,19 @@ struct HostToolTextSnapshot: Identifiable {
 struct HostToolTextReader: View {
     let snapshot: HostToolTextSnapshot
     let onClose: () -> Void
-    @State private var copied = false
+    var showsSnapshotNotice = true
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(NSLocalizedString("chat.tool_reader.snapshot", comment: "Text reader snapshot notice"))
-                        .font(.caption).foregroundStyle(.secondary)
+                    if showsSnapshotNotice {
+                        Text(NSLocalizedString("chat.tool_reader.snapshot", comment: "Text reader snapshot notice"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text(verbatim: snapshot.text)
                         .font(.system(.body, design: .monospaced))
+                        .lineSpacing(DesignTokens.spacing_xs)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -663,19 +684,108 @@ struct HostToolTextReader: View {
                     Button(NSLocalizedString("common.close", comment: "Close"), action: onClose)
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        UIPasteboard.general.string = snapshot.text
-                        copied = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-                    } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .foregroundStyle(copied ? DesignTokens.successColor : DesignTokens.contentColor)
-                    }
-                    .accessibilityLabel(NSLocalizedString(copied ? "common.copied" : "common.copy", value: copied ? "Copied" : "Copy", comment: "Copy"))
+                    ChatTextCopyButton(text: snapshot.text)
                 }
             }
         }
-        .accessibilityIdentifier("chat.assistant.tool.reader")
+        .accessibilityIdentifier(showsSnapshotNotice ? "chat.assistant.tool.reader" : "chat.command.reader")
+    }
+}
+
+struct ChatTextCopyButton: View {
+    let text: String
+    @State private var receipt: UUID?
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            receipt = UUID()
+        } label: {
+            Image(systemName: receipt == nil ? "doc.on.doc" : "checkmark")
+                .foregroundStyle(receipt == nil ? DesignTokens.contentColor : DesignTokens.successColor)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .accessibilityLabel(receipt == nil ? Text("common.copy") : Text("common.copied"))
+        .task(id: receipt) {
+            guard receipt != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            receipt = nil
+        }
+    }
+}
+
+/// An empty chat has room for the full command output. In a transcript keep
+/// the composer compact and make the entire preview open the selectable text.
+struct ChatCommandResult: View {
+    let snapshot: HostToolTextSnapshot
+    let compact: Bool
+    let close: () -> Void
+    @State private var reading = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Text(verbatim: snapshot.title)
+                    .font(.callout.monospaced().weight(.semibold))
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, DesignTokens.spacing_lg)
+                    .accessibilityAddTraits(.isHeader)
+                ChatTextCopyButton(text: snapshot.text)
+                    .accessibilityIdentifier("chat.command.copy")
+                Button { reading = true } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                .accessibilityLabel(Text("chat.markdown.expand"))
+                .accessibilityIdentifier("chat.command.expand")
+                Button(action: close) { Image(systemName: "xmark") }
+                    .accessibilityLabel(Text("common.close"))
+                    .accessibilityIdentifier("chat.command.close")
+            }
+            .foregroundStyle(DesignTokens.contentColor)
+            .font(.subheadline.weight(.medium))
+            .buttonStyle(NolaPressableButtonStyle())
+            .padding(.trailing, DesignTokens.spacing_xs)
+            Divider().padding(.horizontal, DesignTokens.spacing_lg)
+            if compact {
+                Button { reading = true } label: {
+                    output.lineLimit(2).multilineTextAlignment(.leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileCard)
+                .accessibilityHint(Text("chat.markdown.expand"))
+            } else if ChatToolTextPresentation.needsReader(snapshot.text) {
+                scrollableOutput
+            } else {
+                ViewThatFits(in: .vertical) {
+                    output.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    scrollableOutput
+                }
+            }
+        }
+        .frame(maxWidth: DesignTokens.pageMaxWidth)
+        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .padding(.vertical, DesignTokens.spacing_sm)
+        .sheet(isPresented: $reading) {
+            HostToolTextReader(snapshot: snapshot, onClose: { reading = false }, showsSnapshotNotice: false)
+        }
+    }
+
+    private var scrollableOutput: some View {
+        ScrollView {
+            output.textSelection(.enabled)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var output: some View {
+        Text(verbatim: snapshot.text)
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(DesignTokens.contentColor)
+            .lineSpacing(DesignTokens.spacing_xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(DesignTokens.spacing_lg)
     }
 }
 

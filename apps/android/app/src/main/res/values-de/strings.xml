@@ -163,11 +163,11 @@
     <string name="chat_memory_saved">Speicher gespeichert.</string>
     <string name="chat_run_compact">Komprimierung ausführen</string>
     <string name="chat_mcp_endpoints">MCP-Endpoints</string>
-    <string name="chat_no_mcp_endpoints">Noch keine MCP-Endpoints konfiguriert.</string>
+    <string name="chat_no_mcp_endpoints">Noch keine MCP-Server</string>
     <string name="chat_endpoint_url">Endpoint-URL</string>
     <string name="chat_mcp_endpoint_placeholder">http://10.0.2.2:3000</string>
     <string name="chat_new_mcp_server">Neuer MCP-Server</string>
-    <string name="chat_add_mcp_endpoint">MCP-Endpoint hinzufügen</string>
+    <string name="chat_add_mcp_endpoint">MCP-Server hinzufügen</string>
     <string name="chat_user_documents">Nutzerdokumente</string>
     <string name="chat_no_documents">Noch keine Dokumente hochgeladen.</string>
     <string name="chat_characters_format">%1$d Zeichen</string>
@@ -380,7 +380,7 @@
     <string name="intelligence_preferences_subtitle">Wie Nola arbeiten und antworten soll</string>
     <string name="intelligence_preferences_empty">Noch keine dauerhaften Präferenzen. Direkt hinzufügen oder Nola natürlich lernen lassen.</string>
     <string name="intelligence_empty_title">Noch nichts gespeichert</string>
-    <string name="intelligence_capability_empty_title">Noch keine Fähigkeit hinzugefügt</string>
+    <string name="intelligence_capability_empty_title">Noch keine Skills</string>
     <string name="intelligence_memories_title">Langzeitgedächtnis</string>
     <string name="intelligence_memories_subtitle">Fakten für zukünftige Gespräche</string>
     <string name="intelligence_memories_empty">Noch keine langfristigen Fakten gespeichert.</string>
@@ -961,7 +961,7 @@
     <string name="chat_search_loaded_scope">Durchsucht die aktuell auf diesem Gerät geladenen Nachrichten.</string>
     <string name="tab_activity">Aktivität</string>
     <string name="models_saved_not_activated">Das Modell wurde gespeichert, aber nicht aktiviert. Prüfe seine Einstellungen und Modellfähigkeiten.</string>
-    <string name="mcp_mobile_http_execution">HTTP-MCP wird nach Genehmigung auf diesem Gerät ausgeführt. Jeder Werkzeugaufruf sendet sein Ergebnis an das ausgewählte Modell. Prozessbasierte Server benötigen einen verbundenen Host.</string>
+    <string name="mcp_mobile_http_execution">Mit deiner Zustimmung ruft dieses Gerät Tools über HTTP auf und sendet die Ergebnisse an das aktuelle Modell. Prozessbasierte Server laufen auf einem verbundenen Computer.</string>
     <string name="mcp_permission_http_server">Konfigurierter HTTP-Server</string>
     <string name="mcp_permission_server_and_model">HTTP-Server und ausgewähltes Modell</string>
     <string name="models_reasoning_effort">Denkaufwand</string>
@@ -1076,7 +1076,7 @@
     <string name="chat_permission_install_github_skill">Skill von %1$s herunterladen und für künftige Chats auf diesem Gerät aktivieren.</string>
     <string name="harness_plugins">Plugins</string>
     <string name="harness_device_note">Verbinde den Computer, auf dem deine Plugins laufen, um sie hier zu nutzen.</string>
-    <string name="harness_connect">Desktop-Host verbinden</string>
+    <string name="harness_connect">Computer verbinden</string>
     <string name="harness_changed">Host-Kopplung geändert. Verwaltung erneut öffnen.</string>
     <string name="chat_role_user">Du</string>
     <string name="chat_ui_entry_unavailable">Interaktive Eingabe ist nicht verfügbar.</string>
@@ -1115,7 +1115,7 @@
     <string name="chat_role_system">System</string>
     <string name="activity_technical_details">Technische Details</string>
     <string name="scheduled_required_fields_hint">Fülle Name, Anweisung und eine gültige Zeit aus, um zu speichern.</string>
-    <string name="knowledge_search_hint">Wissen durchsuchen</string>
+    <string name="knowledge_search_hint">Titel, Notizen oder Wikis durchsuchen</string>
     <string name="knowledge_search_empty">Kein passendes Wissen gefunden</string>
     <string name="expert_empty_title">Noch keine Experten</string>
     <string name="expert_empty_message">Erstelle einen Experten, um eigene Anweisungen, Modelle und Tools wiederzuverwenden.</string>
@@ -1164,6 +1164,7 @@
     <string name="models_device_fit_best">Optimal geeignet</string>
     <string name="models_device_fit_light">Schnell &amp; leicht</string>
     <string name="models_device_fit_large">Groß</string>
+    <string name="markdown_table_title">Tabelle</string>
     <string name="markdown_code_block_default_label">Code</string>
     <string name="chat_access_title">Zugriff im Gespräch</string>
     <string name="chat_access_host">Dieser Chat läuft in Nola auf deinem Computer. Dort verwaltest du den Zugriff auf Werkzeuge und Daten.</string>
@@ -1323,10 +1324,18 @@
     <string name="reply_attribution_external_agent">Externer Agent</string>
     <string name="reply_attribution_via_backend">über %1$s</string>
     <string name="models_chatgpt_title">Mit ChatGPT anmelden</string>
-    <string name="models_chatgpt_subtitle">Verbinde dein ChatGPT-Konto, um GPT-Modelle direkt ohne API-Schlüssel zu nutzen.</string>
+    <string name="models_chatgpt_subtitle">Kein eigener API-Schlüssel nötig.</string>
+    <string name="models_connections_api_title">Modell per API hinzufügen</string>
+    <string name="models_connections_api_detail">Anbieter wählen oder eigene Adresse eingeben.</string>
     <string name="models_chatgpt_sign_in_button">Mit ChatGPT anmelden</string>
     <string name="models_chatgpt_pending">Warte auf Browser-Autorisierung…</string>
     <string name="models_chatgpt_reopen">Öffnen</string>
+    <string name="models_chatgpt_expired">Deine ChatGPT-Sitzung ist abgelaufen. Melde dich unter „Verbindungen“ erneut an.</string>
+    <string name="models_chatgpt_unavailable">Dieses Modell ist für das aktuelle ChatGPT-Konto nicht verfügbar. Prüfe deine Anmeldung unter „Verbindungen“ oder wähle ein anderes Modell.</string>
+    <string name="models_chatgpt_invalid">Die Anmeldedaten von ChatGPT konnten nicht bestätigt werden. Bitte melde dich erneut an.</string>
+    <string name="models_chatgpt_incomplete">Die ChatGPT-Autorisierung wurde nicht abgeschlossen. Bitte melde dich erneut an.</string>
+    <string name="models_chatgpt_failed">Die ChatGPT-Kontoanfrage ist fehlgeschlagen. Bitte versuche es später erneut.</string>
+    <string name="models_chatgpt_browser">Die ChatGPT-Anmeldeseite konnte nicht geöffnet werden. Prüfe die Browsereinstellungen und versuche es erneut.</string>
     <string name="models_chatgpt_refresh">Modelle aktualisieren</string>
     <string name="models_chatgpt_sign_out">Abmelden</string>
     <string name="models_chatgpt_use">Verwenden</string>
@@ -1344,7 +1353,7 @@
     <string name="policy_reason_computer_control">Die Desktop-Steuerung erfordert Ihre Genehmigung.</string>
     <string name="policy_reason_delete_file">Das Löschen von Dateien erfordert Ihre Genehmigung.</string>
     <string name="policy_reason_cautious_overwrite">Das Überschreiben einer vorhandenen Datei über %1$s erfordert im Vorsichtig-Modus Ihre Genehmigung.</string>
-    <string name="policy_reason_cautious_tool">Das Ausführen von %1$s erfordert Ihre Genehmigung.</string>
+    <string name="policy_reason_cautious_tool">Möchtest du „%1$s“ zulassen?</string>
     <string name="policy_reason_outside_workspace">Das Ausführen von %1$s außerhalb des Arbeitsbereichs erfordert Ihre Genehmigung.</string>
     <string name="policy_reason_mutating_mcp">Das Ausführen des ändernden MCP-Tools %1$s erfordert Ihre Genehmigung.</string>
     <string name="policy_reason_network_tool">Das Ausführen des Netzwerk-Tools %1$s erfordert Ihre Genehmigung.</string>
@@ -1864,4 +1873,12 @@
     <string name="chat_copy_session_id">Chat-ID kopieren</string>
     <string name="chat_session_id_copied">ID kopiert. Füge sie in einen anderen Chat ein, um auf diesen Verlauf zu verweisen.</string>
     <string name="chat_session_id_failed">Chat-ID nicht verfügbar. Prüfe die Verbindung.</string>
+    <string name="intelligence_capability_search">Funktionen suchen</string>
+    <string name="intelligence_capability_no_match">Keine passenden Funktionen</string>
+    <string name="intelligence_plugins_title">Computer-Plug-ins im Chat nutzen</string>
+    <string name="intelligence_plugins_manage">Plug-ins verwalten</string>
+    <string name="intelligence_skills_help">Speichere wiederkehrende Schritte als Skill und aktiviere ihn für den Chat.</string>
+    <string name="chat_queue_to_first">Zum Anfang</string>
+    <string name="chat_queue_to_last">Zum Ende</string>
+    <string name="host_model_inherited">Wie am Computer</string>
 </resources>

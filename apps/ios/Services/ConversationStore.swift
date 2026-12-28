@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
-nonisolated public enum ChatRole: String, Codable { case user, assistant, system }
+nonisolated public enum ChatRole: String, Codable, Sendable { case user, assistant, system }
 
 nonisolated public struct CompactedMemoryEntry: Identifiable, Codable, Equatable {
     public let id: UUID
@@ -90,7 +90,7 @@ nonisolated public struct Conversation: Identifiable, Codable {
     }
 }
 
-nonisolated public struct ConversationMessage: Identifiable, Codable {
+nonisolated public struct ConversationMessage: Identifiable, Codable, Sendable {
     var canonicalMessageID: String { meta?["nola.canonicalMessageID"] ?? id.uuidString }
     public let id, conversationId: UUID
     public let role: ChatRole
@@ -178,7 +178,7 @@ extension IOSApplicationRuntime {
     }
 }
 
-nonisolated final class LocalConversationStore: ConversationPermissionStore, ConversationStore, ConversationProjectionStore, ConfiguredConversationCreationStore,
+nonisolated final class LocalConversationStore: Sendable, ConversationPermissionStore, ConversationStore, ConversationProjectionStore, ConfiguredConversationCreationStore,
     ConversationRemoteTurnStore, ConversationGenerationOverrideStore, ConversationParameterSnapshotStore, ConversationContextStore {
     private let queue = DispatchQueue(label: "com.nola.conversation.store")
     private let applicationRuntime: IOSApplicationRuntime
@@ -212,10 +212,27 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     }
 
     public func getMessages(conversationId: UUID, limit: Int = 100) throws -> [ConversationMessage] {
-        try queue.sync {
-            let sorted = try applicationRuntime.loadConversationProjectionV1(id: conversationId.uuidString).messages.compactMap { domainMessage($0, conversationID: conversationId) }
-            return limit > 0 && sorted.count > limit ? Array(sorted.suffix(limit)) : sorted
+        try readMessages(conversationID: conversationId, limit: limit, matching: nil)
+    }
+
+    func readMessages(conversationID: UUID, limit: Int, matching ids: Set<String>?) throws -> [ConversationMessage] {
+        if ids?.isEmpty == true { return [] }
+        var remaining = ids
+        var pages: [[ConversationMessage]] = []
+        var count = 0
+        try applicationRuntime.readConversationWindows(
+            id: conversationID.uuidString, pageSize: limit > 0 ? min(limit, 128) : 128
+        ) { page in
+            let rows = page.projection.messages.compactMap { message -> ConversationMessage? in
+                if remaining != nil, remaining?.remove(message.messageID) == nil { return nil }
+                return domainMessage(message, conversationID: conversationID)
+            }
+            pages.append(rows)
+            count += rows.count
+            return remaining?.isEmpty != true && (limit <= 0 || count < limit)
         }
+        let sorted = pages.reversed().flatMap { $0 }
+        return limit > 0 && sorted.count > limit ? Array(sorted.suffix(limit)) : sorted
     }
 
     func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters,

@@ -18,6 +18,13 @@ enum IOSApplicationRuntimeError: Error {
 }
 
 extension IOSApplicationRuntimeError: LocalizedError {
+    nonisolated static func localizedCoreMessage(_ message: String) -> String {
+        switch message {
+        case "workspace_unavailable": String(localized: "runtime.error.workspace_unavailable")
+        default: message
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .applicationUnavailable:
@@ -38,14 +45,14 @@ extension IOSApplicationRuntimeError: LocalizedError {
             if let data = trimmed.data(using: .utf8) {
                 if let canonical = AppleCanonicalError.decodeFromErrorPayload(data),
                    !canonical.userMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return canonical.userMessage
+                    return Self.localizedCoreMessage(canonical.userMessage)
                 }
                 if trimmed.hasPrefix("{"), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     let msg = (object["user_message"] as? String) ?? ((object["error_detail"] as? [String: Any])?["user_message"] as? String)
-                    if let msg, !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return msg }
+                    if let msg, !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return Self.localizedCoreMessage(msg) }
                 }
             }
-            return trimmed.isEmpty ? String(localized: "The request could not be completed.") : trimmed
+            return trimmed.isEmpty ? String(localized: "The request could not be completed.") : Self.localizedCoreMessage(trimmed)
         case .revisionConflict(let scope, let expected, let actual):
             return String(format: String(localized: "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)."), scope, expected, actual)
         }
@@ -164,7 +171,7 @@ nonisolated extension AppleConfigurationCommitResult {
     }
 }
 
-nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, @unchecked Sendable {
+nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, CoreAccountStreamSource, @unchecked Sendable {
     static let expectedABI: UInt32 = 1
     static let expectedServiceProtocol: UInt32 = 1
     static var isAvailable: Bool {
@@ -215,6 +222,36 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return handle.flatMap(operation)
         #else
         return nil
+        #endif
+    }
+
+    /// Stream factories borrow a shared Rust application only while starting.
+    /// It is immutable after init and released in deinit. A credential refresh
+    /// during startup must not hold the command lock used by the UI.
+    func withStreamHandle<Result>(_ operation: (OpaquePointer) -> Result?) -> Result? {
+        #if canImport(NolaCore)
+        return withExtendedLifetime(self) { handle.flatMap(operation) }
+        #else
+        return nil
+        #endif
+    }
+
+    func startAccountStream(_ request: Data) throws -> OpaquePointer {
+        #if canImport(NolaCore)
+        var error: UnsafeMutablePointer<CChar>?
+        defer { if let error { nola_core_free_c_string(error) } }
+        let stream = withStreamHandle { application in
+            request.withUnsafeBytes { bytes in
+                nola_core_application_llm_stream_start(application, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &error)
+            }
+        }
+        guard let stream else {
+            if let error { throw IOSChatGPTPlanError(coreCode: String(cString: error)) }
+            throw IOSChatGPTPlanError.unavailable
+        }
+        return stream
+        #else
+        throw IOSChatGPTPlanError.unavailable
         #endif
     }
 
@@ -379,6 +416,16 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try await runDetached {
             try $0.loadConversationProjectionWindowV1(id: id, beforeOrdinal: beforeOrdinal, limit: limit, contentByteLimit: contentByteLimit)
         }
+    }
+
+    func hasActiveConversationRun(id: UUID) async throws -> Bool {
+        let window = try await loadConversationProjectionWindowV1Async(
+            id: id.uuidString, beforeOrdinal: nil, limit: 1, contentByteLimit: 1_024
+        )
+        guard UUID(uuidString: window.projection.conversationID) == id else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
+        return window.projection.activeRun != nil
     }
 
     nonisolated func listConversationsAsync() async throws -> [IOSCanonicalConversationSummary] {
@@ -1090,6 +1137,46 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try executeQuery(AppleDynamicRPCCommand(type: "load_conversation_projection_window_v1", [
             "conversation_id": id, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "window_only": true
         ]))
+    }
+
+    /// Read a consistent Core snapshot, newest window first. Each window is a
+    /// separate, validated receipt. Never join pages across an append or rewind.
+    func readConversationWindows(
+        id: String, pageSize: Int = 128,
+        visit: (IOSConversationProjectionWindowV1) throws -> Bool
+    ) throws {
+        var cursor: Int64?
+        var sequence: UInt64?
+        var expected: UInt64?
+        var count: UInt64 = 0
+        let owner = UUID(uuidString: id)
+        while true {
+            try Task.checkCancellation()
+            let page = try loadConversationProjectionWindowV1(
+                id: id, beforeOrdinal: cursor, limit: pageSize, contentByteLimit: Int.max
+            )
+            let actual = page.projection.conversationID
+            let size = UInt64(page.projection.messages.count)
+            guard actual == id || (owner != nil && UUID(uuidString: actual) == owner),
+                  sequence == nil || sequence == page.eventSequence,
+                  expected == nil || expected == page.totalMessageCount,
+                  count <= page.totalMessageCount, size <= page.totalMessageCount - count else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            count += size
+            sequence = page.eventSequence
+            expected = page.totalMessageCount
+            if page.hasMore {
+                guard size > 0, count < page.totalMessageCount,
+                      let next = page.beforeOrdinal, next > 0, next < (cursor ?? Int64.max) else {
+                    throw IOSApplicationRuntimeError.invalidResponse
+                }
+                cursor = next
+            } else if count != page.totalMessageCount {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            guard try visit(page), page.hasMore else { return }
+        }
     }
 
     func listConversations() throws -> [IOSCanonicalConversationSummary] { try listConversationDirectory(commandType: "list_conversations") }

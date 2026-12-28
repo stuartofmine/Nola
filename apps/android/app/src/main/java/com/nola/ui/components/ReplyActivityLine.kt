@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
@@ -98,17 +94,17 @@ internal fun ReplyActivityLine(
         ActivityText(label, line)
         return
     }
-    AnimatedContent(
-        targetState = label,
-        modifier = line,
-        contentAlignment = Alignment.CenterStart,
-        contentKey = { Triple(it.title, it.active, it.attention) },
-        transitionSpec = {
-            val enter = fadeIn(replyFadeIn(), initialAlpha = NolaReplyMotion.appendOpacity)
-            (enter togetherWith ExitTransition.None).using(null)
-        },
-        label = "reply-activity",
-    ) { ActivityText(it, Modifier.fillMaxWidth()) }
+    // Keep one line and one accessibility target. AnimatedContent can retain
+    // the outgoing title while the new command is already being drawn.
+    // A status change (approval to running, running to finished) can share a
+    // title. Only a new title needs to enter. Keep the same command legible.
+    val opacity = remember(label.title, label.waiting) {
+        Animatable(if (label.waiting) 1f else NolaReplyMotion.appendOpacity)
+    }
+    LaunchedEffect(opacity) {
+        if (opacity.value < 1f) opacity.animateTo(1f, replyFadeIn())
+    }
+    ActivityText(label, line.graphicsLayer { alpha = opacity.value })
 }
 
 @Composable

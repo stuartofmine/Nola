@@ -38,8 +38,8 @@ struct IOSReadOnlyConversationHistory: View {
                     }
                     ForEach(messages) { message in
                         ChatBubble(conversationID: nil, message: message, isLatestAssistant: false,
-                            isStreaming: false, isRetrieving: false, pendingHostPermissionRequest: nil,
-                            onHostPermissionDecision: { _, _ in }, surfaceInteractionsEnabled: false,
+                            isStreaming: false, isRetrieving: false,
+                            surfaceInteractionsEnabled: false,
                             readOnlyHistoryOwner: selection.id)
                     }
                 }

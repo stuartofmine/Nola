@@ -33,6 +33,13 @@ const INFERRED_MIME_BY_EXT: Record<string, string> = {
     rar: 'application/vnd.rar',
 };
 
+const toolApprovalReason = /^(?:(?:cautious|workspace_auto) profile requires approval for|approval required for)\s+(.+)$/i;
+
+export function repeatsPermissionTitle(prompt: V2PermissionPrompt): boolean {
+    const generic = prompt.reason?.trim().match(toolApprovalReason);
+    return !!generic && generic[1].trim().toLowerCase() === prompt.tool.trim().toLowerCase();
+}
+
 const PERMISSION_REASON_RULES: ReadonlyArray<readonly [RegExp, string, 'detail' | 'tool' | 'path', boolean?]> = [
     [/^matched (?:Default|Project|ProjectLocal|User|CliOverride) rule for '(.+)'$/, 'chatPermission.reasonRule', 'detail', true],
     [/^cautious profile requires approval to overwrite existing file via (\S+)$/i, 'chatPermission.overwriteRequiresApproval', 'tool', true],
@@ -46,7 +53,7 @@ const PERMISSION_REASON_RULES: ReadonlyArray<readonly [RegExp, string, 'detail' 
     [/^sensitive file (?:read|access) requires confirmation:\s*(.+)$/i, 'chatPermission.reasonSensitiveFile', 'detail'],
     [/^outbound external send via '(.+)' requires confirmation$/i, 'chatPermission.reasonOutboundSend', 'tool', true],
     [/^switch active workspace to '([^']+)'/i, 'chatPermission.reasonSwitchWorkspace', 'path'],
-    [/^(?:(?:cautious|workspace_auto) profile requires approval for|approval required for)\s+(.+)$/i, 'chatPermission.cautiousRequiresApproval', 'tool', true],
+    [toolApprovalReason, 'chatPermission.cautiousRequiresApproval', 'tool', true],
 ];
 
 export function shouldConvertPastedTextToFile(text: string): boolean {

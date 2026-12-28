@@ -763,6 +763,7 @@
 "chat.agent.permission_resume_failed" = "La conversación ya no está disponible, por lo que no se pudo reanudar la ejecución de la herramienta del host autorizada.";
 "chat.markdown.code" = "Código";
 "chat.markdown.code.copied" = "Copiado";
+"chat.markdown.table.title" = "Tabla";
 "chat.markdown.code.copy" = "Copiar";
 "chat.markdown.expand" = "Ampliar";
 "chat.message.copied" = "Copiado";
@@ -2059,7 +2060,7 @@
 "Model route changed" = "Ruta del modelo cambiada";
 "Request restarted" = "Solicitud reiniciada";
 "a2ui.history.version" = "Ver contenido";
-"activity.emptyResponse" = "No hay nada que requiera una respuesta ahora.";
+"activity.emptyResponse" = "No hay nada que requiera una respuesta ahora";
 "activity.fullResultInSource" = "Abre la conversación de origen para ver el resultado completo.";
 "activity.localScope" = "Ejecuciones guardadas en este dispositivo, incluidos los resultados remotos recibidos.";
 "activity.localSummaries" = "Resúmenes locales";
@@ -2075,9 +2076,10 @@
 "chat.run.unresolved.title" = "La tarea anterior sigue activa";
 "chat.run.unresolved" = "Detén la tarea anterior para enviar tu borrador en esta conversación.";
 "experts.manageTemplates" = "Gestionar plantillas";
-"information.activity.empty" = "Aún no hay ejecuciones.";
+"information.activity.empty" = "Aún no hay ejecuciones";
 "information.knowledge.detail" = "Conclusiones de conversaciones con sus fuentes conservadas";
-"information.knowledge.empty" = "Aún no hay conocimientos extraídos de conversaciones.";
+"information.knowledge.empty" = "Aún no hay conocimientos guardados";
+"information.knowledge.guide" = "Guarda notas o una wiki en una conversación y vuelve a ella desde aquí.";
 "information.memory.detail" = "Categorías, evidencias y confianza";
 "information.plans.detail" = "Horarios, estado e historial de ejecución";
 "information.sources.detail" = "Documentos, conexiones y políticas de acceso";
@@ -2128,7 +2130,7 @@
 "chat.search.loaded.title" = "Buscar en esta conversación";
 "chat.search.loaded.scope" = "Busca en los mensajes cargados actualmente en este dispositivo.";
 
-"mcp.mobile.http_execution" = "MCP por HTTP se ejecuta en este dispositivo tras tu aprobación. Cada llamada a una herramienta envía su resultado al modelo seleccionado. Los servidores de proceso requieren un Host conectado.";
+"mcp.mobile.http_execution" = "Si lo autorizas, este dispositivo llama a las herramientas por HTTP y envía los resultados al modelo seleccionado. Los servidores que inician procesos se ejecutan en un ordenador conectado.";
 
 "mcp.permission.http_server" = "Servidor HTTP configurado";
 "mcp.permission.server_and_model" = "Servidor HTTP y modelo seleccionado";
@@ -2306,10 +2308,10 @@
 "experts.executor.requiresHost" = "Conecta el equipo que ejecuta este agente de programación y selecciona al experto en una conversación de ese equipo.";
 
 "harness.plugins" = "Plugins";
-"harness.host" = "Elegir Host";
-"harness.device_note" = "Conecta el equipo donde se ejecutan tus plugins para usarlos aquí.";
-"harness.connect" = "Conectar un Host de escritorio";
-"harness.pair" = "Conectar otro Host";
+"harness.host" = "Elige un ordenador conectado";
+"harness.device_note" = "Conecta el ordenador donde se ejecutan los complementos para gestionarlos aquí.";
+"harness.connect" = "Conectar un ordenador";
+"harness.pair" = "Conectar otro ordenador";
 
 "Keep names as plain text" = "Mantener los nombres como texto plano";
 "The expert selection changed. Remove the mention and select the expert again." = "La selección de expertos cambió. Elimina la mención y vuelve a seleccionar al experto.";
@@ -2323,7 +2325,7 @@
 "chat.permission.add_guidance" = "Añadir indicaciones";
 "chat.permission.details" = "Detalles";
 "information.knowledge.open_conversation" = "Abrir conversación";
-"information.knowledge.search" = "Buscar entradas de conocimiento";
+"information.knowledge.search" = "Buscar títulos, notas o wikis";
 "model.center.active" = "Activo";
 "model.center.more_actions" = "Acciones del modelo";
 "model.download.source.label" = "Origen de descarga";
@@ -2665,10 +2667,17 @@
 "reply.attribution.via_backend" = "vía %@";
 "model.chatgpt.account" = "Cuenta de ChatGPT";
 "model.chatgpt.title" = "Iniciar sesión con ChatGPT";
-"model.chatgpt.subtitle" = "Importa tu cuenta de ChatGPT para usar modelos GPT directamente sin clave API.";
+"model.chatgpt.subtitle" = "No necesitas una clave de API aparte.";
+"model.connections.api_title" = "Añadir un modelo por API";
+"model.connections.api_detail" = "Elige un proveedor o introduce una URL personalizada.";
 "model.chatgpt.sign_in_button" = "Iniciar sesión con ChatGPT";
 "model.chatgpt.pending" = "Esperando autorización del navegador…";
 "model.chatgpt.reopen" = "Abrir";
+"model.chatgpt.invalid" = "No se pudieron verificar los datos de inicio de sesión de ChatGPT. Vuelve a iniciar sesión.";
+"model.chatgpt.incomplete" = "No se completó la autorización de ChatGPT. Vuelve a iniciar sesión.";
+"model.chatgpt.expired" = "Tu sesión de ChatGPT ha caducado. Vuelve a iniciar sesión en Conexiones.";
+"model.chatgpt.unavailable" = "Este modelo no está disponible para la cuenta de ChatGPT actual. Revisa tu sesión en Conexiones o elige otro modelo.";
+"model.chatgpt.failed" = "No se pudo completar la solicitud de la cuenta de ChatGPT. Inténtalo de nuevo más tarde.";
 "model.chatgpt.refresh" = "Actualizar modelos";
 "model.chatgpt.sign_out" = "Cerrar sesión";
 
@@ -2684,7 +2693,7 @@
 "chat.permission.copy" = "Copiar";
 "chat.permission.high_risk" = "Alto riesgo";
 "policy.reason.cautious_overwrite" = "El modo cauteloso requiere tu aprobación para sobrescribir un archivo existente mediante %@.";
-"policy.reason.cautious_tool" = "El modo cauteloso requiere tu aprobación antes de ejecutar %@.";
+"policy.reason.cautious_tool" = "¿Permitir «%@»?";
 "policy.reason.computer_control" = "El control del escritorio requiere tu aprobación explícita.";
 "policy.reason.dangerous_shell" = "Un comando de shell potencialmente peligroso (%@) requiere tu aprobación.";
 "policy.reason.delete_file" = "Eliminar archivos requiere tu aprobación explícita.";
@@ -3015,6 +3024,7 @@
 "runtime.error.incompatible_abi" = "La ABI del entorno de ejecución de Nola es incompatible (recibido: %u).";
 "runtime.error.incompatible_service_protocol" = "El protocolo de servicio de la aplicación Nola es incompatible (esperado: %u, recibido: %u).";
 "runtime.error.open_failed" = "No se pudo abrir el almacén de la aplicación Nola: %@";
+"runtime.error.workspace_unavailable" = "La carpeta de trabajo de esta conversación no está disponible. Comprueba que la carpeta original aún existe y que puedes acceder a ella.";
 "runtime.error.invalid_response" = "El entorno de ejecución de la aplicación Nola devolvió una respuesta no válida.";
 "chat.message.raw_output" = "Salida original";
 
@@ -3249,3 +3259,20 @@
 "activity.automationTabFallback" = "Sesión de automatización";
 "scheduled.timeline.firstSource" = "Añade la fuente de datos que quieras consultar periódicamente. Al guardarla, podrás elegir cuándo hacerlo.";
 "scheduled.timeline.noUpcomingRun" = "Abre una automatización y comprueba que esté activa y tenga un horario.";
+"personal.capabilities.plugins.computer" = "Usa los complementos de tu ordenador en el chat";
+"personal.capabilities.mcp.empty" = "Aún no hay servidores MCP";
+"skills.builtin.nola-plugin-builder" = "Crea, configura, actualiza y comprueba paquetes de complementos de Nola.";
+"sources.file.missing" = "No se encontró «%@». Vuelve a seleccionar el archivo o la carpeta.";
+"sources.folder.unreadable" = "No se puede leer «%@». Vuelve a seleccionar la carpeta.";
+"sources.editor.name_hint" = "Por ejemplo, Informe semanal";
+"sources.editor.address" = "Dirección de origen";
+"sources.editor.verify_first" = "Indica el nombre y la dirección. Verifica la fuente antes de guardar.";
+"sources.editor.file_hint" = "El archivo o la carpeta se verifican al seleccionarlos.";
+"sources.editor.contract_details" = "Ver detalles de la verificación";
+"chat.context.mcp.manage_local" = "Gestionar servidores MCP en este dispositivo";
+"url_fetcher.error.limit" = "Puedes añadir hasta %ld fuentes. Primero elimina una que ya no uses.";
+"url_fetcher.error.rss" = "No se pudo leer el canal RSS. Revisa su URL y formato. %@";
+"url_fetcher.error.http.missing" = "No se encontró la fuente (HTTP %ld). Revisa la URL completa e inténtalo de nuevo.";
+"url_fetcher.error.http.access" = "Acceso denegado (HTTP %ld). Comprueba que el enlace se abre sin iniciar sesión.";
+"url_fetcher.error.http.retry" = "Fuente no disponible (HTTP %ld). Vuelve a intentarlo más tarde.";
+"url_fetcher.error.http.other" = "No se pudo leer la fuente (HTTP %ld). Revisa la URL.";

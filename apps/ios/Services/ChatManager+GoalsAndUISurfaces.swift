@@ -632,8 +632,12 @@ extension ChatManager {
               !messageInFlight, !processingState.blocksInput, activeCoreAgentTurnTask == nil,
               getCurrentModel()?.isWebBackend != true else { return }
         let runtime = container.applicationRuntime
-        let projection = try runtime.loadConversationProjectionV1(id: conversationID.uuidString)
-        guard projection.activeRun == nil else { return } // Active owner consumes its boundary queue.
+        // The active owner consumes its boundary queue. Check the owner again
+        // after suspension before claiming the head.
+        let hasRun = try await runtime.hasActiveConversationRun(id: conversationID)
+        guard !hasRun, !Task.isCancelled, currentConversationId == conversationID,
+              !messageInFlight, !processingState.blocksInput, activeCoreAgentTurnTask == nil,
+              getCurrentModel()?.isWebBackend != true else { return }
         let head = try runtime.executeAgentCommand(.object([
             "type": .string("peek_agent_command"), "session_id": .string(conversationID.uuidString)]))
         guard case .object(let fields) = head, fields["command_id"] == .string(commandID) else { return }

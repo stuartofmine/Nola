@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nola.R
 import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.data.local.AndroidModelConfiguration
 import com.nola.data.local.SubagentRoutingConfig
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.datastore.ModelParametersStore
@@ -32,6 +33,7 @@ import com.nola.data.repository.ApiModelConfig
 import com.nola.data.repository.ModelConnectionInventory
 import com.nola.data.repository.ModelConnectionRepository
 import com.nola.data.repository.ModelRepository
+import com.nola.data.repository.toConfiguredModelInfo
 import com.nola.domain.model.ModelExecutionCapabilities
 import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ModelInput
@@ -174,7 +176,8 @@ internal fun modelTestCloudConfiguration(
     apiKey = endpoint.apiKey,
     model = model.id,
     wireProtocol = endpoint.wireProtocol,
-    executionCapabilities = model.executionCapabilities,
+    chatGptPlan = endpoint.chatGptPlan,
+    executionCapabilities = endpoint.chatGptPlan?.capabilities ?: model.executionCapabilities,
     temperature = parameters.temperature,
     topP = parameters.topP,
     topK = parameters.topK,
@@ -290,14 +293,35 @@ class ModelsViewModel @Inject constructor(
         loadConnectionInventory()
     }
 
+    private fun applyChatGptStatus(status: AndroidApplicationRuntime.ChatGptPlanStatus) {
+        val failure = when (status.error) {
+            null, "", "authorization_cancelled" -> null
+            "invalid_token_response", "invalid_identity" -> R.string.models_chatgpt_invalid
+            "authorization_expired", "authorization_declined" -> R.string.models_chatgpt_incomplete
+            else -> R.string.models_chatgpt_failed
+        }
+        _uiState.update { state ->
+            val previous = state.chatGptPlan
+            // Status reads omit the sign-in URL. Keep it in memory for this attempt only.
+            val url = if (status.state == "pending" && !status.attemptId.isNullOrBlank()) {
+                status.authorizationUrl ?: previous?.takeIf { it.attemptId == status.attemptId }?.authorizationUrl
+            } else null
+            val next = status.copy(authorizationUrl = url)
+            if (next == previous) state else state.copy(
+                chatGptPlan = next,
+                chatGptPlanError = failure?.let(context::getString),
+            )
+        }
+        if (status.state != "pending") ModelsSwrCache.store(_uiState.value)
+    }
+
     fun loadChatGptPlanStatus() {
         if (_uiState.value.chatGptPlanBusy || chatGptStatusJob?.isActive == true || chatGptPollJob?.isActive == true) return
         chatGptStatusJob = launchCancellable(onError = {
-            _uiState.update { it.copy(chatGptPlanError = context.getString(R.string.model_connections_failed)) }
+            _uiState.update { it.copy(chatGptPlanError = context.getString(R.string.models_chatgpt_failed)) }
         }) {
             val status = withContext(Dispatchers.IO) { applicationRuntime.chatgptPlanStatus() }
-            _uiState.update { it.copy(chatGptPlan = status, chatGptPlanError = status.error) }
-            ModelsSwrCache.store(_uiState.value)
+            applyChatGptStatus(status)
             if (status.state == "pending") startChatGptPolling()
         }
     }
@@ -305,53 +329,57 @@ class ModelsViewModel @Inject constructor(
     private fun runChatGptPlanAction(
         action: String,
         attemptId: String? = null,
-        fallbackErrorRes: Int? = null,
         onSuccess: (AndroidApplicationRuntime.ChatGptPlanStatus) -> Unit = {},
     ) {
-        // An older status read must not overwrite an explicit account change.
+        if (_uiState.value.chatGptPlanBusy) return
         chatGptStatusJob?.cancel()
+        chatGptPollJob?.cancel()
         _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { runCatching { applicationRuntime.chatgptPlanAction(action, attemptId) } }
-                .onSuccess { status ->
-                    _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false, chatGptPlanError = status.error) }
-                    ModelsSwrCache.store(_uiState.value)
-                    onSuccess(status)
-                }.onFailure { err ->
-                    _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message ?: fallbackErrorRes?.let(context::getString)) }
-                }
+        launchCancellable(onError = {
+            _uiState.update { it.copy(chatGptPlanError = context.getString(R.string.models_chatgpt_failed)) }
+            if (_uiState.value.chatGptPlan?.state == "pending") startChatGptPolling()
+        }, onFinally = {
+            _uiState.update { it.copy(chatGptPlanBusy = false) }
+        }) {
+            val status = withContext(Dispatchers.IO) { applicationRuntime.chatgptPlanAction(action, attemptId) }
+            applyChatGptStatus(status)
+            if (status.state == "pending") startChatGptPolling()
+            onSuccess(status)
         }
     }
 
-    fun startChatGptSignIn(onOpenUrl: (String) -> Unit) = runChatGptPlanAction("start", fallbackErrorRes = R.string.models_chatgpt_signin_failed) { status ->
-        status.authorizationUrl?.takeIf { it.startsWith("https://") }?.let(onOpenUrl)
-        startChatGptPolling()
+    fun startChatGptSignIn(onOpenUrl: (String) -> Unit) = runChatGptPlanAction("start") { status ->
+        status.authorizationUrl?.let(onOpenUrl) ?: reportChatGptBrowserFailure()
+    }
+
+    fun reportChatGptBrowserFailure() {
+        _uiState.update { it.copy(chatGptPlanError = context.getString(R.string.models_chatgpt_browser)) }
     }
 
     private fun startChatGptPolling() {
         chatGptPollJob?.cancel()
-        chatGptPollJob = viewModelScope.launch {
-            repeat(180) {
+        chatGptPollJob = launchCancellable(onError = {
+            _uiState.update { it.copy(chatGptPlanError = context.getString(R.string.models_chatgpt_failed)) }
+        }) {
+            var failures = 0
+            while (_uiState.value.chatGptPlan?.state == "pending") {
                 delay(1000)
-                val status = withContext(Dispatchers.IO) { runCatching { applicationRuntime.chatgptPlanStatus() }.getOrNull() } ?: return@repeat
-                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanError = status.error) }
-                if (status.state != "pending") return@launch
+                val result = withContext(Dispatchers.IO) { runCatching { applicationRuntime.chatgptPlanStatus() } }
+                val status = result.getOrNull()
+                if (status == null) {
+                    if (++failures >= 3) throw requireNotNull(result.exceptionOrNull())
+                    continue
+                }
+                failures = 0
+                applyChatGptStatus(status)
             }
         }
     }
 
-    fun cancelChatGptSignIn() {
-        chatGptStatusJob?.cancel()
-        chatGptPollJob?.cancel()
-        val attemptId = _uiState.value.chatGptPlan?.attemptId
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { runCatching { applicationRuntime.chatgptPlanAction("cancel", attemptId) }.getOrNull() }
-                ?.let { status -> _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) } }
-        }
-    }
+    fun cancelChatGptSignIn() = runChatGptPlanAction("cancel", _uiState.value.chatGptPlan?.attemptId)
 
     fun refreshChatGptModels() = runChatGptPlanAction("refresh-models")
-    fun disconnectChatGptAccount() { chatGptPollJob?.cancel(); runChatGptPlanAction("disconnect") }
+    fun disconnectChatGptAccount() = runChatGptPlanAction("disconnect")
     fun selectChatGptModel(modelId: String, modelName: String) =
         selectModel(ModelInfo(id = modelId, name = modelName, source = ModelInfo.ModelSource.Cloud, profileId = modelId))
 
@@ -666,14 +694,25 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
-    fun selectModel(model: ModelInfo) {
+    fun selectModel(requested: ModelInfo) {
         if (_uiState.value.activatingModelId != null || _uiState.value.savingEndpoint) return
         val generation = ++activationGeneration
-        _uiState.update { it.copy(activatingModelId = model.selectionId, activatingModelSource = model.source, connectionTestResult = null, connectionTestSucceeded = null) }
+        val isPlan = requested.isChatGptPlan
+        _uiState.update { it.copy(activatingModelId = requested.selectionId, activatingModelSource = requested.source, connectionTestResult = null, connectionTestSucceeded = null) }
         launchCancellable(
-            onError = { publishStatus(context.getString(R.string.models_test_failed_format, it.message.orEmpty()), false) },
+            onError = {
+                val message = when {
+                    it is AndroidModelConfiguration.UnavailableChatGptModel -> context.getString(R.string.models_chatgpt_unavailable)
+                    isPlan -> context.getString(R.string.models_chatgpt_failed)
+                    else -> context.getString(R.string.models_test_failed_format, it.message.orEmpty())
+                }
+                publishStatus(message, false)
+            },
             onFinally = { if (activationGeneration == generation) _uiState.update { it.copy(activatingModelId = null, activatingModelSource = null) } },
         ) {
+            val model = if (isPlan) withContext(Dispatchers.IO) {
+                AndroidModelConfiguration(applicationRuntime).selectChatGptProfile(requested.selectionId).toConfiguredModelInfo()
+            } else requested
             when (model.source) {
                 ModelInfo.ModelSource.Cloud -> {
                     val config = modelRepo.getApiModelConfigFor(model) ?: run {
@@ -697,6 +736,8 @@ class ModelsViewModel @Inject constructor(
             prefs.saveDefaultModelSelection(model)
             _uiState.update {
                 it.copy(
+                    configuredApiModels = if (isPlan) it.configuredApiModels.filterNot { old -> old.selectionId == model.selectionId } + model
+                        else it.configuredApiModels,
                     selectedModelId = model.selectionId, selectedModelSource = model.source, endpointSaveError = null,
                     // The computer card already shows the saved default directly.
                     connectionTestResult = if (model.source == ModelInfo.ModelSource.WebHost) null
@@ -779,7 +820,9 @@ class ModelsViewModel @Inject constructor(
         if (state.savingEndpoint || state.activatingModelId != null) return
         val editing = state.editingApiConfig
         editModelJob?.cancel()
-        _uiState.update { it.copy(savingEndpoint = true, endpointSaveError = null) }
+        _uiState.update {
+            it.copy(savingEndpoint = true, endpointSaveError = null, connectionTestResult = null, connectionTestSucceeded = null)
+        }
         var committed = false
         launchCancellable(
             onError = { error ->

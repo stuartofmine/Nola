@@ -5852,8 +5852,15 @@ class ChatViewModel @Inject constructor(
             var enqueued = false
             for (p in pendingApprovals) {
                 if (p.requestId in shown) continue
-                val req = v2PermissionRequest(p.requestId, next.v2SessionId?.takeIf(String::isNotBlank) ?: p.conversationId.ifBlank { convId },
-                    p.toolName.orEmpty(), p.reason.orEmpty(), p.arguments, p.allowSessionGrant ?: false, p.suggestedPrefix, p.targetPreview, riskLevel = p.riskLevel)
+                // The runtime redacts approval arguments before registration. Its target preview
+                // can end mid-command, so it cannot replace the review payload after reconnect.
+                val tool = p.toolName.orEmpty()
+                val review = if (AndroidExecutionStage.isCommand(tool)) p.arguments.toolPreview().orEmpty() else null
+                val req = v2PermissionRequest(
+                    p.requestId, next.v2SessionId?.takeIf(String::isNotBlank) ?: p.conversationId.ifBlank { convId },
+                    tool, p.reason.orEmpty(), p.arguments, p.allowSessionGrant ?: false, p.suggestedPrefix, p.targetPreview,
+                    safeReviewText = review, riskLevel = p.riskLevel,
+                )
                 permissionSession.enqueueHostRequest(req); enqueued = true
             }
             if (enqueued) next = next.copy(hostPermissionQueue = permissionSession.hostRequests(), processingState = ProcessingState.Streaming, thinkingFinished = true)
@@ -7513,31 +7520,38 @@ internal suspend fun submitV2UserQuestionResponse(
     submitRemote: suspend (conversationId: String, requestId: String, answer: String?) -> Unit,
 ) {
     val snapshot = stateFlow.value
-    val targetPrompt = snapshot.userQuestionQueue.firstOrNull { it.requestId == requestId } ?: return
-    if (snapshot.submittingUserQuestionId == requestId) return
+    val prompt = snapshot.userQuestionQueue.firstOrNull()?.takeIf { it.requestId == requestId } ?: return
     val targetConversationId = snapshot.v2SessionId?.takeIf { it.isNotBlank() }
-        ?: targetPrompt.conversationId.takeIf { it.isNotBlank() }
+        ?: prompt.conversationId.takeIf { it.isNotBlank() }
         ?: snapshot.conversationId?.takeIf { it.isNotBlank() }
-    if (!hasConfiguration || targetConversationId == null) {
-        stateFlow.update { it.copy(submittingUserQuestionId = null, error = missingConfigMessage) }
-        return
+    fun ownsPrompt(state: ChatUiState) = state.conversationId == snapshot.conversationId &&
+        state.v2SessionId == snapshot.v2SessionId && state.userQuestionQueue.firstOrNull()?.requestId == requestId
+
+    // A second tap can arrive before Compose disables the choices. Claim only
+    // the current head, atomically with any incoming stream projection.
+    stateFlow.update { current ->
+        if (!ownsPrompt(current) || current.submittingUserQuestionId != null) return
+        if (!hasConfiguration || targetConversationId == null) current.copy(error = missingConfigMessage)
+        else current.copy(submittingUserQuestionId = requestId, processingState = ProcessingState.Streaming, error = null)
     }
-    val priorProcessingState = snapshot.processingState
-    val ownerConversationId = snapshot.conversationId
-    stateFlow.update { it.copy(submittingUserQuestionId = requestId, processingState = ProcessingState.Streaming, error = null) }
+    if (!hasConfiguration || targetConversationId == null) return
     try {
         submitRemote(targetConversationId, requestId, answer)
-        stateFlow.update { it.copy(userQuestionQueue = it.userQuestionQueue.filterNot { q -> q.requestId == requestId }) }
+        stateFlow.update { state ->
+            if (ownsPrompt(state)) state.copy(userQuestionQueue = state.userQuestionQueue.drop(1)) else state
+        }
     } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
         stateFlow.update { state ->
-            val matches = state.conversationId == ownerConversationId || state.conversationId == targetConversationId || state.v2SessionId == targetConversationId
-            if (matches && state.userQuestionQueue.any { it.requestId == requestId }) {
-                state.copy(processingState = priorProcessingState, error = e.message ?: fallbackErrorMessage)
-            } else state
+            if (ownsPrompt(state)) state.copy(processingState = snapshot.processingState, error = e.message ?: fallbackErrorMessage)
+            else state
         }
     } finally {
-        stateFlow.update { if (it.submittingUserQuestionId == requestId) it.copy(submittingUserQuestionId = null) else it }
+        stateFlow.update { state ->
+            if (state.conversationId == snapshot.conversationId && state.submittingUserQuestionId == requestId) {
+                state.copy(submittingUserQuestionId = null)
+            } else state
+        }
     }
 }
 
