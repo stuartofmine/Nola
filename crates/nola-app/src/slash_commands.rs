@@ -343,7 +343,7 @@ pub fn execute_slash_command(
     };
     let storage = |_: nola_store::StoreError| ("storage_error", loc.pick(copy::READ_ERROR).to_owned());
     let workspace = || match conv_id {
-        Some(cid) => crate::turn_context::session_workspace(store, cid),
+        Some(cid) => crate::turn_context::session_workspace(store, cid, &suite.workspace_root),
         None => crate::turn_context::checked_workspace(&suite.workspace_root),
     };
     let no_workspace = || err_result(&cmd, loc.pick(copy::NO_WORKSPACE));

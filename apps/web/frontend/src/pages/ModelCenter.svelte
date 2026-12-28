@@ -5,13 +5,10 @@
     type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
     type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
     type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
-
-    let cachedCatalog: Catalog | undefined;
-    let cachedExternalAgentUsage: V2ExecutionBackendUsageItem[] = [];
-    let cachedModelChoices: V2ModelChoice[] = [];
 </script>
 
 <script lang="ts">
+    import { slideTabs } from '../lib/slideTabs';
     import { untrack, setContext } from 'svelte';
     import { innerWidth } from 'svelte/reactivity/window';
     setContext('nola.modelCenterToolbar', true);
@@ -23,13 +20,21 @@
     const pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
     const mobileSection = $derived(!hostedInWorkspace && (innerWidth.current ?? window.innerWidth) <= 760);
-    $effect(() => { if (pageLocation.active()) untrack(() => { void resume(); }); });
+    $effect(() => {
+        if (!pageLocation.active()) return;
+        untrack(() => {
+            void loadModelChoices();
+            resume();
+        });
+        return () => choicesReads.cancel();
+    });
     import { onMount, tick } from 'svelte';
-    import { locale, t } from '../lib/i18n';
+    import { locale, localizedReasoningEffort, t } from '../lib/i18n';
     import { api as unscopedApi, errorMessage } from '../lib/api';
     import { pushToast } from '../lib/toast';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import ApiModels from './ApiModels.svelte';
+    import InlineError from '../components/InlineError.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { latestRequest } from '../lib/latestRequest';
@@ -48,7 +53,9 @@
     import { readWebPreferences, writeWebPreferences, type ExternalAgentDefault } from '../lib/webPreferences';
     const MAX_VISIBLE_EXTERNAL_MODELS = 60;
     let confirmation: ConfirmationHandle;
-    let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>(cachedExternalAgentUsage);
+    const externalReads = latestRequest<V2ExecutionBackendUsageItem[]>();
+    let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>();
+    let externalReadFailed = $state(false);
     let externalAgentUsageLoading = $state(false);
     let externalAgentError = $state('');
     let copiedInstallId = $state<string | null>(null);
@@ -221,17 +228,15 @@
             externalAgentError = t($locale, 'diagnostics.copyFailed');
         }
     }
-    let modelChoices = $state<V2ModelChoice[]>(cachedModelChoices);
+    const choicesReads = latestRequest<V2ModelChoice[]>();
+    let modelChoices = $state<V2ModelChoice[]>([]);
     let defaultModelSaving = $state(false);
     let defaultModelError = $state('');
     const activeDefaultModel = $derived(modelChoices.find(m => m.selected));
     async function loadModelChoices() {
         try {
-            const next = await listV2ModelChoices();
-            if (!disposed) {
-                modelChoices = next;
-                cachedModelChoices = next;
-            }
+            const next = await choicesReads.run(listV2ModelChoices);
+            if (next && !disposed) modelChoices = next;
         } catch { /* Non-fatal when offline. */ }
     }
     async function startAndSelectLocalModel(id: string, isRunning: boolean) {
@@ -273,22 +278,23 @@
         }
     }
     async function loadExternalAgentUsage(force = false) {
-        if (externalAgentUsageLoading) return;
+        if (disposed || externalAgentUsageLoading || document.hidden || !pageLocation.active() || tab !== 'external') return;
         externalAgentUsageLoading = true;
         externalAgentError = '';
         try {
-            const next = await getV2ExecutionBackendsUsage(force);
-            if (!disposed) {
-                externalAgentUsage = next;
-                cachedExternalAgentUsage = next;
-            }
-        } catch (cause) {
-            if (!disposed) {
-                externalAgentError = errorMessage(cause) || t($locale, 'models.reloadFailed');
-            }
-        } finally {
-            externalAgentUsageLoading = false;
+            const next = await externalReads.run(signal => getV2ExecutionBackendsUsage(force, signal));
+            if (!next) return; // A cancelled read no longer owns the indicator.
+            externalAgentUsage = next;
+            externalReadFailed = false;
+        } catch {
+            externalReadFailed = true;
         }
+        externalAgentUsageLoading = false;
+    }
+
+    function cancelExternalRead() {
+        externalReads.cancel();
+        externalAgentUsageLoading = false;
     }
 
     const initialParameters = untrack(() => pageLocation.read().searchParams);
@@ -304,7 +310,11 @@
     $effect(() => {
         if (tab === 'local') localPageOpened = true;
         else if (tab === 'api') apiPageOpened = true;
-        else if (tab === 'external' && !externalAgentUsage.length) void loadExternalAgentUsage(false);
+        else if (pageLocation.active()) {
+            // Loading/error changes must never schedule another usage probe.
+            untrack(() => { void loadExternalAgentUsage(); });
+            return cancelExternalRead;
+        }
     });
     let engine = $state<LocalEngine>('llama.cpp');
     let source = $state<ModelSource>(defaultModelSource());
@@ -320,7 +330,7 @@
     let apiPage = $state<ApiModels>();
     const hasEndpoints = $derived(apiPage?.hasEndpoints() === true);
     const canTestModel = $derived(tab === 'local' ? modelChoices.some(choice => choice.source === 'local') : tab === 'api' && hasEndpoints);
-    let catalog = $state<Catalog | undefined>(cachedCatalog);
+    let catalog = $state<Catalog>();
     let error = $state('');
     let actionError = $state<{name: string; message: string}>();
     let editorError = $state<string | ModelValidationIssue>('');
@@ -460,7 +470,6 @@
             if (disposed || !result) return;
             recordDownloadSpeeds(result.downloads ?? (result.acquisition ? [result.acquisition] : []));
             catalog = result;
-            cachedCatalog = result;
             error = '';
             if (tab === 'local' && linkedModelId) {
                 const linked = result.models.find(model => model.id === linkedModelId && model.installed);
@@ -569,8 +578,13 @@
         else resume();
     }
     function visibilityChanged() {
-        if (document.hidden) { clearTimeout(timer); if (!busy) catalogReads.cancel(); }
-        else resume();
+        if (document.hidden) {
+            clearTimeout(timer);
+            if (!busy) catalogReads.cancel();
+            cancelExternalRead();
+        } else if (tab === 'external') {
+            void loadExternalAgentUsage();
+        } else resume();
     }
     let desktopRuntime = $state('');
     onMount(() => {
@@ -583,14 +597,14 @@
             source = defaultModelSource($locale);
         }
         preferencesReady = true;
-        void loadExternalAgentUsage();
         const desktop = (window as Window & { NolaDesktop?: { nativeRuntime?: () => Promise<{ backend: string; architecture: string }> } }).NolaDesktop;
         desktop?.nativeRuntime?.().then(runtime => {
             if (!disposed && (runtime.backend || runtime.architecture))
                 desktopRuntime = friendlyRuntimeLabel(runtime.backend || '', runtime.architecture || '', $locale);
         }).catch(() => {});
-        void loadModelChoices();
-        const onModelsUpdated = () => { void loadModelChoices(); };
+        const onModelsUpdated = () => {
+            if (pageLocation.active()) void loadModelChoices();
+        };
         const onPrefsChanged = () => {
             externalAgentDefaults = readWebPreferences().externalAgentDefaults ?? {};
         };
@@ -602,6 +616,8 @@
             window.removeEventListener('nola:local-model-changed', onModelsUpdated);
             window.removeEventListener('nola:preferences-changed', onPrefsChanged);
             disposed = true; clearTimeout(timer); catalogReads.cancel();
+            choicesReads.cancel();
+            cancelExternalRead();
         };
     });
     async function changeModel(model: Model, change: () => Promise<void>) {
@@ -733,7 +749,7 @@
 <div class="content models-content" class:hosted-in-workspace={hostedInWorkspace} class:mobile-section={mobileSection}>
     {#if defaultModelError}<div class="notice error" role="alert">{defaultModelError}</div>{/if}
     <div class="models-toolbar">
-        <div class="tabs" role="tablist" aria-label={t($locale, 'models.type')} class:connection-subnav={mobileSection}
+        <div class="tabs" use:slideTabs={mobileSection ? false : tab} role="tablist" aria-label={t($locale, 'models.type')} class:connection-subnav={mobileSection}
             style:--active-section={modelTabs.indexOf(tab)} style:--section-count={modelTabs.length}>
             {#each modelTabs as value}
                 <button
@@ -770,7 +786,7 @@
             {/if}
             {#if tab === 'api' && hasEndpoints}
                 <button type="button" class="primary" data-testid="model-new-endpoint" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
-            {:else if tab === 'external'}
+            {:else if tab === 'external' && !externalReadFailed}
                 <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
                     {t($locale, 'models.reload')}
                 </button>
@@ -941,24 +957,17 @@
     </div>
     <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
         {#if externalAgentError}<div class="notice error" role="alert">{externalAgentError}</div>{/if}
-        {#if externalAgentUsageLoading && externalAgentUsage.length === 0}
+        {#if externalReadFailed}
+            <InlineError formattedError={t($locale, externalAgentUsage?.length ? 'models.externalStale' : 'models.externalReadFailed')}
+                canRetry reload onretry={() => void loadExternalAgentUsage(true)} busy={externalAgentUsageLoading} />
+        {/if}
+        {#if !externalReadFailed && !externalAgentUsage}
             <div class="card empty initial-load-status" role="status" aria-live="polite">
-                <span class="muted">{t($locale, 'models.loading')}</span>
+                <span class="muted">{t($locale, 'rooms.loading')}</span>
             </div>
-        {:else}
+        {:else if externalAgentUsage?.length}
         <section class="external-agents-grid" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
-            {#each (externalAgentUsage.length > 0 ? externalAgentUsage : [
-                { id: 'codex', display_name: 'Codex', available: false, models: [], usage_quota: null },
-                { id: 'claude_code', display_name: 'Claude Code', available: false, models: [], usage_quota: null },
-                { id: 'antigravity', display_name: 'Antigravity CLI', available: false, models: [], usage_quota: null },
-                { id: 'opencode', display_name: 'OpenCode', available: false, models: [], usage_quota: null },
-                { id: 'dsh', display_name: 'DeepSeek Harness', available: false, models: [], usage_quota: null },
-                { id: 'cursor_agent', display_name: 'Cursor Agent', available: false, models: [], usage_quota: null },
-                { id: 'kimi_code', display_name: 'Kimi Code', available: false, models: [], usage_quota: null },
-                { id: 'qwen_code', display_name: 'Qwen Code', available: false, models: [], usage_quota: null },
-                { id: 'copilot_cli', display_name: 'GitHub Copilot CLI', available: false, models: [], usage_quota: null },
-                { id: 'goose', display_name: 'Goose', available: false, models: [], usage_quota: null },
-            ]) as item, idx (item.id)}
+            {#each externalAgentUsage as item, idx (item.id)}
                     {@const savedDefault = externalAgentDefaults[item.id]}
                     {@const activeModelId = savedDefault?.modelId || item.default_model_id || ''}
                     {@const activeModel = item.models?.find(m => m.id === activeModelId) ?? item.models?.find(m => m.is_default)}
@@ -1054,7 +1063,7 @@
                                                     aria-pressed={isEffortActive}
                                                     data-active={isEffortActive || undefined}
                                                     onclick={() => updateExternalAgentDefault(item.id, { reasoningEffort: level })}
-                                                >{level}</button>
+                                                >{localizedReasoningEffort($locale, level)}</button>
                                             {/each}
                                         </div>
                                     {/if}
@@ -1109,7 +1118,7 @@
                                                             {/if}
                                                         </div>
                                                         {#if modelItem.reasoning_efforts?.length}
-                                                            <span class="model-efforts-summary">{modelItem.reasoning_efforts.join(' · ')}</span>
+                                                            <span class="model-efforts-summary">{modelItem.reasoning_efforts.map(level => localizedReasoningEffort($locale, level)).join(' · ')}</span>
                                                         {/if}
                                                     </button>
                                                 </li>
@@ -1184,6 +1193,8 @@
                     </article>
                 {/each}
         </section>
+        {:else if !externalReadFailed}
+            <p class="card empty" role="status">{t($locale, 'models.externalEmpty')}</p>
         {/if}
     </div>
 </div>
@@ -1273,6 +1284,7 @@
     }
     .default-model-picker select:not(:disabled):hover { background-color: var(--row-hover); }
     .default-model-picker select:focus-visible { border-color: var(--input-focus-border); background-color: var(--input-bg); }
+    :global([role="alert"]) + .external-agents-grid { margin-block-start: 12px; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
     .external-agent-card {
         --agent-tone: #0d9488;

@@ -1,5 +1,18 @@
 export type KnowledgeField = 'knowledgePoints' | 'wiki';
 export type KnowledgeDocument = Record<KnowledgeField, string>;
+export interface ConversationKnowledge {
+    conversationId: string;
+    title: string;
+    updatedAt: string;
+    document: KnowledgeDocument;
+}
+
+export function searchKnowledge(entries: ConversationKnowledge[], query: string, locale: string): ConversationKnowledge[] {
+    const needle = query.trim().toLocaleLowerCase(locale);
+    return needle ? entries.filter(({title, document}) =>
+        [title, document.knowledgePoints, document.wiki].some(text => text.toLocaleLowerCase(locale).includes(needle))
+    ) : entries;
+}
 export interface KnowledgeSnapshot { document: KnowledgeDocument; revision: number }
 export interface KnowledgeDraft {
     value: KnowledgeDocument; baseline: KnowledgeDocument; revision: number;

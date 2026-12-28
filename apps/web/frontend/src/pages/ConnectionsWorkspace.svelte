@@ -769,6 +769,12 @@
                     <button type="button" onclick={() => configure({reset_relays: true})}>{t($locale, 'settings.relay.resetServers')}</button>
                 {/if}
             </fieldset>
+            {#if section === 'sharing' && manageable && !relayFailed && !custom && relay.relays.every(officialRelay)
+                && isLoopbackHostname(window.location.hostname) && session?.transportIngress !== 'tailcat'}
+                <button type="button" disabled={!!busy} onclick={linkAccount} data-testid="link-relay-account">
+                    {t($locale, 'settings.connections.share.linkAccount')}
+                </button>
+            {/if}
             <div class="row room">
                 <span>{t($locale, 'settings.relay.roomId')}</span>
                 <code>{relay.room_id}</code>
@@ -833,15 +839,6 @@
         </section>
     {:else}
         {@render mobilePanel()}
-    {/if}
-    {#if !worker && manageable && status && !relayFailed && status.relays.every(officialRelay)
-        && isLoopbackHostname(window.location.hostname) && session?.transportIngress !== 'tailcat'}
-        <div class="row">
-            <button type="button" disabled={!!busy} onclick={linkAccount} data-testid="link-relay-account">
-                {t($locale, 'settings.connections.share.linkAccount')}
-            </button>
-            <code>{status.room_id.slice(0, 8)}</code>
-        </div>
     {/if}
     {#if failure}
         <div class="error row" role="alert">

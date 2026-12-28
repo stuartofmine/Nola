@@ -32,7 +32,11 @@ pub struct CoreLlmStream {
 impl CoreLlmStream {
     /// Start a remote LLM streaming turn from a canonical JSON specification.
     pub fn start(req_json: &Value) -> Result<Self, String> {
-        let parsed = parse_stream_request(req_json)?;
+        Self::start_scoped(req_json, None)
+    }
+
+    pub(crate) fn start_scoped(req_json: &Value, store: Option<&nola_store::Store>) -> Result<Self, String> {
+        let parsed = parse_stream_request(req_json, store)?;
         let client = LlmClient::new(parsed.timeout_secs)
             .map_err(|e| format!("failed to initialize Core LlmClient: {e}"))?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -304,7 +308,7 @@ pub(crate) fn parse_generation(obj: &serde_json::Map<String, Value>) -> Result<G
     Ok(generation)
 }
 
-fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
+fn parse_stream_request(req: &Value, store: Option<&nola_store::Store>) -> Result<ParsedStreamRequest, String> {
     let obj = req
         .as_object()
         .ok_or_else(|| "Core LLM stream request must be a JSON object".to_string())?;
@@ -312,7 +316,15 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         .ok_or_else(|| "missing non-empty 'endpoint'".to_string())?;
     let model = obj.str_non_empty(&["model"])
         .ok_or_else(|| "missing non-empty 'model'".to_string())?;
-    let route = native_route(obj, endpoint, model, "core_ffi")?;
+    let route = if crate::model_control::chatgpt_plan::is_plan_reference(endpoint)
+        || crate::model_control::chatgpt_plan::is_plan_reference(model)
+    {
+        crate::model_control::chatgpt_plan::native_route(
+            store.ok_or("chatgpt_plan requires an application handle")?, obj, endpoint, model,
+        )?
+    } else {
+        native_route(obj, endpoint, model, "core_ffi")?
+    };
 
     let mut frozen_system_prefix: Vec<FrozenSystemBlock> = Vec::new();
     if let Some(sys) = obj.str_any(&["system_prompt"])

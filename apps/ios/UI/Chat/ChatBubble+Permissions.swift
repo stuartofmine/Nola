@@ -32,8 +32,14 @@ extension IOSAgentPermissionRequest {
     }
 }
 
+struct VisiblePermissionActions: PreferenceKey {
+    static let defaultValue: String? = nil
+    static func reduce(value: inout String?, nextValue: () -> String?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct HostPermissionDecisionCard: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.submittingHostPermissionRequestID) private var submittingRequestID
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let request: HostAgentPermissionRequest
@@ -72,17 +78,17 @@ struct HostPermissionDecisionCard: View {
                     ? NSLocalizedString("chat.permission.connected_host", value: "Nola Server", comment: "Connected host permission value")
                     : NSLocalizedString("chat.permission.this_device", value: "This device", comment: "This device permission value"))
         let review = request.argsPreview.trimmingCharacters(in: .whitespacesAndNewlines)
-        let command = review.isEmpty ? nil : AppleToolDisplayName.commandText(review, tool: request.toolName)
+        let command = review.isEmpty ? nil : AppleToolDisplayName.reviewedCommand(review, tool: request.toolName)
         let targetPreview: String? = {
             // The host's review text describes this exact action. A wildcard
             // or reusable permission scope is not a command preview.
             let scope = request.match.trimmingCharacters(in: .whitespacesAndNewlines)
             let raw = review.isEmpty && scope != "*" ? scope : review
-            let cleaned = HostAgentToolEvent.redactSensitiveContent(command ?? raw)
+            let cleaned = HostAgentToolEvent.redactSensitiveContent(raw)
             return cleaned.isEmpty ? nil : cleaned
         }()
 
-        return VStack(alignment: .leading, spacing: 11) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: isHighRisk ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
                     .font(.system(size: 13.5, weight: .semibold))
@@ -117,11 +123,17 @@ struct HostPermissionDecisionCard: View {
             }
 
             if !request.canApprove {
-                Text(String(localized: "host.permission.review_missing")).foregroundStyle(.secondary)
+                Text(String(localized: "host.permission.review_missing")).font(.subheadline).foregroundStyle(.primary)
             }
-            if let targetPreview {
+            if let command {
+                ApplePermissionCommandReview(
+                    command: command, isHighRisk: isHighRisk, copied: $copiedTarget,
+                    display: HostAgentToolEvent.redactSensitiveContent
+                )
+                .accessibilityIdentifier("chat.permission.review")
+            } else if let targetPreview {
                 ApplePermissionTargetPreviewBox(
-                    prefix: command != nil ? "$" : (isHighRisk ? "!" : "→"),
+                    prefix: isHighRisk ? "!" : "→",
                     value: targetPreview,
                     isHighRisk: isHighRisk,
                     copied: $copiedTarget
@@ -147,198 +159,69 @@ struct HostPermissionDecisionCard: View {
                 .accessibilityIdentifier("chat.permission.task_attribution")
             }
 
-            let summary = permissionMessage(for: request)
+            let rawReason = HostAgentToolEvent.redactSensitiveContent(request.message.isEmpty ? request.reason : request.message)
+            let reason = IOSPermissionReasonLocalizer.localized(rawReason, fallbackTool: localizedHostToolDisplayName(request.toolName))
+            let repeatsTitle = command != nil && !isHighRisk &&
+                IOSPermissionReasonLocalizer.repeatsToolTitle(rawReason, toolName: request.toolName)
+            let summary = permissionMessage(for: request, reason: repeatsTitle ? nil : reason)
             if !summary.isEmpty {
-                Text(summary)
-                    .font(.footnote)
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                Text(verbatim: summary)
+                    .font(.subheadline)
+                    .foregroundStyle(DesignTokens.contentColor)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(spacing: 8) {
-                Button {
-                    NolaHaptics.primaryAction()
-                    onPermissionDecision(request.id, .allowOnce)
-                } label: {
-                    HStack(spacing: 10) {
-                        if submittingRequestID == request.id {
-                            ProgressView().tint(Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255))
-                        } else {
-                            Image(systemName: isHighRisk ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(isHighRisk ? DesignTokens.dangerColor : Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255))
-                        }
-                        Text(permissionAllowTitle(for: request))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255))
-                        Spacer(minLength: 6)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.62))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        denyButton.fixedSize(horizontal: true, vertical: false)
+                        allowOnceButton
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(colorScheme == .dark
-                                ? Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
-                                : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.18) : Color.clear, lineWidth: 1)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .opacity(request.canApprove ? 1 : 0.45)
+                    VStack(spacing: 8) {
+                        allowOnceButton
+                        denyButton
+                    }
                 }
-                .buttonStyle(.nolaTactileControl)
-                .frame(maxWidth: .infinity)
-                .disabled(!request.canApprove)
-                .accessibilityIdentifier("chat.permission.allow_once")
-
-                let showAllowConv = request.deviceBridge != true && request.allowConversation
-                let showAllowAlways = showAllowConv
-                    && !(request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                if showAllowConv {
-                    Button {
-                        NolaHaptics.success()
-                        onPermissionDecision(request.id, .allowConversation)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.shield")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                            Text(NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation"))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 6)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.6))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(DesignTokens.choiceFillColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background {
+                    GeometryReader { geometry in
+                        let visible = geometry.bounds(of: .scrollView)
+                        let center = geometry.size.height / 2
+                        Color.clear.preference(key: VisiblePermissionActions.self, value:
+                            visible.map { $0.minY <= center && center <= $0.maxY } == true ? request.id : nil)
                     }
-                    .buttonStyle(.nolaTactileControl)
-                    .disabled(!request.canApprove)
+                }
+                if request.deviceBridge != true && request.allowConversation {
+                    permissionScopeButton(
+                        title: NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation"),
+                        icon: "checkmark.shield", decision: .allowConversation
+                    )
                     .accessibilityIdentifier("chat.permission.allow_conversation")
+                    if !(request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                        permissionScopeButton(title: permissionAllowAlwaysTitle(for: request), icon: "checkmark.seal", decision: .allowAlways)
+                            .accessibilityIdentifier("chat.permission.allow_always")
+                    }
                 }
-
-                if showAllowAlways {
+                if isHost && request.allowsIntervention {
                     Button {
-                        NolaHaptics.success()
-                        onPermissionDecision(request.id, .allowAlways)
+                        NolaHaptics.warning()
+                        onPermissionDecision(request.id, .returnToComposer)
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.seal")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                            Text(permissionAllowAlwaysTitle(for: request))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 6)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.6))
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(DesignTokens.choiceFillColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        Label(NSLocalizedString("chat.permission.return_to_composer", value: "Return to composer", comment: "Pause permission prompt and return to composer"),
+                              systemImage: "arrow.uturn.backward")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.nolaTactileControl)
-                    .disabled(!request.canApprove)
-                    .accessibilityIdentifier("chat.permission.allow_always")
+                    .accessibilityIdentifier("chat.permission.return_to_composer")
                 }
-
-                Button(role: .cancel) {
-                    NolaHaptics.warning()
-                    onPermissionDecision(request.id, .deny)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "xmark.circle")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(DesignTokens.dangerColor)
-                        Text(NSLocalizedString("chat.host_tool.permission.reject", value: "Deny", comment: "Reject host tool permission"))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(DesignTokens.dangerColor)
-                        Spacer(minLength: 6)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(DesignTokens.dangerColor.opacity(colorScheme == .dark ? 0.12 : 0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(DesignTokens.dangerColor.opacity(0.28), lineWidth: 1)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.nolaTactileControl)
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("chat.permission.deny")
-            }
-
-            if isHost && request.allowsIntervention {
-                Button {
-                    NolaHaptics.warning()
-                    onPermissionDecision(request.id, .returnToComposer)
-                } label: {
-                    HStack {
-                        Label(
-                            NSLocalizedString("chat.permission.return_to_composer", value: "Return to composer", comment: "Pause permission prompt and return to composer"),
-                            systemImage: "arrow.uturn.backward"
-                        )
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                        Spacer(minLength: 6)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(DesignTokens.rowFillColor)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 1)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.nolaTactileControl)
-                .accessibilityIdentifier("chat.permission.return_to_composer")
             }
 
             DisclosureGroup(isExpanded: $showDetails) {
                 VStack(alignment: .leading, spacing: 8) {
+                    if repeatsTitle {
+                        Text(verbatim: reason).font(.subheadline).foregroundStyle(.primary).textSelection(.enabled)
+                    }
                     if let taskID = request.taskID?.trimmingCharacters(in: .whitespacesAndNewlines), !taskID.isEmpty {
                         permissionDetail(
                             icon: "person.crop.circle.badge.clock",
@@ -369,23 +252,23 @@ struct HostPermissionDecisionCard: View {
                     )
                     if !request.match.isEmpty {
                         Text(HostAgentToolEvent.redactSensitiveContent(request.match))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(.primary)
                             .textSelection(.enabled)
                     }
                     if !request.argsPreview.isEmpty {
                         Text(HostAgentToolEvent.redactSensitiveContent(request.argsPreview))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(.primary)
                             .textSelection(.enabled)
                     }
                 }
                 .padding(.top, 6)
             } label: {
                 Text(NSLocalizedString("chat.permission.details", value: "Details", comment: "Permission details disclosure"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                    .frame(minHeight: 36)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .frame(minHeight: 44)
             }
             .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
             .id("details-\(request.id)")
@@ -396,9 +279,9 @@ struct HostPermissionDecisionCard: View {
                         .padding(.top, 6)
                 } label: {
                     Text(NSLocalizedString("chat.permission.add_guidance", value: "Add guidance", comment: "Permission add guidance disclosure"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                        .frame(minHeight: 36)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .frame(minHeight: 44)
                 }
                 .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
                 .id("guidance-\(request.id)")
@@ -414,6 +297,55 @@ struct HostPermissionDecisionCard: View {
             RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
                 .strokeBorder(tint.opacity(0.28), lineWidth: 1)
         )
+    }
+
+    private var allowOnceButton: some View {
+        Button {
+            NolaHaptics.primaryAction()
+            onPermissionDecision(request.id, .allowOnce)
+        } label: {
+            HStack(spacing: 8) {
+                if submittingRequestID == request.id {
+                    ProgressView().tint(.primary)
+                }
+                Text(permissionAllowTitle(for: request)).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 8).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 14))
+        .disabled(!request.canApprove)
+        .accessibilityIdentifier("chat.permission.allow_once")
+    }
+
+    private var denyButton: some View {
+        Button(role: .cancel) {
+            NolaHaptics.warning()
+            onPermissionDecision(request.id, .deny)
+        } label: {
+            Text(NSLocalizedString("chat.host_tool.permission.reject", value: "Deny", comment: "Reject host tool permission"))
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 8).padding(.vertical, 8).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(NolaSecondaryButtonStyle())
+        .accessibilityIdentifier("chat.permission.deny")
+    }
+
+    private func permissionScopeButton(title: String, icon: String, decision: HostAgentPermissionDecision) -> some View {
+        Button {
+            NolaHaptics.success()
+            onPermissionDecision(request.id, decision)
+        } label: {
+            Label {
+                Text(verbatim: title).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: icon).accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.medium))
+            .padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(NolaSecondaryButtonStyle())
+        .disabled(!request.canApprove)
     }
 
     private func permissionDetail(icon: String, title: String, value: String) -> some View {
@@ -507,14 +439,9 @@ struct HostPermissionDecisionCard: View {
         }
     }
 
-    private func permissionMessage(for request: HostAgentPermissionRequest) -> String {
-        let rawReason = HostAgentToolEvent.redactSensitiveContent(request.message.isEmpty ? request.reason : request.message)
-        let localizedReason = IOSPermissionReasonLocalizer.localized(
-            rawReason,
-            fallbackTool: localizedHostToolDisplayName(request.toolName)
-        )
+    private func permissionMessage(for request: HostAgentPermissionRequest, reason: String?) -> String {
         return [
-            localizedReason,
+            reason,
             (request.permissionInstructions ?? []).isEmpty ? nil :
                 NSLocalizedString("chat.permission.guidance", value: "Guidance recorded. Tool arguments are unchanged; explicit approval is still required.", comment: "Permission guidance is not authorization") + "\n" + (request.permissionInstructions ?? []).map(\.instruction).joined(separator: "\n"),
         ]

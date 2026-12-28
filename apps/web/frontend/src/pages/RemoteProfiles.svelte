@@ -7,12 +7,14 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
     import { credentialPath, credentialRequest, credentialSnapshot, type EndpointCredential } from '../lib/endpointCredentials';
-    import { locale, t } from '../lib/i18n';
+    import { locale, localizedReasoningEffort, t } from '../lib/i18n';
     import { endpointAddress, endpointLabel, protocolTitle, type EndpointDraft } from '../lib/modelEndpoints';
     import { importExecutionCapabilities, executionParameterValidationError, groupedProfiles, parameterChanges, reasoningDraft, reasoningChanges, metadataDraft, metadataChanges, reasoningOptions, reasoningValidationError, reasoningExecutionValidationError, type RemoteProfile } from '../lib/modelProfiles';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import { catalogDraftDirty, catalogDraftValidationError, catalogReplacement, copyRemoteCatalog, discoveredModelsForEndpoint, endpointDiscoveryMatchesSaved, primaryChatModelId, stageCatalogDelete, stageCatalogMove, stageEndpoint, stageModel, type DiscoveredModelCatalog } from '../lib/remoteCatalogDraft';
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
+    import ModelSetupLabel from '../components/ModelSetupLabel.svelte';
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import CreateRemoteModel from '../components/CreateRemoteModel.svelte';
     import EndpointCredentialEditor from '../components/EndpointCredentialEditor.svelte';
@@ -78,7 +80,7 @@
     const dirty = $derived(!!editing && (Object.keys(metadataChanges(editing, metadata)).length > 0 || Object.keys(parameterChanges(editing.parameters, draft)).length > 0 || Object.keys(reasoningChanges(editing.reasoning, thinking)).length > 0));
 
     const capabilityTitle = (v: string) => v === 'image_generation' ? t($locale, 'remote.execution.image_generation') : capabilities.includes(v) ? t($locale, `remote.capability.${v}`) : v;
-    const thinkingTitle = (v: string) => ['concise', 'balanced', 'detailed', 'automatic'].includes(v) ? t($locale, `remote.thinking.${v}`) : protocolEfforts.includes(v) ? t($locale, `modelDisplay.effort.${v}`) : v;
+    const thinkingTitle = (v: string) => ['concise', 'balanced', 'detailed', 'automatic'].includes(v) ? t($locale, `remote.thinking.${v}`) : localizedReasoningEffort($locale, v);
     function modelCapabilitySummary(model: RemoteProfile): string[] {
         const exec = model.executionCapabilities as (RemoteProfile['executionCapabilities'] & { image_generation?: boolean }) | null | undefined;
         const labels = (model.capabilities || []).map(capabilityTitle);
@@ -243,16 +245,10 @@
 {#if discoveryNotice}<p role="status">{discoveryNotice}</p>{/if}
 {#if !hostedInToolbar && draftCatalog.length}<div class="catalog-actions"><button type="button" class:primary={!catalogDirty} disabled={busy} onclick={() => creation?.open()}>{t($locale, 'remote.add_endpoint_model')}</button></div>{/if}
 {#if !draftCatalog.length && !profiles.some(p => p.connectionId)}
-<div class="empty-catalog-card">
-    <div class="empty-catalog-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8" /><path d="M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18" /></svg></div>
-    <div class="empty-catalog-body">
-        <h3 class="empty-catalog-title">{t($locale, 'remote.empty_catalog_title')}</h3>
-        <p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p>
-        <div class="empty-catalog-actions">
-            <button type="button" class="primary" data-testid="model-new-endpoint" disabled={busy} onclick={() => creation?.open()}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span>{t($locale, 'remote.add_endpoint_model')}</span></button>
-        </div>
-    </div>
-</div>
+    <button type="button" class="provider-row" data-testid="model-new-endpoint" disabled={busy} onclick={() => creation?.open()}>
+        <ModelSetupLabel icon="models" title={t($locale, 'remote.empty_catalog_title')} detail={t($locale, 'remote.empty_catalog')} />
+        <PrototypeIcon name="chevron" size={16} />
+    </button>
 {/if}
 <div class="catalog-layout" class:split={splitCatalog && draftCatalog.length > 0} bind:clientWidth={catalogWidth}>
     {#if draftCatalog.length}
@@ -357,7 +353,7 @@
                     <p class="muted">{modelCapabilitySummary(model).join(' · ')}</p>
                     {#if model.executionCapabilities == null}<p class="capability-notice">{t($locale, 'remote.execution_confirm_required')} <button type="button" aria-label={`${t($locale, 'models.configure')}: ${modelLabel}`} onclick={() => edit(model)} disabled={busy}>{t($locale, 'models.configure')}…</button></p>
                     {:else if !model.executionCapabilities.toolCalls}<p class="muted">{t($locale, 'remote.execution_text_only')}</p>{/if}
-                    {#if model.reasoning?.control === 'effort'}<p class="muted">{t($locale, 'remote.effort_summary', { values: model.reasoning.efforts?.join(' / ') ?? '' })}</p>{/if}
+                    {#if model.reasoning?.control === 'effort'}<p class="muted">{t($locale, 'remote.effort_summary', { values: model.reasoning.efforts?.map(thinkingTitle).join(' / ') ?? '' })}</p>{/if}
                     {#if model.reasoning?.control === 'budget'}<p class="muted">{t($locale, 'remote.budget_summary', { values: model.reasoning.budgets?.join(' / ') ?? '' })}</p>{/if}
                 </article>
             {/each}
@@ -473,29 +469,6 @@
     .sticky-save-label { overflow-wrap: anywhere; font-size: 0.9rem; font-weight: 550; color: var(--content); } .sticky-save-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-inline-start: auto; }
     .default-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); border: 1px solid color-mix(in srgb, var(--success) 32%, transparent); color: var(--success); font-size: 12px; font-weight: 600; white-space: nowrap; }
     .model .wide-actions .use-default-btn { border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font-size: 12.5px; }
-    .empty-catalog-card {
-        display: flex; align-items: flex-start; gap: 14px; text-align: start;
-        background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--panel-radius);
-        padding: 22px 24px;
-    }
-    .empty-catalog-icon {
-        display: grid; place-items: center; flex: none; width: 42px; height: 42px;
-        border-radius: var(--field-radius); background: var(--row-selected); color: var(--content);
-    }
-    .empty-catalog-body { display: grid; gap: 5px; min-width: 0; flex: 1; }
-    .empty-catalog-title { margin: 0; font-size: 1rem; font-weight: 600; color: var(--content); line-height: 1.4; }
-    .empty-catalog { margin: 0; font-size: var(--text-panel); color: var(--content); line-height: 1.5; max-width: 65ch; }
-    .empty-catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-    .empty-catalog-actions button {
-        display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px;
-        padding: 6px 14px; font-size: var(--text-panel);
-    }
-    @container catalog (max-width: 480px) {
-        .empty-catalog-card { flex-direction: column; gap: 12px; padding: 16px; }
-        .empty-catalog-body { width: 100%; }
-        .empty-catalog-actions button { width: 100%; min-height: 44px; }
-    }
-    @media (pointer: coarse) { .empty-catalog-actions button { min-height: 44px; } }
     .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }
     .endpoint-card { min-width: 0; }
     .endpoint-summary strong { min-width: 0; overflow-wrap: anywhere; font-size: 1rem; } .endpoint-summary > span { flex-shrink: 0; font-size: .8125rem; }

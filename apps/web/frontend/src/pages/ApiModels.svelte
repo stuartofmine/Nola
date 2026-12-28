@@ -1,25 +1,21 @@
-<script module lang="ts">
-    import type { RemoteProfile } from '../lib/modelProfiles';
-
-    let cachedProfiles: RemoteProfile[] = [];
-    let cachedLoaded = false;
-</script>
-
 <script lang="ts">
+    import type { RemoteProfile } from '../lib/modelProfiles';
+    import InlineError from '../components/InlineError.svelte';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { onMount } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
     import RemoteProfiles from './RemoteProfiles.svelte';
     import ModelConnections from '../components/ModelConnections.svelte';
+    import SourceAccounts from '../components/SourceAccounts.svelte';
     import { loadModelCatalog } from '../lib/modelCatalog';
     import { locale, t } from '../lib/i18n';
 
     let { openProfileId = '', requestedEndpointName = $bindable('') }: { openProfileId?: string; requestedEndpointName?: string } = $props();
-    let profiles = $state<RemoteProfile[]>(cachedProfiles);
+    let profiles = $state<RemoteProfile[]>([]);
     let error = $state(false);
     let loading = $state(false);
-    let loaded = $state(cachedLoaded);
+    let loaded = $state(false);
     let loadController: AbortController | undefined;
 
     export function hasEndpoints() {
@@ -36,8 +32,6 @@
             if (controller.signal.aborted) return;
             profiles = snapshot.profiles;
             loaded = true;
-            cachedProfiles = profiles;
-            cachedLoaded = true;
             error = false;
         } catch {
             if (!controller.signal.aborted) error = true;
@@ -53,20 +47,34 @@
         loading = false;
         profiles = snapshot;
         loaded = true;
-        cachedProfiles = profiles;
-        cachedLoaded = true;
         error = false;
     }
 </script>
 
-{#if loaded || loading || error}
-<section class="profile-settings" aria-label={t($locale, 'models.api')}>
-    {#if error}<p class="notice error" role="alert">{t($locale, 'connections.catalogLoadFailed')} <button type="button" onclick={load} disabled={loading}>{t($locale, 'models.reload')}</button></p>{/if}
-    {#if loading && !loaded && !error}<p role="status">{t($locale, 'remote.loading')}</p>{/if}
+<section class="profile-settings" class:setup-group={!profiles.length} aria-label={t($locale, 'models.api')}>
+    <SourceAccounts onChanged={() => { void load(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} />
+    {#if error}
+        <InlineError formattedError={t($locale, 'connections.catalogLoadFailed')} canRetry reload onretry={load} busy={loading} />
+    {/if}
+    {#if loading && !loaded && !error}<p class="catalog-pending" role="status">{t($locale, 'remote.loading')}</p>{/if}
     {#if loaded}<RemoteProfiles {profiles} {openProfileId} bind:requestedEndpointName reload={load} onSelectionSaved={applySelectionSnapshot} />{/if}
 </section>
-{/if}
-<ModelConnections onChanged={load} />
+<ModelConnections />
 <style>
     .profile-settings { container: catalog / inline-size; min-width: 0; margin-bottom: 24px; }
+    .setup-group { background: var(--group-bg); border-radius: var(--panel-radius); }
+    .profile-settings:not(.setup-group) :global(.account-entry) { margin-bottom: 20px; }
+    .profile-settings :global(.account-entry) {
+        border-radius: var(--panel-radius); background: var(--group-bg); min-width: 0;
+    }
+    .profile-settings :global(.provider-row) {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        width: 100%; padding: 16px; border: 0; box-shadow: none;
+        border-radius: var(--panel-radius); background: transparent; color: var(--content);
+        min-height: 44px; outline-offset: -2px; white-space: normal;
+        transition: background-color var(--motion-fast) ease;
+    }
+    .profile-settings :global(.provider-row:is(summary,button):hover:not(:disabled)) { background: var(--row-hover); }
+    .profile-settings :global(.provider-row:is(summary,button):active:not(:disabled)) { background: var(--row-selected); }
+    .setup-group :global(.catalog-pending) { margin: 0; padding: 12px 16px; }
 </style>

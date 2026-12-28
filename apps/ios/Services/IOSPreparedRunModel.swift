@@ -191,7 +191,7 @@ struct IOSPreparedRunModel {
                         configuration.executionCapabilities.samplingRequiresNoReasoning = false
                     }
                     configuration.promptCacheEnabled = facts.promptCache
-                    prepared = IOSPreparedRunModel(client: OpenAIProvider(config: configuration), parameters:parameters,
+                    prepared = IOSPreparedRunModel(client: OpenAIProvider(config: configuration, application: store), parameters:parameters,
                         modelName:candidate.modelName, supportsToolCalls:facts.nativeToolCalls,
                         executionSource:.http(configuration:configuration,profile:profile),outputAdmission:candidate.outputAdmission,
                         frozenModelCapability:frozen.model_capability)
@@ -295,22 +295,28 @@ struct IOSPreparedRunModel {
     static func prepareExpert(_ entry: AppleExpertMessageEntry<AgentCoreJSONValue>, using store: IOSApplicationRuntime) throws -> IOSPreparedRunModel {
         let declared = entry.model_declaration
         let (model, parameters) = try IOSExpertInstructionProducer.model(declaration: declared, defaults: entry.defaults, store: store)
-        return try prepare(model: model, parameters: parameters, resolveCloud: { selected in
-            let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(selected, using: store, parameters: parameters)
+        return try prepare(model: model, parameters: parameters, using: store) { resolved in
             guard resolved.profileID == declared.profile_id, resolved.revision == declared.profile_revision else {
                 throw IOSApplicationRuntimeError.rejected("The original expert credential owner changed")
             }
-            return resolved
-        })
+        }
     }
 
     static func prepare(
-        model: ModelInfo,
-        parameters: ModelParameters,
-        resolveCloud: (@MainActor (ModelInfo) throws -> IOSResolvedCloudRunProfile)? = nil,
-        admitOutput: @MainActor (AgentCoreJSONValue, Int) throws -> AgentCoreJSONValue = {
-            try IOSPreparedHostOutputAdmission.admit(route: $0, outputTokens: $1)
-        }
+        model: ModelInfo, parameters: ModelParameters, using store: IOSApplicationRuntime,
+        validateProfile: (IOSResolvedCloudRunProfile) throws -> Void = { _ in }
+    ) throws -> IOSPreparedRunModel {
+        try prepare(model: model, parameters: parameters, resolveCloud: { selected in
+            let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(selected, using: store, parameters: parameters)
+            try validateProfile(resolved)
+            return resolved
+        }, admitOutput: { try IOSPreparedHostOutputAdmission.admit(route: $0, outputTokens: $1, using: store) })
+    }
+
+    private static func prepare(
+        model: ModelInfo, parameters: ModelParameters,
+        resolveCloud: @MainActor (ModelInfo) throws -> IOSResolvedCloudRunProfile,
+        admitOutput: @MainActor (AgentCoreJSONValue, Int) throws -> AgentCoreJSONValue
     ) throws -> IOSPreparedRunModel {
         guard ModelParameterLimits.remoteContextTokens.contains(parameters.maxContextLength),
               ModelParameterLimits.outputTokens.contains(parameters.maxOutputTokens),
@@ -328,18 +334,18 @@ struct IOSPreparedRunModel {
                 executionSource: .native(logicalModelID: model.id, catalogIdentity: client.resolvedModelIdentity),
                 outputAdmission: admission)
         }
-        let resolved = try resolveCloud?(model) ?? ModelSelectionManager.resolvedCloudProfileForRun(model, parameters: parameters)
+        let resolved = try resolveCloud(model)
         guard resolved.profileID == model.id, resolved.model.id == resolved.profileID,
               resolved.revision > 0 else {
             throw NolaError.llm(.invalidInput(reason: "Invalid cloud model profile admission identity"))
         }
-        var configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(model: resolved.model, parameters: parameters,
-            reasoningSelection: resolved.reasoningSelection, reasoningTier: resolved.reasoningTier)
-        configuration.reasoningSummarySupported = resolved.reasoningSummarySupported
-        let route = try IOSPreparedHostOutputAdmission.httpRoute(configuration: configuration, provider: resolved.model.source)
+        let configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
+        let route = try IOSPreparedHostOutputAdmission.httpRoute(configuration: configuration, provider: resolved.model.source,
+            chatGPTPlan: resolved.chatGPTPlan)
         let admission = try admitOutput(route, configuration.maxCompletionTokens)
         try IOSPreparedHostOutputAdmission.requireExact(admission, route: route, outputTokens: configuration.maxCompletionTokens)
-        return IOSPreparedRunModel(client: OpenAIProvider(config: configuration), parameters: parameters,
+        let client = OpenAIProvider(config: configuration, application: resolved.chatGPTPlan?.application)
+        return IOSPreparedRunModel(client: client, parameters: parameters,
             modelName: configuration.model, supportsToolCalls: configuration.executionCapabilities.toolCalls,
             executionSource: .http(configuration: configuration, profile: resolved), outputAdmission: admission)
     }

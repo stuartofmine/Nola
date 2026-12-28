@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -106,8 +107,7 @@ internal class ConversationKnowledgeViewModel @Inject constructor(
 
 internal fun Conversation.hasKnowledgeContent(): Boolean = knowledgePoints.isNotBlank() || wiki.isNotBlank()
 
-internal fun Conversation.knowledgeCombined(): String =
-    listOf(knowledgePoints, wiki).filter { it.isNotBlank() }.joinToString("\n\n")
+private val previewWhitespace = Regex("\\s+")
 
 /** Existing canonical conversation knowledge, read only; editing stays in its original conversation. */
 @Composable
@@ -120,10 +120,8 @@ internal fun ConversationKnowledgeScreen(
     var query by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = query.trim()
     val allConversations = state.conversations.orEmpty()
-    val visibleConversations = if (normalizedQuery.isEmpty()) {
-        allConversations
-    } else {
-        allConversations.filter { conv ->
+    val visibleConversations = remember(allConversations, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) allConversations else allConversations.filter { conv ->
             conv.title.orEmpty().contains(normalizedQuery, ignoreCase = true) ||
                 conv.knowledgePoints.contains(normalizedQuery, ignoreCase = true) ||
                 conv.wiki.contains(normalizedQuery, ignoreCase = true)
@@ -143,7 +141,7 @@ internal fun ConversationKnowledgeScreen(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag("knowledge.search"),
                         singleLine = true,
                         placeholder = { Text(stringResource(R.string.knowledge_search_hint)) },
                         leadingIcon = { Icon(painterResource(R.drawable.nola_search), contentDescription = null, modifier = Modifier.size(20.dp)) },
@@ -176,6 +174,10 @@ internal fun ConversationKnowledgeScreen(
                 NolaEmptyState(
                     icon = if (isSearching) Icons.Filled.Search else Icons.AutoMirrored.Filled.MenuBook,
                     title = stringResource(if (isSearching) R.string.knowledge_search_empty else R.string.workspace_knowledge_empty),
+                    message = if (isSearching) null else stringResource(R.string.workspace_knowledge_guide),
+                    action = if (isSearching) ({
+                        TextButton(onClick = { query = "" }) { Text(stringResource(R.string.notifications_clear_search)) }
+                    }) else null,
                 )
             }
             items(visibleConversations, key = { it.id }) { conversation ->
@@ -194,31 +196,44 @@ internal fun ConversationKnowledgeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            AnimatedVisibility(visible = !expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                                val preview = remember(conversation.knowledgePoints, conversation.wiki) {
+                                    conversation.knowledgePoints.ifBlank { conversation.wiki }
+                                        .trimStart().take(240).replace(previewWhitespace, " ")
+                                }
+                                Text(
+                                    preview,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         NolaDisclosureChevron(expanded = expanded)
-                    }
-                    if (!expanded) {
-                        Text(
-                            conversation.knowledgeCombined().replace(Regex("\\s+"), " ").trim(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                     AnimatedVisibility(
                         visible = expanded,
                         enter = nolaDisclosureEnter(),
                         exit = nolaDisclosureExit(),
                     ) {
-                        SelectionContainer { MarkdownRenderer(conversation.knowledgeCombined(), Modifier.fillMaxWidth()) }
+                        SelectionContainer {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (conversation.knowledgePoints.isNotBlank()) MarkdownRenderer(conversation.knowledgePoints, Modifier.fillMaxWidth())
+                                if (conversation.wiki.isNotBlank()) {
+                                    Text(stringResource(R.string.chat_conversation_wiki), style = MaterialTheme.typography.titleSmall)
+                                    MarkdownRenderer(conversation.wiki, Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
                     }
                     TextButton(
                         onClick = { onOpenConversation(conversation.id) },

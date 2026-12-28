@@ -400,7 +400,7 @@ async function run() {
         assert.ok(testTargetOption, 'Expected configured test model in /model-test selector');
         await testModelSelect.selectOption(testTargetOption);
         await page.locator('.model-test-page textarea').fill('请只回复 MODEL_TEST_OK。');
-        const runTestBtn = page.locator('.model-test-page header.page-header button.primary');
+        const runTestBtn = page.locator('[data-testid="model-test-run-inline"]');
         await runTestBtn.click();
         const resultOrError = page.locator('.model-test-page .rendered-output, .model-test-page .notice.error').first();
         await resultOrError.waitFor({ state: 'visible', timeout: 60000 });

@@ -2,6 +2,9 @@ import type { Locale } from '../i18n';
 
 const languages: Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 const entries: Record<string, readonly [string, string, string, string, string, string, string, string, string]> = {
+    queueFirst: ['回到首条', 'Go to first', 'Zum Anfang', 'Ir al inicio', 'Début de la file', '先頭へ', 'В начало', '回到第一則', '처음으로'],
+    queueLast: ['查看末条', 'Go to last', 'Zum Ende', 'Ir al final', 'Fin de la file', '末尾へ', 'В конец', '查看最後一則', '끝으로'],
+    customAnswer: ['输入你的回答…', 'Your answer…', 'Deine Antwort…', 'Tu respuesta…', 'Votre réponse…', '回答を入力…', 'Ваш ответ…', '輸入你的回答…', '답변 입력…'],
     toolCommand: ['命令', 'Command', 'Befehl', 'Comando', 'Commande', 'コマンド', 'Команда', '指令', '명령어'],
     toolOutputSummary: ['输出摘要', 'Output summary', 'Ausgabeübersicht', 'Resumen de salida', 'Résumé du résultat', '出力の要約', 'Сводка вывода', '輸出摘要', '출력 요약'],
     toolsParallel: ['{count} 项并行', '{count} in parallel', '{count} parallel', '{count} en paralelo', '{count} en parallèle', '{count} 件を並行実行', 'Параллельно {count}', '{count} 項並行', '{count}개 동시 실행'],

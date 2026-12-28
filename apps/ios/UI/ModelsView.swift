@@ -311,30 +311,16 @@ struct ModelsView: View {
         NolaPage {
             savedProviders
             if let statusMessage, !statusMessage.isEmpty { statusBanner(statusMessage) }
-            // Show setup immediately for first use and for the chat’s Add action.
-            // Once a provider exists, give its models priority over another empty form.
-            let managesProviders = isRootTab && providerRows?.providers.isEmpty == false
-            if managesProviders {
-                DisclosureGroup(isExpanded: $addingProvider) {
-                    providerForm
-                } label: {
-                    Label("model.connections.add", systemImage: "plus")
-                        .font(.body.weight(.medium)).frame(minHeight: 44)
-                }
-                .disclosureGroupStyle(NolaRowDisclosureStyle(toggleIdentifier: "model.connection.add"))
-                .onChange(of: addingProvider) { _, expanded in
-                    if expanded { statusMessage = nil }
-                }
-            }
-            IOSChatGPTAccountCard(runtime: container.applicationRuntime, selectedModelID: selectedModel?.id, onSelectModel: { select($0) })
-            if !managesProviders && (!isRootTab || providerRows != nil || loadFailed || apiDraft.hasChanges) {
-                providerForm
-            }
+            providerChoices
             if !models.isEmpty {
                 DisclosureGroup(isExpanded: $showsConfiguredModels) {
-                    modelListSection(title: mLoc("model.center.local_models", "Local models"), items: localModels)
-                    modelListSection(title: mLoc("model.center.cloud_models", "Cloud models"), items: cloudModels)
-                    modelListSection(title: mLoc("model.center.host_models", "Computer"), items: hostModels)
+                    let local = localModels
+                    let cloud = cloudModels
+                    let hosts = hostModels
+                    let grouped = [local, cloud, hosts].filter { !$0.isEmpty }.count > 1
+                    modelListSection(title: grouped ? mLoc("model.center.local_models", "Local models") : nil, items: local)
+                    modelListSection(title: grouped ? mLoc("model.center.cloud_models", "Cloud models") : nil, items: cloud)
+                    modelListSection(title: grouped ? mLoc("model.center.host_models", "Computer") : nil, items: hosts)
                 } label: {
                     Text(mLoc("model.setup.configured", "Configured models")).font(.headline).frame(minHeight: 44)
                 }
@@ -374,6 +360,46 @@ struct ModelsView: View {
             Button(L10n.modelDeleteConfirm, role: .destructive) { if let target = deleteTarget { deleteConfiguredModel(target) }; deleteTarget = nil }
             Button(L10n.cancel, role: .cancel) { deleteTarget = nil }
         } message: { if let target = deleteTarget { Text(target.name) } }
+    }
+
+    /// Keep the two ways to connect in place as the catalog loads. The form's
+    /// draft belongs to ModelsView so folding it never throws away typed data.
+    private var providerChoices: some View {
+        VStack(spacing: DesignTokens.spacing_lg) {
+            VStack(spacing: 0) {
+                IOSChatGPTAccountCard(runtime: container.applicationRuntime, selectedModelID: selectedModel?.id, onSelectModel: select)
+                Divider().padding(.horizontal, DesignTokens.spacing_lg)
+                Button {
+                    withAnimation(DesignTokens.disclosureAnimation) {
+                        addingProvider.toggle()
+                        if addingProvider { statusMessage = nil }
+                    }
+                } label: {
+                    NolaSetupLabel(
+                        icon: "key",
+                        title: String(localized: "model.connections.api_title"),
+                        detail: String(localized: "model.connections.api_detail")
+                    ) {
+                        if apiDraft.hasChanges, !addingProvider {
+                            Text("chat.history.draft").foregroundStyle(DesignTokens.warningColor)
+                        }
+                        Image(systemName: "chevron.down")
+                            .rotationEffect(.degrees(addingProvider ? 180 : 0))
+                            .accessibilityHidden(true)
+                    }
+                    .padding(DesignTokens.spacing_lg)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileCard)
+                .accessibilityIdentifier("model.connection.add")
+                .accessibilityValue(addingProvider ? Text("Expanded") : Text("Collapsed"))
+            }
+            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
+            if addingProvider {
+                providerForm.nolaDisclosureTransition()
+            }
+        }
     }
 
     @ViewBuilder private var savedProviders: some View {
@@ -447,11 +473,11 @@ struct ModelsView: View {
         }
     }
 
-    private func modelListSection(title: String, items: [ModelInfo]) -> some View {
+    private func modelListSection(title: String?, items: [ModelInfo]) -> some View {
         Group {
             if !items.isEmpty {
                 VStack(alignment: .leading, spacing: DesignTokens.spacing_sm) {
-                    NolaSectionTitle(icon: "list.bullet.rectangle", title: title)
+                    if let title { NolaSectionTitle(icon: "list.bullet.rectangle", title: title) }
                     VStack(spacing: 0) {
                         ForEach(items) { model in
                             modelRow(model)
@@ -1997,7 +2023,8 @@ struct IOSModelInferenceTestView: View {
                     )
                 } else {
                     let config = try IOSModelInferenceTestRoute.cloudConfiguration(model, parameters: parameters, using: container.applicationRuntime)
-                    stream = OpenAIProvider(config: config).generateSummaryStream(input: try IOSModelInferenceTestRoute.cloudInput(configuration: config, parameters: parameters, message: text))
+                    stream = OpenAIProvider(config: config, application: container.applicationRuntime)
+                        .generateSummaryStream(input: try IOSModelInferenceTestRoute.cloudInput(configuration: config, parameters: parameters, message: text))
                 }
                 for try await chunk in stream {
                     try Task.checkCancellation()
@@ -2024,10 +2051,7 @@ enum IOSModelInferenceTestRoute {
     static func cloudConfiguration(_ model: ModelInfo, parameters: ModelParameters,
         using runtime: IOSApplicationRuntime) throws -> OpenAIProvider.Config {
         let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: runtime, parameters: parameters)
-        var configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(model: resolved.model,
-            parameters: parameters, reasoningSelection: resolved.reasoningSelection, reasoningTier: resolved.reasoningTier)
-        configuration.reasoningSummarySupported = resolved.reasoningSummarySupported
-        return configuration
+        return try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
     }
 
     /// Validate the tools/reasoning wire combination without exposing or
@@ -2092,21 +2116,56 @@ func webHostPairingErrorMessage(_ error: Error) -> String {
     return mLoc("model.web_host.error.generic", "Couldn’t verify this computer. Check the connection details and try again.")
 }
 
-nonisolated struct IOSChatGPTPlanModel: Decodable, Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-}
-
 nonisolated struct IOSChatGPTPlanStatus: Decodable, Equatable, Sendable {
     let state: String
     let attemptId: String?
-    let authorizationUrl: String?
+    private(set) var authorizationUrl: String?
     let account: String?
     let error: String?
     let models: [IOSChatGPTPlanModel]?
+
+    struct AuthorizationPage: Identifiable {
+        let id: String
+        let url: URL
+    }
+
+    var authorizationPage: AuthorizationPage? {
+        guard state == "pending", let attemptId, !attemptId.isEmpty,
+              let authorizationUrl, let url = URL(string: authorizationUrl),
+              url.scheme == "https", url.host == "auth.openai.com",
+              url.port == nil || url.port == 443, url.user == nil, url.password == nil,
+              url.fragment == nil, url.path == "/oauth/authorize" || url.path == "/api/accounts/authorize"
+        else { return nil }
+        return AuthorizationPage(id: attemptId, url: url)
+    }
+
+    // Core deliberately only supplies the authorization URL at start.
+    func preservingAuthorization(from previous: Self?) -> Self {
+        var next = self
+        if state != "pending" { next.authorizationUrl = nil }
+        else if authorizationUrl == nil, let attemptId, attemptId == previous?.attemptId {
+            next.authorizationUrl = previous?.authorizationUrl
+        }
+        return next
+    }
+
+    @MainActor var failureMessage: String? {
+        switch error {
+        case nil, "", "authorization_cancelled": return nil
+        case "invalid_token_response", "invalid_identity":
+            return mLoc("model.chatgpt.invalid", "Couldn’t verify the sign-in details from ChatGPT. Please sign in again.")
+        case "authorization_expired", "authorization_declined":
+            return mLoc("model.chatgpt.incomplete", "ChatGPT authorization didn’t finish. Please sign in again.")
+        default: return Self.requestFailed
+        }
+    }
+
+    @MainActor static var requestFailed: String {
+        mLoc("model.chatgpt.failed", "Couldn’t complete the ChatGPT account request. Please try again later.")
+    }
 }
 
-private struct IOSChatGPTAccountCard: View {
+struct IOSChatGPTAccountCard: View {
     let runtime: IOSApplicationRuntime
     let selectedModelID: String?
     let onSelectModel: (ModelInfo) -> Void
@@ -2114,7 +2173,8 @@ private struct IOSChatGPTAccountCard: View {
     @State private var status: IOSChatGPTPlanStatus?
     @State private var isBusy = false
     @State private var errorMessage: String?
-    @State private var pollTask: Task<Void, Never>?
+    @State private var revision = 0
+    @State private var browser: IOSChatGPTPlanStatus.AuthorizationPage?
 
     init(runtime: IOSApplicationRuntime, selectedModelID: String?, onSelectModel: @escaping (ModelInfo) -> Void) {
         self.runtime = runtime; self.selectedModelID = selectedModelID; self.onSelectModel = onSelectModel
@@ -2122,50 +2182,48 @@ private struct IOSChatGPTAccountCard: View {
     }
 
     private var accountSummary: some View {
-        HStack(spacing: DesignTokens.spacing_md) {
-            Image(systemName: "person.crop.circle")
-                .font(.title2).foregroundStyle(DesignTokens.secondaryContentColor)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
-                Text(status?.state == "connected" || status?.state == "pending"
-                     ? mLoc("model.chatgpt.account", "ChatGPT account")
-                     : mLoc("model.chatgpt.sign_in_button", "Sign in with ChatGPT"))
-                    .font(.body.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
-                if let subtitleText {
-                    Text(subtitleText)
-                        .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
-            if status?.state == "connected" {
+        NolaSetupLabel(
+            icon: "person.crop.circle",
+            title: showsAccountDetails
+                ? String(localized: "model.chatgpt.account") : String(localized: "model.chatgpt.sign_in_button"),
+            detail: subtitleText
+        ) {
+            if isBusy || status?.state == "pending" {
+                ProgressView().controlSize(.small)
+            } else if status?.state == "connected" {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.successColor)
-            } else if status?.state != "pending" {
-                if isBusy { ProgressView().controlSize(.small) }
-                else {
-                    Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
-                        .foregroundStyle(DesignTokens.secondaryContentColor).accessibilityHidden(true)
-                }
+            } else {
+                Image(systemName: "chevron.forward").accessibilityHidden(true)
             }
         }
-        .multilineTextAlignment(.leading).frame(minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var authorizationActions: some View {
+        if let page = status?.authorizationPage {
+            Button { browser = page } label: {
+                Label("model.chatgpt.reopen", systemImage: "safari")
+            }
+            .buttonStyle(NolaSecondaryButtonStyle())
+            .accessibilityIdentifier("models.chatgpt.reopen")
+        }
+        Button("common.cancel") { runPlanAction("cancel") }
+            .buttonStyle(NolaPressableButtonStyle())
+            .foregroundStyle(DesignTokens.contentColor)
+            .accessibilityIdentifier("models.chatgpt.cancel")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
-            if status?.state == "connected" || status?.state == "pending" { accountSummary }
-            if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.subheadline).foregroundStyle(DesignTokens.dangerColor) }
+            if showsAccountDetails { accountSummary }
             switch status?.state {
             case "pending":
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text(mLoc("model.chatgpt.pending", "Waiting for browser authorization…")).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
-                    Spacer()
-                    if let raw = status?.authorizationUrl, let url = URL(string: raw) {
-                        Button(mLoc("model.chatgpt.reopen", "Open")) { UIApplication.shared.open(url) }.font(.caption.weight(.semibold))
-                    }
-                    Button(mLoc("common.cancel", "Cancel")) { cancelSignIn() }.font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.dangerColor)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DesignTokens.spacing_lg) { authorizationActions }
+                        .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) { authorizationActions }
                 }
+                .font(.subheadline.weight(.semibold))
+                .disabled(isBusy)
             case "connected":
                 let planModels = status?.models ?? []
                 if !planModels.isEmpty {
@@ -2173,16 +2231,20 @@ private struct IOSChatGPTAccountCard: View {
                         ForEach(planModels) { item in
                             let isCurrent = selectedModelID == item.id
                             Button {
-                                let sourcePrefix = item.id.split(separator: "/", maxSplits: 1).first.map(String.init) ?? item.id
-                                onSelectModel(ModelInfo(id: item.id, name: item.name, source: "ChatGPT", isLocal: false, baseURL: sourcePrefix, upstreamModelId: item.id, wireProtocol: .responses))
+                                guard let model = item.modelInfo else {
+                                    errorMessage = IOSChatGPTPlanError.unavailable.localizedDescription
+                                    return
+                                }
+                                onSelectModel(model)
                             } label: {
                                 HStack(spacing: 10) {
-                                    Text(verbatim: item.name).font(.subheadline.weight(isCurrent ? .semibold : .medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
+                                    Text(verbatim: item.name).font(.subheadline.weight(isCurrent ? .semibold : .medium)).foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.leading)
                                     Spacer()
                                     if isCurrent { Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.contentColor) }
-                                    else { Text(mLoc("model.center.use", "Use")).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.contentColor) }
+                                    else { Text(mLoc("model.center.use", "Use")).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor) }
                                 }
                                 .padding(.horizontal, 12).padding(.vertical, 9)
+                                .frame(minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
                                 .background(isCurrent ? DesignTokens.choiceFillColor : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -2192,80 +2254,95 @@ private struct IOSChatGPTAccountCard: View {
                 HStack(spacing: 10) {
                     Button { runPlanAction("refresh-models") } label: { Text(mLoc("model.chatgpt.refresh", "Refresh models")).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }
                         .buttonStyle(NolaSecondaryButtonStyle()).disabled(isBusy)
-                    Button(role: .destructive) { runPlanAction("disconnect", cancelPoll: true) } label: { Text(mLoc("model.chatgpt.sign_out", "Sign Out")).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }
+                    Button(role: .destructive) { runPlanAction("disconnect") } label: { Text(mLoc("model.chatgpt.sign_out", "Sign Out")).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity) }
                         .buttonStyle(NolaSecondaryButtonStyle()).disabled(isBusy)
                 }
             default:
-                Button { startSignIn() } label: { accountSummary }
-                    .buttonStyle(.nolaTactileControl).disabled(isBusy)
-                    .accessibilityIdentifier("models.chatgpt.sign_in")
+                Button { runPlanAction("start") } label: {
+                    accountSummary.padding(DesignTokens.spacing_lg).contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileCard).disabled(isBusy)
+                .accessibilityIdentifier("models.chatgpt.sign_in")
+            }
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(verbatim: errorMessage).font(.subheadline)
+                    .foregroundStyle(DesignTokens.dangerColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, showsAccountDetails ? 0 : DesignTokens.spacing_lg)
+                    .padding(.bottom, showsAccountDetails ? 0 : DesignTokens.spacing_lg)
             }
         }
-        .padding(DesignTokens.spacing_lg)
+        .padding(showsAccountDetails ? DesignTokens.spacing_lg : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
-        .task { await loadStatus() }
-        .onDisappear { pollTask?.cancel() }
+        .animation(DesignTokens.revealAnimation, value: status?.state)
+        .task(id: revision) { await observeStatus(revision) }
+        .sheet(item: $browser) { page in
+            // Keep the app active while Core listens for the loopback callback.
+            IOSSafariBrowser(url: page.url) { browser = nil }.ignoresSafeArea()
+        }
     }
 
+    private var showsAccountDetails: Bool { status?.state == "connected" || status?.state == "pending" }
+
     private var subtitleText: String? {
-        if status?.state == "pending" { return nil }
+        if status?.state == "pending" { return String(localized: "model.chatgpt.pending") }
         if status?.state == "connected" {
             guard let account = status?.account, !account.isEmpty else { return nil }
             return account
         }
-        return mLoc("model.chatgpt.subtitle", "Import your ChatGPT account to use GPT models directly without an API key.")
+        return String(localized: "model.chatgpt.subtitle")
     }
 
-    private func loadStatus() async {
-        let rt = runtime
-        if let fetched = await Task.detached(priority: .userInitiated, operation: { try? rt.chatgptPlanStatus() }).value {
-            status = fetched; IOSModelsViewCache.chatGPTStatus = fetched
-            if fetched.state == "pending" { beginPolling() }
-        }
+    private func apply(_ response: IOSChatGPTPlanStatus) {
+        let next = response.preservingAuthorization(from: status)
+        if browser?.id != next.attemptId { browser = nil }
+        status = next
+        IOSModelsViewCache.chatGPTStatus = next
+        errorMessage = next.failureMessage
     }
 
-    private func runPlanAction(_ action: String, cancelPoll: Bool = false, onSuccess: ((IOSChatGPTPlanStatus) async -> Void)? = nil) {
-        isBusy = true; errorMessage = nil
-        if cancelPoll { pollTask?.cancel() }
+    private func observeStatus(_ expected: Int) async {
         let rt = runtime
-        Task {
+        var failures = 0
+        // Only Core decides when a pending attempt expires. A user action
+        // invalidates any in-flight status read, even across a suspension.
+        while !Task.isCancelled && !isBusy && revision == expected {
             do {
-                let next = try await Task.detached(priority: .userInitiated) { try rt.chatgptPlanAction(action) }.value
-                status = next; IOSModelsViewCache.chatGPTStatus = next; isBusy = false
-                if let onSuccess { await onSuccess(next) }
-            } catch { isBusy = false; errorMessage = error.localizedDescription }
-        }
-    }
-
-    private func startSignIn() {
-        runPlanAction("start") { next in
-            if let raw = next.authorizationUrl, let url = URL(string: raw), url.scheme?.lowercased() == "https" { await UIApplication.shared.open(url) }
-            beginPolling()
-        }
-    }
-
-    private func beginPolling() {
-        pollTask?.cancel()
-        let rt = runtime
-        pollTask = Task {
-            for _ in 0..<180 {
-                if Task.isCancelled { return }
-                try? await Task.sleep(for: .seconds(1))
-                if Task.isCancelled { return }
-                guard let latest = await Task.detached(priority: .utility, operation: { try? rt.chatgptPlanStatus() }).value else { continue }
-                status = latest; IOSModelsViewCache.chatGPTStatus = latest
-                if latest.state != "pending" { if let err = latest.error, !err.isEmpty { errorMessage = err }; return }
+                let next = try await Task.detached(priority: .utility) { try rt.chatgptPlanStatus() }.value
+                guard !Task.isCancelled, !isBusy, revision == expected else { return }
+                apply(next)
+                guard next.state == "pending" else { return }
+                failures = 0
+            } catch {
+                guard !Task.isCancelled, !isBusy, revision == expected else { return }
+                failures += 1
+                if failures >= 3 || status?.state != "pending" {
+                    errorMessage = IOSChatGPTPlanStatus.requestFailed
+                    return
+                }
             }
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 
-    private func cancelSignIn() {
-        pollTask?.cancel()
-        let attemptId = status?.attemptId, rt = runtime
+    private func runPlanAction(_ action: String) {
+        guard !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        let rt = runtime
+        let id = action == "cancel" ? status?.attemptId : nil
+        revision &+= 1
         Task {
-            if let next = await Task.detached(priority: .userInitiated, operation: { try? rt.chatgptPlanAction("cancel", attemptId: attemptId) }).value {
-                status = next; IOSModelsViewCache.chatGPTStatus = next
+            defer { isBusy = false }
+            do {
+                let next = try await Task.detached(priority: .userInitiated) {
+                    try rt.chatgptPlanAction(action, attemptId: id)
+                }.value
+                apply(next)
+                if action == "start" { browser = next.authorizationPage }
+                if next.state == "pending" { revision &+= 1 }
+            } catch {
+                errorMessage = IOSChatGPTPlanStatus.requestFailed
             }
         }
     }

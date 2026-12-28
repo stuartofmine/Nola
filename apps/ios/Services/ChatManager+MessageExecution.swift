@@ -163,9 +163,7 @@ extension ChatManager {
         let preparedRunModel: IOSPreparedRunModel?
         if let roomPreparedModel { preparedRunModel = roomPreparedModel }
         else if useAutomaticDeviceAgent {
-            preparedRunModel = try IOSPreparedRunModel.prepare(model: model, parameters: uiParams) {
-                try ModelSelectionManager.resolvedCloudProfileForRun($0, using: self.container.applicationRuntime, parameters: uiParams)
-            }
+            preparedRunModel = try IOSPreparedRunModel.prepare(model: model, parameters: uiParams, using: container.applicationRuntime)
         } else { preparedRunModel = nil }
 
         processingState = model.isLocal ? .processingWithLocal : .processingWithCloud

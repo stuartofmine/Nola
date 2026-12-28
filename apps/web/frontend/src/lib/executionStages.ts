@@ -54,12 +54,29 @@ export function classifyToolCallStage(tc: V2ToolCall): ExecutionStageKind {
     return (tc.stage && lookupTool(tc.stage, false)) || classifyToolStage(tc.name);
 }
 
-/** The command string is separate from the tool's other arguments (cwd, timeout, etc.). */
+/** Keep an exact command separate from explanatory prose and execution options.
+ * Never choose one of two conflicting values for an approval or a copy action. */
+export function commandPayload(input: unknown) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+    let fields = input as Record<string, unknown>;
+    if ('protocol_version' in fields) {
+        if (fields.protocol_version !== 1 || Object.keys(fields).length !== 2 ||
+            !fields.value || typeof fields.value !== 'object' || Array.isArray(fields.value)) return;
+        fields = fields.value as Record<string, unknown>;
+    }
+    if (fields.sensitive === true || ('command' in fields) === ('cmd' in fields)) return;
+    const command = fields.command ?? fields.cmd;
+    if (typeof command !== 'string' || !command.trim()) return;
+    return { command, fields };
+}
+
 export function toolCommand(tc?: V2ToolCall): string {
-    if (!tc?.arguments || typeof tc.arguments !== 'object') return '';
-    const args = tc.arguments as Record<string, unknown>;
-    const value = args.command ?? args.cmd;
-    return typeof value === 'string' && value.trim() ? value : '';
+    return commandPayload(tc?.arguments)?.command ?? '';
+}
+
+export function commandNote(fields: Record<string, unknown>): string {
+    const text = fields.description;
+    return typeof text === 'string' && text.length <= 1024 && new TextEncoder().encode(text).length <= 1024 ? text : '';
 }
 
 export function normalizeBackendStage(stage: string | null | undefined): ExecutionStageKind | null {

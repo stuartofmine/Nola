@@ -33,12 +33,13 @@
 <script lang="ts">
     import { onMount, tick, untrack } from 'svelte';
     import { SvelteMap } from 'svelte/reactivity';
+    import { streamFrames } from '../lib/streamingText';
+    import { replyMotion } from '../lib/replyMotion';
     import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
     import { isHandoffClient, type HandoffSource } from '../lib/handoffDirectory';
     import ChatHandoffPicker from '../components/ChatHandoffPicker.svelte';
     import ChatHandoffLock from '../components/ChatHandoffLock.svelte';
     import ChatSideQuestion from '../components/chat/ChatSideQuestion.svelte';
-    import { slide } from 'svelte/transition';
     import { locale, t } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
     import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, HostTransportError, isAbortError } from '../lib/api';
@@ -63,7 +64,7 @@
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
         cancelV2Turn, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
-        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, formatPermissionSummary,
+        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, fetchV2ExpertCatalog, expertDisplay, type ExpertLabels, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
@@ -93,9 +94,10 @@
     import ChatMessageItem from '../components/chat/ChatMessageItem.svelte';
     import RuntimePickerPopover from '../components/chat/RuntimePickerPopover.svelte';
     import ChatPermissionCard from '../components/chat/ChatPermissionCard.svelte';
+    import ChatMessageQueue from '../components/chat/ChatMessageQueue.svelte';
     import ChatQuestionCard from '../components/chat/ChatQuestionCard.svelte';
     import ChatPlanBanner from '../components/chat/ChatPlanBanner.svelte';
-    import ChatErrorStrip from '../components/chat/ChatErrorStrip.svelte';
+    import InlineError from '../components/InlineError.svelte';
     import ChatExpertPicker from '../components/chat/ChatExpertPicker.svelte';
     import LocalModelStatusIndicator from '../components/LocalModelStatusIndicator.svelte';
     import ExternalTerminalDrawer from '../components/ExternalTerminalDrawer.svelte';
@@ -398,6 +400,9 @@
     let pickingHandoff = $state(pickerEntry);
     let revealing = $state(false);
     const shielded = $derived(handoff.locked || revealing);
+    // Keep the model, device status and handoff readable on the narrowest
+    // phones. Decide before the host responds so buttons never change places.
+    const newChatInMenu = $derived(viewportWidth < 375 && !shielded);
     let sideQuestion = $state<string | null>(null);
     const interruptedDrafts = new Set<string>();
 
@@ -535,9 +540,10 @@
     let showLoadingIndicator = $state(false);
     let transcriptRevealed = $state(true);
     let loadingIndicatorTimer: ReturnType<typeof setTimeout> | undefined;
-    let userActivelyScrolling = false;
-    let userScrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
-    let pendingScrollEndFlush: (() => void) | null = null;
+    // During a gesture, coalesce layout work without accumulating a second
+    // character queue. StreamingText owns the visual reveal of new text.
+    const scrollBatchMs = 64;
+    let scrollingUntil = 0;
     let sending = $state(false);
     let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
@@ -937,6 +943,7 @@
 
     // @ Expert mention picker & Rooms
     let availableExperts = $state<V2Expert[]>([]);
+    let expertLabels = $state.raw<ExpertLabels>(new Map());
     let availableRooms = $state<V2AgentRoom[]>([]);
     let attachedRoom = $state<V2AgentRoom | null>(null);
     let hostId = $state('local');
@@ -952,7 +959,7 @@
     );
     let expertManagerOpen = $state(false);
     let expertColorVersion = $state(0);
-    let expertsLoading = $state(false);
+    let expertDirectoryRequest = $state.raw<AbortController>();
     let expertsLoaded = $state(false);
     let expertDirectoryFailed = $state(false);
     let expertPickerOpen = $state(false);
@@ -1175,7 +1182,9 @@
         const selectedIds = new Set(selectedExperts.map(e => e.id));
         return availableExperts.filter(exp => {
             if (exp.enabled === false || selectedIds.has(exp.id)) return false;
-            return !q || exp.name.toLowerCase().includes(q) || exp.id.toLowerCase().includes(q) || (exp.description ?? '').toLowerCase().includes(q);
+            if (!q) return true;
+            const display = expertDisplay(exp, expertLabels, $locale);
+            return [exp.name, exp.id, exp.description, display.name, display.description].some(v => v?.toLowerCase().includes(q));
         });
     });
 
@@ -1567,29 +1576,25 @@
         syncViewportMetrics(viewport);
         let resizeRafId = 0;
         const observer = new ResizeObserver(() => {
-            if (!isPinnedToBottom && !historyAnchor) {
+            if (viewport !== transcriptEl || !list.isConnected) return;
+            if (isPinnedToBottom) {
+                // A Markdown reflow and a stream update can land in the same
+                // frame. Both must move the viewport through the same writer.
+                void scrollToBottom();
+                return;
+            }
+            if (!historyAnchor) {
                 transcriptHasMoreBelow = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 8;
                 return;
             }
             if (resizeRafId) return;
             resizeRafId = requestAnimationFrame(() => {
                 resizeRafId = 0;
-                if (viewport !== transcriptEl || !list.isConnected) return;
-                const scrollHeight = viewport.scrollHeight;
-                const clientHeight = viewport.clientHeight;
-                const currentTop = viewport.scrollTop;
-                if (isPinnedToBottom) {
-                    if (applyStreamingReadingCeiling(viewport)) return;
-                    const maxTop = Math.max(0, scrollHeight - clientHeight);
-                    if (Math.abs(currentTop - maxTop) > 1) {
-                        setProgrammaticScrollTop(viewport, maxTop, scrollHeight, clientHeight);
-                    } else {
-                        recordViewportMetrics(currentTop, scrollHeight, clientHeight);
-                    }
-                } else if (historyAnchor && Math.abs(currentTop - historyAnchor.scrollTop) <= 1) {
+                if (viewport !== transcriptEl || !list.isConnected || isPinnedToBottom) return;
+                if (historyAnchor && Math.abs(viewport.scrollTop - historyAnchor.scrollTop) <= 1) {
                     restoreHistoryAnchor(viewport);
                 } else {
-                    recordViewportMetrics(currentTop, scrollHeight, clientHeight);
+                    syncViewportMetrics(viewport);
                 }
             });
         });
@@ -1688,15 +1693,7 @@
     }
 
     function markUserScrolling() {
-        userActivelyScrolling = true;
-        if (userScrollIdleTimer) clearTimeout(userScrollIdleTimer);
-        userScrollIdleTimer = setTimeout(() => {
-            userScrollIdleTimer = null;
-            userActivelyScrolling = false;
-            const flush = pendingScrollEndFlush;
-            pendingScrollEndFlush = null;
-            flush?.();
-        }, 140);
+        scrollingUntil = performance.now() + 140;
     }
 
     function handleTranscriptScroll() { if (!scrollMetricsRafId) scrollMetricsRafId = requestAnimationFrame(processTranscriptScroll); }
@@ -1743,16 +1740,42 @@
             }
             return;
         }
-        if (scrollRafId) return;
-        scrollRafId = requestAnimationFrame(() => {
-            scrollRafId = 0; pendingForceScroll = false;
-            if (!isPinnedToBottom || !transcriptEl) return;
-            if (applyStreamingReadingCeiling(transcriptEl)) return;
-            const { scrollHeight, clientHeight, scrollTop } = transcriptEl;
-            const bottom = Math.max(0, scrollHeight - clientHeight);
-            if (Math.abs(bottom - scrollTop) > 1) setProgrammaticScrollTop(transcriptEl, bottom, scrollHeight, clientHeight);
-            else recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
-        });
+        if (!scrollRafId) {
+            const start = document.timeline.currentTime;
+            scrollRafId = requestAnimationFrame(now => followLatestFrame(now, typeof start === 'number' ? start : now));
+        }
+    }
+
+    function followLatestFrame(now: number, previous: number) {
+        scrollRafId = 0;
+        const viewport = transcriptEl;
+        if (!isPinnedToBottom || !viewport || !viewport.isConnected) return;
+        const { scrollHeight, clientHeight, scrollTop } = viewport;
+        const bottom = Math.max(0, scrollHeight - clientHeight);
+        const gap = bottom - scrollTop;
+        // A scrollbar drag can arrive before the scheduled scroll event.
+        // Never write over that movement, even if another line just appeared.
+        if (!pendingForceScroll && scrollTop < lastScrollTop - 1 && gap > 8 && scrollHeight >= lastObservedScrollHeight) {
+            disengageFollowForUserScroll();
+            recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
+            return;
+        }
+        if (applyStreamingReadingCeiling(viewport)) return;
+        // Follow a moving endpoint instead of restarting a smooth scroll on
+        // every token. Settle about 98% in one handoff, independent of Hz.
+        const glide = streaming && transcriptRevealed && !interactionCard && !pendingForceScroll
+            && clientHeight === lastObservedClientHeight && gap > 2 && gap < clientHeight;
+        pendingForceScroll = false;
+        if (glide) {
+            const fraction = -Math.expm1(-4 * Math.max(0, now - previous) / replyMotion.handoffMs);
+            const next = scrollTop + Math.max(1, gap * fraction);
+            setProgrammaticScrollTop(viewport, next, scrollHeight, clientHeight);
+            scrollRafId = requestAnimationFrame(time => followLatestFrame(time, now));
+        } else if (Math.abs(gap) > 0.5) {
+            setProgrammaticScrollTop(viewport, bottom, scrollHeight, clientHeight);
+        } else {
+            recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
+        }
     }
 
     function jumpToLatestFromButton() {
@@ -1767,6 +1790,7 @@
 
     /** Stop observing without accidentally cancelling the Host run. */
     function detachStream() {
+        scrollingUntil = 0;
         if (streamController && !legacyTurnReaders.has(streamController)) streamController.abort();
         streamController = null;
         clearPendingInteractions();
@@ -1862,10 +1886,15 @@
     }
 
     async function ensureExpertsLoaded(forceRefresh = false) {
-        if (expertsLoading || (expertsLoaded && !forceRefresh)) return;
-        expertsLoading = true;
+        if (!forceRefresh && (expertDirectoryRequest || expertsLoaded)) return;
+        expertDirectoryRequest?.abort();
+        expertDirectoryRequest = new AbortController();
+        const { signal } = expertDirectoryRequest;
+        expertDirectoryFailed = false;
         try {
-            const dir = await fetchV2AgentRoomsDirectory();
+            const dir = forceRefresh ? await fetchV2ExpertCatalog(signal) : await fetchV2AgentRoomsDirectory(signal);
+            if (signal.aborted) return;
+            if ('labels' in dir && dir.labels instanceof Map) expertLabels = dir.labels;
             hostId = dir.hostId;
             availableExperts = dir.experts;
             availableRooms = dir.rooms;
@@ -1873,13 +1902,13 @@
                 attachedRoom = dir.rooms.find(r => r.sessionId === active?.conversationId) ?? attachedRoom;
             }
             expertsLoaded = true;
-            expertDirectoryFailed = false;
         } catch {
+            if (signal.aborted) return;
             availableExperts = [];
             expertsLoaded = false;
             expertDirectoryFailed = true;
         } finally {
-            expertsLoading = false;
+            if (!signal.aborted) expertDirectoryRequest = undefined;
         }
     }
 
@@ -1978,38 +2007,11 @@
         let committedReasoningLen = seededTarget?.replyProgress?.active_reasoning_start_utf16
             ?? (seededTarget?.toolCalls?.length ? seededLiveReasoning.length : 0);
         const progress = (start: number | null) => ({ active_reasoning_start_utf16: start, text_before_tools_utf16: committedTextLen });
-        let needsTextBreakAfterTool = false, pendingTextDelta = '', pendingReasoningDelta = '', flushRaf = 0, flushTimer = 0;
-
-        const takePacedSlice = (buf: string, minChars: number, maxChars: number, divisor: number): [string, string] => {
-            if (buf.length <= minChars) return [buf, ''];
-            let cut = Math.max(minChars, Math.min(maxChars, Math.ceil(buf.length / divisor)));
-            if (cut >= buf.length) return [buf, ''];
-            for (let i = cut, end = Math.min(buf.length, cut + 8); i < end; i++) {
-                const ch = buf.charCodeAt(i);
-                if (ch === 0x20 || ch === 0x0a || ch === 0x2c || ch === 0x2e || ch === 0x3b || ch === 0x3a
-                    || ch === 0x3002 || ch === 0xff0c || ch === 0xff1b || ch === 0xff1a || ch === 0xff01 || ch === 0xff1f) { cut = i + 1; break; }
-            }
-            const prev = buf.charCodeAt(cut - 1);
-            if (prev >= 0xd800 && prev <= 0xdbff && cut < buf.length) cut += 1;
-            return [buf.slice(0, cut), buf.slice(cut)];
-        };
-
-        const applyDeltas = (drainAll: boolean) => {
-            if (flushRaf) { cancelAnimationFrame(flushRaf); flushRaf = 0; }
-            if (flushTimer) { clearTimeout(flushTimer); flushTimer = 0; }
-            if (!pendingTextDelta && !pendingReasoningDelta) return;
-            const forceDrain = drainAll || (typeof document !== 'undefined' && document.hidden);
-            let textChunk = '', reasoningChunk = '';
-            if (forceDrain) {
-                textChunk = pendingTextDelta; reasoningChunk = pendingReasoningDelta;
-                pendingTextDelta = ''; pendingReasoningDelta = '';
-            } else {
-                if (pendingTextDelta) [textChunk, pendingTextDelta] = takePacedSlice(pendingTextDelta, 12, 28, 5);
-                // A queued tail of reasoning must not reopen after the first answer frame.
-                if (textChunk) { reasoningChunk = pendingReasoningDelta; pendingReasoningDelta = ''; }
-                else if (pendingReasoningDelta) [reasoningChunk, pendingReasoningDelta] = takePacedSlice(pendingReasoningDelta, 18, 48, 4);
-            }
-            if (serial !== generation) { pendingTextDelta = ''; pendingReasoningDelta = ''; return; }
+        let needsTextBreakAfterTool = false, pendingTextDelta = '', pendingReasoningDelta = '';
+        const frames = streamFrames(() => {
+            const textChunk = pendingTextDelta, reasoningChunk = pendingReasoningDelta;
+            pendingTextDelta = pendingReasoningDelta = '';
+            if (serial !== generation || (!textChunk && !reasoningChunk)) return;
             const target = resolveTarget();
             if (!target) return;
             const beginsAnswer = !!textChunk.trim();
@@ -2031,20 +2033,8 @@
                 target.reasoning = (target.reasoning ?? '') + reasoningChunk;
             }
             if (typeof ResizeObserver === 'undefined') void scrollToBottom();
-            if (!forceDrain && (pendingTextDelta || pendingReasoningDelta)) scheduleFlush();
-        };
-        const flushDeltas = () => applyDeltas(true);
-        const scheduleFlush = () => {
-            if (flushRaf || flushTimer) return;
-            if (typeof document !== 'undefined' && document.hidden) flushTimer = window.setTimeout(flushDeltas, 50);
-            else if (userActivelyScrolling) {
-                pendingScrollEndFlush = () => applyDeltas(false);
-                flushTimer = window.setTimeout(() => {
-                    pendingScrollEndFlush = null;
-                    applyDeltas(false);
-                }, 140);
-            } else flushRaf = requestAnimationFrame(() => applyDeltas(false));
-        };
+        });
+        const flushDeltas = frames.flush;
 
         const appendDelta = (kind: 'text' | 'reasoning', delta: string) => {
             if (serial !== generation || !delta) return;
@@ -2061,7 +2051,7 @@
                 if (pendingTextDelta) flushDeltas();
                 pendingReasoningDelta += chunk;
             }
-            scheduleFlush();
+            frames.schedule(Math.min(scrollBatchMs, scrollingUntil - performance.now()));
         };
         const syncCommittedLens = () => {
             const t = resolveTarget();
@@ -2077,7 +2067,7 @@
         > = {
             onStreamReset: () => {
                 if (serial !== generation) return;
-                if (flushRaf) { cancelAnimationFrame(flushRaf); flushRaf = 0; }
+                frames.cancel();
                 pendingTextDelta = pendingReasoningDelta = seededLiveText = seededLiveReasoning = '';
                 needsTextBreakAfterTool = breakTextAfterTool && committedTextLen > 0;
                 updateMessage(m => ({ ...m, content: m.content.slice(0, committedTextLen), reasoning: (m.reasoning ?? '').slice(0, committedReasoningLen), replyProgress: progress(null) }));
@@ -3960,8 +3950,10 @@
                 scrollHighlightedExpertIntoView();
                 return;
             }
-            if (event.key === 'Enter' && !event.shiftKey && !composing && filteredExperts.length > 0) {
+            if (event.key === 'Enter' && !event.shiftKey && !composing) {
                 event.preventDefault();
+                // An unfinished mention must not submit the surrounding draft.
+                if (expertDirectoryRequest || !filteredExperts.length) return;
                 const target = filteredExperts[expertHighlightIdx] ?? filteredExperts[0];
                 if (target) selectExpert(target);
                 return;
@@ -4081,6 +4073,7 @@
 
         return () => {
             disposed = true; bootController.abort();
+            expertDirectoryRequest?.abort();
             ++modelRequest;
             ++hostRequest;
             for (const [ev, fn] of listeners) window.removeEventListener(ev, fn);
@@ -4167,7 +4160,11 @@
             await tick();
             if (!expertManagerOpen) expertToggleBtnEl?.focus({ preventScroll: true });
         }}
-        onupdated={(nextExperts, nextRooms) => {
+        onupdated={(nextExperts, nextRooms, labels) => {
+            expertDirectoryRequest?.abort();
+            expertDirectoryRequest = undefined;
+            expertDirectoryFailed = false;
+            expertLabels = labels;
             availableExperts = nextExperts;
             availableRooms = nextRooms;
             expertsLoaded = true;
@@ -4405,9 +4402,11 @@
                 <button type="button" class="icon-btn" aria-label={t($locale, 'chatPage.openConversations')} onclick={() => navigateWorkspace('/conversations')}>
                     <PrototypeIcon name="back" size={18} />
                 </button>
-                <button type="button" class="icon-btn" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={startNewChat}>
-                    <PrototypeIcon name="plus" size={18} />
-                </button>
+                {#if !newChatInMenu}
+                    <button type="button" class="icon-btn" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={startNewChat}>
+                        <PrototypeIcon name="plus" size={18} />
+                    </button>
+                {/if}
             {/if}
             <ConversationContentTabsView
                 bind:this={contentTitle}
@@ -4553,6 +4552,13 @@
                     {#if viewportWidth <= 600}
                         <div class="topbar-more">
                             <ActionDisclosure bind:this={moreActions} iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                                {#if newChatInMenu}
+                                    <button type="button" class="topbar-pill topbar-icon-pill" data-testid="new-chat-compact"
+                                        onclick={() => { moreActions?.close(); startNewChat(); }}>
+                                        <PrototypeIcon name="plus" size={18} />
+                                        <span class="topbar-btn-label">{t($locale, 'shell.conversations.new')}</span>
+                                    </button>
+                                {/if}
                                 {@render inspectorActions(true)}
                                 {@render searchAction(true)}
                                 {#if active}
@@ -4714,7 +4720,7 @@
                             <p class="notice" role="status">{cancellationNotice ? t($locale, cancellationNotice) : statusNotice}</p>
                         {/if}
                         {#if $hostDisconnected}
-                            <ChatErrorStrip formattedError={t($locale, 'settings.connections.host.offline')}
+                            <InlineError formattedError={t($locale, 'settings.connections.host.offline')}
                                 canRetry reconnect busy={reconnectingHost || hydratingControls} onretry={() => void reconnectHost()} />
                         {:else if !hydratingControls && (permissionReadFailed || (permissionChange && !permissionSaving))}
                             <div class="permission-recovery settings-recovery" role="alert">
@@ -4724,7 +4730,7 @@
                                 <button type="button" onclick={() => void retryPermission()}>{t($locale, 'chatOverview.retry')}</button>
                             </div>
                         {:else if formattedError}
-                            <ChatErrorStrip {formattedError} canRetry={canRetryError && !permissionBlocked} onretry={() => void retryFailedTurn()} ondismiss={() => { error = ''; lastFailedPrompt = null; }} />
+                            <InlineError {formattedError} canRetry={canRetryError && !permissionBlocked} onretry={() => void retryFailedTurn()} ondismiss={() => { error = ''; lastFailedPrompt = null; }} />
                         {/if}
 
                         <div class="composer-anchor">
@@ -4749,7 +4755,14 @@
                                 </div>
                             {/if}
                             {#if expertPickerOpen}
-                                <ChatExpertPicker experts={filteredExperts} loading={expertsLoading} failed={expertDirectoryFailed} highlightIdx={expertHighlightIdx} resolveAccent={resolveExpertAccent} bind:popupEl={expertPopupEl} onselect={selectExpert} onrefresh={() => void ensureExpertsLoaded(true)} onmanage={() => { closeExpertPicker(); expertManagerOpen = true; }} />
+                                <ChatExpertPicker
+                                    experts={filteredExperts} labels={expertLabels} hasFilter={!!expertQuery.trim()}
+                                    loading={!!expertDirectoryRequest} failed={expertDirectoryFailed}
+                                    highlightIdx={expertHighlightIdx} resolveAccent={resolveExpertAccent}
+                                    bind:popupEl={expertPopupEl} onselect={selectExpert}
+                                    onrefresh={() => void ensureExpertsLoaded(true)}
+                                    onmanage={() => { closeExpertPicker(); expertManagerOpen = true; }}
+                                />
                             {/if}
 
                             {#if viewportWidth > 760}{@render composerContext()}{/if}
@@ -4773,20 +4786,9 @@
                                 {/if}
                                 {#key active?.conversationId}
                                 {#if queuedMessages.length > 0}
-                                    <div class="queued-messages-tray" transition:slide={{ duration: 160 }} data-testid="queued-messages-tray" role="region" aria-label={t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}>
-                                        <div class="queued-tray-head"><span class="queued-tray-dot" aria-hidden="true"></span><span>{t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}</span></div>
-                                        <div class="queued-tray-list">
-                                            {#each queuedMessages as item (item.id)}
-                                                <div class="queued-item" class:steering={item.mode === 'steer'}>
-                                                    <span class="queued-item-text" title={item.content}>{item.content}</span>
-                                                    <div class="queued-item-actions">
-                                                        <button type="button" class="queued-steer-btn" disabled={queueBusy || permissionBlocked || hydratingControls || cancelling} onclick={() => void steerQueuedNow(item.id)}>{t($locale, streaming ? 'chatPage.interruptAndSend' : 'chatPage.steerNow')}</button>
-                                                        <button type="button" class="chip-remove" title={t($locale, 'chatPage.queueRemove')} aria-label={t($locale, 'chatPage.queueRemove')} disabled={queueBusy} onclick={() => void removeQueuedItem(item.id, item.content)}>×</button>
-                                                    </div>
-                                                </div>
-                                            {/each}
-                                        </div>
-                                    </div>
+                                    <ChatMessageQueue items={queuedMessages} {streaming} busy={queueBusy}
+                                        steerDisabled={permissionBlocked || hydratingControls || cancelling}
+                                        onSteer={steerQueuedNow} onRemove={removeQueuedItem} />
                                 {/if}
                                 {/key}
                                 {#if quotedMessage}
@@ -5098,7 +5100,10 @@
     .topbar-lock { margin-inline: 6px; }
     .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: 13px; font-weight: 550; }
     .handoff-action.owned { background: var(--content); color: var(--canvas); }
-    @media (max-width: 480px) { .handoff-action { min-height: 40px; padding-inline: 8px; } .handoff-action :global(svg) { display: none; } }
+    @media (max-width: 480px) {
+        .handoff-action { min-height: 44px; min-width: 44px; justify-content: center; padding-inline: 6px; }
+        .handoff-action :global(svg) { display: none; }
+    }
     .handoff-note { animation: reveal-handoff var(--motion-base) ease-out; }
     .handoff-mask[aria-busy=true] .handoff-note { animation-delay: var(--motion-fast); animation-fill-mode: backwards; }
     @keyframes reveal-handoff { from { transform: translateY(6px); opacity: 0; } }
@@ -5148,24 +5153,7 @@
     .composer-toolbar { flex: 0 1 auto; min-width: 0; height: 34px; display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
     .composer-toolbar::-webkit-scrollbar { display: none; }
     .composer-staged-chips { padding-bottom: 8px; border-bottom: 1px solid var(--hairline); }
-    .queued-messages-tray { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--hairline); }
     @keyframes queueTrayIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-    .queued-tray-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
-    .queued-tray-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0.7; }
-    .queued-tray-list { display: flex; flex-direction: column; gap: 4px; max-height: 112px; overflow-y: auto; }
-    .queued-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--hairline); transition: border-color 140ms ease, background-color 140ms ease; }
-    .queued-item.steering { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-    .queued-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--content); }
-    .queued-item-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-    .queued-steer-btn { min-height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--composer-pill-bg); color: var(--content); font-size: 11.5px; font-weight: 550; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease; }
-    .queued-steer-btn:hover:not(:disabled) { background: var(--accent); color: var(--on-accent, var(--canvas)); border-color: transparent; }
-    .queued-steer-btn:active:not(:disabled) { transform: scale(0.96); }
-    @media (pointer: coarse), (max-width: 760px) {
-        .queued-item { padding: 2px 2px 2px 8px; }
-        .queued-item-actions { gap: 2px; }
-        .queued-item-actions button { min-width: 44px; min-height: 44px; margin: 0; }
-        .queued-steer-btn { border-color: transparent; background: transparent; font-size: 13px; font-weight: 600; }
-    }
     .composer-queue-btn { animation: queueTrayIn 160ms cubic-bezier(0.22, 1, 0.36, 1); }
     .composer-anchor { position: relative; }
     .inspector-split-wrap { position: relative; display: flex; min-height: 0; flex-shrink: 0; }
@@ -5323,7 +5311,7 @@
         .composer-box { padding: 10px 12px 8px; border-radius: var(--radius-floating, 26px); }
         .composer-toolbar { padding-bottom: 0; }
     }
-    @media (pointer: coarse) {
+    @media (pointer: coarse), (max-width: 760px) {
         .workspace-topbar { height: auto; min-height: 52px; }
         .workspace-topbar .icon-btn,
         .workspace-topbar .topbar-pill,
@@ -5338,7 +5326,7 @@
         .composer-toolbar-wrap.has-overflow-right::after,
         .topbar-more .host-status-dot { display: none; }
         .composer-toolbar { height: auto; min-height: 44px; overflow: visible; gap: 2px; }
-        .topbar-actions { overflow: visible; max-width: none; }
+        .topbar-actions { overflow: visible; max-width: none; gap: 2px; }
         .topbar-more { --control-hit-size: 44px; }
         .topbar-more .topbar-icon-pill {
             display: flex; justify-content: flex-start; width: 100%; min-height: 44px; height: auto; gap: 10px;

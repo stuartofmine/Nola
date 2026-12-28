@@ -89,7 +89,10 @@ nonisolated enum IOSConversationSource: Sendable {
         switch self {
         case .local(let runtime, let id):
             value = try await runtime.executeQueryAsync(AppleContinuityCommand(type: "conversation_handoff_status", conversation_id: id))
-        case .host(let client): value = try await client.status()
+        case .host(let client):
+            value = try await IOSHostReadGate.read(from: client.host.endpoint.baseURL) {
+                try await client.status()
+            }
         }
         guard AppleRemoteHostAPI.sameOwner(value.conversation_id, id) else { throw AppleContinuityError.invalid }
         return value

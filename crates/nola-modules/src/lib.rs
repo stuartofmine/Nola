@@ -20,6 +20,8 @@ pub mod custom_tools;
 pub mod data_sources;
 pub mod imap_source;
 pub mod intelligent_ui;
+#[cfg(target_os = "ios")]
+pub mod ios_workspace;
 pub mod source_access;
 pub mod goal_worker;
 pub mod goals_sops;

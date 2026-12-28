@@ -786,11 +786,13 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return friendlyHostError(error, baseURL: baseURL)
     }
 
-    public static func validateToken(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, expectedHostID: String? = nil) async throws {
+    public static func validateToken(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, expectedHostID: String? = nil, retry: Bool = true) async throws {
         try requireAllowedTransport(baseURL)
         try await withTransientEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, expectedHostID: expectedHostID, registerPairedIfUnset: false) { ep in
             let req = try AppleRemoteHostHTTP.makeRequest(url: ep.url(path: "me"), method: "GET", token: token, clientName: "nola-ios", timeout: 50, mobileCryptoHeader: false, clearAuthorizationHeader: true)
-            _ = try await AppleRemoteHostHTTP.send(req, session: ep.session)
+            try await IOSHostReadGate.read(from: baseURL, retry: retry) {
+                _ = try await AppleRemoteHostHTTP.send(req, session: ep.session)
+            }
         }
     }
 
@@ -800,8 +802,10 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     public static func fetchHostAgentSettings(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, modelsOnly: Bool = false, expectedHostID: String? = nil) async throws -> HostAgentSettings {
         try await withTransientEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, expectedHostID: expectedHostID) { ep in
-            let decoded = try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: ep, modelsOnly: modelsOnly, timeout: 45)
-            return try AppleJSONCodec.decoder.decode(HostAgentSettings.self, from: JSONSerialization.data(withJSONObject: decoded))
+            try await IOSHostReadGate.read(from: baseURL) {
+                let decoded = try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: ep, modelsOnly: modelsOnly, timeout: 45)
+                return try AppleJSONCodec.decoder.decode(HostAgentSettings.self, from: JSONSerialization.data(withJSONObject: decoded))
+            }
         }
     }
 
@@ -838,7 +842,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let start = CFAbsoluteTimeGetCurrent()
         let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
         do {
-            try await validateToken(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, expectedHostID: expectedHostID)
+            try await validateToken(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, expectedHostID: expectedHostID, retry: false)
             return (true, max(1, Int(((CFAbsoluteTimeGetCurrent() - start) * 1000.0).rounded())), transport)
         } catch {
             return (false, nil, transport)
@@ -1478,7 +1482,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                         conversationID: conversationId, afterCursor: afterCursor, hostID: config.expectedHostId,
                         storeEpoch: expectedSourceStoreEpoch)
                     let request = try AppleRemoteHostHTTP.makeRequest(url: url, method: "GET", token: config.token, clientName: "nola-ios", timeout: 35, accept: "text/event-stream", clearAuthorizationHeader: true)
-                    let (stream, response) = try await AppleHTTPBodyStream.open(request, session: ep.session)
+                    let (stream, response) = try await IOSHostReadGate.read(from: config.baseURL) {
+                        try await AppleHTTPBodyStream.open(request, session: ep.session)
+                    }
                     defer { stream.cancel() }
                     if !(200...299).contains(response.statusCode) { throw IOSRunObservationTransportError.http(response.statusCode) }
                     try await AppleSSEFrameParser.consumeFrames(stream: stream) { raw in
@@ -1589,7 +1595,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     func journalRequest<Result: Decodable & Sendable>(_ input: IOSAssistantJournalReadRequest) async throws -> Result {
-        try await pairedReadRequest(input, path: "chat/conversations")
+        try await IOSHostReadGate.read(from: config.baseURL) {
+            try await pairedReadRequest(input, path: "chat/conversations")
+        }
     }
 
     func compactContext(owner: IOSConfirmedTerminalOwner) async throws -> IOSRemoteContextCompactionReceipt {
@@ -1734,7 +1742,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public func v2ListUiSurfaces(conversationId: String) async throws -> [AgentCoreJSONValue] {
-        try await withMappedV2 { try await AppleRemoteHostAPI.v2ListUiSurfacesRaw(endpoint: $0, conversationID: conversationId).compactMap { Self.coreJSONValue(from: $0) } }
+        try await IOSHostReadGate.read(from: config.baseURL) {
+            try await withMappedV2 { try await AppleRemoteHostAPI.v2ListUiSurfacesRaw(endpoint: $0, conversationID: conversationId).compactMap { Self.coreJSONValue(from: $0) } }
+        }
     }
 
     func observeRun(_ input: IOSRunObservationRequest) async throws -> IOSRunObservation? {
@@ -1750,11 +1760,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         if let assistantMessageID = input.assistant_message_id {
             queryItems.append(URLQueryItem(name: "assistant_message_id", value: assistantMessageID))
         }
-        let envelope: IOSRunObservationEnvelope = try await pairedGetRequest(
-            queryItems: queryItems,
-            path: "chat/conversations/\(input.conversation_id)/observe",
-            envelope: .sourceProjection
-        )
+        let envelope: IOSRunObservationEnvelope = try await IOSHostReadGate.read(from: config.baseURL) {
+            try await pairedGetRequest(queryItems: queryItems, path: "chat/conversations/\(input.conversation_id)/observe", envelope: .sourceProjection)
+        }
         return try envelope.validated(for: input)
     }
 
@@ -1764,7 +1772,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let conversation_id: String?
     }
 
-    func conversationPins(_ ids: [String]) async throws -> [String: ConversationPin] {
+    func conversationPins(_ ids: [String], retry: Bool = false) async throws -> [String: ConversationPin] {
         nonisolated struct Response: Decodable, Sendable { let pins: [String: ConversationPin] }
         guard let host = config.expectedHostId else { throw IOSApplicationRuntimeError.invalidResponse }
         var pins: [String: ConversationPin] = [:]
@@ -1773,10 +1781,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             guard let first = page.first, UUID(uuidString: first) != nil else {
                 throw IOSApplicationRuntimeError.invalidResponse
             }
-            let result: Response = try await pairedReadRequest(AgentCoreJSONValue.object([
-                "expected_host_id": .string(host), "operation": .string("read"),
-                "conversation_id": .string(first), "pin_ids": .array(page.map { .string($0) })
-            ]), path: "chat/conversations/\(first)/configuration")
+            let result: Response = try await IOSHostReadGate.read(from: config.baseURL, retry: retry && start == 0) {
+                try await pairedReadRequest(AgentCoreJSONValue.object([
+                    "expected_host_id": .string(host), "operation": .string("read"),
+                    "conversation_id": .string(first), "pin_ids": .array(page.map { .string($0) })
+                ]), path: "chat/conversations/\(first)/configuration")
+            }
             for (id, pin) in result.pins {
                 guard page.contains(id), pin.configurationRevision > 0 else { throw IOSApplicationRuntimeError.invalidResponse }
                 pins[id] = pin
@@ -1817,11 +1827,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
               (expectedRevision == nil) == (profile == nil) else {
             throw IOSApplicationRuntimeError.rejected("Permission configuration pairing changed")
         }
-        let value: IOSRemotePermissionConfiguration = try await pairedReadRequest(Request(
+        let request = Request(
             operation: profile == nil ? "read" : "patch", expected_host_id: owner.source_host_id,
             client_id: owner.client_id, conversation_id: owner.conversation_id,
             expected_run_id: owner.submission_id, assistant_message_id: owner.assistant_message_id,
-            expected_revision: expectedRevision, permission_profile: profile, minimum_policy_revision: minimumPolicyRevision), path: "chat/conversations/\(owner.conversation_id)/configuration")
+            expected_revision: expectedRevision, permission_profile: profile, minimum_policy_revision: minimumPolicyRevision)
+        let value: IOSRemotePermissionConfiguration = try await IOSHostReadGate.read(from: config.baseURL, automatic: profile == nil) {
+            try await pairedReadRequest(request, path: "chat/conversations/\(owner.conversation_id)/configuration")
+        }
         try value.validate(conversationID: owner.conversation_id, runID: owner.submission_id)
         if value.owner.kind == .remote, value.owner.identity != owner {
             throw IOSApplicationRuntimeError.rejected("Permission configuration source identity changed")
@@ -2081,10 +2094,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     /// Read the same Host contract through this owner's configured transport.
     /// Capability refresh and inference must not use different connections.
-    func hostAgentSettings() async throws -> HostAgentSettings {
+    func hostAgentSettings(retry: Bool = false) async throws -> HostAgentSettings {
         do {
-            return try AppleJSONCodec.decoder.decode(HostAgentSettings.self,
-                from: JSONSerialization.data(withJSONObject: try await hostModelSettings()))
+            return try await IOSHostReadGate.read(from: config.baseURL, retry: retry) {
+                try AppleJSONCodec.decoder.decode(HostAgentSettings.self,
+                    from: JSONSerialization.data(withJSONObject: try await hostModelSettings()))
+            }
         } catch {
             throw Self.friendlyHostError(error, baseURL: config.baseURL)
         }

@@ -373,7 +373,7 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
-    let effective_workspace_root = match crate::turn_context::turn_workspace(sess.as_ref(), &suite.workspace_root) {
+    let effective_workspace_root = match crate::turn_context::turn_workspace(&store, sess.as_ref(), &suite.workspace_root) {
         Ok(root) => root,
         Err((code, message)) => {
             let _ = respond_api_json(req, 404, &json!({"error": code, "message": message}), crypto_tok.as_deref());

@@ -5,8 +5,10 @@ import CryptoKit
 
 @MainActor
 enum IOSPreparedHostOutputAdmission {
-    static func httpRoute(configuration: OpenAIProvider.Config, provider: String) throws -> AgentCoreJSONValue {
-        guard var url = URLComponents(url: configuration.baseURL, resolvingAgainstBaseURL: false),
+    static func httpRoute(configuration: OpenAIProvider.Config, provider: String,
+                          chatGPTPlan: IOSChatGPTPlanRoute? = nil) throws -> AgentCoreJSONValue {
+        let endpointURL = chatGPTPlan.flatMap { URL(string: $0.endpoint) } ?? configuration.baseURL
+        guard var url = URLComponents(url: endpointURL, resolvingAgainstBaseURL: false),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil, url.fragment == nil else {
@@ -38,14 +40,17 @@ enum IOSPreparedHostOutputAdmission {
         }
         // Core verifies canonical URL spelling. Do not decode/re-encode path
         // escapes to imitate WHATWG normalization or conceal a different route.
+        let credential: AgentCoreJSONValue = chatGPTPlan.map {
+            .object(["kind": .string("account"), "account_id": .string($0.account)])
+        } ?? source(!configuration.apiKey.isEmpty)
         return .object([
-            "kind": .string("http"), "protocol": .string(wireProtocol), "siwc_account": .null,
+            "kind": .string("http"), "protocol": .string(chatGPTPlan?.wireProtocol ?? wireProtocol), "siwc_account": .null,
             "output_token_field": .string(field), "provider": .string(provider),
-            "endpoint": .string(endpoint), "model": .string(configuration.model),
+            "endpoint": .string(endpoint), "model": .string(chatGPTPlan?.model ?? configuration.model),
             "endpoint_query_sha256": query.map { .string(sha($0)) } ?? .null,
             "endpoint_query_source": source(query != nil),
             "credential_sha256": .string(sha(configuration.apiKey)),
-            "credential_source": source(!configuration.apiKey.isEmpty),
+            "credential_source": credential,
         ])
     }
 
@@ -55,8 +60,7 @@ enum IOSPreparedHostOutputAdmission {
     }
 
     static func admit(route: AgentCoreJSONValue, outputTokens: Int,
-        using runtime: IOSApplicationRuntime? = IOSApplicationRuntime.shared) throws -> AgentCoreJSONValue {
-        guard let runtime else { throw IOSApplicationRuntimeError.applicationUnavailable }
+        using runtime: IOSApplicationRuntime) throws -> AgentCoreJSONValue {
         guard outputTokens > 0 else { throw IOSApplicationRuntimeError.invalidResponse }
         let limits: AgentCoreJSONValue = .object(["route": route,
             "max_input_tokens": .null, "max_output_tokens": .null, "max_total_tokens": .null])

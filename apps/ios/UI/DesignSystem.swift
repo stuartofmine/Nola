@@ -37,9 +37,10 @@ struct DesignTokens {
     static let choiceSelectedFillColor = mobileColor(0x18181B, 0xF5F5F7)
     static let choiceSelectedForegroundColor = mobileColor(0xFFFFFF, 0x000000)
     static let choiceSelectedBorderColor = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.24) : .clear })
-    static let userBubbleColor = mobileColor(0x18181B, 0x2A2A2D)
-    static let userBubbleForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
-    static let userBubbleBorderColor = mobileColor(0x18181B, 0x323238)
+    static let userBubbleColor = mobileColor(0xE8E8ED, 0x2C2C2E)
+    static let userBubbleForegroundColor = mobileColor(0x18181B, 0xF5F5F7)
+    static let userBubbleBorderColor = mobileColor(0xE5E5EA, 0x3E3E44)
+    static let userBubbleMentionColor = mobileColor(0x1D4ED8, 0x94C4FF)
     static let secondaryBackgroundColor = rowFillColor
     static let mutedFillColor = secondaryBackgroundColor
     static let switchTintColor = successColor
@@ -464,6 +465,81 @@ struct NolaIconBadge: View {
             .foregroundColor(tint)
             .frame(width: size, height: size)
             .background(Circle().fill(tint.opacity(DesignTokens.overlayMediumOpacity)))
+    }
+}
+
+/// A choice has the same reading order on the first chat and in Connections.
+/// The surrounding Button or disclosure owns the interaction and its full hit area.
+struct NolaSetupLabel<Accessory: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var iconSize = DesignTokens.iconBadgeSizeLarge
+    let icon: String
+    let title: String
+    let detail: String?
+    @ViewBuilder var accessory: () -> Accessory
+
+    var body: some View {
+        HStack(spacing: DesignTokens.spacing_md) {
+            if !typeSize.isAccessibilitySize {
+                Image(systemName: icon)
+                    .font(.body.weight(.medium))
+                    .frame(width: iconSize, height: iconSize)
+                    .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md))
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
+                Text(verbatim: title).font(.body.weight(.semibold))
+                if let detail, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(.subheadline)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            accessory()
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
+        }
+        .foregroundStyle(DesignTokens.contentColor)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightCompact, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A whole, empty page can have one primary action and an optional way back.
+/// Embedded lists use NolaInlineEmptyState instead.
+struct NolaEmptyPage<Actions: View>: View {
+    let icon: String
+    let title: LocalizedStringKey
+    var message: LocalizedStringKey?
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        VStack(spacing: DesignTokens.spacing_lg) {
+            Image(systemName: icon)
+                .font(.title.weight(.medium))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
+                .accessibilityHidden(true)
+            VStack(spacing: DesignTokens.spacing_sm) {
+                Text(title).font(.title3.weight(.semibold))
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .accessibilityAddTraits(.isHeader)
+                if let message {
+                    Text(message).font(.subheadline)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: DesignTokens.spacing_xs) { actions() }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill, horizontalPadding: DesignTokens.spacing_xl))
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, DesignTokens.spacing_xl)
+        .padding(.vertical, DesignTokens.spacing_xl * 2)
+        .frame(maxWidth: .infinity)
     }
 }
 

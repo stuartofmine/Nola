@@ -85,6 +85,12 @@ struct MacExtensionsCenterView: View {
         }
     }
 
+    private struct CatalogRequest: Equatable {
+        let source: SourceFilter
+        let refresh: Int
+    }
+    @State private var refreshVersion = 0
+    @State private var showsRefreshProgress = false
     @StateObject private var catalog: MacExtensionsCatalogLoader
     private var items: [MacExtensionItem] { catalog.items }
     @StateObject private var navigation: MacExtensionsNavigationState
@@ -98,10 +104,9 @@ struct MacExtensionsCenterView: View {
         nonmutating set { navigation.query = newValue }
     }
     private var isLoading: Bool { catalog.isLoading }
-    private var errorMessage: String? {
-        get { catalog.errorMessage }
-        nonmutating set { catalog.errorMessage = newValue }
-    }
+    // A background catalog refresh may complete after an edit fails.
+    // Keep the action failure visible until it is handled.
+    @State private var actionError: String?
     @State private var pendingRemoval: MacExtensionItem?
     @State private var mcpEditorMode: MacMCPServerEditorMode?
     @State private var mcpOpenRequest: UUID?
@@ -132,13 +137,13 @@ struct MacExtensionsCenterView: View {
         _catalog = StateObject(wrappedValue: catalog ?? MacExtensionsCatalogLoader(
             local: { try await MacExtensionsService.shared.localExtensions(workspaceURL: $0, store: store, kinds: requestedKinds) },
             host: {
-                guard await remoteHost.isConfigured() else { return [] }
+                guard await remoteHost.isConfigured() else { return nil }
                 return try await remoteHost.fetchExtensions()
             },
             removedSkills: { requestedKinds.contains(.skill) ? try MacBuiltInSkillRegistry.hasRemovedSkills(store: store) : false },
             kinds: requestedKinds,
             useSharedCache: store === MacApplicationPort.shared,
-            initialIncludeHost: navigation.sourceFilter != .thisMac,
+            initialIncludeLocal: navigation.sourceFilter != .connectedHost,
             initialWorkspaceURL: activeWorkspaceURL
         ))
         self.activeWorkspaceURL = activeWorkspaceURL
@@ -152,19 +157,29 @@ struct MacExtensionsCenterView: View {
     var body: some View {
         Group {
             if let selectedItem {
-                MacExtensionDetail(item: selectedItem, store: store, navigation: navigation, externalErrorMessage: $catalog.errorMessage,
+                MacExtensionDetail(item: selectedItem, store: store, navigation: navigation, externalErrorMessage: $actionError,
                                    onClose: { selectedID = nil }, onEnabledChange: { setEnabled($0, for: selectedItem) },
                                    onRemove: { pendingRemoval = selectedItem }, onSaved: { refresh() }).id(selectedItem.id)
             } else { catalogContent }
         }
         .toolbar(removing: .sidebarToggle)
-        .task(id: activeWorkspaceURL) {
-            let resolved: URL?
-            if let activeWorkspaceURL { resolved = activeWorkspaceURL }
-            else { resolved = await MacSecurityScopedBookmarkStore.shared.restoreWorkspaceAsync() }
-            guard !Task.isCancelled else { return }
-            workspaceURL = resolved
-            await load(includeHost: sourceFilter != .thisMac)
+        .onChange(of: activeWorkspaceURL) { _, url in
+            workspaceURL = url
+            refresh()
+        }
+        .task(id: CatalogRequest(source: sourceFilter, refresh: refreshVersion)) {
+            if workspaceURL == nil, sourceFilter != .connectedHost {
+                let resolved = await MacSecurityScopedBookmarkStore.shared.restoreWorkspaceAsync()
+                guard !Task.isCancelled else { return }
+                workspaceURL = resolved
+            }
+            await load()
+        }
+        .task(id: catalog.isRefreshing) {
+            showsRefreshProgress = false
+            guard catalog.isRefreshing else { return }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            showsRefreshProgress = catalog.isRefreshing
         }
         .task {
             guard showsPageHeader, showsBrowserIntegration else { return }
@@ -174,7 +189,6 @@ struct MacExtensionsCenterView: View {
             guard showsPageHeader, showsBrowserIntegration else { return }
             chromeSnapshot = MacChromeMessagingService.shared.snapshot()
         }
-        .onChange(of: sourceFilter) { _, source in Task { await load(includeHost: source != .thisMac) } }
         .confirmationDialog(macExtensionsText("mac.extensions.remove.title", "Remove extension?"),
                             isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                             titleVisibility: .visible, presenting: pendingRemoval) { item in
@@ -197,7 +211,7 @@ struct MacExtensionsCenterView: View {
             MacGitHubSkillInstallSheet(store: store, onInstalled: { refresh() }, onClose: { isGitHubSkillInstallPresented = false })
         }
         .onDisappear { catalog.invalidate() }
-        .animation(.easeOut(duration: 0.18), value: errorMessage)
+        .animation(.easeOut(duration: 0.18), value: actionError ?? catalog.errorMessage)
     }
 
     private var catalogContent: some View {
@@ -213,59 +227,69 @@ struct MacExtensionsCenterView: View {
                         }.macToolbarIcon().help(chromeConnectionDescription)
                             .accessibilityLabel(macExtensionsText("mac.extensions.chrome.title", "Chrome Extension")).accessibilityValue(chromeConnectionDescription)
                     }
-                    Button(action: refresh) { Image(systemName: "arrow.clockwise") }
-                        .macToolbarIcon().disabled(isLoading)
+                    Button(action: refresh) { refreshIcon }
+                        .macToolbarIcon().disabled(catalog.isRefreshing)
                         .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
                         .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
                 }
             }
-            if let errorMessage {
-                MacInlineNotice(title: macExtensionsText("mac.extensions.error.title", "Extensions Error"), message: errorMessage, kind: .failure, dismiss: { self.errorMessage = nil })
+            let visible = filteredItems
+            if let message = actionError ?? (visible.isEmpty ? nil : catalog.errorMessage) {
+                MacInlineNotice(title: actionError == nil ? String(localized: "mac.extensions.error.title") : String(localized: "mac.extensions.action.failed"),
+                                message: message, kind: .failure, dismiss: {
+                    if actionError != nil { actionError = nil } else { catalog.errorMessage = nil }
+                })
                     .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, MacDesignTokens.Spacing.sm).transition(.opacity.combined(with: .move(edge: .top)))
             }
             catalogToolbar
             Divider().opacity(0.55)
-            if isLoading && items.isEmpty {
+            if isLoading && visible.isEmpty {
                 MacLoadingState(macExtensionsText("mac.extensions.loading", "Discovering extensions…"))
+            } else if visible.isEmpty {
+                emptyCatalog
             } else {
-                MacExtensionGallery(items: filteredItems, emptyDescription: emptyDescription, onSelect: { selectedID = $0.id },
+                MacExtensionGallery(items: visible, onSelect: { selectedID = $0.id },
                                     onEnabledChange: { setEnabled($1, for: $0) }, onRemove: { pendingRemoval = $0 }, onEditMCP: { openMCPEditor(for: $0) })
+                    .id(sourceFilter)
             }
         }.background(MacPageBackground())
     }
 
-    @ViewBuilder
-    private var localCatalogActions: some View {
-        if sourceFilter != .connectedHost {
-            scopeMenu
-            if visibleKinds.contains(.skill) {
-                installGitHubSkillButton
+    private func catalogActions(compactWorkspace: Bool) -> some View {
+        HStack(spacing: 10) {
+            if sourceFilter != .connectedHost {
+                if compactWorkspace { scopeMenu.labelStyle(.iconOnly) }
+                else { scopeMenu }
+                if visibleKinds.contains(.skill) { installGitHubSkillButton }
+                if visibleKinds.contains(.mcp) { addMCPButton }
             }
-            if visibleKinds.contains(.mcp) {
-                addMCPButton
-            }
+            if !showsPageHeader { toolbarRefreshButton }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func inlineToolbar(compactWorkspace: Bool) -> some View {
+        HStack(spacing: 12) {
+            sourceSegments
+            catalogActions(compactWorkspace: compactWorkspace)
+            Spacer(minLength: 8)
+            searchField.frame(width: 248)
         }
     }
 
     private var catalogToolbar: some View {
+        // A workspace name can be longer than the entire toolbar. Trade its
+        // label for the folder icon before compressing the primary actions.
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                sourcePicker
-                localCatalogActions
-                if !showsPageHeader {
-                    toolbarRefreshButton
-                }
-                Spacer(minLength: 8)
-                searchField.frame(width: 248)
-            }
-
+            inlineToolbar(compactWorkspace: false)
+            inlineToolbar(compactWorkspace: true)
             VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     sourcePicker
                     Spacer(minLength: 6)
-                    localCatalogActions
-                    if !showsPageHeader {
-                        toolbarRefreshButton
+                    ViewThatFits(in: .horizontal) {
+                        catalogActions(compactWorkspace: true)
+                        catalogActions(compactWorkspace: true).labelStyle(.iconOnly)
                     }
                 }
                 searchField.frame(maxWidth: .infinity)
@@ -307,7 +331,7 @@ struct MacExtensionsCenterView: View {
                             }.value
                             refresh()
                         } catch {
-                            errorMessage = error.localizedDescription
+                            actionError = error.localizedDescription
                         }
                     }
                 } label: {
@@ -328,8 +352,9 @@ struct MacExtensionsCenterView: View {
         }
         .menuStyle(MacPillMenuStyle(height: 28))
         .foregroundStyle(workspaceURL == nil ? Color.secondary : MacDesignColor.brand)
-        .help(macExtensionsText("mac.extensions.action.choose_workspace", "Choose Workspace"))
+        .help(workspaceURL?.path ?? macExtensionsText("mac.extensions.action.choose_workspace", "Choose Workspace"))
         .accessibilityLabel(macExtensionsText("mac.extensions.action.choose_workspace", "Choose Workspace"))
+        .accessibilityValue(workspaceURL?.lastPathComponent ?? "")
     }
 
     private var installGitHubSkillButton: some View {
@@ -349,32 +374,37 @@ struct MacExtensionsCenterView: View {
 
     private func toolbarActionButton(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol).font(.system(size: 12, weight: .medium))
+            Label(title, systemImage: symbol).font(.system(size: 12, weight: .medium)).lineLimit(1)
         }
-        .buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(isLoading)
-        .accessibilityIdentifier(id)
+        .buttonStyle(MacActionButtonStyle()).controlSize(.small)
+        .help(title).accessibilityLabel(title).accessibilityIdentifier(id)
+    }
+
+    private var refreshIcon: some View {
+        Image(systemName: "arrow.clockwise")
+            .opacity(showsRefreshProgress ? 0 : 1)
+            .overlay { if showsRefreshProgress { ProgressView().controlSize(.small) } }
     }
 
     private var toolbarRefreshButton: some View {
-        Button(action: refresh) { Image(systemName: "arrow.clockwise") }
-            .buttonStyle(.borderless).disabled(isLoading)
+        Button(action: refresh) { refreshIcon }
+            .buttonStyle(MacInlineIconButtonStyle()).disabled(catalog.isRefreshing)
             .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
             .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
     }
 
-    private var sourcePickerOptions: some View {
-        ForEach(SourceFilter.allCases) { Text($0.title).tag($0) }
+    private var sourceSegments: some View {
+        MacSegmentedTabBar(options: SourceFilter.allCases, selection: $navigation.sourceFilter, title: \.title)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private var sourcePicker: some View {
         ViewThatFits(in: .horizontal) {
-            MacSegmentedTabBar(
-                options: SourceFilter.allCases,
-                selection: $navigation.sourceFilter,
-                title: \.title
-            )
-            Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) { sourcePickerOptions }
-                .labelsHidden().pickerStyle(.menu)
+            sourceSegments
+            Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) {
+                ForEach(SourceFilter.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.menu).layoutPriority(1)
         }
     }
 
@@ -383,9 +413,10 @@ struct MacExtensionsCenterView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-            TextField(macExtensionsText("mac.extensions.search", "Search Skills and MCP"), text: $navigation.query)
+            TextField(visibleKinds.count == 1 ? String(localized: "Search") : macExtensionsText("mac.extensions.search", "Search Skills and MCP"), text: $navigation.query)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
+                .accessibilityIdentifier("mac.extensions.search")
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -415,7 +446,8 @@ struct MacExtensionsCenterView: View {
 
     private var filteredItems: [MacExtensionItem] {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return catalogItems.filter { item in
+        return items.filter { item in
+            guard visibleKinds.contains(item.kind) else { return false }
             let sourceMatches: Bool
             switch sourceFilter {
             case .all: sourceMatches = true
@@ -427,10 +459,6 @@ struct MacExtensionsCenterView: View {
                 || item.title.localizedCaseInsensitiveContains(normalized)
                 || item.detail.localizedCaseInsensitiveContains(normalized)
         }
-    }
-
-    private var catalogItems: [MacExtensionItem] {
-        items.filter { visibleKinds.contains($0.kind) }
     }
 
     private var navigationTitle: String {
@@ -448,19 +476,37 @@ struct MacExtensionsCenterView: View {
         return items.first { $0.id == selectedID }
     }
 
-    private var emptyDescription: String {
-        if sourceFilter == .connectedHost {
-            return macExtensionsText("mac.extensions.empty.host", "Configure Connected Host, then refresh to load its managed extensions.")
+    @ViewBuilder private var emptyCatalog: some View {
+        if let errorMessage = catalog.errorMessage {
+            MacEmptyState("mac.extensions.error.title", verbatimDescription: errorMessage, symbol: "exclamationmark.circle") {
+                Button(String(localized: "Retry"), action: refresh)
+            }
+        } else if sourceFilter == .connectedHost && catalog.hostConfigured != true {
+            MacEmptyState("mac.extensions.host.missing", description: "mac.extensions.empty.host", symbol: "desktopcomputer") {
+                Button(String(localized: "Connections")) {
+                    MacMainChatNavigationHandoff.openConnectionsTabInMainWorkspace(section: .remoteHost, openWindow: nil)
+                }
+                .accessibilityIdentifier("mac.extensions.connect")
+            }
+        } else if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            MacEmptyState("bot_caps_empty", description: "Adjust the filters or search query.", symbol: "magnifyingglass") {
+                Button(String(localized: "Clear search")) { query = "" }
+                    .accessibilityIdentifier("mac.extensions.clearFilter")
+            }
+        } else if sourceFilter == .connectedHost {
+            MacEmptyState("mac.extensions.empty.remote", description: "mac.extensions.context.managed_host", symbol: "desktopcomputer") {}
+        } else if visibleKinds == [.mcp] {
+            MacEmptyState("mac.extensions.empty.mcp", description: "mac.extensions.empty.mcp.detail", symbol: "server.rack") {}
+        } else {
+            MacEmptyState("mac.extensions.empty.title", description: "mac.extensions.empty.local", symbol: "shippingbox") {}
         }
-        return macExtensionsText("mac.extensions.empty.local", "Built-in Skills and extensions from the selected workspace appear here.")
     }
 
-    private func refresh() {
-        Task { await load(includeHost: sourceFilter != .thisMac) }
-    }
+    private func refresh() { refreshVersion &+= 1 }
 
-    private func load(includeHost: Bool) async {
-        await catalog.load(includeHost: includeHost, workspaceURL: workspaceURL)
+    private func load() async {
+        await catalog.load(includeLocal: sourceFilter != .connectedHost,
+                           includeHost: sourceFilter != .thisMac, workspaceURL: workspaceURL)
         guard !Task.isCancelled, !catalog.isRefreshing, catalog.errorMessage == nil else { return }
         if let selectedID, !filteredItems.contains(where: { $0.id == selectedID }) {
             self.selectedID = nil
@@ -498,7 +544,7 @@ struct MacExtensionsCenterView: View {
                     refresh()
                 }
             } catch {
-                errorMessage = error.localizedDescription
+                actionError = error.localizedDescription
             }
         }
     }
@@ -514,7 +560,7 @@ struct MacExtensionsCenterView: View {
                 mcpEditorMode = .edit(item: item, draft: draft)
             } catch {
                 guard mcpOpenRequest == request, mcpEditorMode == nil else { return }
-                errorMessage = error.localizedDescription
+                actionError = error.localizedDescription
             }
         }
     }
@@ -545,7 +591,7 @@ struct MacExtensionsCenterView: View {
                 try await work()
                 if selectedID == item.id { selectedID = nil }
                 refresh()
-            } catch { errorMessage = error.localizedDescription }
+            } catch { actionError = error.localizedDescription }
         }
     }
 }
@@ -562,28 +608,21 @@ struct MacExtensionCatalogSection: Identifiable, Equatable {
 
 enum MacExtensionCatalog {
     static func sections(for items: [MacExtensionItem]) -> [MacExtensionCatalogSection] {
+        var skills: [MacSkillFunctionalCategory: [MacExtensionItem]] = [:]
+        var others: [MacExtensionItem.Kind: [MacExtensionItem]] = [:]
+        for item in items {
+            if item.kind == .skill {
+                let category = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory ?? .custom
+                skills[category, default: []].append(item)
+            } else {
+                others[item.kind, default: []].append(item)
+            }
+        }
         var sections = MacSkillFunctionalCategory.allCases.compactMap { category in
-            let matching = sorted(items.filter { item in
-                guard item.kind == .skill else { return false }
-                guard let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) else {
-                    return category == .custom
-                }
-                return skillID.functionalCategory == category
-            })
-            return matching.isEmpty ? nil : MacExtensionCatalogSection(
-                kind: .skill,
-                functionalCategory: category,
-                items: matching
-            )
+            skills[category].map { MacExtensionCatalogSection(kind: .skill, functionalCategory: category, items: sorted($0)) }
         }
         sections.append(contentsOf: MacExtensionItem.Kind.allCases.compactMap { kind in
-            guard kind != .skill else { return nil }
-            let matching = sorted(items.filter { $0.kind == kind })
-            return matching.isEmpty ? nil : MacExtensionCatalogSection(
-                kind: kind,
-                functionalCategory: nil,
-                items: matching
-            )
+            others[kind].map { MacExtensionCatalogSection(kind: kind, functionalCategory: nil, items: sorted($0)) }
         })
         return sections
     }
@@ -602,7 +641,6 @@ enum MacExtensionCatalog {
 
 struct MacExtensionGallery: View {
     let items: [MacExtensionItem]
-    let emptyDescription: String
     let onSelect: (MacExtensionItem) -> Void
     let onEnabledChange: (MacExtensionItem, Bool) -> Void
     let onRemove: (MacExtensionItem) -> Void
@@ -647,40 +685,34 @@ struct MacExtensionGallery: View {
     }
 
     var body: some View {
-        if sections.isEmpty {
-            MacEmptyState(LocalizedStringKey(macExtensionsText("mac.extensions.empty.title", "No Extensions")),
-                          description: LocalizedStringKey(emptyDescription), symbol: "shippingbox") {}
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 32) {
-                    ForEach(sections) { section in
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Image(systemName: section.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(MacDesignColor.brand).accessibilityHidden(true)
-                                Text(section.title).font(.system(size: 16, weight: .semibold))
-                                Text("\(section.items.count)")
-                                    .font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7).frame(height: 20)
-                                    .background(Color.primary.opacity(0.045), in: Capsule(style: .continuous))
-                            }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 14)], alignment: .leading, spacing: 14) {
-                                ForEach(section.items) { item in
-                                    MacExtensionGalleryCard(
-                                        item: item,
-                                        onEnabledChange: (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp)) ? { onEnabledChange(item, $0) } : nil,
-                                        action: { onSelect(item) }
-                                    )
-                                    .contextMenu { galleryContextMenu(for: item) }
-                                }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 32) {
+                ForEach(sections) { section in
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: section.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(MacDesignColor.brand).accessibilityHidden(true)
+                            Text(section.title).font(.system(size: 16, weight: .semibold))
+                            Text("\(section.items.count)")
+                                .font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 7).frame(height: 20)
+                                .background(Color.primary.opacity(0.045), in: Capsule(style: .continuous))
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 14)], alignment: .leading, spacing: 14) {
+                            ForEach(section.items) { item in
+                                MacExtensionGalleryCard(
+                                    item: item,
+                                    onEnabledChange: (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp)) ? { onEnabledChange(item, $0) } : nil,
+                                    action: { onSelect(item) }
+                                )
+                                .contextMenu { galleryContextMenu(for: item) }
                             }
                         }
                     }
                 }
-                .padding(MacDesignTokens.Spacing.xxl)
-                .frame(maxWidth: MacDesignTokens.Layout.contentWidth)
-                .frame(maxWidth: .infinity)
             }
+            .padding(MacDesignTokens.Spacing.xxl)
+            .frame(maxWidth: MacDesignTokens.Layout.contentWidth)
+            .frame(maxWidth: .infinity)
         }
     }
 }

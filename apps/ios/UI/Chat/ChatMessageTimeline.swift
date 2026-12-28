@@ -13,15 +13,44 @@ private extension View {
     }
 }
 
+private let transcriptRowSpacing: CGFloat = 20
+
 private struct ChatTranscriptStack<Content: View>: View {
     let compact: Bool
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         if compact {
-            VStack(alignment: .leading, spacing: 20, content: content).scrollTargetLayout()
+            VStack(alignment: .leading, spacing: transcriptRowSpacing, content: content).scrollTargetLayout()
         } else {
-            LazyVStack(alignment: .leading, spacing: 20, content: content).scrollTargetLayout()
+            LazyVStack(alignment: .leading, spacing: transcriptRowSpacing, content: content).scrollTargetLayout()
+        }
+    }
+}
+
+// Keep a single, reachable scroll target in long lazy transcripts. When Core
+// resolves a request the controls leave immediately. Only their measured
+// space is needed while the rest of the transcript moves back into place.
+private struct ChatTimelineEnd: View {
+    let request: HostAgentPermissionRequest?
+    let onDecision: (String, HostAgentPermissionDecision) -> Void
+    @State private var reviewHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ReasoningReveal(expanded: request != nil) {
+                if let request {
+                    HostPermissionDecisionCard(request: request, onPermissionDecision: onDecision)
+                        .id(request.id)
+                        .padding(.bottom, transcriptRowSpacing)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if height.isFinite && height > 0 { reviewHeight = height }
+                        }
+                } else {
+                    Color.clear.frame(height: reviewHeight)
+                }
+            }
+            Color.clear.frame(height: 8)
         }
     }
 }
@@ -315,6 +344,7 @@ struct ChatMessageTimeline: View {
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
     var onQuoteMessage: ((String) -> Void)? = nil
     var scrollToMessageID: Binding<UUID?> = .constant(nil)
+    var scrollToPermissionID: Binding<String?> = .constant(nil)
     var botIdentity: AppleBotReplyIdentity? = nil
 
     var body: some View {
@@ -435,6 +465,19 @@ struct ChatMessageTimeline: View {
                     }
                 }
             }))
+            .onChange(of: scrollToPermissionID.wrappedValue) { _, id in
+                guard let id else { return }
+                scrollToPermissionID.wrappedValue = nil
+                guard pendingHostPermissionRequest?.id == id else { return }
+                cancelFollow()
+                userScrolling = false
+                reengageFollowAtLatestOnDeceleration = false
+                explicitLiveFollow = true
+                followState.followsLatest = true
+                withAnimation(DesignTokens.responsiveAnimation) {
+                    scrollToLatest(with: proxy)
+                }
+            }
             .onChange(of: scrollToMessageID.wrappedValue) { _, targetID in
                 guard let targetID else { return }
                 scrollToCompactionSource(targetID, with: proxy)
@@ -702,9 +745,8 @@ struct ChatMessageTimeline: View {
                                 conversationID: conversationID, message: message,
                                 isLatestAssistant: isLatestAssistant, isStreaming: isActiveAssistant,
                                 isRetrieving: isActiveAssistant && retrievalInProgress,
-                                pendingHostPermissionRequest: ownsInteraction ? pendingHostPermissionRequest : nil,
                                 hasPendingUserQuestion: ownsInteraction && hasPendingUserQuestion,
-                                onHostPermissionDecision: onHostPermissionDecision,
+                                awaitingApproval: ownsInteraction && pendingHostPermissionRequest != nil,
                                 ownerIsRunning: ownerIsRunning, hostPinnedSHA256: resolvedHostPinnedSHA256,
                                 presentMessageEditor: { messageEditorSource = $0 },
                                 onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil,
@@ -729,7 +771,11 @@ struct ChatMessageTimeline: View {
                         .transition(enteringIDs.contains(message.id) ? .opacity.combined(with: .offset(y: 8)) : .identity)
                         .transaction { if enteringIDs.contains(message.id) { $0.animation = .easeOut(duration: 0.19) } }
                     }
-                    Color.clear.frame(height: 8).id(bottomAnchorID)
+                    // Keep reviews outside the assistant's prose measurement. A tall
+                    // approval must not trip the reading ceiling or become an
+                    // unreachable nested scroll target in a lazy history.
+                    ChatTimelineEnd(request: pendingHostPermissionRequest, onDecision: onHostPermissionDecision)
+                        .id(bottomAnchorID)
                 }
             }
             .frame(maxWidth: 760, alignment: .leading)
@@ -812,7 +858,7 @@ struct ChatMessageTimeline: View {
 
     private func scrollToLatest(with proxy: ScrollViewProxy) {
         guard !messages.isEmpty else { return }
-        proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+        proxy.scrollTo(bottomAnchorID, anchor: pendingHostPermissionRequest == nil ? .bottom : .top)
     }
 
     private func cancelFollow() { followGeneration &+= 1 }

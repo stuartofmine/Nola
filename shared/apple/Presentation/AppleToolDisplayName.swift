@@ -60,18 +60,19 @@ nonisolated enum AppleToolDisplayName {
         return CommandDetails(text: command, note: note, options: options)
     }
 
-    static func singleCommand(_ input: AppleCoreJSONValue) -> String? {
-        guard let details = commandDetails(input), details.note == nil, details.options == nil else { return nil }
-        return details.text
-    }
-
-    /// Read only the approved review payload, never a hidden argument source.
-    static func commandText(_ raw: String, tool: String) -> String? {
+    /// Parse only the payload the host supplied for review. Never supplement it
+    /// from the tool record, which can have different disclosure rules.
+    static func reviewedCommand(_ raw: String, tool: String) -> CommandDetails? {
         guard raw.utf8.count <= 32_768, isCommand(tool) else { return nil }
         let prefix = tool + " "
         let json = raw.hasPrefix(prefix) ? raw.dropFirst(prefix.count) : raw[...]
         guard let input = try? AppleJSONCodec.decoder.decode(AppleCoreJSONValue.self, from: Data(json.utf8)) else { return nil }
-        return singleCommand(input)
+        return commandDetails(input)
+    }
+
+    static func commandText(_ raw: String, tool: String) -> String? {
+        guard let details = reviewedCommand(raw, tool: tool), details.note == nil, details.options == nil else { return nil }
+        return details.text
     }
 
     /// Collapsed rows can be visible to others. Use only known executable

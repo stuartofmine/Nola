@@ -468,6 +468,143 @@ struct MacConversationSearchBar: View {
     }
 }
 
+struct MacCommandOutputPanel: View {
+    let title: String
+    let output: String
+    let viewport: CGSize
+    let close: () -> Void
+    @State private var reading = false
+    @State private var copied = false
+    @State private var copyFailed = false
+
+    var body: some View {
+        let availableHeight = viewport.height * 0.23
+        VStack(alignment: .leading, spacing: 6) {
+            actions(expanded: false)
+            if copyFailed { copyError }
+            ViewThatFits(in: .vertical) {
+                preview.fixedSize(horizontal: false, vertical: true)
+                ScrollView { preview }.frame(height: availableHeight)
+                    .id(output)
+            }
+            .frame(maxHeight: availableHeight, alignment: .top)
+            .accessibilityIdentifier("chat.command.output")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onChange(of: output) { copied = false; copyFailed = false }
+        .task(id: copied) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            copied = false
+        }
+        .sheet(isPresented: $reading) {
+            VStack(spacing: 0) {
+                actions(expanded: true).padding(14)
+                if copyFailed { copyError.padding(.bottom, 8) }
+                Divider()
+                MacSelectableResponseText(text: output)
+                    .accessibilityIdentifier("chat.command.reader")
+            }
+            .frame(minWidth: viewport.width * 0.6, idealWidth: viewport.width * 0.88,
+                   minHeight: viewport.height * 0.5, idealHeight: viewport.height * 0.8)
+            .background(MacDesignColor.canvas)
+            .onExitCommand { reading = false }
+        }
+    }
+
+    private var preview: some View {
+        Text(verbatim: output)
+            .font(.body).lineSpacing(3).foregroundStyle(.primary)
+            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var copyError: some View {
+        Text("terminal.copyFailed").font(.body).foregroundStyle(MacDesignColor.danger)
+    }
+
+    private func actions(expanded: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: title).font(.body.monospaced().weight(.semibold))
+                .lineLimit(1).truncationMode(.middle).foregroundStyle(.primary)
+            Spacer()
+            Button {
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(output, forType: .string)
+                copyFailed = !copied
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .help(copied ? String(localized: "Copied") : String(localized: "Copy All"))
+            .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy All"))
+            if !expanded {
+                Button { reading = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                    .help(String(localized: "Expand")).accessibilityLabel(Text("Expand"))
+                    .accessibilityIdentifier("chat.command.expand")
+            }
+            Button {
+                if expanded { reading = false } else { close() }
+            } label: { Image(systemName: "xmark") }
+            .accessibilityLabel(Text("Close")).help(String(localized: "Close"))
+            .accessibilityIdentifier(expanded ? "chat.command.closeReader" : "chat.command.close")
+        }
+        .buttonStyle(MacInlineIconButtonStyle())
+    }
+}
+
+struct MacFirstConversationSetup: View {
+    let model: MacWorkspaceModel
+    let addModel: () -> Void
+    let connectComputer: () -> Void
+
+    var body: some View {
+        let hasDraft = !model.draft.isEmpty || !model.attachments.isEmpty
+        VStack(alignment: .leading, spacing: 16) {
+            Text("chat.setup.title", tableName: "Chat")
+                .font(.title.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 8) {
+                choice("chat.setup.add", detail: "chat.setup.addBody", symbol: "plus", action: addModel)
+                    .accessibilityIdentifier("chat.configureModel")
+                choice("chat.setup.host", detail: "chat.setup.hostBody", symbol: "desktopcomputer", action: connectComputer)
+                    .accessibilityIdentifier("chat.connectHost")
+            }
+            Text("chat.setup.draft", tableName: "Chat")
+                .foregroundStyle(.secondary).font(.callout)
+                .opacity(hasDraft ? 1 : 0)
+                .accessibilityHidden(!hasDraft)
+                .animation(.easeOut(duration: NolaReplyMotion.handoff), value: hasDraft)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.modelSetupPrompt")
+    }
+
+    private func choice(_ title: LocalizedStringKey, detail: LocalizedStringKey,
+                        symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: symbol)
+                    .font(.title3.weight(.medium)).frame(minWidth: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title, tableName: "Chat").font(.headline)
+                    Text(detail, tableName: "Chat").font(.body).lineSpacing(2)
+                }
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward")
+                    .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 4).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(MacHorizontalBarButtonStyle(isSubtle: false))
+    }
+}
+
 struct MacEmptyConversationView: View {
     let onSuggestion: (String) -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -517,7 +654,7 @@ struct MacEmptyConversationView: View {
 
                             Text("Ask a question, drop files, or mention @experts to collaborate.")
                                 .font(.system(size: compact ? 13.5 : 14.5))
-                                .foregroundStyle(Color("NolaTextSecondary"))
+                                .foregroundStyle(Color("NolaTextPrimary"))
                                 .lineSpacing(3)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .multilineTextAlignment(.leading)

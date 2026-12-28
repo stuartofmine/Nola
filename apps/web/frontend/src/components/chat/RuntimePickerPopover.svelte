@@ -2,15 +2,11 @@
     import { tick } from 'svelte';
     import { trackPopoverPosition } from '../../lib/anchoredPopover';
     import PrototypeIcon from '../PrototypeIcon.svelte';
-    import { locale, t } from '../../lib/i18n';
+    import { locale, localizedReasoningEffort, t } from '../../lib/i18n';
     import type { V2ExecutionBackendUsageItem, V2ModelChoice, V2ReasoningEffort } from '../../lib/v2Chat';
 
     const MAX_VISIBLE_EXTERNAL_MODELS = 60;
     const VALID_EFFORTS: ReadonlySet<string> = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
-    const EFFORT_KEYS: Partial<Record<V2ReasoningEffort, string>> = {
-        none: 'chatSession.none', minimal: 'chatSession.minimal', low: 'chatSession.low',
-        medium: 'chatSession.medium', high: 'chatSession.high', xhigh: 'chatSession.xhigh', max: 'chatSession.max',
-    };
 
     let {
         executionBackend = 'nola', externalModelId = '', selectedNolaModelId = '',
@@ -163,8 +159,7 @@
             const base = t($locale, 'chatSession.automatic');
             return defaultEffortHint ? `${base} (${defaultEffortHint})` : base;
         }
-        const key = EFFORT_KEYS[level];
-        return key ? t($locale, key) : level;
+        return localizedReasoningEffort($locale, level);
     }
 
     const formatContextK = (tokens?: number | null) =>

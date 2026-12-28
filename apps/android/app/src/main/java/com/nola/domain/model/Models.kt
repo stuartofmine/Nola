@@ -121,6 +121,7 @@ data class ModelInfo(
 ) {
     enum class ModelSource { Local, Cloud, WebHost }
     val selectionId: String get() = profileId ?: id
+    val isChatGptPlan: Boolean get() = source == ModelSource.Cloud && selectionId.startsWith("chatgpt-plan:")
     val parameterProfileId: String get() = profileId ?: id
 }
 

@@ -200,14 +200,8 @@ object AndroidPermissionReasonLocalizer {
     }
 
     @Composable
-    fun localize(
-        rawReason: String,
-        fallbackTool: String = "",
-    ): String {
-        val trimmed = rawReason.trim()
-        if (trimmed.isEmpty()) return ""
-        val matched = match(trimmed, fallbackTool) ?: return trimmed
-        val resId = stringResForKey(matched.key) ?: return trimmed
+    fun localize(matched: Match, rawReason: String): String {
+        val resId = stringResForKey(matched.key) ?: return rawReason.trim()
         val arg = matched.arg
         if (arg == null) {
             return stringResource(resId)

@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onMount, untrack } from 'svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import InformationEmpty from '../components/InformationEmpty.svelte';
     import { api as base, errorMessage } from '../lib/api';
     import { darkAppearance } from '../lib/appearance';
     import {
@@ -380,17 +381,12 @@
                 onload={syncHostContextToIframe}
             ></iframe>
         {:else if error || $desktopPluginCatalog.error || ($desktopPluginCatalog.ready && !catalogPage)}
-            <section class="plugin-status-card" role="status">
-                <p>{error || $desktopPluginCatalog.error || t($locale, 'plugin.unavailable')}</p>
-                <div class="plugin-status-actions">
-                    {#if error || $desktopPluginCatalog.error}
-                        <button type="button" class="plugin-header-btn" onclick={handleRefresh}>
-                            {t($locale, 'plugin.refresh')}
-                        </button>
-                    {/if}
-                    <a class="plugin-manage-link" href="/capabilities?tab=plugins">{t($locale, 'plugin.title')}</a>
-                </div>
-            </section>
+            <InformationEmpty icon="puzzle" title={t($locale, 'plugin.unavailable')} detail={error || $desktopPluginCatalog.error || undefined}>
+                {#if error || $desktopPluginCatalog.error}
+                    <button type="button" class="primary" onclick={handleRefresh}>{t($locale, 'plugin.refresh')}</button>
+                {/if}
+                <a class="button" class:primary={!error && !$desktopPluginCatalog.error} href="/capabilities?tab=plugins">{t($locale, 'plugin.manage')}</a>
+            </InformationEmpty>
         {:else}
             <p class="content" role="status">{t($locale, 'shell.pageLoading')}</p>
         {/if}

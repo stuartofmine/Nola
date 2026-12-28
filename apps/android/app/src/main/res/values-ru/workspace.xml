@@ -9,7 +9,8 @@
     <string name="composer_command_invalid">Неверная команда или параметры. Введите /.</string>
     <string name="composer_command_no_run">Нет выполняемых задач.</string>
     <string name="workspace_knowledge">Знания</string>
-    <string name="workspace_knowledge_empty">Знания из разговоров пока не сохранены.</string>
+    <string name="workspace_knowledge_empty">Пока нет сохранённых знаний</string>
+    <string name="workspace_knowledge_guide">Сохраняйте заметки или вики в чате. Отсюда можно вернуться к этому чату.</string>
     <string name="workspace_knowledge_failed">Не удалось загрузить знания из разговора. Повторите попытку.</string>
     <string name="workspace_knowledge_open">Открыть исходный разговор</string>
     <string name="tab_information_short">Материалы</string>

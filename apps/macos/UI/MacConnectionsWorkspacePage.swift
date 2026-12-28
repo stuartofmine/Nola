@@ -1153,21 +1153,7 @@ struct MacConnectionsWorkspacePage: View {
             Text(relayLabel("connections.share.runningBadge"))
                 .font(labelFont)
                 .foregroundStyle(.primary)
-            // A loopback address is useful to the local browser only. Never
-            // present it as the address to paste on the other device.
-            if activeSection == .sharing && !info.canConnectDirectly {
-                Link(destination: info.origin) {
-                    Label(relayLabel("connections.remote.openHost"), systemImage: "safari")
-                        .font(bodyFont)
-                }
-                .help(relayLabel("connections.share.mobile.localOnly"))
-                .accessibilityIdentifier("connections.local.openBrowser")
-                .contextMenu {
-                    Button(String(localized: "mac.settings.server.copy_address", table: "ServerCenter")) {
-                        copyValue(info.origin.absoluteString, tag: "client-addr")
-                    }
-                }
-            } else if activeSection == .sharing {
+            if activeSection == .sharing && info.canConnectDirectly {
                 HStack(spacing: 6) {
                     Text(verbatim: info.origin.absoluteString)
                         .font(codeFont)
@@ -1214,24 +1200,6 @@ struct MacConnectionsWorkspacePage: View {
         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
         let forWorker = activeSection == .workerPairing
-        if !forWorker, let status = sharing.status, isOfficialRelays(status.relays) {
-            HStack {
-                if sharing.noticeKey == "connections.share.accountLinked" {
-                    Label(relayLabel("connections.share.accountLinked"), systemImage: "checkmark.circle")
-                } else {
-                    Button {
-                        Task { await sharing.linkAccount(accountSession) }
-                    } label: {
-                        Label(relayLabel("connections.share.linkAccount"), systemImage: "person.crop.circle.badge.plus")
-                    }
-                    .disabled(!sharing.ready)
-                    .accessibilityIdentifier("connections.account.link")
-                }
-                Text(verbatim: String(status.room_id.prefix(8)))
-                    .font(codeFont)
-            }
-            .font(bodyFont)
-        }
         if sharing.noticeKey == "connections.share.addressChanged" {
             Label(relayLabel("connections.share.addressChanged"), systemImage: "arrow.triangle.2.circlepath")
                 .font(bodyFont)
@@ -1344,6 +1312,7 @@ struct MacConnectionsWorkspacePage: View {
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+        .macButtonPointer()
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("connections.share.kind.\(kind.rawValue)")
     }
@@ -1857,6 +1826,22 @@ struct MacConnectionsWorkspacePage: View {
                 MacServerWorkspaceSettings(info: info, embedded: true).id(info.hostID)
                 Divider()
                 if let relayStatus {
+                    if activeSection == .sharing, let sharing, isOfficialRelays(relayStatus.relays) {
+                        if sharing.noticeKey == "connections.share.accountLinked" {
+                            Label(relayLabel("connections.share.accountLinked"), systemImage: "checkmark.circle")
+                                .font(bodyFont)
+                        } else {
+                            Button {
+                                Task { await sharing.linkAccount(accountSession) }
+                            } label: {
+                                Label(relayLabel("connections.share.linkAccount"), systemImage: "person.crop.circle.badge.plus")
+                                    .font(bodyFont)
+                            }
+                            .buttonStyle(MacActionButtonStyle())
+                            .disabled(!sharing.ready)
+                            .accessibilityIdentifier("connections.account.link")
+                        }
+                    }
                     if let key = sharing?.noticeKey, key != "connections.share.addressChanged", key != "connections.share.accountLinked" {
                         Label(relayLabel(key), systemImage: "checkmark.circle").font(bodyFont)
                     }

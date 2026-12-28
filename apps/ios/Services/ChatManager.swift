@@ -135,28 +135,34 @@ import UniformTypeIdentifiers
         return try LocalProvider(model: selected, parameters: parameters, generation: generation)
     }
 
-    static func directCloudProviderConfig(
-        model: ModelInfo, parameters: ModelParameters,
-        reasoningSelection: AgentCoreJSONValue? = nil, reasoningTier: String = "balanced"
-    ) throws -> OpenAIProvider.Config {
+    static func directCloudProviderConfig(profile: IOSResolvedCloudRunProfile, parameters: ModelParameters) throws -> OpenAIProvider.Config {
+        let model = profile.model
         guard !model.isLocal, !model.isWebBackend, let baseURL = model.baseURL.flatMap(URL.init(string:)) else {
             throw NolaError.llm(.notConfigured)
         }
         let apiKey = model.apiKey ?? ""
-        guard !apiKey.isEmpty || model.cloudCredential == .anonymous else { throw NolaError.llm(.notConfigured) }
+        if let plan = profile.chatGPTPlan {
+            guard plan.account == baseURL.absoluteString, model.id == "\(plan.account)/\(plan.model)",
+                  model.apiKey == nil, model.cloudCredential == nil else { throw IOSChatGPTPlanError.unavailable }
+        } else {
+            guard !model.isChatGPTPlan, !apiKey.isEmpty || model.cloudCredential == .anonymous else {
+                throw NolaError.llm(.notConfigured)
+            }
+        }
         guard model.wireProtocol == nil || [.chatCompletions, .responses, .anthropic, .gemini].contains(model.wireProtocol) else {
             throw NolaError.llm(.invalidInput(reason: "This iOS provider does not support the selected model's wire protocol."))
         }
         var configuration = OpenAIProvider.Config(
             baseURL: baseURL, apiKey: apiKey, model: model.effectiveUpstreamModelId,
             wireProtocol: model.wireProtocol ?? .chatCompletions,
-            executionCapabilities: model.executionCapabilities ?? .init(),
+            executionCapabilities: profile.chatGPTPlan?.capabilities ?? model.executionCapabilities ?? .init(),
             temperature: parameters.temperature, topP: parameters.topP, maxCompletionTokens: parameters.maxOutputTokens,
             presencePenalty: parameters.presencePenalty, frequencyPenalty: parameters.frequencyPenalty,
             seed: parameters.seed, stopSequences: parameters.stopSequences.split(whereSeparator: \.isNewline).map(String.init)
         )
-        configuration.reasoningSelection = reasoningSelection
-        configuration.reasoningTier = reasoningTier
+        configuration.reasoningSelection = profile.reasoningSelection
+        configuration.reasoningTier = profile.reasoningTier
+        configuration.reasoningSummarySupported = profile.reasoningSummarySupported
         try OpenAIProvider.validateGenerationConfiguration(configuration)
         return configuration
     }
@@ -319,6 +325,7 @@ public final class ChatManager: ObservableObject {
     var remoteResumeID: UUID?
     var remoteStreamGeneration: UInt64?
     var remoteRecoveryGeneration: UInt64 = 0
+    var pendingRemoteRecovery: UInt64?
     var observedRemoteRun: IOSRunObservation?
     @Published var remoteObservationUnresolved = false
     weak var localGoalWorkspace: ChatManager?
@@ -463,11 +470,15 @@ public final class ChatManager: ObservableObject {
         if let interaction = head {
             if pendingHostPermissionRequest == nil, interaction.kind == "approval" {
                 let approval = interaction
+                let tool = approval.toolName ?? ""
+                let command = AppleToolDisplayName.isCommand(tool)
+                let review = approval.approvalArgumentsText
                 pendingHostPermissionRequest = HostAgentPermissionRequest(
-                    id: approval.requestID, allowConversation: approval.allowSessionGrant ?? true,
-                    toolName: approval.toolName ?? "", argsPreview: approval.targetPreview ?? approval.targetKey ?? "",
+                    id: approval.requestID, allowConversation: approval.allowSessionGrant == true,
+                    toolName: tool, argsPreview: command ? (review ?? "") : (approval.targetPreview ?? review ?? ""),
                     reason: approval.reason ?? "", sessionId: approval.conversationID,
-                    canonicalRunID: approval.runId, expiresAt: approval.expiresAtMs, suggestedPrefix: approval.suggestedPrefix
+                    canonicalRunID: approval.runId, expiresAt: approval.expiresAtMs, requiresHostReview: true,
+                    suggestedPrefix: approval.suggestedPrefix
                 )
                 pendingHostPermissionConversationId = currentID
             }
@@ -640,9 +651,8 @@ public final class ChatManager: ObservableObject {
                     session.executionClient = ModelService(provider: try IOSConversationRunConfiguration.localProvider(model: model, parameters: parameters))
                 } else {
                     let resolved = try ModelSelectionManager.resolvedCloudProfileForRun(model, using: container.applicationRuntime, parameters: parameters)
-                    var configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(model: resolved.model, parameters: parameters, reasoningSelection: resolved.reasoningSelection, reasoningTier: resolved.reasoningTier)
-                    configuration.reasoningSummarySupported = resolved.reasoningSummarySupported
-                    session.executionClient = ModelService(provider: OpenAIProvider(config: configuration))
+                    let configuration = try IOSConversationRunConfiguration.directCloudProviderConfig(profile: resolved, parameters: parameters)
+                    session.executionClient = ModelService(provider: OpenAIProvider(config: configuration, application: container.applicationRuntime))
                 }
             }
         } catch {
@@ -680,7 +690,17 @@ public final class ChatManager: ObservableObject {
         session.remoteObservationForeground = remoteObservationForeground
         session.wakeLocalGoal(owner: id)
         updateCachedHostPinnedSHA256(for: id, model: session.selectedModelInfo)
-        if let model = session.selectedModelInfo { applyModelToContainer(model) }
+        if let model = session.selectedModelInfo {
+            applyModelToContainer(model)
+            // Reopening a cached conversation after sign-out or key rotation
+            // must not restore an obsolete scoped client or discard the error.
+            if !model.isLocal, !model.isWebBackend, !session.processingState.blocksInput,
+               session.activeCoreAgentTurnTask == nil {
+                session.modelFallbackNotice = modelFallbackNotice
+                session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
+                    ?? ModelService(provider: container.llmClient)
+            }
+        }
 
         func bind<T>(_ publisher: Published<T>.Publisher, to keyPath: ReferenceWritableKeyPath<ChatManager, T>) {
             publisher.sink { [weak self, weak session] value in
@@ -846,9 +866,8 @@ public final class ChatManager: ObservableObject {
             self?.submittingHostPermissionRequestID = state.isSubmitting ? state.request?.id : nil
         }
         guard restorePersistedState else { return }
-        self.selectedModelInfo = ModelSelectionManager.getLastSelectedModel()
+        self.selectedModelInfo = try? ModelSelectionManager.lastSelectedModel(using: container.applicationRuntime)
         self.activeConversationHostPinnedSHA256 = Self.hostPinnedSHA256(for: self.selectedModelInfo)
-        if let last = self.selectedModelInfo { applyModelToContainer(last) }
 
         var startupConversations: [Conversation] = []
         if let store = container.conversationStore {
@@ -862,6 +881,7 @@ public final class ChatManager: ObservableObject {
             }
         }
 
+        if currentConversationId == nil, let selectedModelInfo { applyModelToContainer(selectedModelInfo) }
         let initialConversationId = self.currentConversationId
         let localCandidateIDs = startupConversations
             .filter { $0.appearsInOrdinaryHistory && $0.selectedModelInfo?.isWebBackend != true }
@@ -893,9 +913,12 @@ public final class ChatManager: ObservableObject {
     private func applyRestoredStartupConversation(_ conversation: Conversation, message: String) {
         currentConversationId = conversation.id
         currentExecutionBackend = conversation.executionBackend
-        selectedModelInfo = conversation.selectedModelInfo
-        modelFallbackNotice = conversation.modelUnavailableReason
-        if let model = conversation.selectedModelInfo { applyModelToContainer(model) }
+        // Assigning the ID already installed the scoped execution and its provider.
+        if selectedExecution == nil {
+            selectedModelInfo = conversation.selectedModelInfo
+            if let model = selectedModelInfo { applyModelToContainer(model) }
+        }
+        if let reason = conversation.modelUnavailableReason { modelFallbackNotice = reason }
         logger.log(.info, "ChatManager", message, metadata: ["conversationId": conversation.id.uuidString])
     }
 

@@ -122,9 +122,24 @@
     onDestroy(() => { copyGeneration++; clearTimeout(copyTimer); clearTimeout(settleTimer); });
 
     type TableBlock = Extract<MarkdownBlock, { kind: 'table' }>;
-    let expandedTable = $state<TableBlock | null>(null), expandedTableKey = $state(''), tableDialog = $state<HTMLDialogElement>();
-    function openTableModal(node: TableBlock, key: string) { expandedTable = node; expandedTableKey = key; void tick().then(() => { if (tableDialog && !tableDialog.open) tableDialog.showModal(); }); }
-    function closeTableModal() { tableDialog?.close(); expandedTable = null; expandedTableKey = ''; }
+    // Set a reading width in em from the immutable header. Incoming rows
+    // can wrap but must not shift numbers the reader is already comparing.
+    function columnWidths({ header, align }: TableBlock): number[] {
+        return header.map((cell, index) => {
+            const minimum = align[index] === 'center' || align[index] === 'right' ? 3 : 5;
+            let width = 0;
+            for (const character of inlineText(cell)) {
+                width += character.charCodeAt(0) < 128 ? 0.58 : 1;
+                if (width >= 14) break;
+            }
+            return Math.min(14, Math.max(minimum, width)) + 2;
+        });
+    }
+    let expandedTableKey = $state<string | null>(null);
+    function showTableDialog(dialog: HTMLDialogElement) {
+        dialog.showModal();
+        return { destroy() { dialog.close(); } };
+    }
     async function copy(text: string, key: string) {
         const gen = ++copyGeneration; clearTimeout(copyTimer); copyNotice = ''; copiedBlockKey = null;
         const ok = await copyTextToClipboard(text);
@@ -134,8 +149,30 @@
     }
 </script>
 
+{#snippet tableToolbar(node: TableBlock, tKey: string, expanded: boolean)}
+    <div class:table-modal-head={expanded} class:table-header={!expanded}>
+        <span>{t($locale, 'shell.markdown.table_label')}</span>
+        <div class="table-actions">
+            <button type="button" class:copied={copiedBlockKey === tKey} aria-label={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => copy(serializeTableToMarkdown(node.header, node.rows, node.align), tKey)}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === tKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === tKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+            </button>
+            {#if expanded}
+                <button type="button" aria-label={t($locale, 'a2ui.close')} title={t($locale, 'a2ui.close')} onclick={event => event.currentTarget.closest('dialog')?.close()}>
+                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                </button>
+            {:else}
+                <button type="button" aria-haspopup="dialog" onclick={() => expandedTableKey = tKey} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>
+                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
+                </button>
+            {/if}
+        </div>
+    </div>
+{/snippet}
+
 {#snippet markdownTable(node: TableBlock, live: boolean)}
-    <table>
+    {@const widths = columnWidths(node)}
+    <table style:min-width={widths.reduce((sum, width) => sum + width, 0) + 'em'}>
+        <colgroup>{#each widths as width}<col style:width={width + 'em'} />{/each}</colgroup>
         <thead><tr>{#each node.header as cell, i}<th scope="col" style:text-align={node.align[i] ?? 'left'}>{@render inlines(cell, live)}</th>{/each}</tr></thead>
         <tbody>{#each node.rows as row}<tr>{#each row as cell, i}<td style:text-align={node.align[i] ?? 'left'}>{@render inlines(cell, live)}</td>{/each}</tr>{/each}</tbody>
     </table>
@@ -199,41 +236,23 @@
         {:else if node.kind === 'table'}
             {@const tKey = `${bKey}:table`}
             <div class="table-card">
-                <div class="table-header">
-                    <span>{t($locale, 'shell.markdown.table_label')}</span>
-                    <div class="table-actions">
-                        <button type="button" class:copied={copiedBlockKey === tKey} aria-label={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => copy(serializeTableToMarkdown(node.header, node.rows, node.align), tKey)}>
-                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === tKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === tKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
-                        </button>
-                        <button type="button" onclick={() => openTableModal(node, tKey)} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>
-                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
-                        </button>
-                    </div>
-                </div>
+                {@render tableToolbar(node, tKey, false)}
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll wide tables.) -->
                 <div class="table-scroll" tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.table')}>{@render markdownTable(node, inlineLive)}</div>
             </div>
+            {#if expandedTableKey === tKey}
+                <dialog use:showTableDialog class="table-modal" aria-label={t($locale, 'shell.markdown.table')}
+                    onclose={() => { if (expandedTableKey === tKey) expandedTableKey = null; }}
+                    onclick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+                    {@render tableToolbar(node, tKey, true)}
+                    <div class="table-modal-body">{@render markdownTable(node, false)}</div>
+                </dialog>
+            {/if}
         {/if}
     {/each}
 {/snippet}
 
 <div class="markdown" class:prose bind:this={container}>{@render renderBlocks(snapshot.blocks, streaming, 'b', snapshot.stableBlocks.length)}{#if copyNotice}<p class="sr-only copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
-{#if expandedTable}
-    <dialog bind:this={tableDialog} class="table-modal" onclose={closeTableModal} onclick={e => { if (e.target === tableDialog) closeTableModal(); }}>
-        <div class="table-modal-head">
-            <span>{t($locale, 'shell.markdown.table_label')}</span>
-            <div class="table-actions">
-                <button type="button" class:copied={copiedBlockKey === expandedTableKey} aria-label={t($locale, copiedBlockKey === expandedTableKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === expandedTableKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => expandedTable && copy(serializeTableToMarkdown(expandedTable.header, expandedTable.rows, expandedTable.align), expandedTableKey)}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === expandedTableKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === expandedTableKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
-                </button>
-                <button type="button" aria-label={t($locale, 'a2ui.close')} title={t($locale, 'a2ui.close')} onclick={closeTableModal}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
-                </button>
-            </div>
-        </div>
-        <div class="table-modal-body">{@render markdownTable(expandedTable, false)}</div>
-    </dialog>
-{/if}
 
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }
@@ -302,16 +321,18 @@
     .code-header button:hover, .code-header button:focus-visible, .table-header button:hover, .table-header button:focus-visible, .table-modal-head button:hover, .table-modal-head button:focus-visible { color: var(--content); background: var(--composer-pill-hover-bg); }
     pre:focus-visible, .table-scroll:focus-visible { outline-offset: -2px; }
     .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    table { border-collapse: collapse; min-width: 100%; font-size: .875rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
-    th, td { padding: 10px 14px; border-bottom: 1px solid var(--hairline); min-width: 64px; max-width: 380px; text-align: left; vertical-align: top; overflow-wrap: break-word; }
-    th { padding: 9px 14px; background: color-mix(in srgb, var(--surface-subtle) 55%, var(--surface)); border-bottom: 1px solid var(--border); color: var(--muted); font-size: .8125rem; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
+    table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: .875rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
+    th, td { padding: .7em 1em; border-bottom: 1px solid var(--hairline); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    th { background: color-mix(in srgb, var(--surface-subtle) 55%, var(--surface)); border-bottom: 1px solid var(--border); color: var(--content); font-size: .8125rem; font-weight: 600; }
     td { background: var(--surface); color: var(--content); }
     tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--surface-subtle) 28%, var(--surface)); }
     tbody tr:hover td { background: color-mix(in srgb, var(--surface-subtle) 62%, var(--surface)); }
     tbody tr:last-child td { border-bottom: 0; }
     .table-modal { width: min(94vw, 1240px); max-height: 88vh; padding: 0; border: 1px solid var(--dialog-border); border-radius: var(--panel-radius); background: var(--dialog-bg); color: var(--content); box-shadow: var(--dialog-shadow); }
-    .table-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); font-size: .88em; font-weight: 600; color: var(--muted); }
-    .table-modal-body { overflow: auto; max-height: calc(88vh - 52px); } .table-modal-body th, .table-modal-body td { max-width: 520px; }
+    .table-modal[open] { display: flex; flex-direction: column; overflow: hidden; max-height: 88dvh; margin-block-start: 6dvh; }
+    .table-modal-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); font-size: .88em; font-weight: 600; color: var(--muted); }
+    .table-modal-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+    .table-modal-body th { position: sticky; top: 0; z-index: 1; }
     hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; } .copy-notice { margin: 0; }
     @media (pointer: coarse), (max-width: 760px) { .code-header button, .table-header button, .table-modal-head button { width: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) { .markdown { line-height: 1.8; } .markdown :global(p) { margin: 0.75em 0; } .markdown :global(li) { margin-block: 0.3em; } pre { line-height: 1.6; } th, td { padding: 7px 9px; min-width: 64px; font-size: 13px; } }

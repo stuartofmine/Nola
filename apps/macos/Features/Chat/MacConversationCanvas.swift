@@ -155,7 +155,11 @@ struct MacConversationCanvas: View {
                         else { Color.clear }
                     } else if model.selectedMessages.isEmpty {
                         if modelSetupRequired && hostNotice == nil {
-                            modelControls.frame(maxWidth: 520).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                            let setup = modelControls.frame(maxWidth: 520).padding(24)
+                            ViewThatFits(in: .vertical) {
+                                setup.fixedSize(horizontal: false, vertical: true)
+                                ScrollView { setup }
+                            }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             MacEmptyConversationView { prompt in
                                 if let owner = model.selectedConversationID {
@@ -215,7 +219,7 @@ struct MacConversationCanvas: View {
                                 .font(.caption.weight(.medium)).foregroundStyle(MacDesignColor.brand).buttonStyle(.plain)
                         }.accessibilityIdentifier("chat.draft-storage-error")
                     }
-                    if showsComposer { composerDock }
+                    if showsComposer { composerDock(viewport: viewport.size) }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: MacDesignTokens.Layout.chatTranscriptMaxWidth).frame(maxWidth: .infinity)
@@ -393,19 +397,14 @@ struct MacConversationCanvas: View {
     }
 
     @ViewBuilder
-    private var composerDock: some View {
+    private func composerDock(viewport: CGSize) -> some View {
         if let commandError { Text(commandError).foregroundStyle(MacDesignColor.danger).font(.callout) }
         if let slashResult = slashCommandOutput {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(slashResult.title).font(.callout.monospaced().weight(.semibold)).foregroundStyle(.primary)
-                    Spacer()
-                    Button { slashCommandOutput = nil } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }.buttonStyle(.plain)
-                }
-                ScrollView {
-                    Text(slashResult.output).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 200)
-            }.padding(10).background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            MacCommandOutputPanel(title: slashResult.title, output: slashResult.output, viewport: viewport) {
+                slashCommandOutput = nil
+                localComposerFocusRequest &+= 1
+                composerFocused.wrappedValue = true
+            }
         }
         if hostNotice == nil && (!modelSetupRequired || !model.selectedMessages.isEmpty) { modelControls }
         conversationControls
@@ -649,6 +648,7 @@ struct MacConversationCanvas: View {
                         result = try await target.executeCommand(original, conversationID: convID.isEmpty ? nil : convID)
                     }
                     guard pendingCommand == ticket, model.selectedComposerState.conversationID == convID else { return }
+                    slashCommandOutput = nil
                     if !result.ok || result.kind == "error" {
                         commandError = result.output ?? ComposerCommand.invalidMessage
                         return
@@ -684,7 +684,10 @@ struct MacConversationCanvas: View {
                         commandError = ComposerCommand.invalidMessage
                     }
                 } catch {
-                    if pendingCommand == ticket { commandError = error.localizedDescription }
+                    if pendingCommand == ticket {
+                        slashCommandOutput = nil
+                        commandError = error.localizedDescription
+                    }
                 }
             }
             return true

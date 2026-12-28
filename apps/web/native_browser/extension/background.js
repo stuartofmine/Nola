@@ -51,6 +51,8 @@ let nativePort = null;
 let reconnectTimer = null;
 let reconnectDelayMs = 1500;
 let nativeConnectedAt = 0;
+const statusSubscribers = new Set();
+const HOST_READY_TIMEOUT_MS = 10_000;
 const STABLE_CONNECTION_MS = 60_000;
 let nativeStatus = {
   state: "idle",
@@ -63,10 +65,25 @@ const COMMAND_RESULT_CACHE_MAX = 200;
 const inFlightCommandIds = new Set();
 const recentCommandResults = new Map();
 
+function notifyStatusSubscriber(port) {
+  try { port.postMessage({ state: nativeStatus.state }); }
+  catch { statusSubscribers.delete(port); }
+}
+
 function setNativeStatus(state, detail) {
   nativeStatus = { state, detail: String(detail || ""), updatedAt: Date.now() };
   console.log("Nola native status", nativeStatus);
+  for (const port of statusSubscribers) notifyStatusSubscriber(port);
 }
+
+// Send state changes only while the popup is open. Native error strings stay
+// in the diagnostic log and are never rendered as localized instructions.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "native_status" || port.sender?.id !== chrome.runtime.id) return;
+  statusSubscribers.add(port);
+  port.onDisconnect.addListener(() => statusSubscribers.delete(port));
+  notifyStatusSubscriber(port);
+});
 
 const RECONNECT_ALARM_NAME = "nola_native_reconnect";
 
@@ -120,16 +137,19 @@ function postNative(message) {
     nativePort.postMessage(message);
   } catch (error) {
     console.warn("Nola native post failed", error);
+    const failedPort = nativePort;
     nativePort = null;
+    nativeConnectedAt = 0;
+    setNativeStatus("disconnected", error.message);
+    failedPort.disconnect();
     scheduleReconnect();
   }
 }
 
 function connectNativeHost() {
-  if (nativePort) {
-    setNativeStatus("connected", "Native port already connected.");
-    return;
-  }
+  // Creating a Port does not mean the native app has received our hello.
+  // Keep waiting for host_ready when another tab wakes the service worker.
+  if (nativePort) return;
   if (!chrome.runtime || typeof chrome.runtime.connectNative !== "function") {
     setNativeStatus("unavailable", "chrome.runtime.connectNative is unavailable. Check the nativeMessaging permission.");
     return;
@@ -145,18 +165,33 @@ function connectNativeHost() {
     return;
   }
 
-  nativePort.onMessage.addListener((message) => {
-    if (!message) return;
+  const port = nativePort;
+  // A stalled host can hold a live port without replying. Retire that
+  // specific port so alarms and tab wakeups can reconnect again.
+  const handshake = setTimeout(() => {
+    if (port !== nativePort || nativeConnectedAt) return;
+    nativePort = null;
+    setNativeStatus("disconnected", "Native host handshake timed out.");
+    port.disconnect();
+    scheduleReconnect();
+  }, HOST_READY_TIMEOUT_MS);
+  port.onMessage.addListener((message) => {
+    if (!message || port !== nativePort) return;
     if (message.type === "host_ready") {
+      clearTimeout(handshake);
       nativeConnectedAt = Date.now();
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       setNativeStatus("connected", `Connected to ${HOST_NAME}.`);
       return;
     }
     if (message.type === "command") handleCommandMessage(message.command);
   });
 
-  nativePort.onDisconnect.addListener(() => {
+  port.onDisconnect.addListener(() => {
+    clearTimeout(handshake);
     const error = chrome.runtime.lastError;
+    if (port !== nativePort) return;
     setNativeStatus("disconnected", error ? error.message : "Native host disconnected.");
     if (error) console.warn("Nola native host disconnected", error.message);
     if (nativeConnectedAt > 0 && Date.now() - nativeConnectedAt >= STABLE_CONNECTION_MS) {

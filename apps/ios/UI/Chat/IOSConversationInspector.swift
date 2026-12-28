@@ -166,11 +166,15 @@ struct IOSConversationInspector: View {
                         Text("inspector.failed", tableName: "ConversationInspector")
                         Button(String(localized: "inspector.retry", table: "ConversationInspector")) { retry += 1 }
                     }
-                    Section {
-                        HStack {
-                            Text(goalText("inspector.section.status", "Session status")).font(.subheadline.weight(.medium))
-                            Spacer()
-                            status(processingState.blocksInput ? "running" : "idle")
+                    // The goal has its own status. An idle composer is not a
+                    // second status for a paused or scheduled goal.
+                    if pane != .goals || processingState.blocksInput {
+                        Section {
+                            HStack {
+                                Text(goalText("inspector.section.status", "Session status")).font(.subheadline.weight(.medium))
+                                Spacer()
+                                status(processingState.blocksInput ? "running" : "idle")
+                            }
                         }
                     }
                     let currentTasks = facts?.task_projection?.items(for: conversationID ?? "") ?? []
@@ -178,18 +182,13 @@ struct IOSConversationInspector: View {
                         Section { goalControls }
                     }
                     if pane == .goals, let goal = facts?.goal_projection?.active {
-                        Section(goalText("goal.section.goal", "Goal")) {
+                        Section {
                             VStack(alignment: .leading, spacing: 8) { Text(goal.objective).font(.headline); status(goal.status) }
                             if let wake = goal.next_wake_at_epoch_ms, wake > 0 {
                                 LabeledContent(goalText("goal.wake", "Continue at")) {
                                     Text(Date(timeIntervalSince1970: TimeInterval(wake) / 1_000.0), format: .dateTime.month().day().hour().minute())
                                 }
-                                .font(.caption).foregroundStyle(.secondary)
-                            }
-                            if goal.status == "paused", supportsGoalControl, submitGoalControl != nil,
-                               facts?.goal_projection?.can_resume == true, pendingGoalControl == nil {
-                                Text(goalText("goal.feedback.paused", "Select Continue when you’re ready."))
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(.primary)
                             }
                             if supportsGoalControl && submitGoalControl != nil { goalControls }
                         }
@@ -326,46 +325,55 @@ struct IOSConversationInspector: View {
 
     @ViewBuilder private var goalControls: some View {
         Group {
-            if let notice = goalControlNotice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-            if pendingGoalControl != nil {
+            if let notice = goalControlNotice {
+                Text(notice).font(.subheadline).foregroundStyle(.primary)
+            } else if pendingGoalControl != nil {
                 Text(goalText("goal.pending", "Waiting for Host confirmation"))
+            }
+            if pendingGoalControl != nil {
                 HStack {
                     Button(goalText("goal.retry", "Retry saved action")) { sendGoalControl(nil) }
-                        .buttonStyle(.borderless).frame(minHeight: 44).disabled(sendingGoalControl)
+                        .buttonStyle(NolaSecondaryButtonStyle()).disabled(sendingGoalControl)
                     if discardGoalControl != nil {
                         Spacer()
                         Button(goalText("goal.discard", "Discard"), role: .destructive, action: discardPendingControl)
-                            .buttonStyle(.borderless).frame(minHeight: 44).disabled(sendingGoalControl)
+                            .buttonStyle(NolaSecondaryButtonStyle()).disabled(sendingGoalControl)
                     }
                 }
             } else if let projection = facts?.goal_projection, projection.hasControls {
                 HStack {
                     if projection.can_pause {
-                        Button(goalText("goal.pause", "Pause")) { sendObservedGoalControl(.pause) }.buttonStyle(.borderless).frame(minHeight: 44)
+                        Button { sendObservedGoalControl(.pause) } label: {
+                            Label(goalText("goal.pause", "Pause"), systemImage: "pause.fill")
+                        }
+                        .buttonStyle(NolaSecondaryButtonStyle())
+                        .accessibilityIdentifier("goal.pause")
                     }
                     if projection.can_resume {
-                        Button(goalText("goal.resume", "Continue")) { sendObservedGoalControl(.resume) }.buttonStyle(.borderless).frame(minHeight: 44)
+                        Button { sendObservedGoalControl(.resume) } label: {
+                            Label(goalText("goal.resume", "Continue"), systemImage: "play.fill")
+                        }
+                        .buttonStyle(NolaPrimaryButtonStyle(horizontalPadding: 16))
+                        .accessibilityIdentifier("goal.resume")
                     }
                     Spacer()
-                    Menu {
-                        if let owner = conversationID, let goal = projection.active, let token = projection.control_token, projection.can_cancel {
+                    if projection.can_cancel, let owner = conversationID, let goal = projection.active, let token = projection.control_token {
+                        Menu {
                             Button(goalText("goal.schedule", "Schedule continuation")) {
                                 if goalWake <= Date() { goalWake = Date().addingTimeInterval(3600) }
                                 activeGoalSheet = .schedule(owner: owner, goalID: goal.id, token: token)
                             }
-                        }
-                        if projection.can_cancel {
                             Button(goalText("goal.cancel", "Cancel Goal"), role: .destructive) {
-                                if let goal = projection.active, let token = projection.control_token {
-                                    goalToCancel = AppleGoalControl(action: .cancel, expectedGoalId: goal.id, expectedControlToken: token)
-                                }
+                                goalToCancel = AppleGoalControl(action: .cancel, expectedGoalId: goal.id, expectedControlToken: token)
                             }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                                .accessibilityLabel(goalText("goal.actions", "Goal actions"))
                         }
-                    } label: {
-                        Image(systemName: "ellipsis.circle").frame(width: 44, height: 44).contentShape(Rectangle())
-                            .accessibilityLabel(goalText("goal.actions", "Goal actions"))
+                        .buttonStyle(.borderless)
                     }
-                    .buttonStyle(.borderless)
                 }
                 .disabled(sendingGoalControl)
             } else if canStartNewGoal {
@@ -388,14 +396,14 @@ struct IOSConversationInspector: View {
                 NavigationStack {
                     Form {
                         Group {
-                            Text(goalText("goal.guidance", "Describe a result. Nola keeps working and pauses when it needs your input or permission.")).foregroundStyle(.secondary)
+                            Text(goalText("goal.guidance", "Describe a result. Nola keeps working and pauses when it needs your input or permission.")).foregroundStyle(.primary)
                             TextField(goalText("goal.objective", "What should this Goal achieve?"), text: $goalObjective, axis: .vertical).lineLimit(3...8).focused($goalObjectiveFocused)
                             TextField(goalText("goal.optional_constraints", "Constraints (optional)"), text: $goalConstraints, axis: .vertical).lineLimit(2...5)
                             Text(goalText("goal.example", "Example: review the CLI, fix interaction issues, and run tests.")).font(.callout).foregroundStyle(.secondary)
                             Text(facts?.source_host_id == nil
                                  ? goalText("goal.model_note", "Uses this conversation’s selected model and current tool permissions.")
                                  : goalText("goal.feedback.host_model", "Uses the model and tool permissions set on the host."))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(.primary)
                         }
                         .listRowBackground(DesignTokens.surfaceColor)
                     }

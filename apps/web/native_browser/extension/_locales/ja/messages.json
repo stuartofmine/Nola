@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Nola ブラウザ接続"
+  },
+  "extensionDescription": {
+    "message": "このパソコンの Nola がローカルブリッジ経由で Chrome のタブを操作できるようにします。"
+  },
+  "retry": {
+    "message": "再接続"
+  },
+  "connecting": {
+    "message": "接続中"
+  },
+  "connectingHint": {
+    "message": "ローカルブリッジの応答を待っています。"
+  },
+  "connected": {
+    "message": "ローカルブリッジに接続済み"
+  },
+  "connectedHint": {
+    "message": "ログイン済みのサイトを使うには、Nola に「今の Chrome で開いて」と伝えてください。"
+  },
+  "disconnected": {
+    "message": "未接続"
+  },
+  "disconnectedHint": {
+    "message": "このパソコンで Nola を開き、ブラウザブリッジがインストールされているか確認してください。拡張機能が自動で再試行します。"
+  },
+  "unavailable": {
+    "message": "ローカル接続を利用できません"
+  },
+  "unavailableHint": {
+    "message": "Chrome の拡張機能の設定で、Nola とこのパソコンのアプリの通信が許可されているか確認してください。"
+  }
+}

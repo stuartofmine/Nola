@@ -23,6 +23,7 @@ internal class TranscriptLayout(state: ChatUiState, messages: Int, earlier: Bool
     private val permissionIndex = headerCount + messages + (summary != null).row + (question != null).row
     val tailIndex = permissionIndex + (host != null).row + (local != null).row +
         (recovery != null).row + (state.error != null).row
+    val endsWithQuestion = question != null && tailIndex == permissionIndex
     val permission = when {
         host != null -> PendingPermissionNavigationTarget(
             state.hostPermissionQueue.size + (local != null).row, host.toolName, permissionIndex, "host_permission_${host.id}"

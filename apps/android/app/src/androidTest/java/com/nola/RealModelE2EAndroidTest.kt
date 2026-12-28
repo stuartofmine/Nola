@@ -157,9 +157,13 @@ class RealModelE2EAndroidTest {
     // driver and Rust must never write this WAL concurrently in one process.
     @get:Rule(order = 0)
     val historyFixture = TestRule { base, description ->
-        if (description.methodName !in setOf("testLongHistoryPaging", "automationActivityReadsWithoutComposer")) base else object : Statement() {
+        if (description.methodName !in setOf("testLongHistoryPaging", "tableFormattingInSavedConversation", "automationActivityReadsWithoutComposer")) base else object : Statement() {
             override fun evaluate() {
-                if (description.methodName == "testLongHistoryPaging") seedLongHistory() else seedAutomationHistory()
+                when (description.methodName) {
+                    "automationActivityReadsWithoutComposer" -> seedAutomationHistory()
+                    "tableFormattingInSavedConversation" -> seedChatHistory(table = true)
+                    else -> seedChatHistory(table = false)
+                }
                 base.evaluate()
             }
         }
@@ -377,7 +381,7 @@ class RealModelE2EAndroidTest {
         val left = Random.nextInt(120, 250)
         val right = Random.nextInt(30, 90)
         val expectedMarker = (left * right).toString()
-        val prompt = "计算 $left 乘以 $right，只回复整数，不要调用工具。"
+        val prompt = "计算 $left × $right。只输出结果的十进制数字，例如 6 × 7 只输出 42。不要重复题目、添加标点或调用工具。"
         composeRule.onNodeWithTag("chat.composer.input").performProductInput(prompt)
         val sendMatcher = hasContentDescription(context.getString(R.string.chat_send))
         composeRule.waitUntil(15_000) {
@@ -420,7 +424,7 @@ class RealModelE2EAndroidTest {
         captureScreenshot("android-earlier-turn.png")
         composeRule.onNode(editOriginal).performProductClick()
         val editedMarker = (left + right).toString()
-        val editedPrompt = "只回复 $left 加 $right 的整数结果。"
+        val editedPrompt = "计算 $left + $right。只输出结果的十进制数字，不要重复题目、添加标点或调用工具。"
         val editor = hasTestTag("chat.message.editor.input") and isEnabled()
         composeRule.waitUntil(15_000) { composeRule.onAllNodes(editor).fetchSemanticsNodes().size == 1 }
         composeRule.onNode(editor).performTextReplacement(editedPrompt)
@@ -438,6 +442,49 @@ class RealModelE2EAndroidTest {
 
     @Test
     fun workspaceNavigationAndCapabilityEdits() = verifyWorkspaceCapabilities(null)
+
+    @Test
+    fun savedKnowledgeIncludesWikiOnlyChats() {
+        requireIsolatedProductTestUser(context)
+        waitForWorkspaceReady()
+        val runtime = EntryPointAccessors.fromApplication(
+            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java,
+        ).applicationRuntime()
+        val now = System.currentTimeMillis()
+        fun create(title: String, knowledge: String? = null): String {
+            val id = UUID.randomUUID().toString()
+            runtime.createConversation(id, title, now, now, null)
+            if (knowledge != null) {
+                val header = runtime.listRootConversationHeaders().single { it.id == id }
+                runtime.patchConversationConfiguration(id, requireNotNull(header.configurationRevision),
+                    """{"knowledge":$knowledge}""").requireCommitted()
+            }
+            return id
+        }
+        val empty = create("No notes")
+        val wiki = create("First launch", """{"keyPointsMarkdown":"","wikiMarkdown":"Release code LIME-4241"}""")
+        val both = create("Meeting", """{"keyPointsMarkdown":"Friday","wikiMarkdown":"Check the files"}""")
+        selectTab(R.string.tab_workbench)
+        composeRule.onNodeWithTag("workbench.library").performProductClick()
+        composeRule.onNodeWithTag("information.category.4").performProductScrollTo().performProductClick()
+        val search = composeRule.onNodeWithTag("knowledge.search")
+        fun visible(id: String) = composeRule.onAllNodesWithTag("knowledge.open.$id").fetchSemanticsNodes().isNotEmpty()
+        composeRule.waitUntil(15_000) { visible(wiki) && visible(both) }
+        assertFalse(visible(empty))
+        search.performTextReplacement("LIME-4241")
+        composeRule.waitUntil(5_000) { visible(wiki) && !visible(both) }
+        composeRule.onNodeWithText("First launch").performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.chat_conversation_wiki)).assertIsDisplayed()
+        captureScreenshot("android-knowledge-wiki.png")
+        search.performTextReplacement("Friday")
+        composeRule.waitUntil(5_000) { visible(both) && !visible(wiki) }
+        composeRule.onNodeWithText("Meeting").performProductClick()
+        composeRule.onNodeWithText(context.getString(R.string.chat_conversation_wiki)).assertIsDisplayed()
+        captureScreenshot("android-knowledge-both.png")
+        search.performTextReplacement("no result")
+        composeRule.onNodeWithText(context.getString(R.string.notifications_clear_search)).performProductClick()
+        composeRule.waitUntil(5_000) { visible(wiki) && visible(both) }
+    }
 
     @Test
     fun workspaceMcpExecutesRemoteTool() {
@@ -467,6 +514,7 @@ class RealModelE2EAndroidTest {
         if (composeRule.onAllNodesWithTag("information.overview").fetchSemanticsNodes().isNotEmpty()) {
             composeRule.onNodeWithTag("information.category.4").performProductClick()
             composeRule.onNodeWithTag("information.knowledge").assertIsDisplayed()
+            captureScreenshot("android-knowledge-overview.png")
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             composeRule.onNodeWithTag("information.overview").assertIsDisplayed()
         }
@@ -493,6 +541,12 @@ class RealModelE2EAndroidTest {
             composeRule.waitUntil(10_000) { composeRule.onAllNodes(create).fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNode(create).performProductClick()
             val expertName = "QA editor " + UUID.randomUUID().toString().take(8)
+            val swatches = listOf("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")
+                .map { composeRule.onNodeWithTag("expert.editor.color.$it").assertIsDisplayed() }
+            val palette = swatches.map { it.getUnclippedBoundsInRoot() }
+            assertTrue(palette.all { it.width >= 47.dp && it.height >= 47.dp })
+            assertEquals(1, palette.groupingBy { it.top }.eachCount().values.distinct().size)
+            swatches.last().performProductClick().assertIsSelected()
             composeRule.onNodeWithTag("expert.editor.name").performTextReplacement(expertName)
             val save = composeRule.onNodeWithTag("expert.editor.save").assertIsDisplayed()
             val navigation = composeRule.onAllNodesWithTag("navigation.bottom").fetchSemanticsNodes().singleOrNull()
@@ -505,6 +559,7 @@ class RealModelE2EAndroidTest {
             composeRule.onNode(keepEditing).performProductClick()
             composeRule.waitUntil(10_000) { composeRule.onAllNodes(keepEditing).fetchSemanticsNodes().isEmpty() }
             composeRule.onNodeWithTag("expert.editor.name").assert(hasText(expertName))
+            swatches.last().assertIsSelected()
             captureScreenshot("android-expert-retained-draft.png")
             save.assert(isEnabled()).assertIsDisplayed().performProductClick()
             try {
@@ -521,8 +576,43 @@ class RealModelE2EAndroidTest {
             composeRule.onAllNodesWithTag("intelligence.capabilities.skills").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("intelligence.capabilities.skills").assertIsDisplayed().assertIsSelected()
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("intelligence.skills.actions").fetchSemanticsNodes().isNotEmpty() }
         captureScreenshot("android-06-capabilities.png")
+        val search = composeRule.onNodeWithTag("intelligence.capabilities.search")
+        fun filterSkills(query: String) {
+            search.performTextReplacement(query)
+            search.performImeAction()
+        }
+        filterSkills("absent-4f08-feature")
+        composeRule.onNodeWithText(context.getString(R.string.intelligence_capability_no_match)).assertIsDisplayed()
+        captureScreenshot("android-skills-no-matches.png")
+        composeRule.onNodeWithTag("intelligence.capabilities.clear").performProductClick()
+        composeRule.onNodeWithTag("intelligence.skills.actions").performProductClick()
+        composeRule.onNodeWithTag("intelligence.skills.github.open").assertIsDisplayed()
+        captureScreenshot("android-skills-menu.png")
+        composeRule.onNodeWithTag("intelligence.capabilities.add").performProductClick()
+        val skillName = "review-" + UUID.randomUUID().toString().take(7)
+        val instructions = "Review the release notes and list the user-visible changes."
+        composeRule.onNodeWithTag("skill.editor.name").performTextReplacement(skillName)
+        composeRule.onNodeWithTag("skill.editor.content").performTextReplacement(instructions)
+        val saveSkill = composeRule.onNodeWithText(context.getString(R.string.common_save))
+        saveSkill.assert(isEnabled()).assertIsDisplayed()
+        captureScreenshot("android-skill-editor.png")
+        saveSkill.performProductClick()
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("skill.editor.name").fetchSemanticsNodes().isEmpty() }
+        filterSkills(skillName.takeLast(6))
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(skillName).fetchSemanticsNodes().isNotEmpty() }
+        val filtered = composeRule.onNode(hasText(skillName) and hasClickAction())
+        filtered.assertIsDisplayed()
+        captureScreenshot("android-skills-filtered.png")
+        filtered.performProductClick()
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("skill.editor.content").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("skill.editor.name").assert(hasText(skillName))
+        composeRule.onNodeWithTag("skill.editor.content").assert(hasText(instructions))
+        composeRule.onNodeWithText(context.getString(R.string.common_cancel)).performProductClick()
+        filterSkills("")
         if (InstrumentationRegistry.getArguments().getString("realLlmGithubSkill") == "true") {
+            composeRule.onNodeWithTag("intelligence.skills.actions").performProductClick()
             composeRule.onNodeWithTag("intelligence.skills.github.open").performProductScrollTo().performProductClick()
             val source = composeRule.onNodeWithTag("skill.github.direct.source")
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("skill.github.direct.source").fetchSemanticsNodes().size == 1 }
@@ -541,7 +631,8 @@ class RealModelE2EAndroidTest {
             installFrom("https://github.com/anthropics/skills/blob/main/skills/frontend-design/SKILL.md")
             composeRule.waitUntil(40_000) { composeRule.onAllNodesWithTag("skill.github.success").fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNodeWithText(context.getString(R.string.common_close)).performProductClick()
-            composeRule.onNodeWithText("frontend-design").performProductScrollTo().assertIsDisplayed()
+            filterSkills("frontend-des")
+            composeRule.onNode(hasText("frontend-design") and hasClickAction()).performProductScrollTo().assertIsDisplayed()
             captureScreenshot("android-skill-installed-in-settings.png")
         }
         val mcp = composeRule.onNodeWithTag("intelligence.capabilities.mcp")
@@ -549,7 +640,8 @@ class RealModelE2EAndroidTest {
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodes(hasTestTag("intelligence.capabilities.mcp") and isSelected()).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText(context.getString(R.string.chat_add_mcp_endpoint)).performProductScrollTo().performProductClick()
+        captureScreenshot("android-mcp-empty.png")
+        composeRule.onNodeWithTag("intelligence.capabilities.add").performProductScrollTo().performProductClick()
         val name = composeRule.onNodeWithTag("mcp.editor.name")
         val url = composeRule.onNodeWithTag("mcp.editor.endpoint")
         val cancel = composeRule.onNodeWithText(context.getString(R.string.common_cancel))
@@ -567,7 +659,7 @@ class RealModelE2EAndroidTest {
         cancel.performProductScrollTo().performProductClick()
         composeRule.onNodeWithText(context.getString(R.string.models_discard_changes_action)).performProductClick()
         mcp.assertIsSelected()
-        composeRule.onNodeWithText(context.getString(R.string.chat_add_mcp_endpoint)).performProductScrollTo().performProductClick()
+        composeRule.onNodeWithTag("intelligence.capabilities.add").performProductScrollTo().performProductClick()
         name.assert(hasText(""))
         url.assert(hasText(""))
         val server = "QA MCP " + UUID.randomUUID().toString().take(8)
@@ -653,7 +745,8 @@ class RealModelE2EAndroidTest {
         tile.performProductScrollTo().performProductClick()
         url.assert(hasText(externalUrl))
         cancel.performProductScrollTo().performProductClick()
-        val menu = hasContentDescription(context.getString(R.string.intelligence_more)) and hasAnyAncestor(hasText(server))
+        val menu = hasContentDescription(context.getString(R.string.intelligence_more)) and
+            hasAnyAncestor(hasTestTag("intelligence.capabilities.row.MCP.${original.server.serverId}"))
         composeRule.onNode(menu).performProductClick()
         val delete = hasText(context.getString(R.string.common_delete)) and hasClickAction()
         composeRule.onNode(delete).performProductClick()
@@ -1089,6 +1182,136 @@ class RealModelE2EAndroidTest {
         }
     }
 
+    /** Explicit selection, persistence and both JNI request paths on an owned AVD only. */
+    @Test
+    fun chatGptAccountSelectionReopensWithoutAnApiKey() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Requires a disposable AVD", !args.getString("isolatedAvdRunId").isNullOrBlank())
+        requireIsolatedProductTestUser(context)
+        val app = context.applicationContext
+        val runtime = EntryPointAccessors.fromApplication(app, HistoricalPartRuntimeEntryPoint::class.java).applicationRuntime()
+        val prefs = EntryPointAccessors.fromApplication(app,
+            com.nola.ui.screen.chat.ChatArtifactHostEntryPoint::class.java).preferenceDataStore()
+        waitForWorkspaceReady()
+        check(runtime.chatgptPlanStatus().state == "signed_out")
+        for (name in listOf("vault.chatgpt-plan.json.key", "vault.chatgpt-plan.json")) {
+            val staged = File(context.filesDir, "$name.b64")
+            val bytes = android.util.Base64.decode(staged.readText(), android.util.Base64.DEFAULT)
+            val file = File(runtime.databaseFile.parentFile, name)
+            check(file.createNewFile())
+            file.writeBytes(bytes)
+        }
+        val status = runtime.chatgptPlanStatus()
+        check(status.state == "connected" && status.account == "Expired mobile session")
+        val item = status.models.single()
+        check(item.name == "GPT-4.1 mini" && runtime.modelProfile(item.id) == null)
+        selectTab(R.string.tab_connections)
+        composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("connections.section.0").fetchSemanticsNodes().size == 1 }
+        composeRule.onNodeWithTag("connections.section.0").performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodesWithText(item.name).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText(item.name).performProductScrollTo().assertIsDisplayed().performProductClick()
+        composeRule.waitUntil(12_000) {
+            val selected = runtime.modelProfile(item.id)?.toConfiguredModelInfo() ?: return@waitUntil false
+            runBlocking { prefs.defaultModelSelection(listOf(selected)) }?.id == item.id
+        }
+        composeRule.waitUntil(12_000) {
+            composeRule.onAllNodes(hasText(item.name) and isSelected()).fetchSemanticsNodes().size == 1
+        }
+        composeRule.onNodeWithText(item.name).assertIsSelected()
+        composeRule.onNodeWithTag("models.row.menu." + item.id).assertIsDisplayed()
+        composeRule.waitForIdle()
+        captureScreenshot("android-chatgpt-selected.png")
+
+        val store = MemoryProfileDataStore(app, SecureTokenStore(app), runtime)
+        val repository = com.nola.data.repository.ModelRepositoryImpl(store, com.nola.llm.local.DeviceModelStore(app))
+        val model = checkNotNull(runBlocking { prefs.defaultModelSelection(repository.listConfiguredModels()) })
+        val config = checkNotNull(runBlocking { repository.getApiModelConfigFor(model) })
+        assertTrue(config.apiKey.isEmpty())
+        assertEquals(item.id, config.model)
+        assertEquals("siwc_responses", config.chatGptPlan?.protocol)
+        val client = io.ktor.client.HttpClient(io.ktor.client.engine.cio.CIO)
+        try {
+            val snapshot = com.nola.core.cloudTurnModelSnapshot(model, com.nola.domain.model.ModelParameters(),
+                config, com.nola.llm.provider.OpenAiProvider(client))
+            val route = com.nola.core.AndroidCoreAgentTurnRunner.buildRouteJson(snapshot, true)
+            assertFalse(route.containsKey("api_key"))
+            assertEquals(item.id, route.getValue("model").jsonPrimitive.content)
+            val expired = context.getString(R.string.models_chatgpt_expired)
+            val startError = runCatching {
+                runtime.startAgentTurn(buildJsonObject {
+                    put("conversation_id", UUID.randomUUID().toString())
+                    put("run_id", UUID.randomUUID().toString())
+                    put("prompt", "E2E")
+                    put("route", route)
+                }).close()
+            }.exceptionOrNull()
+            assertEquals(expired, startError?.message)
+            val streamError = runCatching { runBlocking { snapshot.client.chat("E2E", null, false, null) } }.exceptionOrNull()
+            assertEquals(expired, streamError?.message)
+        } finally {
+            client.close()
+        }
+        assertEquals("signed_out", runtime.chatgptPlanAction("disconnect").state)
+        val unavailable = runCatching { runBlocking { repository.getApiModelConfigFor(model) } }.exceptionOrNull()
+        assertEquals(context.getString(R.string.models_chatgpt_unavailable), unavailable?.message)
+        assertNotNull(runtime.modelProfile(item.id))
+    }
+
+    /** Exercise JNI, the actual loopback listener and the account card without a user account. */
+    @Test
+    fun chatGptSignInLoopbackAndCancellation() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Requires a disposable AVD", !args.getString("isolatedAvdRunId").isNullOrBlank())
+        requireIsolatedProductTestUser(context)
+        val runtime = EntryPointAccessors.fromApplication(
+            context.applicationContext, HistoricalPartRuntimeEntryPoint::class.java,
+        ).applicationRuntime()
+        waitForWorkspaceReady()
+        check(runtime.chatgptPlanStatus().state == "signed_out")
+        val first = runtime.chatgptPlanAction("start")
+        assertEquals("signed_out", runtime.chatgptPlanAction("cancel", first.attemptId).state)
+        val current = runtime.chatgptPlanAction("start")
+        check(current.attemptId != first.attemptId)
+        assertEquals("pending", runtime.chatgptPlanAction("cancel", first.attemptId).state)
+        val auth = android.net.Uri.parse(checkNotNull(current.authorizationUrl))
+        assertEquals("https", auth.scheme)
+        assertEquals("auth.openai.com", auth.host)
+        assertEquals("S256", auth.getQueryParameter("code_challenge_method"))
+        val redirect = android.net.Uri.parse(checkNotNull(auth.getQueryParameter("redirect_uri")))
+        assertEquals("localhost", redirect.host)
+        assertEquals("/auth/callback", redirect.path)
+        assertTrue(redirect.port == 1455 || redirect.port == 1457)
+        val state = checkNotNull(auth.getQueryParameter("state"))
+        selectTab(R.string.tab_connections)
+        composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("connections.section.0").fetchSemanticsNodes().size == 1 }
+        composeRule.onNodeWithTag("connections.section.0").performProductClick()
+        fun awaitLabel(resource: Int) {
+            val text = context.getString(resource)
+            composeRule.waitUntil(12_000) { composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithText(text).performProductScrollTo().assertIsDisplayed()
+        }
+        awaitLabel(R.string.models_chatgpt_pending)
+        for (valid in listOf(false, true)) {
+            val callback = redirect.buildUpon().appendQueryParameter("error", "access_denied")
+                .appendQueryParameter("state", if (valid) state else "stale").build()
+            val request = java.net.URL(callback.toString()).openConnection() as java.net.HttpURLConnection
+            try {
+                request.connectTimeout = 5000
+                request.readTimeout = 5000
+                request.instanceFollowRedirects = false
+                assertEquals(if (valid) 200 else 400, request.responseCode)
+                assertEquals("close", request.getHeaderField("Connection"))
+                if (!valid) assertEquals("pending", runtime.chatgptPlanStatus().state)
+            } finally {
+                request.disconnect()
+            }
+        }
+        awaitLabel(R.string.models_chatgpt_incomplete)
+        assertEquals("signed_out", runtime.chatgptPlanStatus().state)
+        composeRule.onAllNodesWithText("authorization_declined").assertCountEquals(0)
+        captureScreenshot("android-chatgpt-declined.png")
+    }
+
     /** Real navigation and Core storage, with a fresh owned emulator and no external provider calls. */
     @Test
     fun connectionProviderEditorFromNavigation() {
@@ -1115,9 +1338,15 @@ class RealModelE2EAndroidTest {
             field.performImeAction()
             composeRule.waitForIdle()
         }
-        fun save(endpoint: String, model: String, image: String): CanonicalModelProfile {
+        fun save(endpoint: String, model: String, image: String, editing: Boolean = false): CanonicalModelProfile {
             // The save action sets the default. Do not invoke discovery or inference.
-            node("model.setup.save").performProductScrollTo().assert(isEnabled()).performProductClick()
+            node("model.setup.endpoint").assert(hasText(endpoint))
+            node("model.setup.modelID").assert(hasText(model))
+            val button = node("model.setup.save")
+            if (!editing) button.performProductScrollTo()
+            button.assertIsDisplayed().assert(isEnabled())
+            if (editing) captureScreenshot("android-provider-edit.png")
+            button.performProductClick()
             composeRule.waitUntil(15_000) {
                 composeRule.onAllNodesWithTag("model.setup.endpoint").fetchSemanticsNodes().isEmpty() &&
                     composeRule.onAllNodesWithText(model).fetchSemanticsNodes().isNotEmpty() &&
@@ -1143,7 +1372,17 @@ class RealModelE2EAndroidTest {
         captureScreenshot("android-provider-unpaired.png")
         val selector = computer.fetchSemanticsNode().boundsInWindow
         node("connections.section.0").performProductClick().assertIsSelected()
+        node("models.chatgpt.sign_in").assertIsDisplayed()
+        composeRule.onNodeWithTag("model.setup.endpoint").assertDoesNotExist()
+        val api = node("models.connection.api").assertIsDisplayed()
+        captureScreenshot("android-provider-choices.png")
+        api.performProductClick()
         fill(endpoint, model)
+        api.performProductScrollTo().performProductClick()
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("model.setup.endpoint").fetchSemanticsNodes().isEmpty() }
+        api.performProductClick()
+        node("model.setup.endpoint").assert(hasText(endpoint))
+        node("model.setup.modelID").assert(hasText(model))
         // The connection switch stays available even deep in a form. Switching
         // away and back must leave this provider draft and the tab strip intact.
         val unselected = node("connections.section.2").assertIsDisplayed()
@@ -1181,7 +1420,7 @@ class RealModelE2EAndroidTest {
         val updatedEndpoint = "https://edited.example.invalid/v1"
         val updatedModel = "editor-checked"
         fill(updatedEndpoint, updatedModel)
-        val edited = save(updatedEndpoint, updatedModel, "android-provider-edited.png")
+        val edited = save(updatedEndpoint, updatedModel, "android-provider-edited.png", editing = true)
         assertEquals(first.id, edited.id)
         assertEquals(updatedModel, edited.displayName)
         assertTrue(edited.revision > first.revision)
@@ -1203,6 +1442,142 @@ class RealModelE2EAndroidTest {
     }
 
     /** A real Host and the app's normal first pairing flow. No model request or pre-installed account. */
+    /** Only the explicitly requested, metered loopback Host scenario can send a prompt. */
+    @Test
+    fun pairedHostQuestionAndQueue() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Requires an isolated OpenAI Host", args.getString("testQueue") == "true")
+        requireIsolatedProductTestUser(context)
+        val origin = requireNotNull(args.getString("testHostUrl"))
+        require(origin.matches(Regex("""http://127\.0\.0\.1:[0-9]{1,5}""")))
+        val token = File(context.filesDir, "nola-host-e2e-token").let { file ->
+            try { file.readText().trim() } finally { file.delete() }
+        }
+        fun shown(tag: String, timeout: Long = 15_000): SemanticsNodeInteraction {
+            composeRule.waitUntil(timeout) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().size == 1 }
+            return composeRule.onNodeWithTag(tag).assertIsDisplayed()
+        }
+        fun action(resource: Int) = hasContentDescription(context.getString(resource)) and isEnabled()
+        val client = com.nola.di.NetworkModule.provideKtorClient()
+        try {
+            val peer = com.nola.data.remote.api.WebHostApiService(client,
+                com.nola.di.NetworkModule.provideSseClient(client), com.nola.data.remote.api.WebHostHttpClientFactory(client))
+            val host = com.nola.llm.provider.WebAgentProvider.Config(origin, token,
+                expectedHostId = requireNotNull(args.getString("testHostId")), clientId = "android-queue-observer")
+            val owner = runBlocking {
+                peer.v2CreateConversation(origin, token, "Android", permission = AndroidAgentPermissionMode.Cautious)
+            }
+            fun snapshot() = runBlocking { peer.getConversationRuntimeSnapshot(origin, token, owner) }
+            waitForWorkspaceReady()
+            shown("chat.handoff.choose").performProductClick()
+            shown("models.host.manual").performProductClick()
+            composeRule.onNodeWithTag("models.host.url").performProductScrollTo().performTextReplacement(origin)
+            composeRule.onNodeWithTag("models.host.token").performProductScrollTo().performTextReplacement(token)
+            composeRule.onNodeWithText(context.getString(R.string.models_save_and_verify)).performProductClick()
+            shown("chat.handoff.row.$owner").performProductClick()
+            shown("chat.handoff.confirm").performProductClick()
+            shown("chat.handoff.return")
+            val editor = "chat.composer.input"
+            shown(editor).performTextReplacement("请立即且只调用一次 request_user_input 工具，问题为“报告使用哪种格式？”，选项为“Markdown”和“纯文本”。必须通过工具等待我的选择。收到答案后仅复述答案。")
+            composeRule.waitUntil(10_000) { composeRule.onAllNodes(action(R.string.chat_send)).fetchSemanticsNodes().size == 1 }
+            composeRule.onNode(action(R.string.chat_send)).performProductClick()
+            shown("chat.v2.userQuestionCard", 60_000)
+            assertEquals(1, snapshot().pendingQuestions().size)
+            shown("chat.v2.question.skip")
+            captureScreenshot("android-queue-question.png")
+
+            val messages = listOf("检查标题", "补上目录", "核对第三章", "确认最后一页")
+            for ((index, text) in messages.withIndex()) {
+                shown(editor).performTextReplacement(text)
+                composeRule.waitUntil(10_000) { composeRule.onAllNodes(action(R.string.chat_queue_send)).fetchSemanticsNodes().size == 1 }
+                composeRule.onNode(action(R.string.chat_queue_send)).assertIsDisplayed().performProductClick()
+                composeRule.waitUntil(10_000) { snapshot().queuedMessages.size == index + 1 }
+            }
+            val queued = snapshot().queuedMessages
+            assertEquals(messages, queued.map { it.content })
+            val jump = "chat.queue.jump"
+            shown(jump).performTouchInput { click() }
+            composeRule.waitUntil(8_000) { composeRule.onAllNodesWithText(context.getString(R.string.chat_queue_to_first)).fetchSemanticsNodes().isNotEmpty() }
+            shown("chat.queue.remove.${queued.last().id}")
+            captureScreenshot("android-queue-end.png")
+            shown(jump).performTouchInput { click() }
+            composeRule.waitUntil(8_000) { composeRule.onAllNodesWithText(context.getString(R.string.chat_queue_to_last)).fetchSemanticsNodes().isNotEmpty() }
+            shown("chat.queue.remove.${queued.first().id}")
+            captureScreenshot("android-queue-start.png")
+
+            val draft = "SAVED-DRAFT"
+            shown(editor).performTextReplacement(draft)
+            val answer = shown("chat.v2.question.input")
+            fun assertAnswerFullyVisible() {
+                val node = answer.fetchSemanticsNode()
+                assertTrue("The queue or keyboard clips the answer field", node.boundsInRoot.height >= node.size.height - 1)
+            }
+            assertAnswerFullyVisible()
+            answer.performTouchInput { click() }
+            answer.performTextReplacement("BLUE")
+            composeRule.waitUntil(10_000) {
+                composeRule.runOnUiThread { composeRule.activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true }
+            }
+            composeRule.onNode(action(R.string.chat_stop)).assertIsDisplayed()
+            val submit = action(R.string.chat_v2_question_submit) and hasAnyAncestor(hasTestTag("chat.v2.userQuestionCard"))
+            composeRule.onNode(submit).assertIsDisplayed()
+            composeRule.onNodeWithTag("chat.transcript.followLatest").assertDoesNotExist()
+            assertAnswerFullyVisible()
+            shown("chat.v2.question.skip")
+            captureScreenshot("android-queue-keyboard.png")
+            for (item in queued) {
+                shown("chat.queue.remove.${item.id}").performProductClick()
+                composeRule.waitUntil(10_000) { snapshot().queuedMessages.none { it.id == item.id } }
+            }
+            shown("chat.v2.question.input").assert(hasText("BLUE"))
+            composeRule.onNode(submit).performTouchInput { click() }
+            composeRule.waitUntil(45_000) {
+                composeRule.onAllNodesWithTag("chat.v2.userQuestionCard").fetchSemanticsNodes().isEmpty() &&
+                    snapshot().let { it.pendingInteractions.isEmpty() && it.activeRunId == null && it.queuedMessages.isEmpty() }
+            }
+            shown(editor).assert(hasText(draft))
+            // The observer has no lease and must not see any chat content until handback.
+            try {
+                runBlocking { peer.transcriptPage(host, owner, 0L, null, "zh-Hans") }
+                error("An unleased host client could read an active handoff")
+            } catch (locked: com.nola.data.remote.api.WebHostStatusException) {
+                assertEquals(409, locked.statusCode)
+                assertEquals("conversation_locked", locked.errorCode)
+            }
+            captureScreenshot("android-queue-answer.png")
+
+            val command = "sleep 3 && echo NOLA_STEP"
+            shown(editor).performTextReplacement("只调用一次 bash，command 必须为 `$command`，description 必须是“检查命令”。等待工具结果。若被拒绝，只回复 CANCELLED，不要重试或提问。")
+            composeRule.waitUntil(10_000) { composeRule.onAllNodes(action(R.string.chat_send)).fetchSemanticsNodes().size == 1 }
+            composeRule.onNode(action(R.string.chat_send)).performProductClick()
+            shown("permission.review", 60_000).assert(hasText(command))
+            val approval = snapshot().pendingApprovals().single()
+            shown("permission.copy").performTouchInput { click() }
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            assertEquals(command, composeRule.runOnUiThread { clipboard.primaryClip?.getItemAt(0)?.text?.toString() })
+            captureScreenshot("android-queue-permission.png")
+            shown("permission.deny.${approval.requestId}").performTouchInput { click() }
+            // A live model can ask a follow-up after a denial. Never grant
+            // another approval. Stop that question through the actual UI.
+            composeRule.waitUntil(45_000) {
+                snapshot().let { it.pendingApprovals().isEmpty() && (it.activeRunId == null || it.pendingQuestions().isNotEmpty()) }
+            }
+            if (snapshot().pendingQuestions().isNotEmpty()) {
+                shown("chat.v2.userQuestionCard")
+                composeRule.onNode(action(R.string.chat_stop)).assertIsDisplayed().performProductClick()
+            }
+            composeRule.waitUntil(45_000) { snapshot().let { it.pendingInteractions.isEmpty() && it.activeRunId == null } }
+            assertTrue(composeRule.onAllNodesWithTag("permission.review").fetchSemanticsNodes().isEmpty())
+            shown("chat.handoff.return").performProductClick()
+            composeRule.waitUntil(10_000) { !runBlocking { peer.handoffStatus(host, owner).active } }
+            val history = runBlocking { peer.transcriptPage(host, owner, 0L, null, "zh-Hans") }
+            assertTrue(history.text.contains("BLUE"))
+            assertFalse(history.text.contains(draft))
+        } finally {
+            client.close()
+        }
+    }
+
     @Test
     fun pairedComputerConversationHandoff() {
         val args = InstrumentationRegistry.getArguments()
@@ -1401,7 +1776,8 @@ class RealModelE2EAndroidTest {
             composeRule.onNode(overview and hasText(confirmedComputer), useUnmergedTree = true).assertIsDisplayed()
             captureScreenshot("android-handoff-connections.png")
             shown("connections.section.0").performProductClick().assertIsSelected()
-            composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("model.setup.endpoint").fetchSemanticsNodes().isNotEmpty() }
+            shown("models.connection.api").assertIsDisplayed()
+            composeRule.onNodeWithTag("model.setup.endpoint").assertDoesNotExist()
             captureScreenshot("android-handoff-providers.png")
             selectTab(R.string.tab_workbench)
             shown("workbench.activity").assertIsSelected()
@@ -2055,7 +2431,7 @@ class RealModelE2EAndroidTest {
         waitFor("model.setup.keyCleared").assertIsDisplayed()
         captureScreenshot("android-model-key-cleared.png")
         waitFor("model.setup.modelID").performProductScrollTo().performTextReplacement("release-checks")
-        waitFor("model.setup.save").performProductScrollTo().performProductClick()
+        waitFor("model.setup.save").assertIsDisplayed().assert(isEnabled()).performProductClick()
         composeRule.waitUntil(15_000) {
             models.uiState.value.run { !savingEndpoint && editingApiConfig == null && selectedModelId == first.id }
         }
@@ -2409,7 +2785,8 @@ class RealModelE2EAndroidTest {
                 selectTab(R.string.tab_settings)
                 composeRule.onNodeWithText(context.getString(R.string.settings_capabilities), useUnmergedTree = true)
                     .performProductScrollTo().performProductClick()
-                composeRule.onNodeWithTag("intelligence.skills.github.open").performProductScrollTo().performProductClick()
+                composeRule.onNodeWithTag("intelligence.skills.actions").performProductClick()
+                composeRule.onNodeWithTag("intelligence.skills.github.open").performProductClick()
                 composeRule.onNodeWithTag("skill.github.direct.source")
                     .performTextReplacement("https://github.com/anthropics/skills/blob/main/skills/brand-guidelines/SKILL.md")
                 composeRule.onNodeWithTag("skill.github.direct.install").performProductScrollTo().performProductClick()
@@ -2960,13 +3337,13 @@ class RealModelE2EAndroidTest {
         }
     }
 
-    private fun seedLongHistory() {
+    private fun seedChatHistory(table: Boolean) {
         requireIsolatedProductTestUser(context)
         val id = historyId
         val now = System.currentTimeMillis()
         val file = AndroidApplicationRuntime.defaultDatabaseFile(context)
         AndroidApplicationRuntime(context, file).use { runtime ->
-            runtime.createConversation(id, "长会话测试 · 5000 条消息", now, now, null)
+            runtime.createConversation(id, if (table) "城市漫步" else "长会话测试 · 5000 条消息", now, now, null)
         }
         SQLiteDatabase.openDatabase(
             file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING,
@@ -2974,22 +3351,65 @@ class RealModelE2EAndroidTest {
         ).use { db ->
             db.beginTransaction()
             try {
-                db.execSQL("""
-                    WITH RECURSIVE positions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM positions WHERE n<5000)
-                    INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
-                    SELECT ?,n,CASE WHEN n%2=1 THEN 'user_message' ELSE 'assistant_message' END,
-                        CASE WHEN n%2=1 THEN json_object('id','user-'||n,'content',hex(zeroblob(2048)),
-                            'display_text','请总结文档第 '||n||' 节。')
-                        ELSE json_object('id','reply-'||n,'content','第 '||n||' 条回复'||char(10)||
-                            '**项目进度**'||char(10)||'- 已完成资料整理','reasoning','整理文档中的关键信息。') END,?+n
-                    FROM positions
-                """.trimIndent(), arrayOf(id, now))
-                db.execSQL("INSERT OR REPLACE INTO event_watermarks VALUES (?,1,5000)", arrayOf(id))
+                if (table) {
+                    val answer = """
+                        ## 城市漫步
+
+                        推荐 Riverside 的 `路线A1`。
+
+                        | 地点 | 公里 | 分钟 |
+                        | :--- | :---: | ---: |
+                        | 河滨公园 | 2.5 | 30 |
+                        | 博物馆 | 1.8 | 8 |
+                        | 中心广场 | 3.2 | 105 |
+                    """.trimIndent()
+                    db.execSQL("""
+                        INSERT INTO events(scope,seq,kind,payload_json,created_at_ms) VALUES
+                            (?,1,'user_message',json_object('id','walk','content','周末想徒步，帮我比较一下路线。'),?),
+                            (?,2,'assistant_message',json_object('id','route','content',?),?)
+                    """.trimIndent(), arrayOf(id, now, id, answer, now + 1))
+                } else {
+                    db.execSQL("""
+                        WITH RECURSIVE positions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM positions WHERE n<5000)
+                        INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+                        SELECT ?,n,CASE WHEN n%2=1 THEN 'user_message' ELSE 'assistant_message' END,
+                            CASE WHEN n%2=1 THEN json_object('id','user-'||n,'content',hex(zeroblob(2048)),
+                                'display_text','请总结文档第 '||n||' 节。')
+                            ELSE json_object('id','reply-'||n,'content','第 '||n||' 条回复'||char(10)||
+                                '**项目进度**'||char(10)||'- 已完成资料整理','reasoning','整理文档中的关键信息。') END,?+n
+                        FROM positions
+                    """.trimIndent(), arrayOf(id, now))
+                }
+                db.execSQL("INSERT OR REPLACE INTO event_watermarks VALUES (?,1,?)", arrayOf(id, if (table) 2 else 5000))
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
         }
+    }
+
+    @Test
+    fun tableFormattingInSavedConversation() {
+        waitForWorkspaceReady()
+        selectTab(R.string.tab_chat)
+        fun open(tag: String) {
+            composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag(tag).performProductClick()
+        }
+        open("chat.conversation.$historyId")
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("chat.table.expand").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("105").assertIsDisplayed()
+        captureScreenshot("android-table-inline.png")
+        open("chat.table.expand")
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("chat.table.close").fetchSemanticsNodes().isNotEmpty() }
+        captureScreenshot("android-table-expanded.png")
+        open("chat.table.close")
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("chat.table.copy").fetchSemanticsNodes().size == 1 }
+        open("chat.table.copy")
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val copied = composeRule.runOnUiThread { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+        assertEquals("| :--- | :---: | ---: |", copied?.lines()?.getOrNull(1))
+        assertEquals("| 中心广场 | 3.2 | 105 |", copied?.lines()?.last())
     }
 
     @Test

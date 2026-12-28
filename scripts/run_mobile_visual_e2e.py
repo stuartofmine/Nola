@@ -197,7 +197,7 @@ def check_android_pairing_sheet(adb, out_dir: Path, mode: str, copy):
     adb_screencap(adb, out_dir / f"android_connect_manual_{mode}.png")
 
 
-def assert_android_composer_width(root):
+def assert_android_composer_width(root, *, tablet_action=None):
     # The root is the UI Automator hierarchy. Measure in the app window,
     # regardless of the AVD resolution, orientation or system insets.
     frames = [(node, bounds) for node in root.iter("node") if node.get("package") == "com.nola"
@@ -207,13 +207,21 @@ def assert_android_composer_width(root):
     inputs = [b for node, b in frames if node.get("class") == "android.widget.EditText" and b[1] > height / 2]
     if not width or not inputs:
         raise RuntimeError("Android did not display a bottom chat composer")
-    field = max(b[2] - b[0] for b in inputs)
+    left, _, right, _ = max(inputs, key=lambda b: b[2] - b[0])
+    field = right - left
     print(f"  [Android geometry] chat composer input width = {field}/{width}px ({field / width:.1%})")
-    if field < width * 0.75:
+    if tablet_action is not None:
+        # At 160 dpi the 760 dp reading column has 20 dp text insets.
+        # Check both edges against the visible setup row, not the rail or
+        # the physical display, which can extend far past the chat column.
+        rows = [b for node, b in frames if node.get("clickable") == "true" and tablet_action in android_labels(node)]
+        if width < 1000 or field < 720 or not any(abs(b[0] - left) <= 12 and abs(b[2] - right) <= 12 for b in rows):
+            raise RuntimeError(f"Tablet chat columns do not align: input [{left}, {right}], setup {rows}")
+    elif field < width * 0.75:
         raise RuntimeError(f"Android mobile composer input width too narrow: {field}/{width}px")
 
 
-def run_android_visual_e2e(out_dir: Path, avd: str):
+def run_android_visual_e2e(out_dir: Path, avd: str, *, tablet=False):
     print(f"\n==> [Android All-Pages Real Visual E2E] AVD={avd}, out={out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -226,6 +234,9 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
         raise RuntimeError(f"APK not found at {apk}")
 
     with disposable_android(avd) as adb:
+        if tablet:
+            run([*adb, "shell", "wm", "size", "1200x1920"])
+            run([*adb, "shell", "wm", "density", "160"])
         print("  Installing com.nola...")
         run([*adb, "install", "-r", str(apk)], timeout=120)
 
@@ -261,7 +272,7 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                     # Start with the non-default section. A tap that merely closes
                     # onboarding must not pass as a successful setup route.
                     tap_android(adb, entry, choice["models_service_tab"])
-                    android_page(adb, choice, "models_provider_presets", selected="models_service_tab")
+                    android_page(adb, choice, "models_connections_api_title", "models_chatgpt_sign_in_button", selected="models_service_tab")
                     adb_screencap(adb, out_dir / f"android_welcome_providers_{mode}.png")
                     run([*adb, "shell", "input", "keyevent", "KEYCODE_BACK"])
                     directory = wait_for_android(adb, lambda _, visible: matches(choice, visible), "the chat list")
@@ -284,7 +295,9 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                 searching = android_page(adb, copy, "host_lan_discovering", "models_stop")
                 adb_screencap(adb, out_dir / f"android_lan_search_{mode}.png")
                 tap_android(adb, searching, copy["models_service_tab"])
-                providers = android_page(adb, copy, "models_provider_presets", selected="models_service_tab")
+                providers = android_page(adb, copy, "models_connections_api_title", "models_chatgpt_sign_in_button", selected="models_service_tab")
+                if copy["models_provider_presets"] in android_labels(providers):
+                    raise RuntimeError("The API editor opened without a provider choice")
                 adb_screencap(adb, out_dir / f"android_providers_{mode}.png")
                 tap_android(adb, providers, copy["models_web_host"])
                 idle = android_page(adb, copy, "host_lan_discover_button", selected="models_web_host")
@@ -299,7 +312,7 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                 run([*adb, "shell", "am", "start", "-W", "-n", "com.nola/.MainActivity"])
                 idle = android_page(adb, copy, "host_lan_discover_button", selected="models_web_host")
                 tap_android(adb, idle, copy["models_service_tab"])
-                providers = android_page(adb, copy, "models_provider_presets", selected="models_service_tab")
+                providers = android_page(adb, copy, "models_connections_api_title", selected="models_service_tab")
 
                 tap_android(adb, providers, copy["tab_workbench"])
                 workspace = android_page(adb, copy, "tab_activity", "tab_information")
@@ -330,13 +343,15 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                 directory = android_page(adb, copy, "chat_new_chat")
                 tap_android(adb, directory, copy["chat_new_chat"])
                 chat = android_page(adb, copy, "chat_setup_host", "chat_add_model_cta")
-                assert_android_composer_width(chat)
                 adb_screencap(adb, out_dir / f"android_chat_{mode}.png")
+                assert_android_composer_width(chat, tablet_action=copy["chat_add_model_cta"] if tablet else None)
                 tap_android(adb, chat, copy["chat_setup_host"])
                 check_android_pairing_sheet(adb, out_dir, mode, copy)
                 run([*adb, "shell", "input", "keyevent", "KEYCODE_BACK"])
                 chat = android_page(adb, copy, "chat_add_model_cta")
                 tap_android(adb, chat, copy["chat_add_model_cta"])
+                choices = android_page(adb, copy, "models_connections_api_title", selected="models_service_tab")
+                tap_android(adb, choices, copy["models_connections_api_title"])
                 editor = android_page(adb, copy, "models_provider_presets", selected="models_service_tab")
                 adb_screencap(adb, out_dir / f"android_model_setup_{mode}.png")
                 tap_android(adb, editor, copy["models_provider_presets"])
@@ -443,13 +458,15 @@ def main():
     parser.add_argument("--platform", choices=["ios", "android", "all"], default="all")
     parser.add_argument("--out", default=str(ROOT / "build/e2e-evidence/mobile"))
     parser.add_argument("--avd", default="NolaVisualAudit_API35")
+    parser.add_argument("--android-tablet", action="store_true", help="Exercise a 1200×1920 tablet at 160 dpi")
     args = parser.parse_args()
 
     out_dir = Path(args.out)
     if args.platform in ("ios", "all"):
         run_ios_visual_e2e(out_dir / "ios")
     if args.platform in ("android", "all"):
-        run_android_visual_e2e(out_dir / "android", args.avd)
+        run_android_visual_e2e(out_dir / ("android-tablet" if args.android_tablet else "android"), args.avd,
+                               tablet=args.android_tablet)
 
 
 if __name__ == "__main__":

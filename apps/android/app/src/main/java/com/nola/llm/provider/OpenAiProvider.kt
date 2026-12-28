@@ -4,6 +4,7 @@ import com.nola.core.NolaJson
 import com.nola.core.arr
 import com.nola.core.obj
 import com.nola.core.str
+import com.nola.data.local.ChatGptPlanRoute
 import com.nola.domain.model.ModelExecutionCapabilities
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelOutput
@@ -77,6 +78,7 @@ class OpenAiProvider @Inject constructor(
         val promptCacheKeyPrefix: String? = null,
         val reasoningSelection: JsonObject? = null,
         val reasoningSummarySupported: Boolean? = null,
+        val chatGptPlan: ChatGptPlanRoute? = null,
     ) {
         fun withResolvedRuntime(runtime: JsonObject?): Config = if (runtime == null) this else copy(
             reasoningSelection = runtime["reasoning_selection"]?.takeUnless { it is JsonNull }?.jsonObject,

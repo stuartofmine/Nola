@@ -39,6 +39,12 @@ struct AddURLDataSourceSheet: View {
     @State private var isValidating = false
     @State private var validationTask: Task<Void, Never>?
     @State private var isSaving = false
+    private struct ReadSettings: Equatable {
+        let address: String
+        let kind: DataSourceKind
+        let format: URLDataFormat?
+    }
+    @State private var validatedSettings: ReadSettings?
     @State private var validationResult: ValidationResult?
     @State private var errorMessage: String?
     @State private var previewEvents: [RawEvent] = []
@@ -53,7 +59,9 @@ struct AddURLDataSourceSheet: View {
         self.existingSource = existingSource
         self.onSaved = onSaved
         let mailbox = (existingSource?.imapMailbox ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedSecret = existingSource.flatMap { KeychainService.read(service: URLDataSource.imapService, account: $0.imapAccount) }
+        let savedSecret = existingSource.flatMap {
+            $0.kind == .imap ? KeychainService.read(service: URLDataSource.imapService, account: $0.imapAccount) : nil
+        }
         _name = State(initialValue: existingSource?.name ?? "")
         _url = State(initialValue: existingSource?.url ?? "")
         _imapUsername = State(initialValue: existingSource?.imapUsername ?? "")
@@ -67,6 +75,14 @@ struct AddURLDataSourceSheet: View {
     }
 
     private var isEditMode: Bool { existingSource != nil }
+    private var trimmedURL: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var readSettings: ReadSettings { ReadSettings(address: trimmedURL, kind: selectedKind, format: selectedFormat) }
+    private var matchesSavedSettings: Bool {
+        guard let existingSource else { return false }
+        return existingSource.url == trimmedURL && existingSource.kind == selectedKind &&
+            (selectedFormat == nil || selectedFormat == existingSource.format)
+    }
+
     private var navTitle: String {
         NSLocalizedString(isEditMode ? "editor.edit" : "editor.add", tableName: "CanonicalDataSourceEditor", value: isEditMode ? "Edit data source" : "Add data source", comment: "Data source editor title")
     }
@@ -79,6 +95,165 @@ struct AddURLDataSourceSheet: View {
         return kinds
     }
 
+    @ViewBuilder
+    private var sourceFields: some View {
+        Section {
+            Picker(NSLocalizedString("url_sources.form.source_kind", comment: "Source type"), selection: $selectedKind) {
+                ForEach(selectableKinds, id: \.self) { kind in Text(kind.displayName).tag(kind) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("data.center.editor.kind")
+
+            if selectedKind == .imap { imapProviderPresetBar }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.commonName).font(.subheadline.weight(.medium))
+                TextField(L10n.commonName, text: $name, prompt: Text("sources.editor.name_hint"))
+                    .focused($focusedField, equals: .name)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .url }
+                    .accessibilityIdentifier("data.center.editor.name")
+            }
+
+            if selectedKind.isLocalPathKind {
+                Button { localImporterKind = selectedKind; showLocalImporter = true } label: {
+                    Label(
+                        selectedKind.usesLocalFolderImporter
+                            ? NSLocalizedString("url_sources.form.pick_folder", comment: "Choose folder")
+                            : NSLocalizedString("url_sources.form.pick_file", comment: "Choose file"),
+                        systemImage: selectedKind.iconSystemName
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("sources.editor.address").font(.subheadline.weight(.medium))
+                TextField("sources.editor.address", text: $url, prompt: Text(verbatim: locationExample))
+                    .focused($focusedField, equals: .url)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType((selectedKind.isLocalPathKind || selectedKind == .imap) ? .default : .URL)
+                    .submitLabel(.done)
+                    .onSubmit { focusedField = nil }
+                    .accessibilityIdentifier("data.center.editor.url")
+            }
+
+            if selectedKind == .imap {
+                imapCredentialFields
+                imapSecurityShieldBanner
+            } else if selectedKind.isLocalPathKind {
+                Text("url_sources.form.local_file_note").font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker(L10n.urlSourcesDataTypeTitle, selection: $selectedFormat) {
+                        Text(L10n.urlSourcesFormatAutoDetect).tag(nil as URLDataFormat?)
+                        Text(L10n.urlSourcesFormatHTML).tag(URLDataFormat.html as URLDataFormat?)
+                        Text(L10n.urlSourcesFormatRSS).tag(URLDataFormat.rss as URLDataFormat?)
+                        Text(L10n.urlSourcesFormatJSON).tag(URLDataFormat.json as URLDataFormat?)
+                        Text(L10n.urlSourcesFormatiCalendar).tag(URLDataFormat.icalendar as URLDataFormat?)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("data.center.editor.format")
+                    if selectedFormat == nil, let fmt = detectedFormat {
+                        Label(String(format: L10n.urlSourcesDetectedFormat, fmt.rawValue.uppercased()),
+                              systemImage: "checkmark.circle")
+                            .font(.subheadline)
+                    }
+                }
+            }
+        }
+    }
+
+    private var locationExample: String {
+        if selectedKind == .website { return "https://example.com" }
+        if selectedKind.isLocalPathKind { return "file:///…" }
+        return selectedKind.locationPlaceholder
+    }
+
+    private var accessFields: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker(NSLocalizedString("data_source.policy.title", comment: "Default access"), selection: $accessPolicy) {
+                    ForEach(URLDataSourceAccessPolicy.allCases) { policy in Text(policy.displayName).tag(policy) }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("data.center.editor.policy")
+                Text(accessPolicy.summaryText)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.center.editor.policy.summary")
+            }
+        }
+    }
+
+    private var validationFields: some View {
+        Section {
+            Button(action: validate) {
+                HStack(spacing: 10) {
+                    if isValidating { ProgressView(); Text(L10n.urlSourcesValidating) }
+                    else {
+                        Image(systemName: "checkmark.shield")
+                        Text(NSLocalizedString("editor.validate", tableName: "CanonicalDataSourceEditor", value: "Validate source", comment: "Validate file or network source"))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .disabled(trimmedURL.isEmpty || isValidating)
+            .accessibilityIdentifier("data.center.editor.validate")
+
+            if let result = validationResult {
+                switch result {
+                case .success(let count, _):
+                    Label(String(format: L10n.urlSourcesValidateSuccess, count), systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(DesignTokens.successColor)
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("data.center.editor.verified")
+                case .failure(let message):
+                    Label {
+                        Text(verbatim: message).foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(DesignTokens.dangerColor)
+                    }
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: message))
+                    .accessibilityIdentifier("data.center.editor.validation.error")
+                }
+            }
+            if let contract = displayedContract {
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(contract.readerDescription).font(.subheadline.monospaced()).textSelection(.enabled)
+                        Text(contract.schemaFields.joined(separator: " · "))
+                        Text(contract.redactedSample)
+                        Text(String(format: NSLocalizedString("data_source.contract.summary", comment: "Record count and freshness"), contract.recordCount, contract.maximumAgeMinutes))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+                } label: {
+                    Text("sources.editor.contract_details").font(.subheadline.weight(.medium))
+                }
+                .disclosureGroupStyle(NolaRowDisclosureStyle(toggleIdentifier: "data.center.editor.contract"))
+            }
+        } footer: {
+            if !canAdd && !isValidating && validationResult?.isSuccess != false {
+                let hint = selectedKind.isLocalPathKind && trimmedURL.isEmpty
+                    ? Text("sources.editor.file_hint")
+                    : Text("sources.editor.verify_first")
+                hint
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -88,118 +263,20 @@ struct AddURLDataSourceSheet: View {
                             Text(error).foregroundColor(DesignTokens.dangerColor).font(.callout).accessibilityIdentifier("data.center.editor.error")
                         }
                     }
-                    Section(header: Text(NSLocalizedString("url_sources.form.section_source", value: "Source", comment: "Source section title"))) {
-                        TextField(L10n.commonName, text: $name).focused($focusedField, equals: .name).accessibilityIdentifier("data.center.editor.name")
-                        TextField(selectedKind.locationPlaceholder, text: $url)
-                            .focused($focusedField, equals: .url).textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .keyboardType((selectedKind.isLocalPathKind || selectedKind == .imap) ? .default : .URL)
-                            .accessibilityIdentifier("data.center.editor.url")
-                        Picker(NSLocalizedString("url_sources.form.source_kind", value: "Source type", comment: "Source kind picker title"), selection: $selectedKind) {
-                            ForEach(selectableKinds, id: \.self) { kind in Text(kind.displayName).tag(kind) }
-                        }
-                        .pickerStyle(.menu)
-
-                        if selectedKind == .imap {
-                            imapProviderPresetBar
-                            imapCredentialFields
-                            imapSecurityShieldBanner
-                        } else {
-                            Text(selectedKind.exampleText).font(.caption2).foregroundColor(.secondary)
-                            if selectedKind.isLocalPathKind {
-                                Button { localImporterKind = selectedKind; showLocalImporter = true } label: {
-                                    Label(
-                                        selectedKind.usesLocalFolderImporter
-                                            ? NSLocalizedString("url_sources.form.pick_folder", value: "Select local folder", comment: "Pick local folder")
-                                            : NSLocalizedString("url_sources.form.pick_file", value: "Select local file", comment: "Pick local file"),
-                                        systemImage: selectedKind.iconSystemName
-                                    )
-                                }
-                                Text(NSLocalizedString("url_sources.form.local_file_note", value: "Files and folders are read only on this device for chat context or local scheduled actions.", comment: "Local file/folder note"))
-                                    .font(.caption2).foregroundColor(.secondary)
-                            }
-                            VStack(alignment: .leading, spacing: 8) {
-                                Picker(L10n.urlSourcesDataTypeTitle, selection: $selectedFormat) {
-                                    Text(L10n.urlSourcesFormatAutoDetect).tag(nil as URLDataFormat?)
-                                    Text(L10n.urlSourcesFormatHTML).tag(URLDataFormat.html as URLDataFormat?)
-                                    Text(L10n.urlSourcesFormatRSS).tag(URLDataFormat.rss as URLDataFormat?)
-                                    Text(L10n.urlSourcesFormatJSON).tag(URLDataFormat.json as URLDataFormat?)
-                                    Text(L10n.urlSourcesFormatiCalendar).tag(URLDataFormat.icalendar as URLDataFormat?)
-                                }
-                                .pickerStyle(.menu)
-                                if let fmt = selectedFormat {
-                                    Text(L10n.format("urlsources.data_type.will_use_format", fmt.rawValue.uppercased())).font(.caption2).foregroundColor(.blue)
-                                } else if let fmt = detectedFormat {
-                                    HStack {
-                                        Image(systemName: "checkmark.circle.fill").foregroundColor(.green).font(.caption2)
-                                        Text(String(format: L10n.urlSourcesDetectedFormat, fmt.rawValue.uppercased())).font(.caption2).foregroundColor(.secondary)
-                                    }
-                                } else {
-                                    Text(L10n.urlSourcesDataTypeWillDetect).font(.caption2).foregroundColor(.secondary)
-                                }
-                            }
-                        }
-                    }
-
-                    Section {
-                        Picker(NSLocalizedString("data_source.policy.title", value: "Default access", comment: "Data source policy picker title"), selection: $accessPolicy) {
-                            ForEach(URLDataSourceAccessPolicy.allCases) { policy in Text(policy.displayName).tag(policy) }
-                        }
-                        .pickerStyle(.menu).accessibilityIdentifier("data.center.editor.policy")
-                        Text(NSLocalizedString("data_source.policy.note", value: "Choose whether this source is used automatically, enabled per conversation, requested only when relevant, or blocked.", comment: "Data source policy explanation"))
-                            .font(.caption2).foregroundColor(.secondary)
-                    } header: {
-                        Text(NSLocalizedString("data_source.policy.section", value: "Context access", comment: "Data source policy section title"))
-                    }
-
-                    if selectedKind != .imap {
-                        Section(header: Text(L10n.urlSourcesValidationSectionTitle)) {
-                            Button(action: validate) {
-                                HStack {
-                                    if isValidating { ProgressView(); Text(L10n.urlSourcesValidating) }
-                                    else { Image(systemName: "checkmark.shield"); Text(NSLocalizedString("editor.validate", tableName: "CanonicalDataSourceEditor", value: "Validate source", comment: "Validate file or network source")) }
-                                }
-                            }
-                            .disabled(url.isEmpty || isValidating).accessibilityIdentifier("data.center.editor.validate")
-
-                            if let result = validationResult {
-                                switch result {
-                                case .success(let count, _):
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Label(String(format: L10n.urlSourcesValidateSuccess, count), systemImage: "checkmark.circle.fill").foregroundColor(DesignTokens.successColor).font(.subheadline)
-                                        Text(L10n.urlSourcesValidationReadyNote).font(.caption).foregroundColor(.secondary)
-                                    }
-                                case .failure(let message):
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Label(message, systemImage: "xmark.circle.fill").foregroundColor(DesignTokens.dangerColor).font(.subheadline)
-                                        Text(L10n.urlSourcesValidationFailureNote).font(.caption).foregroundColor(.secondary)
-                                    }
-                                }
-                            }
-                            if let contract = displayedContract {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Label(NSLocalizedString("data_source.contract.title", value: "Verified read contract", comment: "Data source contract title"), systemImage: "checkmark.seal.fill")
-                                        .font(.subheadline.weight(.semibold)).foregroundColor(DesignTokens.successColor)
-                                    Text(contract.readerDescription).font(.caption.monospaced()).foregroundColor(.secondary).textSelection(.enabled)
-                                    Text(contract.schemaFields.joined(separator: " · ")).font(.caption2).foregroundColor(.secondary).lineLimit(3)
-                                    Text(contract.redactedSample).font(.caption2).foregroundColor(.secondary)
-                                    Text(String(format: NSLocalizedString("data_source.contract.summary", value: "Records %d · Refresh after %d min", comment: "Data source contract summary"), contract.recordCount, contract.maximumAgeMinutes))
-                                        .font(.caption2).foregroundColor(.secondary)
-                                }
-                                .padding(.vertical, 4).accessibilityIdentifier("data.center.editor.contract")
-                            }
-                        }
-                    }
+                    sourceFields
+                    accessFields
+                    if selectedKind != .imap { validationFields }
 
                     if selectedKind == .folder && displayedContract?.validationState == .verifiedEmpty {
                         Text("sources.folder.empty").foregroundStyle(.secondary)
                     }
-                    if !previewEvents.isEmpty || !sourceDescriptionText.isEmpty {
+                    if displayedContract != nil && (!previewEvents.isEmpty || !sourceDescriptionText.isEmpty) {
                         Section(header: Text(NSLocalizedString("url_sources.preview.title", value: "Verified preview", comment: "Validated data source preview title"))) {
-                            if !sourceDescriptionText.isEmpty { Text(sourceDescriptionText).font(.caption).foregroundColor(.secondary) }
-                            ForEach(previewEvents.prefix(5), id: \.id) { ev in
+                            if !sourceDescriptionText.isEmpty { Text(sourceDescriptionText).font(.subheadline) }
+                            ForEach(Array(previewEvents.prefix(5).enumerated()), id: \.offset) { _, ev in
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(ev.title).font(.subheadline)
-                                    if let notes = ev.notes { Text(notes).font(.caption2).foregroundColor(.secondary).lineLimit(2) }
+                                    if let notes = ev.notes { Text(notes).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
                                 }
                             }
                         }
@@ -228,19 +305,27 @@ struct AddURLDataSourceSheet: View {
             .onChange(of: imapUsername) { _, _ in imapAppPassword = "" }
             .onChange(of: url) { _, newValue in
                 imapAppPassword = ""
-                if newValue != pickedLocalURL?.absoluteString { pickedLocalURL = nil; pickedSecurityBookmarkData = nil }
-                guard !isValidating, newValue != existingSource?.url else { return }
-                validationResult = nil; previewEvents = []
+                if newValue.trimmingCharacters(in: .whitespacesAndNewlines) != pickedLocalURL?.absoluteString {
+                    pickedLocalURL = nil
+                    pickedSecurityBookmarkData = nil
+                }
             }
-            .onChange(of: selectedFormat) { _, _ in
-                guard !isValidating else { return }
-                validationResult = nil; previewEvents = []
-            }
-            .onChange(of: selectedKind) { _, newKind in
+            .onChange(of: selectedKind) { oldKind, newKind in
                 imapAppPassword = ""
-                guard !isValidating else { return }
+                guard !isValidating, validatedSettings != readSettings else { return }
+                if oldKind.isLocalPathKind || oldKind == .rss || newKind.isLocalPathKind { selectedFormat = nil }
                 if newKind == .rss, selectedFormat == nil { selectedFormat = .rss }
-                validationResult = nil; previewEvents = []
+            }
+            .onChange(of: readSettings) { _, current in
+                // Import starts a read in the same update. Detection may also
+                // refine a website into a feed or an API after that read.
+                guard !isValidating, validatedSettings != current else { return }
+                validatedSettings = nil
+                validationResult = nil
+                previewEvents = []
+                detectedFormat = matchesSavedSettings ? existingSource?.format : nil
+                sourceDescriptionText = matchesSavedSettings ? existingSource?.sourceDescription ?? "" : ""
+                errorMessage = nil
             }
             .interactiveDismissDisabled(isDirty || isValidating || isSaving)
             .onDisappear { validationTask?.cancel() }
@@ -259,7 +344,7 @@ struct AddURLDataSourceSheet: View {
     private var imapProviderPresetBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(NSLocalizedString("editor.imap.presets", tableName: "CanonicalDataSourceEditor", value: "Quick presets", comment: "IMAP quick provider presets label"))
-                .font(.caption.weight(.semibold)).foregroundColor(.secondary)
+                .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(IMAPProviderPreset.all) { preset in
@@ -270,7 +355,7 @@ struct AddURLDataSourceSheet: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "envelope.fill").font(.caption2.weight(.semibold))
-                                Text(preset.label).font(.caption.weight(.semibold))
+                                Text(preset.label).font(.subheadline.weight(.medium))
                             }
                             .foregroundColor(isSelected ? DesignTokens.choiceSelectedForegroundColor : DesignTokens.contentColor)
                             .padding(.horizontal, 12).padding(.vertical, 7)
@@ -320,9 +405,9 @@ struct AddURLDataSourceSheet: View {
             Image(systemName: "checkmark.shield.fill").font(.system(size: 18, weight: .semibold)).foregroundColor(DesignTokens.successColor).padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
                 Text(NSLocalizedString("editor.imap.security_title", tableName: "CanonicalDataSourceEditor", value: "Read-only & Vault-protected", comment: "IMAP security banner title"))
-                    .font(.caption.weight(.semibold)).foregroundColor(colorScheme == .dark ? Color.white : Color.black.opacity(0.9))
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                 Text(NSLocalizedString("editor.imap.security_body", tableName: "CanonicalDataSourceEditor", value: "Connects via read-only IMAP. App passwords are stored in the encrypted local Vault, and OTP verification codes or password-reset links are automatically redacted before reaching AI.", comment: "IMAP security banner body"))
-                    .font(.caption2).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -332,9 +417,12 @@ struct AddURLDataSourceSheet: View {
     }
 
     private func onSaveTapped() {
-        guard let fetcher = container.urlFetcher else { return }
+        guard canAdd, !isValidating, !isSaving else { return }
+        guard let fetcher = container.urlFetcher else {
+            errorMessage = NSLocalizedString("data_sources.inline.unavailable.message", comment: "Data source service unavailable")
+            return
+        }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let fmt = selectedKind == .imap ? .dataSource : (selectedFormat ?? detectedFormat ?? existingSource?.format ?? .html)
         var source: URLDataSource
         if var existing = existingSource {
@@ -351,13 +439,12 @@ struct AddURLDataSourceSheet: View {
         source.sourceDescription = sourceDescriptionText.isEmpty ? nil : sourceDescriptionText
         source.accessPolicy = accessPolicy
         source.validationContract = displayedContract
-        if let bookmark = makeSecurityScopedBookmarkIfNeeded() { source.securityBookmarkData = bookmark }
+        source.securityBookmarkData = makeSecurityScopedBookmarkIfNeeded()
         if selectedKind == .imap {
             source.imapUsername = imapUsername.trimmingCharacters(in: .whitespacesAndNewlines)
             let mailbox = imapMailbox.trimmingCharacters(in: .whitespacesAndNewlines)
             source.imapMailbox = mailbox.isEmpty ? "INBOX" : mailbox
         }
-        guard !isSaving else { return }
         isSaving = true; errorMessage = nil
         let password = imapAppPassword.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { @MainActor in
@@ -388,8 +475,9 @@ struct AddURLDataSourceSheet: View {
     }
 
     private var displayedContract: URLDataSourceValidationContract? {
-        if case .success(_, let contract) = validationResult { return contract }
-        return existingSource?.url == url ? existingSource?.validationContract : nil
+        guard !isValidating else { return nil }
+        if case .success(_, let contract) = validationResult, validatedSettings == readSettings { return contract }
+        return validationResult == nil && matchesSavedSettings ? existingSource?.validationContract : nil
     }
 
     private var canReuseImapPassword: Bool {
@@ -403,38 +491,43 @@ struct AddURLDataSourceSheet: View {
             guard !imapUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             return !imapAppPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || canReuseImapPassword
         }
-        if isEditMode, existingSource?.url == url { return true }
-        return validationResult?.isSuccess == true
+        if validationResult == nil { return matchesSavedSettings }
+        return validatedSettings == readSettings && validationResult?.isSuccess == true
     }
 
     private func validate() {
-        isValidating = true; validationResult = nil; errorMessage = nil
+        guard !isSaving, !trimmedURL.isEmpty else { return }
+        guard let fetcher = container.urlFetcher else {
+            errorMessage = NSLocalizedString("data_sources.inline.unavailable.message", comment: "Data source service unavailable")
+            return
+        }
+        focusedField = nil
         validationTask?.cancel()
-        validationTask = Task {
+        isValidating = true
+        validationResult = nil
+        validatedSettings = nil
+        errorMessage = nil
+        previewEvents = []
+        let settings = readSettings
+        var draft = URLDataSource(id: sourceID, url: trimmedURL, format: selectedFormat ?? .html, kind: selectedKind, name: name)
+        draft.accessPolicy = accessPolicy
+        draft.securityBookmarkData = makeSecurityScopedBookmarkIfNeeded()
+        validationTask = Task { @MainActor in
+            defer { if !Task.isCancelled { isValidating = false } }
             do {
-                guard let fetcher = container.urlFetcher else {
-                    await MainActor.run {
-                        errorMessage = NSLocalizedString("data_sources.inline.unavailable.message", value: "The data source service cannot load its configuration right now.", comment: "Data source service unavailable")
-                        isValidating = false
-                    }
-                    return
-                }
-                let bookmarkData = makeSecurityScopedBookmarkIfNeeded()
-                let (fmt, preview, desc) = try await fetcher.detectFormatAndPreview(urlString: url, preferredFormat: selectedFormat, securityBookmarkData: bookmarkData)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    detectedFormat = fmt
-                    if selectedKind == .website { selectedKind = URLDataSource.inferKind(format: fmt, url: url) }
-                    previewEvents = preview; sourceDescriptionText = desc ?? ""
-                }
-                var source = URLDataSource(id: sourceID, url: url, format: fmt, kind: selectedKind, name: name)
-                source.accessPolicy = accessPolicy; source.securityBookmarkData = bookmarkData
-                let result = await fetcher.validateSource(source)
-                guard !Task.isCancelled else { return }
-                await MainActor.run { validationResult = result; validationRevision += 1; isValidating = false }
+                let reading = try await fetcher.validateDraft(draft, preferredFormat: settings.format)
+                guard !Task.isCancelled, settings == readSettings else { return }
+                selectedKind = reading.kind
+                detectedFormat = reading.format
+                validatedSettings = ReadSettings(address: settings.address, kind: reading.kind, format: settings.format)
+                previewEvents = reading.preview
+                sourceDescriptionText = reading.description ?? ""
+                validationResult = reading.result
+                validationRevision += 1
             } catch {
-                guard !Task.isCancelled else { return }
-                await MainActor.run { errorMessage = error.localizedDescription; isValidating = false }
+                guard !Task.isCancelled, settings == readSettings else { return }
+                detectedFormat = nil
+                validationResult = .failure(message: error.localizedDescription)
             }
         }
     }
@@ -465,11 +558,11 @@ struct AddURLDataSourceSheet: View {
 
     private func makeSecurityScopedBookmarkIfNeeded() -> Data? {
         guard selectedKind.isLocalPathKind else { return nil }
-        if let pickedLocalURL, pickedLocalURL.absoluteString == url {
+        if let pickedLocalURL, pickedLocalURL.absoluteString == trimmedURL {
             return pickedSecurityBookmarkData ?? Self.bookmarkData(for: pickedLocalURL)
         }
-        if existingSource?.url == url, let existingBookmark = existingSource?.securityBookmarkData { return existingBookmark }
-        guard let localURL = URL(string: url), localURL.isFileURL else { return nil }
+        if existingSource?.url == trimmedURL, let existingBookmark = existingSource?.securityBookmarkData { return existingBookmark }
+        guard let localURL = URL(string: trimmedURL), localURL.isFileURL else { return nil }
         return Self.bookmarkData(for: localURL)
     }
 }

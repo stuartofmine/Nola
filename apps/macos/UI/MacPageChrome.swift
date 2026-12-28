@@ -133,6 +133,7 @@ enum MacDesignTokens {
             static let userBubble: UInt32 = 0xE8E8ED
             static let userBubbleBorder: UInt32 = 0xE5E5EA
             static let userBubbleInk: UInt32 = 0x18181B
+            static let userBubbleMention: UInt32 = 0x1D4ED8
             static let ink: UInt32 = 0x111113
             static let inkSecondary: UInt32 = 0x45454E
             static let inkMuted: UInt32 = 0x565660
@@ -154,6 +155,7 @@ enum MacDesignTokens {
             static let userBubble: UInt32 = 0x2C2C2E
             static let userBubbleBorder: UInt32 = 0x3E3E44
             static let userBubbleInk: UInt32 = 0xF5F5F7
+            static let userBubbleMention: UInt32 = 0x94C4FF
             static let ink: UInt32 = 0xF5F5F7
             static let inkSecondary: UInt32 = 0xB8B8C2
             static let inkMuted: UInt32 = 0xA8A8B4
@@ -234,7 +236,7 @@ enum MacDesignColor {
     static let userBubble = P.fallbackColor(light: P.Light.userBubble, dark: P.Dark.userBubble)
     static let userBubbleBorder = P.fallbackColor(light: P.Light.userBubbleBorder, dark: P.Dark.userBubbleBorder)
     static let userBubbleInk = P.fallbackColor(light: P.Light.userBubbleInk, dark: P.Dark.userBubbleInk)
-    static let userBubbleMention = P.fallbackColor(light: 0x1D4ED8, dark: 0x94C4FF)
+    static let userBubbleMention = P.fallbackColor(light: P.Light.userBubbleMention, dark: P.Dark.userBubbleMention)
     static let inkMuted = P.fallbackColor(light: P.Light.inkMuted, dark: P.Dark.inkMuted)
     static let panel = Color("NolaSurface"), hover = Color("NolaControlHover"), pressed = Color("NolaControlPressed")
     static let selected = Color("NolaAccentSubtle"), borderSubtle = Color("NolaDivider")
@@ -764,8 +766,10 @@ struct MacEmptyState<Actions: View>: View {
             Image(systemName: symbol).font(.system(size: 21, weight: .medium)).foregroundStyle(MacDesignColor.brand.opacity(0.88)).frame(width: 48, height: 48)
                 .background(MacDesignColor.brand.opacity(0.085), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous)).accessibilityHidden(true)
             VStack(spacing: MacDesignTokens.Spacing.xs) {
-                title.font(.title3.weight(.semibold)).multilineTextAlignment(.center).frame(maxWidth: 420)
-                description.font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420)
+                title.font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader).frame(maxWidth: 420)
+                description.font(.body).lineSpacing(3).foregroundStyle(.primary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 420)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: MacDesignTokens.Spacing.sm) { actions() }
@@ -966,6 +970,7 @@ private struct MacPlainDisclosureButtonBody<Label: View>: View {
         label.padding(.horizontal, MacRowDisclosureStyle.plainInset).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
             .background(!isEnabled ? Color.clear : isPressed ? MacDesignColor.pressed : isHovered ? MacDesignColor.hover : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .foregroundStyle(isEnabled ? Color.primary : Color.secondary)
+            .macButtonPointer()
             .onHover { isHovered = isEnabled && $0 }.onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
             .opacity(isEnabled ? 1 : 0.45).animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered).animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }

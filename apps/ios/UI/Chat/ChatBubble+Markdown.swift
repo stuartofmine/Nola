@@ -23,42 +23,24 @@ struct ChatSmoothStreamingMarkdownView: View {
         self.conversationID = conversationID
         self.fitsContent = fitsContent
         _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
-            .init(content: content, isStreaming: isStreaming),
-            pacesBursts: true
+            .init(content: content, isStreaming: isStreaming)
         ))
     }
 
     var body: some View {
-        let current = isStreaming ? presentation.snapshot : AppleMarkdownRenderSnapshot(content: content, isStreaming: false)
+        let snapshot = presentation.snapshot
+        let usesPartitions = isStreaming && snapshot.isStreaming && snapshot.content.utf8.count <= content.utf8.count
+        let visibleText = usesPartitions ? snapshot.content : content
         VStack(alignment: .leading, spacing: 0) {
-            if !current.isStreaming {
-                ChatMarkdownView(content: current.content, isMutableTail: false, conversationID: conversationID, fitsContent: fitsContent)
-                    .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
-                    .accessibilityIdentifier("chat.assistant.markdown.committed.0")
-            } else {
-                let visibleBlocks = presentation.buffer.renderBlocks(settleTail: false).compactMap { block -> (block: AppleStreamingMarkdownRenderBlock, source: String)? in
-                    let blockSource = block.isMutableTail
-                        ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
-                        : block.markdown
-                    return blockSource.contains(where: { !$0.isWhitespace }) ? (block, blockSource) : nil
-                }
-                ForEach(Array(visibleBlocks.enumerated()), id: \.element.block.id) { index, entry in
-                    let isNewStreamBlock = entry.block.ordinal >= presentation.initialBlockCount
-                    let revealMode: AppleStreamingRevealMode = if entry.block.isMutableTail {
-                        isNewStreamBlock ? .newBlock : .appendOnly
-                    } else {
-                        isNewStreamBlock ? .settling : .inactive
-                    }
-                    let topGap: CGFloat = index == 0
-                        ? 0
-                        : ChatMarkdownView.interPartitionTopSpacing(previousSource: visibleBlocks[index - 1].source, currentSource: entry.source)
-                    ChatMarkdownView(content: entry.source, isMutableTail: entry.block.isMutableTail, conversationID: conversationID, fitsContent: fitsContent)
-                        .environment(\.appleStreamingRevealMode, revealMode)
-                        .padding(.top, topGap)
-                }
-            }
+            // A paragraph keeps its native text view through a partition seal
+            // and the final parse. Only the unfinished tail needs repair.
+            ChatMarkdownView(content: visibleText, conversationID: conversationID, fitsContent: fitsContent,
+                             partitions: usesPartitions ? presentation.buffer.renderBlocks(settleTail: false) : nil,
+                             initialBlockCount: presentation.initialBlockCount)
+                .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
+                .accessibilityIdentifier(isStreaming ? "chat.assistant.markdown.live" : "chat.assistant.markdown.committed.0")
             if showsActivity && ChatAssistantPresentation.waitingForFirstPart(
-                live: current.isStreaming, input: false, answer: current.content.contains { !$0.isWhitespace }
+                live: isStreaming, input: false, answer: visibleText.contains { !$0.isWhitespace }
             ) {
                 IOSReplyWaitingDot(label: Text("chat.streaming.active"))
             }
@@ -100,11 +82,8 @@ final class ChatMarkdownBlockCache: @unchecked Sendable {
             return hit.blocks
         }
         var occurrence: [String: Int] = [:]
-        let parsed = ChatMarkdownBlockParser.parse(content).map { block in
-            let kind = block.runtimeKind
-            let index = occurrence[kind, default: 0]
-            occurrence[kind] = index + 1
-            return ChatMarkdownRenderedBlock(id: "\(kind)-\(index)", block: block)
+        let parsed = ChatMarkdownBlockParser.parse(content).map {
+            ChatMarkdownRenderedBlock($0, occurrence: &occurrence)
         }
         if cacheable {
             cache.setObject(Entry(source: content, blocks: parsed), forKey: key, cost: max(64, content.utf8.count))
@@ -119,22 +98,41 @@ final class ChatMarkdownBlockCache: @unchecked Sendable {
 struct ChatMarkdownView: View {
     @ScaledMetric(relativeTo: .body) private var listIndent: CGFloat = 20
     let content: String
-    var isMutableTail = false
+    @Environment(\.appleStreamingRevealMode) private var revealMode
     var conversationID: String? = nil
 
     var fitsContent = false
+    var partitions: [AppleStreamingMarkdownRenderBlock]? = nil
+    var initialBlockCount = 0
     var prose = IOSChatProseMetrics()
     private func inset(for depth: Int) -> CGFloat { min(88, CGFloat(depth) * listIndent) }
 
     private var blocks: [ChatMarkdownRenderedBlock] {
-        ChatMarkdownBlockCache.shared.blocks(for: content, cacheable: !isMutableTail)
+        let cache = ChatMarkdownBlockCache.shared
+        guard let partitions else { return cache.blocks(for: content) }
+        var result: [ChatMarkdownRenderedBlock] = []
+        var occurrence: [String: Int] = [:]
+        for partition in partitions {
+            let mutable = partition.isMutableTail
+            let source = mutable ? AppleStreamingMarkdownTailNormalizer.stabilize(partition.markdown) : partition.markdown
+            guard source.contains(where: { !$0.isWhitespace }) else { continue }
+            let parsed = cache.blocks(for: source, cacheable: !mutable)
+            let new = partition.ordinal >= initialBlockCount
+            let mode: AppleStreamingRevealMode = mutable ? (new ? .newBlock : .appendOnly) : (new ? .settling : .inactive)
+            for (index, item) in parsed.enumerated() {
+                result.append(ChatMarkdownRenderedBlock(item.block, occurrence: &occurrence,
+                    isMutableTail: mutable && index == parsed.count - 1, reveal: mode))
+            }
+        }
+        return result
     }
 
     var body: some View {
         let renderedBlocks = blocks
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(renderedBlocks.enumerated()), id: \.element.id) { index, rendered in
-                blockView(rendered.block, isMutableTail: isMutableTail && index == renderedBlocks.count - 1)
+                blockView(rendered.block, isMutableTail: rendered.isMutableTail)
+                    .environment(\.appleStreamingRevealMode, rendered.reveal ?? revealMode)
                     .padding(.top, index == 0 ? 0 : blockTopSpacing(before: rendered.block, after: renderedBlocks[index - 1].block))
             }
         }
@@ -145,26 +143,6 @@ struct ChatMarkdownView: View {
     static func blockTopSpacing(before block: ChatMarkdownBlock, after previous: ChatMarkdownBlock) -> CGFloat {
         if case .heading = previous { return 6 }
         if case .heading(let level, _) = block { return level <= 2 ? 22 : 18 }
-        return 10
-    }
-
-    static func interPartitionTopSpacing(previousSource: String, currentSource: String) -> CGFloat {
-        let prevTrimmed = previousSource.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lastPrevLine = prevTrimmed.split(separator: "\n", omittingEmptySubsequences: true).last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-        if lastPrevLine.hasPrefix("#") {
-            let level = lastPrevLine.prefix { $0 == "#" }.count
-            if (1...6).contains(level), lastPrevLine.dropFirst(level).first == " " {
-                return 6
-            }
-        }
-        let currTrimmed = currentSource.trimmingCharacters(in: .whitespacesAndNewlines)
-        let firstCurrLine = currTrimmed.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-        if firstCurrLine.hasPrefix("#") {
-            let level = firstCurrLine.prefix { $0 == "#" }.count
-            if (1...6).contains(level), firstCurrLine.dropFirst(level).first == " " {
-                return level <= 2 ? 22 : 18
-            }
-        }
         return 10
     }
 
@@ -268,7 +246,23 @@ struct ChatMarkdownView: View {
     }
 }
 
-fileprivate struct ChatMarkdownRenderedBlock: Identifiable { let id: String; let block: ChatMarkdownBlock }
+fileprivate struct ChatMarkdownRenderedBlock: Identifiable {
+    let id: String
+    let block: ChatMarkdownBlock
+    let isMutableTail: Bool
+    let reveal: AppleStreamingRevealMode?
+
+    init(_ block: ChatMarkdownBlock, occurrence: inout [String: Int],
+         isMutableTail: Bool = false, reveal: AppleStreamingRevealMode? = nil) {
+        let kind = block.runtimeKind
+        let index = occurrence[kind, default: 0]
+        occurrence[kind] = index + 1
+        self.id = "\(kind)-\(index)"
+        self.block = block
+        self.isMutableTail = isMutableTail
+        self.reveal = reveal
+    }
+}
 
 private final class ChatMarkdownInlineCacheEntry: NSObject {
     let tokens: [ChatMarkdownInlineToken]
@@ -408,22 +402,11 @@ private struct ChatMarkdownCodeBlock: View {
     }
 }
 
-struct ChatMarkdownTableData {
-    let headers: [String]; let alignments: [ChatMarkdownTableAlignment]; let rows: [[String]]
-}
-
-enum ChatMarkdownTableAlignment {
-    case leading, center, trailing
-    var frameAlignment: Alignment { switch self { case .leading: .leading; case .center: .center; case .trailing: .trailing } }
-    var textAlignment: SwiftUI.TextAlignment { switch self { case .leading: .leading; case .center: .center; case .trailing: .trailing } }
-}
-
 private struct ChatMarkdownTableBlock: View {
-    let table: ChatMarkdownTableData
+    let table: AppleMarkdownTable
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
-    @ScaledMetric(relativeTo: .subheadline) private var columnWidth: CGFloat = 128
     @State private var copied = false
     @State private var isExpanded = false
     @State private var copyResetTask: Task<Void, Never>?
@@ -432,15 +415,27 @@ private struct ChatMarkdownTableBlock: View {
     private var scaledSubheadlineSize: CGFloat {
         UIFont.preferredFont(forTextStyle: .callout).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
     }
-    private var columnCount: Int { max(1, table.headers.count, table.rows.map(\.count).max() ?? 0) }
-    private var markdownSource: String { AppleMarkdownTableSerializer.markdownSource(headers: table.headers, rows: table.rows) }
+    private let cellPadding: CGFloat = 10
+
+    private func columnWidths(fontSize: CGFloat, expanded: Bool) -> [CGFloat] {
+        let font = readingFont.uiFont(size: fontSize, weight: .semibold)
+        return table.columnWidths(em: fontSize, padding: cellPadding, limit: fontSize * (expanded ? 22 : 13)) {
+            ($0 as NSString).size(withAttributes: [.font: font]).width
+        }
+    }
     private var copyLabel: String { NSLocalizedString("chat.markdown.code.copy", value: "Copy", comment: "Copy table") }
+    private var title: some View {
+        Text(NSLocalizedString("chat.markdown.table.title", value: "Table", comment: "Table toolbar"))
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
+    }
     private var copiedLabel: String { NSLocalizedString("chat.markdown.code.copied", value: "Copied", comment: "Table copied") }
     private var expandLabel: String { NSLocalizedString("chat.markdown.expand", value: "Expand", comment: "Expand table") }
     private var iconForeground: Color { colorScheme == .dark ? Color.white.opacity(0.82) : Color.black.opacity(0.70) }
 
     private func copyMarkdown() {
-        guard AppleMarkdownClipboard.copy(markdownSource) else { return }
+        guard AppleMarkdownClipboard.copy(table.markdownSource) else { return }
         NolaHaptics.success()
         copyResetTask?.cancel()
         withAnimation(.easeOut(duration: 0.12)) { copied = true }
@@ -452,21 +447,26 @@ private struct ChatMarkdownTableBlock: View {
     }
 
     @ViewBuilder
-    private func tableGrid(minimum: CGFloat) -> some View {
-        let count = columnCount, rows = [table.headers] + table.rows, cellSize = scaledSubheadlineSize
+    private func tableGrid(inset: CGFloat = 0) -> some View {
+        let rows = [table.headers] + table.rows, cellSize = scaledSubheadlineSize
+        let widths = columnWidths(fontSize: cellSize, expanded: inset > 0)
+        let total = widths.reduce(0, +)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(rows.indices, id: \.self) { rowIndex in
                 HStack(alignment: .top, spacing: 0) {
                     let row = rows[rowIndex]
-                    ForEach(0..<count, id: \.self) { columnIndex in
-                        let alignment = table.alignments.indices.contains(columnIndex) ? table.alignments[columnIndex] : .leading
+                    ForEach(widths.indices, id: \.self) { columnIndex in
+                        let alignment = table.alignment(at: columnIndex)
                         ChatMarkdownInlineText(columnIndex < row.count ? row[columnIndex] : "")
                             .font(readingFont.swiftUIFont(size: cellSize, weight: rowIndex == 0 ? .semibold : .regular).monospacedDigit())
                             .foregroundColor(.primary).lineSpacing(3.5)
                             .multilineTextAlignment(alignment.textAlignment)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 10)
-                            .containerRelativeFrame(.horizontal, alignment: alignment.frameAlignment) { width, _ in max(minimum, width / CGFloat(count)) }
+                            .padding(.horizontal, cellPadding)
+                            .containerRelativeFrame(.horizontal, alignment: alignment.frameAlignment) { width, _ in
+                                let extra = max(0, width - inset * 2 - total)
+                                return widths[columnIndex] + extra / CGFloat(widths.count)
+                            }
                             .padding(.vertical, 8).frame(maxHeight: .infinity, alignment: .top)
                             .background(rowIndex == 0 ? Color.primary.opacity(0.07) : Color.clear)
                             .overlay(alignment: .topLeading) {
@@ -490,13 +490,14 @@ private struct ChatMarkdownTableBlock: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(copied ? copiedLabel : copyLabel)
+        .accessibilityIdentifier("chat.markdown.table.copy")
     }
 
     var body: some View {
-        let minimum = columnWidth + 20
         let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
+                title.padding(.leading, cellPadding)
                 Spacer(minLength: 0)
                 copyIconButton
                 Button { isExpanded = true } label: {
@@ -507,21 +508,24 @@ private struct ChatMarkdownTableBlock: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(expandLabel)
+                .accessibilityIdentifier("chat.markdown.table.expand")
             }
             .padding(.horizontal, 4)
             .background(Color.primary.opacity(0.035))
             Rectangle().fill(DesignTokens.borderColor).frame(height: 0.75)
             ScrollView(.horizontal, showsIndicators: true) {
-                tableGrid(minimum: minimum)
+                tableGrid()
             }
         }
         .overlay(shape.stroke(DesignTokens.borderColor, lineWidth: 1))
         .clipShape(shape)
         .fontDesign(nil)
+        .accessibilityElement(children: .contain)
         .onDisappear { copyResetTask?.cancel(); copied = false }
         .sheet(isPresented: $isExpanded) {
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
+                    title
                     Spacer(minLength: 0)
                     copyIconButton
                     Button { isExpanded = false } label: {
@@ -532,15 +536,19 @@ private struct ChatMarkdownTableBlock: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(NSLocalizedString("common.close", comment: "Close"))
+                    .accessibilityIdentifier("chat.markdown.table.close")
                 }
                 .padding(.horizontal, 12)
                 .background(Color.primary.opacity(0.035))
                 Divider()
                 ScrollView([.horizontal, .vertical], showsIndicators: true) {
-                    tableGrid(minimum: minimum + 24)
-                        .padding(16)
+                    let inset: CGFloat = 16
+                    tableGrid(inset: inset)
+                        .padding(inset)
                 }
+                .defaultScrollAnchor(.topLeading)
             }
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -555,7 +563,7 @@ enum ChatMarkdownBlock {
     case code(language: String?, text: String)
     case math(String)
     case mermaid(String)
-    case table(ChatMarkdownTableData)
+    case table(AppleMarkdownTable)
     case image(alt: String, url: String)
     case rule
 }
@@ -580,7 +588,7 @@ enum ChatMarkdownBlockParser {
         var blocks: [ChatMarkdownBlock] = []
         var paragraphLines: [String] = [], unorderedItems: [ChatMarkdownListItem] = [], orderedItems: [OrderedItem] = []
         var listColumns: [Int] = [], quoteLines: [String] = [], codeLines: [String] = [], mathLines: [String] = []
-        var tableHeader: [String]?, tableAlignments: [ChatMarkdownTableAlignment] = [], tableRows: [[String]] = []
+        var tableHeader: [String]?, tableAlignments: [AppleMarkdownColumnAlignment] = [], tableRows: [[String]] = []
         var skipTableSeparatorIndex: Int?, inFence = false, fenceMarker: String?, currentFenceLanguage: String?
         var inMathBlock = false, mathCloseMarker: String?
 
@@ -605,8 +613,8 @@ enum ChatMarkdownBlockParser {
         }
         func flushTable() {
             guard let header = tableHeader else { return }
-            let normalizedRows = tableRows.map { AppleMarkdownTableSerializer.normalizedRow($0, columnCount: header.count) }
-            blocks.append(.table(ChatMarkdownTableData(headers: header, alignments: tableAlignments, rows: normalizedRows)))
+            let normalizedRows = tableRows.map { AppleMarkdownTable.normalizedRow($0, columnCount: header.count) }
+            blocks.append(.table(AppleMarkdownTable(headers: header, alignments: tableAlignments, rows: normalizedRows)))
             tableHeader = nil; tableAlignments.removeAll(); tableRows.removeAll()
         }
         func flushTextBlocks(keepListDepth: Bool = false) {
@@ -795,14 +803,19 @@ enum ChatMarkdownBlockParser {
         return cells.count >= 2 ? cells : nil
     }
 
-    private static func tableSeparatorAlignments(_ trimmedLine: String) -> [ChatMarkdownTableAlignment]? {
+    private static func tableSeparatorAlignments(_ trimmedLine: String) -> [AppleMarkdownColumnAlignment]? {
         guard let cells = tableCells(in: trimmedLine), cells.count >= 2 else { return nil }
-        var alignments: [ChatMarkdownTableAlignment] = []
+        var alignments: [AppleMarkdownColumnAlignment] = []
         for cell in cells {
             let token = cell.trimmingCharacters(in: .whitespaces)
             let dashes = token.dropFirst(token.hasPrefix(":") ? 1 : 0).dropLast(token.hasSuffix(":") ? 1 : 0)
             guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
-            alignments.append(token.hasPrefix(":") && token.hasSuffix(":") ? .center : (token.hasSuffix(":") ? .trailing : .leading))
+            switch (token.hasPrefix(":"), token.hasSuffix(":")) {
+            case (true, true): alignments.append(.center)
+            case (true, false): alignments.append(.leading)
+            case (false, true): alignments.append(.trailing)
+            case (false, false): alignments.append(.unspecified)
+            }
         }
         return alignments
     }
@@ -883,7 +896,18 @@ struct SelectableMessageText: UIViewRepresentable {
         private var reveal: AppleInlineAppendRevealState?
         private var displayLink: CADisplayLink?
         private weak var animatedView: UITextView?
-        private var paintedRange: NSRange?
+        // Prepare only the streaming tail. TextKit uses UTF-16 ranges, while
+        // the shared reveal uses Characters (including composed emoji).
+        private struct InkBand {
+            let range: NSRange
+            let start: Date
+            let previous: Date?
+            let position: Double
+            let color: UIColor
+            let baseAlpha: CGFloat
+            var opacity = 1.0
+        }
+        private var ink: [InkBand] = []
         var source: NSAttributedString?
         var currentCacheKey: String?
         var cachedNaturalWidth: CGFloat?
@@ -907,34 +931,21 @@ struct SelectableMessageText: UIViewRepresentable {
         }
 
         func updateInk(in view: UITextView, mode: AppleStreamingRevealMode, changed: Bool) {
-            let now = Date()
-            if mode == .inactive {
-                guard let currentReveal = reveal, !currentReveal.segments.isEmpty else {
-                    if reveal != nil { stop(in: view) }
-                    return
-                }
-                if currentReveal.completedAt == nil {
-                    reveal = currentReveal.updating(text: view.text ?? "", streaming: false, at: now)
-                }
-                paint(view, at: now)
-                if reveal?.segments.isEmpty == false {
-                    startDisplayLink(for: view)
-                } else {
-                    stopDisplayLink()
-                }
+            if mode == .inactive && reveal?.segments.isEmpty != false {
+                if reveal != nil { stop(in: view) }
                 return
             }
-            let streaming = mode != .settling
-            guard changed || (reveal != nil && !streaming && reveal?.completedAt == nil) else { return }
-            let text = view.text ?? ""
-            reveal = reveal?.updating(text: text, streaming: streaming, at: now)
-                ?? AppleInlineAppendRevealState(text: text, streaming: streaming, visiblePrefixCount: mode == .appendOnly ? Int.max : 0, at: now)
+            let streaming = mode == .newBlock || mode == .appendOnly
+            guard let source, changed || (reveal != nil && !streaming && reveal?.completedAt == nil) else { return }
+            let now = Date()
+            let state = reveal?.updating(text: source.string, streaming: streaming, at: now)
+                ?? AppleInlineAppendRevealState(text: source.string, streaming: streaming,
+                                                visiblePrefixCount: mode == .appendOnly ? Int.max : 0, at: now)
+            reveal = state
+            if changed { prepareInk(state, source: source) }
             paint(view, at: now)
-            if reveal?.segments.isEmpty == false {
-                startDisplayLink(for: view)
-            } else {
-                stopDisplayLink()
-            }
+            if ink.isEmpty { stopDisplayLink() }
+            else { startDisplayLink(for: view) }
         }
 
         private func startDisplayLink(for view: UITextView) {
@@ -958,58 +969,81 @@ struct SelectableMessageText: UIViewRepresentable {
                 stopDisplayLink()
                 return
             }
+            if view.window == nil { stop(in: view); return }
             paint(view, at: Date())
-            if reveal?.segments.isEmpty != false {
-                stopDisplayLink()
-            }
-        }
-
-        private func clearInk(_ view: UITextView) {
-            guard let paintedRange, let source else { return }
-            source.enumerateAttribute(.foregroundColor, in: paintedRange) { color, range, _ in
-                view.textStorage.addAttribute(.foregroundColor, value: color ?? UIColor.label, range: range)
-            }
-            self.paintedRange = nil
+            if ink.isEmpty { stopDisplayLink() }
         }
 
         func replace(_ output: NSAttributedString, in view: UITextView) {
-            paintedRange = nil; source = output; cachedNaturalWidth = nil
+            ink.removeAll(keepingCapacity: true)
+            source = output; cachedNaturalWidth = nil
             lastMeasuredKey = nil; lastMeasuredProposedWidth = nil; lastMeasuredSize = nil
             view.attributedText = output
         }
 
-        func stop(in view: UITextView) { stopDisplayLink(); clearInk(view); reveal = nil }
-
-        private func paint(_ view: UITextView, at now: Date) {
-            guard let source, source.length == view.textStorage.length else { return }
-            view.textStorage.beginEditing(); defer { view.textStorage.endEditing() }
-            clearInk(view)
-            guard var state = reveal, !state.segments.isEmpty else { return }
-            let completion = state.completedAt.map { now.timeIntervalSince($0) }
-            state.segments.removeAll {
-                now.timeIntervalSince($0.startedAt) >= AppleStreamingRevealTiming.duration ||
-                    (completion ?? 0) >= AppleStreamingRevealTiming.completionDuration
+        func stop(in view: UITextView) {
+            stopDisplayLink()
+            if !ink.isEmpty, source?.length == view.textStorage.length {
+                view.textStorage.beginEditing()
+                for band in ink where band.opacity < 1 {
+                    view.textStorage.addAttribute(.foregroundColor, value: band.color, range: band.range)
+                }
+                view.textStorage.endEditing()
             }
-            reveal = state
+            ink.removeAll()
+            reveal = nil
+        }
+
+        private func prepareInk(_ state: AppleInlineAppendRevealState, source: NSAttributedString) {
             guard let first = state.segments.first, let last = state.segments.last else { return }
             let text = state.text
             guard var cursor = text.index(text.endIndex, offsetBy: first.range.lowerBound - last.range.upperBound, limitedBy: text.startIndex) else { return }
-            var previous: TimeInterval?
+            var location = source.length - text[cursor...].utf16.count
+            guard location >= 0 else { return }
+            var previous: Date?
+            let step = AppleStreamingRevealTiming.glyphsPerDraw
             for segment in state.segments {
-                let elapsed = now.timeIntervalSince(segment.startedAt), step = 2
                 for index in stride(from: 0, to: segment.range.count, by: step) {
                     let end = text.index(cursor, offsetBy: min(step, segment.range.count - index), limitedBy: text.endIndex) ?? text.endIndex
-                    let range = NSRange(cursor..<end, in: text)
+                    let range = NSRange(location: location, length: text[cursor..<end].utf16.count)
                     cursor = end
-                    guard range.length > 0, NSMaxRange(range) <= view.textStorage.length, range.location < source.length else { continue }
-                    let remaining = AppleStreamingRevealTiming.remaining(elapsed: elapsed,
-                        position: Double(index) / Double(max(1, segment.range.count - 1)),
-                        completionElapsed: completion, precedingElapsed: previous)
-                    let color = source.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor ?? .label
-                    view.textStorage.addAttribute(.foregroundColor, value: color.withAlphaComponent(1 - remaining * (1 - AppleStreamingRevealTiming.initialOpacity)), range: range)
-                    paintedRange = paintedRange.map { NSUnionRange($0, range) } ?? range
+                    location = NSMaxRange(range)
+                    guard range.length > 0, location <= source.length else { return }
+                    let position = Double(index) / Double(max(1, segment.range.count - 1))
+                    source.enumerateAttribute(.foregroundColor, in: range, options: .longestEffectiveRangeNotRequired) { value, slice, _ in
+                        let color = value as? UIColor ?? .label
+                        self.ink.append(.init(range: slice, start: segment.startedAt, previous: previous,
+                                              position: position, color: color, baseAlpha: color.cgColor.alpha))
+                    }
                 }
-                previous = elapsed
+                previous = segment.startedAt
+            }
+        }
+
+        private func paint(_ view: UITextView, at now: Date) {
+            guard !ink.isEmpty else { return }
+            let storage = view.textStorage
+            guard source?.length == storage.length else { stop(in: view); return }
+            let completion = reveal?.completedAt.map { now.timeIntervalSince($0) }
+            var editing = false
+            var active = false
+            for i in ink.indices {
+                let band = ink[i]
+                let remaining = AppleStreamingRevealTiming.remaining(
+                    elapsed: now.timeIntervalSince(band.start), position: band.position,
+                    completionElapsed: completion, precedingElapsed: band.previous.map { now.timeIntervalSince($0) })
+                let opacity = 1 - remaining * (1 - AppleStreamingRevealTiming.initialOpacity)
+                if opacity < 1 { active = true }
+                guard opacity != band.opacity else { continue }
+                if !editing { storage.beginEditing(); editing = true }
+                let color = opacity == 1 ? band.color : band.color.withAlphaComponent(band.baseAlpha * opacity)
+                storage.addAttribute(.foregroundColor, value: color, range: band.range)
+                ink[i].opacity = opacity
+            }
+            if editing { storage.endEditing() }
+            if !active {
+                ink.removeAll(keepingCapacity: true)
+                reveal?.segments = []
             }
         }
 

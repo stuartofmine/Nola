@@ -126,7 +126,15 @@ fun ModelsScreen(
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val openExternalUrl: (String) -> Unit = { url -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+    val openChatGptUrl: (String) -> Unit = { url ->
+        runCatching {
+            val uri = Uri.parse(url)
+            require(uri.scheme == "https" && uri.host == "auth.openai.com" && uri.userInfo == null &&
+                (uri.port == -1 || uri.port == 443) && uri.fragment == null &&
+                (uri.path == "/oauth/authorize" || uri.path == "/api/accounts/authorize"))
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        }.onFailure { viewModel.reportChatGptBrowserFailure() }
+    }
     val manageHostModels = {
         viewModel.openHostMessagingManagement("/models?tab=api") { target ->
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target))) }
@@ -282,7 +290,8 @@ fun ModelsScreen(
         EndpointConfigSheet(
             loadPresets = viewModel::providerPresets,
             currentEndpoint = editing.endpoint, currentApiKey = editing.apiKey, currentModel = editing.model,
-            currentWireProtocol = editing.wireProtocol, saving = state.savingEndpoint, error = state.endpointSaveError,
+            currentWireProtocol = editing.wireProtocol, saving = state.savingEndpoint || state.activatingModelId != null,
+            error = state.endpointSaveError,
             onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { viewModel.dismissEditApiModel() } },
             onDismiss = { if (!state.savingEndpoint) viewModel.dismissEditApiModel() },
         )
@@ -408,44 +417,67 @@ fun ModelsScreen(
                     when (activeTab) {
                         ConnectionSection.Providers -> {
                             LaunchedEffect(viewModel) { viewModel.loadProviderInformation() }
-                            ChatGptAccountCard(
-                                status = state.chatGptPlan, busy = state.chatGptPlanBusy, error = state.chatGptPlanError,
-                                selectedModelId = state.selectedModelId, onSignIn = { viewModel.startChatGptSignIn(openExternalUrl) },
-                                onReopenUrl = openExternalUrl, onCancel = viewModel::cancelChatGptSignIn,
-                                onRefresh = viewModel::refreshChatGptModels, onSignOut = viewModel::disconnectChatGptAccount,
-                                onSelectModel = viewModel::selectChatGptModel,
-                            )
-                            // Don't replace a fresh form with the saved list as local records arrive.
+                            val (accounts, endpoints) = remember(state.configuredApiModels) {
+                                state.configuredApiModels.partition { it.isChatGptPlan }
+                            }
+                            val accountModels = remember(accounts) { accounts.associateBy { it.selectionId } }
+                            var showAddApiForm by rememberSaveable { mutableStateOf(false) }
+                            ConnectionGroup {
+                                ChatGptAccountSection(
+                                    status = state.chatGptPlan, busy = state.chatGptPlanBusy, error = state.chatGptPlanError,
+                                    selectedModelId = state.selectedModelId, onSignIn = { viewModel.startChatGptSignIn(openChatGptUrl) },
+                                    onReopenUrl = openChatGptUrl, onCancel = viewModel::cancelChatGptSignIn,
+                                    onRefresh = viewModel::refreshChatGptModels, onSignOut = viewModel::disconnectChatGptAccount,
+                                    onSelectModel = viewModel::selectChatGptModel,
+                                    modelActions = { id ->
+                                        accountModels[id]?.let { model ->
+                                            ModelRowOverflowButton(
+                                                model = model, isAnyActivating = state.activatingModelId != null || state.chatGptPlanBusy,
+                                                isRunning = false, onEdit = null, onDeleteLocal = null, onCapabilities = null,
+                                                onTest = { viewModel.openModelTest(model) }, onParams = { viewModel.openParameters(model) },
+                                            )
+                                        }
+                                    },
+                                )
+                                HorizontalDivider(Modifier.padding(horizontal = NolaSpacing.lg), color = NolaColors.hairlineBorder)
+                                val draft = viewModel.connectionDraft
+                                NolaSetupRow(
+                                    icon = Icons.Filled.Key,
+                                    title = stringResource(R.string.models_connections_api_title),
+                                    detail = stringResource(R.string.models_connections_api_detail),
+                                    modifier = Modifier.testTag(MODEL_API_CONNECTION_TEST_TAG).clickable(
+                                        role = Role.Button, enabled = !state.savingEndpoint,
+                                        onClickLabel = stringResource(if (showAddApiForm) R.string.common_collapse else R.string.common_expand),
+                                    ) { showAddApiForm = !showAddApiForm },
+                                ) {
+                                    if (!showAddApiForm && draft.hasChanges) {
+                                        Text(stringResource(R.string.chat_draft), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    NolaDisclosureChevron(expanded = showAddApiForm)
+                                }
+                                AnimatedVisibility(visible = showAddApiForm, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.lg),
+                                        verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                                    ) {
+                                        EndpointConfigFields(
+                                            loadPresets = viewModel::providerPresets,
+                                            initialEndpoint = "", initialApiKey = "", initialModel = "",
+                                            initialWireProtocol = ModelWireProtocol.ChatCompletions,
+                                            saving = state.savingEndpoint || state.activatingModelId != null,
+                                            error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
+                                            onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
+                                        )
+                                    }
+                                }
+                            }
                             if (!state.hasLoaded && state.isLoading) return@NolaPage
-                            if (state.configuredApiModels.isNotEmpty()) {
+                            if (endpoints.isNotEmpty()) {
                                 renderModelListCard(
-                                    title = stringResource(R.string.models_configured_endpoint_models), models = state.configuredApiModels,
+                                    title = stringResource(R.string.models_configured_endpoint_models), models = endpoints,
                                     onEdit = viewModel::openEditApiModel, onDeleteLocal = { modelToDeleteId = it.selectionId },
                                     onCapabilities = { capabilityError = null; capabilityTargetId = it.selectionId },
                                 )
-                            }
-                            val hasConfiguredApiModels = state.configuredApiModels.isNotEmpty()
-                            var showAddApiForm by rememberSaveable(hasConfiguredApiModels) { mutableStateOf(!hasConfiguredApiModels) }
-                            val addApiForm: @Composable () -> Unit = {
-                                EndpointConfigFields(
-                                    loadPresets = viewModel::providerPresets,
-                                    initialEndpoint = "", initialApiKey = "", initialModel = "",
-                                    initialWireProtocol = ModelWireProtocol.ChatCompletions,
-                                    saving = state.savingEndpoint || state.activatingModelId != null,
-                                    error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
-                                    onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
-                                )
-                            }
-                            ConnectionFormGroup(title = if (hasConfiguredApiModels) null else stringResource(R.string.models_add_api_model)) {
-                                if (hasConfiguredApiModels) {
-                                    NolaDisclosureBar(
-                                        title = stringResource(R.string.models_add_api_model), expanded = showAddApiForm,
-                                        onToggle = { showAddApiForm = !showAddApiForm }, modifier = Modifier.testTag(MODEL_API_CONNECTION_TEST_TAG),
-                                    )
-                                    AnimatedVisibility(visible = showAddApiForm, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) { addApiForm() }
-                                } else {
-                                    addApiForm()
-                                }
                             }
                             ModelConnectionsSection(
                                 state, viewModel::loadConnectionInventory,
@@ -1005,12 +1037,23 @@ private fun EndpointConfigSheet(
     var editorDirty by remember { mutableStateOf(false) }
     GuardedEditorSheet(busy = saving, dirty = editorDirty, onDismiss = onDismiss) { requestDismiss ->
         Column(
-            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(24.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
+                .padding(horizontal = NolaSpacing.xl).padding(bottom = NolaSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
         ) {
-            Text(stringResource(R.string.models_endpoint_sheet_title), style = MaterialTheme.typography.titleLarge)
-            EndpointConfigFields(currentEndpoint, currentApiKey, currentModel, currentWireProtocol, saving, error, onSave, loadPresets, onDirtyChange = { editorDirty = it })
-            TextButton(onClick = requestDismiss, enabled = !saving) { Text(stringResource(R.string.common_cancel)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.models_endpoint_sheet_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = requestDismiss, enabled = !saving) {
+                    Icon(Icons.Filled.Close, stringResource(R.string.common_close))
+                }
+            }
+            // Only the fields scroll. Resizing for the IME must not move Save
+            // into the scrolling content or behind the navigation bar.
+            EndpointConfigFields(
+                currentEndpoint, currentApiKey, currentModel, currentWireProtocol, saving, error, onSave, loadPresets,
+                onDirtyChange = { editorDirty = it },
+                fieldsModifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            )
         }
     }
 }
@@ -1022,6 +1065,8 @@ internal class EndpointConfigDraft(endpoint: String, key: String, model: String,
         private set
     private var modelFromList = false
     var protocol by mutableStateOf(protocol)
+    val hasChanges: Boolean
+        get() = endpoint.isNotEmpty() || key.isNotEmpty() || model.isNotEmpty() || protocol != ModelWireProtocol.ChatCompletions
 
     fun setModelID(value: String, fromList: Boolean = false) {
         model = value
@@ -1144,6 +1189,7 @@ private fun EndpointConfigFields(
     loadPresets: suspend () -> List<ModelProviderPreset>,
     onDirtyChange: (Boolean) -> Unit = {},
     draft: EndpointConfigDraft = remember { EndpointConfigDraft(initialEndpoint, initialApiKey, initialModel, initialWireProtocol) },
+    fieldsModifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -1191,7 +1237,7 @@ private fun EndpointConfigFields(
     LaunchedEffect(draft.endpoint, draft.key, draft.model, draft.protocol) {
         onDirtyChange(draft.endpoint != initialEndpoint || draft.key != initialApiKey || draft.model != initialModel || draft.protocol != initialWireProtocol)
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(fieldsModifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         var showProviders by remember { mutableStateOf(false) }
         if (presetsUnavailable) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1241,7 +1287,6 @@ private fun EndpointConfigFields(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             unfocusedBorderColor = NolaColors.hairlineBorder, focusedBorderColor = MaterialTheme.colorScheme.primary,
         )
-        Text(stringResource(R.string.models_setup_endpoint_title), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
         val credentialFields = remember { BringIntoViewRequester() }
         LaunchedEffect(keyCleared) {
             if (keyCleared) {
@@ -1362,16 +1407,16 @@ private fun EndpointConfigFields(
                 }
             }
         }
-        Text(stringResource(R.string.models_manual_setup_summary), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        NolaActionButton(
-            onClick = { focusManager.clearFocus(); keyboard?.hide(); onSave(draft.endpoint.trim(), draft.key, draft.model.trim(), draft.protocol) },
-            enabled = !saving && !needsKey && RemoteModelEndpointURL.isValid(draft.endpoint) && draft.model.isNotBlank(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("model.setup.save"),
-        ) {
-            if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-            else Text(stringResource(R.string.models_save_and_use))
-        }
+        Text(stringResource(R.string.models_manual_setup_summary), style = MaterialTheme.typography.bodyMedium)
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    NolaActionButton(
+        onClick = { focusManager.clearFocus(); keyboard?.hide(); onSave(draft.endpoint.trim(), draft.key, draft.model.trim(), draft.protocol) },
+        enabled = !saving && !needsKey && RemoteModelEndpointURL.isValid(draft.endpoint) && draft.model.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag("model.setup.save"),
+    ) {
+        if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+        else Text(stringResource(R.string.models_save_and_use))
     }
 }
 
@@ -1678,34 +1723,33 @@ fun WebHostConfigSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChatGptAccountCard(
+private fun ChatGptAccountSection(
     status: AndroidApplicationRuntime.ChatGptPlanStatus?, busy: Boolean, error: String?, selectedModelId: String?,
     onSignIn: () -> Unit, onReopenUrl: (String) -> Unit, onCancel: () -> Unit, onRefresh: () -> Unit, onSignOut: () -> Unit,
     onSelectModel: (String, String) -> Unit,
+    modelActions: @Composable (String) -> Unit,
 ) {
     val stateName = status?.state.orEmpty()
     val loading = status == null && error.isNullOrBlank()
     val signIn = !loading && stateName != "pending" && stateName != "connected"
-    ConnectionGroup {
+    Column(Modifier.fillMaxWidth()) {
         val action = if (signIn) Modifier.testTag("models.chatgpt.sign_in")
             .clickable(role = Role.Button, enabled = !busy, onClick = onSignIn) else Modifier
-        Row(
-            Modifier.fillMaxWidth().then(action).padding(NolaSpacing.lg), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+        NolaSetupRow(
+            icon = Icons.Filled.AccountCircle,
+            title = if (signIn) stringResource(R.string.models_chatgpt_sign_in_button) else "ChatGPT",
+            detail = when (stateName) {
+                "pending" -> stringResource(R.string.models_chatgpt_pending)
+                "connected" -> status?.account
+                else -> stringResource(R.string.models_chatgpt_subtitle)
+            },
+            modifier = action,
         ) {
-            Icon(Icons.Filled.AccountCircle, null, Modifier.size(NolaSpacing.xl), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-                Text(if (loading || stateName == "connected") "ChatGPT" else stringResource(R.string.models_chatgpt_sign_in_button),
-                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                Text(
-                    if (stateName == "connected" && !status?.account.isNullOrBlank()) status?.account.orEmpty() else stringResource(R.string.models_chatgpt_subtitle),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             when {
+                loading || busy || stateName == "pending" -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 stateName == "connected" -> Icon(Icons.Filled.CheckCircle, null, Modifier.size(18.dp), tint = NolaColors.success)
-                loading || (signIn && busy) -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 signIn -> Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1713,30 +1757,39 @@ private fun ChatGptAccountCard(
         if (!error.isNullOrBlank()) Text(error, Modifier.padding(start = NolaSpacing.lg, end = NolaSpacing.lg, bottom = NolaSpacing.md),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
         when (stateName) {
-            "pending" -> Row(Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                Text(stringResource(R.string.models_chatgpt_pending), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                status?.authorizationUrl?.let { url -> TextButton(onClick = { onReopenUrl(url) }) { Text(stringResource(R.string.models_chatgpt_reopen)) } }
-                TextButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel), color = MaterialTheme.colorScheme.error) }
+            "pending" -> FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.md),
+                horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
+            ) {
+                status?.authorizationUrl?.let { url ->
+                    OutlinedButton(enabled = !busy, onClick = { onReopenUrl(url) }) {
+                        Text(stringResource(R.string.models_chatgpt_reopen))
+                    }
+                }
+                TextButton(enabled = !busy, onClick = onCancel) { Text(stringResource(R.string.common_cancel)) }
             }
             "connected" -> Column(Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.md),
                 verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
                 val models = status?.models.orEmpty()
                 if (models.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         models.forEach { item ->
                             val isCurrent = selectedModelId == item.id
                             val shape = RoundedCornerShape(11.dp)
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(shape)
                                     .background(if (isCurrent) NolaColors.segmentTrack else NolaColors.rowFill, shape)
-                                    .clickable { onSelectModel(item.id, item.name) }.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    .selectable(selected = isCurrent, role = Role.RadioButton, enabled = !busy) {
+                                        onSelectModel(item.id, item.name)
+                                    }
+                                    .heightIn(min = 48.dp).padding(start = 12.dp, end = if (isCurrent) 0.dp else 12.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(item.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium),
                                     color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 if (isCurrent) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                                 else Text(stringResource(R.string.models_chatgpt_use), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                                modelActions(item.id)
                             }
                         }
                     }

@@ -79,6 +79,17 @@ nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifia
     let capability, clientId: String?; let createdAtMs, expiresAtMs: Int64?
     var id: String { requestID }
 
+    /// Snapshots contain Core's redacted review arguments. The short target
+    /// can be truncated, and the internal target key is never display text.
+    var approvalArgumentsText: String? {
+        guard kind == "approval", let arguments, !arguments.journalIsNull else { return nil }
+        if let text = arguments.journalString { return text.isEmpty ? nil : text }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(arguments) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     enum CodingKeys: String, CodingKey {
         case kind, reason, arguments, question, options, capability
         case requestID = "request_id", conversationID = "conversation_id", runId = "run_id", toolName = "tool_name"
@@ -395,6 +406,15 @@ nonisolated enum AppleQueueCopy {
          "ru": "Остановить и отправить"][language] ?? "Stop and send"
     }
     static var queueRemove: String { current.remove }
+    static func queueJump(toStart: Bool) -> String {
+        let labels = [
+            "zh-Hans": ("回到首条", "查看末条"), "zh-Hant": ("回到第一則", "查看最後一則"),
+            "ja": ("先頭へ", "末尾へ"), "ko": ("처음으로", "끝으로"),
+            "de": ("Zum Anfang", "Zum Ende"), "es": ("Ir al inicio", "Ir al final"),
+            "fr": ("Début de la file", "Fin de la file"), "ru": ("В начало", "В конец")
+        ][language] ?? ("Go to first", "Go to last")
+        return toStart ? labels.0 : labels.1
+    }
 }
 
 nonisolated struct AppleConversationHandoff: Codable, Equatable, Sendable {

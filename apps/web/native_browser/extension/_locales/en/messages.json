@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Nola browser connection"
+  },
+  "extensionDescription": {
+    "message": "Let Nola on this computer work with your Chrome tabs through a local bridge."
+  },
+  "retry": {
+    "message": "Reconnect"
+  },
+  "connecting": {
+    "message": "Connecting"
+  },
+  "connectingHint": {
+    "message": "Waiting for the local bridge to respond."
+  },
+  "connected": {
+    "message": "Local bridge connected"
+  },
+  "connectedHint": {
+    "message": "To use a site you’re signed in to, ask Nola to open it in your current Chrome browser."
+  },
+  "disconnected": {
+    "message": "Not connected"
+  },
+  "disconnectedHint": {
+    "message": "Open Nola on this computer and check that the browser bridge is installed. The extension will retry automatically."
+  },
+  "unavailable": {
+    "message": "Local connection unavailable"
+  },
+  "unavailableHint": {
+    "message": "Check that Chrome allows the Nola extension to communicate with apps on this computer."
+  }
+}

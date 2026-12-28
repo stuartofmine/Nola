@@ -216,24 +216,23 @@ struct ChatContextSheet: View {
     @State private var noticeMessage: String? = nil
     @State private var isSavingMemoryProfile = false
     @State private var isCompacting = false
-    @State private var isSearchingMemory = false
+    @State private var memorySearchTask: Task<Void, Never>?
+    @State private var memorySearchFailure: String?
+    private var isSearchingMemory: Bool { memorySearchTask != nil }
     @State private var isReloading = false
     @State private var showContextFileImporter = false
     @State private var contextFileImporterTarget: ContextFileImporterTarget = .skill
     @State private var contextImportOwner: ContextFileImportOwner?
     @State private var documentImportTask: Task<Void, Never>?
     @State private var memorySearchQuery = ""
-    @State private var memorySearchResults: [ContextMemorySearchHit] = []
+    @State private var memorySearchResults: [ContextMemorySearchHit]?
     @State private var selectedContextPane: ContextPane
     @State private var selectedSkillID: UUID?
-    @State private var selectedMCPServerID: UUID?
     @State private var pendingSkillDeletionID: UUID?
-    @State private var pendingMCPDeletionID: UUID?
     @State private var initialDocuments: [UserUploadedContextItem]?
     @State private var initialMemoryText: [String]?
     @State private var initialKnowledgeText: [String]?
     @State private var initialSkills: [UserUploadedContextItem]?
-    @State private var initialMCPServers: [UserMCPServer]?
     @State private var confirmsDiscard = false
     @State private var showContextDiagnostics = false
     @State private var delegatedTasks: [AppleInspectorTaskList.Item] = []
@@ -277,7 +276,6 @@ struct ChatContextSheet: View {
         _initialMemoryText = State(initialValue: [sessionMemory.wrappedValue, longTermMemory.wrappedValue, userPreferences.wrappedValue])
         _initialKnowledgeText = State(initialValue: [knowledgePoints.wrappedValue, conversationWiki.wrappedValue])
         _initialSkills = State(initialValue: uploadedSkills.wrappedValue)
-        _initialMCPServers = State(initialValue: mcpServers.wrappedValue)
     }
 
     private var hasUnsavedChanges: Bool {
@@ -285,7 +283,6 @@ struct ChatContextSheet: View {
             || (initialKnowledgeText.map { $0 != [knowledgePoints, conversationWiki] } ?? false)
             || (initialDocuments.map { $0 != uploadedDocuments } ?? false)
             || (initialSkills.map { $0 != uploadedSkills } ?? false)
-            || (initialMCPServers.map { $0 != mcpServers } ?? false)
     }
 
     private func captureCleanBaselines() {
@@ -293,20 +290,29 @@ struct ChatContextSheet: View {
         initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
         initialKnowledgeText = [knowledgePoints, conversationWiki]
         initialSkills = uploadedSkills
-        initialMCPServers = mcpServers
     }
 
     var body: some View {
         Form {
             Group {
-                Section {
-                    ChatConversationScopeSummary(
-                        symbol: displayMode == .context ? "circle.hexagongrid" : "shippingbox",
-                        title: conversationTitle, detail: sheetSubtitle,
-                        scopeLabel: String(localized: displayMode == .context ? "chat.scope.current_conversation" : "chat.scope.across_conversations"))
+                if displayMode == .skills {
+                    Section {
+                        ChatConversationScopeSummary(
+                            symbol: "shippingbox", title: conversationTitle,
+                            detail: String(localized: "chat.context.skills.sheet_subtitle"),
+                            scopeLabel: String(localized: "chat.scope.across_conversations"))
+                    }
                 }
                 if displayMode == .context {
                     Section {
+                        Label(conversationTitle, systemImage: "bubble.left")
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .accessibilityLabel(Text("chat.scope.current_conversation"))
+                            .accessibilityValue(Text(conversationTitle))
+                            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 10, trailing: 4))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                         NolaSlidingTabs(
                             items: ContextPane.allCases, selected: selectedContextPane,
                             title: { $0.title }, identifier: { "chat-context-pane-\($0.rawValue)" },
@@ -332,6 +338,10 @@ struct ChatContextSheet: View {
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
+        .task(id: displayMode == .context && selectedContextPane == .overview ? conversationID : nil) {
+            guard displayMode == .context, selectedContextPane == .overview, conversationID != nil else { return }
+            await observeDelegationTree()
+        }
         .navigationTitle(displayMode == .context
             ? NSLocalizedString("chat.context.title", value: "Context", comment: "Chat context title")
             : String(localized: "chat.context.skills.header"))
@@ -371,33 +381,28 @@ struct ChatContextSheet: View {
         .disabled(isSavingMemoryProfile || isCompacting || isReloading || documentImportTask != nil)
         .overlay { if documentImportTask != nil { ProgressView() } }
         .interactiveDismissDisabled(isSavingMemoryProfile || isCompacting || hasUnsavedChanges || documentImportTask != nil)
-        .onDisappear { documentImportTask?.cancel(); documentImportTask = nil }
+        .onDisappear {
+            documentImportTask?.cancel(); documentImportTask = nil
+            if isSearchingMemory { resetMemorySearch() }
+        }
+        .onChange(of: memorySearchQuery) { _, _ in resetMemorySearch() }
         .onChange(of: conversationID) { _, _ in
             documentImportTask?.cancel(); documentImportTask = nil; contextImportOwner = nil; showContextFileImporter = false
-            selectedContextPane = .overview; memorySearchQuery = ""; memorySearchResults = []
+            selectedContextPane = .overview
+            delegatedTasks = []; planTodos = []
+            memorySearchQuery = ""
+            resetMemorySearch()
             captureCleanBaselines(); errorMessage = nil; noticeMessage = nil; selectedFocusTaskID = nil
         }
-        .confirmationDialog(
-            String(localized: "chat.context.mcp.delete_title"),
-            isPresented: Binding(get: { pendingMCPDeletionID != nil }, set: { if !$0 { pendingMCPDeletionID = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button(String(localized: "chat.context.delete"), role: .destructive) { deletePendingMCPServer() }
-            Button(L10n.cancel, role: .cancel) { pendingMCPDeletionID = nil }
-        } message: { Text(String(localized: "chat.context.mcp.delete_message")) }
-    }
-
-    private var sheetSubtitle: String {
-        displayMode == .context
-            ? String(localized: "chat.context.sheet.subtitle")
-            : String(localized: "chat.context.skills.sheet_subtitle")
     }
 
     // MARK: - Pane Sections
 
     @ViewBuilder
     private var overviewPaneSections: some View {
-        focusAndDelegationOverviewSection
+        if !delegatedTasks.isEmpty || !planTodos.isEmpty {
+            focusAndDelegationOverviewSection
+        }
         if let botContextLoad, let conversationID {
             Section {
                 AppleBotContextDisclosure(revision: String(botTurnActive)) {
@@ -469,6 +474,9 @@ struct ChatContextSheet: View {
             HStack(spacing: 8) {
                 TextField(String(localized: "chat.context.search.placeholder"), text: $memorySearchQuery)
                     .textInputAutocapitalization(.never).autocorrectionDisabled(true)
+                    .submitLabel(.search)
+                    .onSubmit { runMemorySearch() }
+                    .accessibilityIdentifier("chat.context.search.query")
                 Button { runMemorySearch() } label: {
                     ZStack {
                         Text(String(localized: "chat.context.search.action")).opacity(isSearchingMemory ? 0 : 1)
@@ -477,10 +485,15 @@ struct ChatContextSheet: View {
                 }
                 .buttonStyle(NolaSecondaryButtonStyle())
                 .disabled(isSearchingMemory || memorySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("chat.context.search.start")
             }
-            if memorySearchResults.isEmpty {
-                Text(String(localized: "chat.context.search.empty")).font(.caption).foregroundColor(.secondary)
-            } else {
+            if let memorySearchFailure {
+                Text(memorySearchFailure).font(.subheadline).foregroundStyle(.red)
+            } else if let memorySearchResults {
+                if memorySearchResults.isEmpty {
+                    Text("chat.context.search.empty").font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("chat.context.search.empty")
+                }
                 ForEach(memorySearchResults) { hit in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(alignment: .top) {
@@ -488,11 +501,13 @@ struct ChatContextSheet: View {
                             Spacer()
                             if hit.score > 0 { Text("\(String(localized: "chat.context.search.score_prefix")) \(hit.score)").font(.caption2).foregroundColor(.secondary) }
                         }
-                        Text(hit.preview).font(.caption).foregroundColor(.secondary).lineLimit(3)
+                        Text(hit.preview).font(.subheadline).foregroundStyle(.primary).lineLimit(4).textSelection(.enabled)
                     }.padding(.vertical, 4)
                 }
             }
-        } header: { Text(String(localized: "chat.context.search.header")) } footer: { Text(String(localized: "chat.context.search.footer")) }
+        } header: { Text("chat.context.search.header") } footer: {
+            Text("chat.context.search.footer").font(.subheadline).foregroundStyle(.primary)
+        }
 
         textEditorSection(text: $knowledgePoints, minHeight: 140, header: String(localized: "chat.context.knowledge.header"),
                           footer: String(localized: "chat.context.knowledge.draft_footer"), identifier: "chat-context-knowledge")
@@ -515,27 +530,28 @@ struct ChatContextSheet: View {
         }
     }
 
-    private var localMCPInstructions: String {
-        String(format: String(localized: "chat.context.mcp.local.footer"),
-               String(localized: "common.settings"), String(localized: "personal.capabilities.title"))
-    }
-
     @ViewBuilder
     private var toolsPaneSections: some View {
         Section {
             if !hostMCPServers.isEmpty { hostMCPServersList(items: hostMCPServers) }
             if !mcpServers.isEmpty { localMCPServersReadOnlyList(items: mcpServers) }
-            if hostMCPServers.isEmpty && mcpServers.isEmpty {
-                Text(String(localized: "chat.context.mcp.empty")).font(.subheadline).foregroundColor(.secondary)
+            NavigationLink {
+                PersonalCapabilitiesLibraryView(initialKind: .mcp, onLibraryReloaded: { library in
+                    // The library commits directly to Core. Reflect it without marking unrelated
+                    // memory and document edits as saved, or replacing a draft Skill.
+                    mcpServers = library.mcpServers
+                    if initialSkills == uploadedSkills {
+                        initialSkills = library.uploadedSkills
+                        uploadedSkills = library.uploadedSkills
+                    }
+                }, hostSkills: hostUploadedSkills)
+            } label: {
+                Label("chat.context.mcp.manage_local", systemImage: "square.grid.2x2")
             }
-        } header: { Text(String(localized: "chat.context.mcp.header")) } footer: {
-            if !hostMCPServers.isEmpty && !mcpServers.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(String(localized: "chat.context.mcp.host.footer"))
-                    Text(localMCPInstructions)
-                }
-            } else {
-                Text(!hostMCPServers.isEmpty ? String(localized: "chat.context.mcp.host.footer") : localMCPInstructions)
+            .accessibilityIdentifier("chat.context.mcp.manage")
+        } header: { Text("chat.context.mcp.header") } footer: {
+            if !hostMCPServers.isEmpty {
+                Text("chat.context.mcp.host.footer").font(.subheadline).foregroundStyle(.primary)
             }
         }
 
@@ -550,7 +566,9 @@ struct ChatContextSheet: View {
                 contextFileImporterTarget = .document; contextImportOwner = ContextFileImportOwner(conversationID: conversationID); showContextFileImporter = true
             } label: { Label(String(localized: "chat.context.documents.upload"), systemImage: "doc.badge.plus") }
                 .disabled(!documentsReadable)
-        } header: { Text(String(localized: "chat.context.documents.header")) } footer: { Text(String(localized: "chat.context.documents.footer")) }
+        } header: { Text("chat.context.documents.header") } footer: {
+            Text("chat.context.documents.footer").font(.subheadline).foregroundStyle(.primary)
+        }
 
         Section {
             Button { showsAccess = true } label: { Label(String(localized: "chat.access.title"), systemImage: "hand.raised") }
@@ -602,10 +620,10 @@ struct ChatContextSheet: View {
                 var savedAnyPart = false
                 do {
                     if initialMemoryText != [sessionMemory, longTermMemory, userPreferences]
-                        || initialSkills != uploadedSkills || initialMCPServers != mcpServers {
+                        || initialSkills != uploadedSkills {
                         try await onSaveMemoryProfile()
                         initialMemoryText = [sessionMemory, longTermMemory, userPreferences]
-                        initialSkills = uploadedSkills; initialMCPServers = mcpServers; savedAnyPart = true
+                        initialSkills = uploadedSkills; savedAnyPart = true
                     }
                     if let onSaveUploadedDocuments, let initialDocuments, initialDocuments != uploadedDocuments {
                         uploadedDocuments = try onSaveUploadedDocuments(uploadedDocuments)
@@ -642,12 +660,27 @@ struct ChatContextSheet: View {
         }
     }
 
+    private func resetMemorySearch() {
+        memorySearchTask?.cancel()
+        memorySearchTask = nil
+        memorySearchFailure = nil
+        memorySearchResults = nil
+    }
+
     private func runMemorySearch() {
-        isSearchingMemory = true; errorMessage = nil
-        Task {
-            defer { isSearchingMemory = false }
-            do { memorySearchResults = try await onSearchMemory(memorySearchQuery) }
-            catch { errorMessage = error.localizedDescription }
+        let query = memorySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, !isSearchingMemory else { return }
+        resetMemorySearch()
+        memorySearchTask = Task { @MainActor in
+            defer { if !Task.isCancelled { memorySearchTask = nil } }
+            do {
+                let hits = try await onSearchMemory(query)
+                guard !Task.isCancelled else { return }
+                memorySearchResults = hits
+            } catch {
+                guard !Task.isCancelled else { return }
+                memorySearchFailure = error.localizedDescription
+            }
         }
     }
 
@@ -671,7 +704,9 @@ struct ChatContextSheet: View {
             TextEditor(text: text).frame(minHeight: minHeight).font(.body)
                 .scrollContentBackground(.hidden).background(DesignTokens.cardBackgroundColor)
                 .accessibilityIdentifier(identifier ?? "")
-        } header: { Text(header) } footer: { Text(footer) }
+        } header: { Text(header) } footer: {
+            Text(footer).font(.subheadline).foregroundStyle(.primary)
+        }
     }
 
     private func compactContextButton(identifier: String) -> some View {
@@ -1084,11 +1119,6 @@ struct ChatContextSheet: View {
         uploadedSkills.removeAll { $0.id == id }; if selectedSkillID == id { selectedSkillID = nil }; pendingSkillDeletionID = nil
     }
 
-    private func deletePendingMCPServer() {
-        guard let id = pendingMCPDeletionID else { return }
-        mcpServers.removeAll { $0.id == id }; if selectedMCPServerID == id { selectedMCPServerID = nil }; pendingMCPDeletionID = nil
-    }
-
     // MARK: - Documents & MCP Lists
 
     @ViewBuilder
@@ -1343,42 +1373,44 @@ struct ChatContextSheet: View {
         } header: {
             Text(NSLocalizedString("inspector.focus_and_subagents", value: "Current Focus & Subagent Delegation", comment: "Focus and subagents section header"))
         }
-        .task(id: conversationID) {
-            if let conversationID, let execution = container.chatManager.executionForConversation(conversationID),
-               execution.selectedModelInfo?.isWebBackend == true || execution.remoteSubmissionProviders[conversationID.uuidString] != nil {
-                for await event in execution.remoteTaskObservation.$latestEvent.values {
-                    guard !Task.isCancelled else { return }
-                    guard let event, event.conversationId == conversationID.uuidString else { delegatedTasks = []; planTodos = []; continue }
-                    if let items = event.items {
-                        delegatedTasks = items.filter { $0.kind == "subagent" }.map {
-                            AppleInspectorTaskList.Item(
-                                id: $0.id, owner_session_id: event.conversationId, state: $0.status, current_step: $0.summary,
-                                kind: $0.kind, title: $0.title, expert_name: $0.role, execution_backend: $0.execution_backend,
-                                resolved_model: $0.resolved_model, reasoning_effort: $0.reasoning_effort,
-                                waiting_for_coordinator: $0.waiting_for_coordinator, verify_check_number: $0.verify_check_number,
-                                assignment: $0.assignment, claimed_by_node_id: $0.claimed_by_node_id, model_source: $0.model_source)
-                        }
-                        planTodos = items.filter { $0.kind == "todo" }.map { IOSPlanTodoNode(id: $0.id, content: $0.title, status: $0.status) }
-                    } else if let projection = event.projection {
-                        delegatedTasks = projection.orderedTasks.map {
-                            AppleInspectorTaskList.Item(
-                                id: $0.id, owner_session_id: $0.ownerSessionId, state: $0.state.rawValue, current_step: $0.currentStep,
-                                kind: $0.kind.rawValue, title: $0.lineage?.title, execution_backend: $0.executionBackend,
-                                resolved_model: $0.resolvedModel, reasoning_effort: $0.reasoningEffort, progress: $0.progress,
-                                waiting_for_coordinator: $0.waitingForCoordinator, verify_check_number: $0.verifyCheckNumber,
-                                assignment: $0.assignment, claimed_by_node_id: $0.claimedByNodeID, model_source: $0.modelSource)
-                        }
-                        planTodos = []
+    }
+
+    @MainActor
+    private func observeDelegationTree() async {
+        if let conversationID, let execution = container.chatManager.executionForConversation(conversationID),
+           execution.selectedModelInfo?.isWebBackend == true || execution.remoteSubmissionProviders[conversationID.uuidString] != nil {
+            for await event in execution.remoteTaskObservation.$latestEvent.values {
+                guard !Task.isCancelled else { return }
+                guard let event, event.conversationId == conversationID.uuidString else { delegatedTasks = []; planTodos = []; continue }
+                if let items = event.items {
+                    delegatedTasks = items.filter { $0.kind == "subagent" }.map {
+                        AppleInspectorTaskList.Item(
+                            id: $0.id, owner_session_id: event.conversationId, state: $0.status, current_step: $0.summary,
+                            kind: $0.kind, title: $0.title, expert_name: $0.role, execution_backend: $0.execution_backend,
+                            resolved_model: $0.resolved_model, reasoning_effort: $0.reasoning_effort,
+                            waiting_for_coordinator: $0.waiting_for_coordinator, verify_check_number: $0.verify_check_number,
+                            assignment: $0.assignment, claimed_by_node_id: $0.claimed_by_node_id, model_source: $0.model_source)
                     }
+                    planTodos = items.filter { $0.kind == "todo" }.map { IOSPlanTodoNode(id: $0.id, content: $0.title, status: $0.status) }
+                } else if let projection = event.projection {
+                    delegatedTasks = projection.orderedTasks.map {
+                        AppleInspectorTaskList.Item(
+                            id: $0.id, owner_session_id: $0.ownerSessionId, state: $0.state.rawValue, current_step: $0.currentStep,
+                            kind: $0.kind.rawValue, title: $0.lineage?.title, execution_backend: $0.executionBackend,
+                            resolved_model: $0.resolvedModel, reasoning_effort: $0.reasoningEffort, progress: $0.progress,
+                            waiting_for_coordinator: $0.waitingForCoordinator, verify_check_number: $0.verifyCheckNumber,
+                            assignment: $0.assignment, claimed_by_node_id: $0.claimedByNodeID, model_source: $0.modelSource)
+                    }
+                    planTodos = []
                 }
-                return
             }
+            return
+        }
+        await loadDelegationTree()
+        while !Task.isCancelled && delegatedTasks.contains(where: \.isActive) {
+            do { try await Task.sleep(for: .seconds(2)) } catch { break }
+            guard !Task.isCancelled else { break }
             await loadDelegationTree()
-            while !Task.isCancelled && delegatedTasks.contains(where: \.isActive) {
-                do { try await Task.sleep(for: .seconds(2)) } catch { break }
-                guard !Task.isCancelled else { break }
-                await loadDelegationTree()
-            }
         }
     }
 

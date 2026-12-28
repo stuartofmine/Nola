@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Nola-Browserverbindung"
+  },
+  "extensionDescription": {
+    "message": "Erlaube Nola auf diesem Computer, über eine lokale Verbindung mit deinen Chrome-Tabs zu arbeiten."
+  },
+  "retry": {
+    "message": "Erneut verbinden"
+  },
+  "connecting": {
+    "message": "Verbindung wird hergestellt"
+  },
+  "connectingHint": {
+    "message": "Die lokale Verbindung wird geprüft."
+  },
+  "connected": {
+    "message": "Lokale Verbindung aktiv"
+  },
+  "connectedHint": {
+    "message": "Bitte Nola, eine Website in deinem aktuellen Chrome-Fenster zu öffnen, um deine Anmeldung zu nutzen."
+  },
+  "disconnected": {
+    "message": "Nicht verbunden"
+  },
+  "disconnectedHint": {
+    "message": "Öffne Nola auf diesem Computer und prüfe, ob die Browser-Bridge installiert ist. Die Erweiterung versucht es automatisch erneut."
+  },
+  "unavailable": {
+    "message": "Lokale Verbindung nicht verfügbar"
+  },
+  "unavailableHint": {
+    "message": "Prüfe in Chrome, ob die Nola-Erweiterung mit Apps auf diesem Computer kommunizieren darf."
+  }
+}

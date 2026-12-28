@@ -204,11 +204,7 @@ struct MacInspectorProgressView: View {
             if let wakeMs = goal.next_wake_at_epoch_ms, wakeMs > 0 {
                 let wake = Date(timeIntervalSince1970: TimeInterval(wakeMs) / 1_000)
                 Label(String(format: String(localized: "Scheduled resume: %@"), wake.formatted(date: .abbreviated, time: .shortened)), systemImage: "clock")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if goal.status == "paused", snapshot?.can_resume == true, !controlPending {
-                Text("goal.feedback.paused", tableName: "ConversationInspector")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             }
             goalControls.disabled(!refresh.controlsConfirmed)
         }
@@ -226,7 +222,7 @@ struct MacInspectorProgressView: View {
                 MacInlineNotice(message: workspaceError, kind: .failure, dismiss: { model.goalControlError = nil })
             }
             if controlPending {
-                Text("Goal action awaiting confirmation").font(.caption).foregroundStyle(.secondary)
+                Text("Goal action awaiting confirmation").font(.callout).foregroundStyle(.primary)
                 HStack(spacing: 8) {
                     Button("Retry saved action") { submit(nil) }
                         .buttonStyle(MacActionButtonStyle()).disabled(controlBusy).accessibilityIdentifier("mac-goal-retry")
@@ -241,7 +237,7 @@ struct MacInspectorProgressView: View {
                     }
                     if snapshot?.can_resume == true {
                         Button("Resume") { submit(.init(action: .resume, expectedGoalId: goal.id, expectedControlToken: token)) }
-                            .buttonStyle(MacActionButtonStyle()).accessibilityIdentifier("mac-goal-resume")
+                            .buttonStyle(.nolaProminent).accessibilityIdentifier("mac-goal-resume")
                     }
                     if snapshot?.can_cancel == true {
                         Button("Cancel", role: .destructive) { goalToCancel = .init(action: .cancel, expectedGoalId: goal.id, expectedControlToken: token) }

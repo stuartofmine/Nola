@@ -3,6 +3,8 @@ package com.nola.data.repository
 import com.nola.core.NolaJson
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.CanonicalModelProfile
+import com.nola.data.local.ChatGptPlanRoute
+import com.nola.data.local.isChatGptPlan
 import com.nola.data.local.ModelProfileTarget
 import com.nola.data.local.ModelEditConflict
 import com.nola.domain.model.ModelInfo
@@ -41,6 +43,7 @@ data class ApiModelConfig(
     val wireProtocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
     val resolvedRuntime: kotlinx.serialization.json.JsonObject? = null,
     val target: ModelProfileTarget? = null,
+    val chatGptPlan: ChatGptPlanRoute? = null,
 )
 
 @Singleton
@@ -75,7 +78,9 @@ class ModelRepositoryImpl @Inject constructor(
         val model = resolved["model"]?.jsonPrimitive?.contentOrNull
             ?: resolved["model_name"]?.jsonPrimitive?.contentOrNull
             ?: profile.modelName
-        return ApiModelConfig(endpoint, secret, model, protocol, runtime, ModelProfileTarget(profile.id, profile.revision))
+        val plan = memoryProfileDataStore.chatGptRoute(profile, resolved)
+        return ApiModelConfig(endpoint, secret, if (plan != null) profile.id else model, protocol, runtime,
+            ModelProfileTarget(profile.id, profile.revision), plan)
     }
 
     override suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters?): ApiModelConfig? =
@@ -126,7 +131,7 @@ internal fun CanonicalModelProfile.toConfiguredModelInfo(): ModelInfo {
         profileRevision = revision,
         endpointHost = host,
         endpointProtocol = ModelWireProtocol.fromWireValue(source["wireProtocol"]?.jsonPrimitive?.contentOrNull ?: "chat_completions"),
-        managedConnection = !source["connectionID"]?.jsonPrimitive?.contentOrNull.isNullOrBlank(),
+        managedConnection = isChatGptPlan || !source["connectionID"]?.jsonPrimitive?.contentOrNull.isNullOrBlank(),
         executionCapabilitiesDeclared = capabilities is kotlinx.serialization.json.JsonObject,
         executionCapabilities = runCatching {
             if (capabilities == null) ModelExecutionCapabilities(toolCalls = true)

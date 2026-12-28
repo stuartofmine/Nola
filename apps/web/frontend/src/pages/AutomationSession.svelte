@@ -5,9 +5,10 @@
     import { getV2Conversation, loadV2MessagesWithUsage, messageRenderKey, type V2Message } from '../lib/v2Chat';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import Markdown from '../components/Markdown.svelte';
+    import InformationEmpty from '../components/InformationEmpty.svelte';
 
     const pageLocation = workspacePageLocation();
-    const conversationId = $derived(pageLocation.read().searchParams.get('conversation') ?? '');
+    const conversationId = $derived(pageLocation.read().searchParams.get('conversation')?.trim() ?? '');
     let title = $state('');
     let messages = $state<V2Message[]>([]);
     let loading = $state(false);
@@ -16,7 +17,7 @@
     async function loadSession(cid: string) {
         request?.abort();
         if (!cid) {
-            failed = true;
+            failed = false;
             loading = false;
             return;
         }
@@ -50,10 +51,16 @@
 </script>
 
 <div class="auto-session-page">
+    {#if !conversationId}
+    <InformationEmpty icon="automation" title={t($locale, 'settings.connections.automationTabFallback')}
+        detail={t($locale, 'settings.automation.chooseRun')}>
+        <a class="button primary" href="/scheduled-actions">{t($locale, 'settings.connections.backToAutomations')}</a>
+    </InformationEmpty>
+    {:else}
     <header class="auto-session-header">
         <div class="auto-session-title">
-            <h1>{title || t($locale, 'settings.connections.automationTabFallback')}</h1>
-            <span>{t($locale, 'settings.connections.automationReadOnly')}</span>
+            <h1>{title || t($locale, 'settings.connections.automationReadOnly')}</h1>
+            {#if title}<span>{t($locale, 'settings.connections.automationReadOnly')}</span>{/if}
         </div>
         <div class="auto-session-actions">
             <button type="button" onclick={() => navigateWorkspace('/automations')}>
@@ -73,7 +80,7 @@
             <p role="status" class="auto-session-empty">{t($locale, 'settings.loading')}</p>
         {:else if messages.length === 0 && !failed}
             <p class="auto-session-empty">{t($locale, 'settings.connections.automationNoMessages')}</p>
-        {:else}
+        {:else if messages.length}
             <div class="auto-session-messages">
                 {#each messages as msg (messageRenderKey(msg))}
                     <article class="auto-msg" class:is-user={msg.role === 'user'}>
@@ -86,6 +93,7 @@
             </div>
         {/if}
     </div>
+    {/if}
 </div>
 
 <style>

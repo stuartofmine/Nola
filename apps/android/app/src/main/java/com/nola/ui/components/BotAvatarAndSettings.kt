@@ -5,12 +5,9 @@ import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -21,14 +18,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -189,7 +181,6 @@ internal fun AndroidBotSettingsSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotIdentityFields(fields: BotFields, enabled: Boolean, edit: (BotFields) -> Unit, choosePhoto: () -> Unit) {
     val botCopy = rememberBotEditorStrings()
@@ -204,19 +195,8 @@ private fun BotIdentityFields(fields: BotFields, enabled: Boolean, edit: (BotFie
             }
         }
     }
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        for ((id, color) in botAccentColors) {
-            val selected = fields.color == id
-            Box(
-                modifier = Modifier.size(44.dp).clip(CircleShape)
-                    .semantics { contentDescription = botCopy("color.$id") }
-                    .selectable(selected, enabled, Role.RadioButton) { edit(fields.copy(color = id)) }
-                    .padding(6.dp).background(color, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-        }
+    NolaAccentPicker(fields.color, enabled, "bot.color", label = { botCopy("color.$it") }) {
+        edit(fields.copy(color = it))
     }
     OutlinedTextField(
         fields.name, { edit(fields.copy(name = it)) }, label = { Text(botCopy("botName")) },

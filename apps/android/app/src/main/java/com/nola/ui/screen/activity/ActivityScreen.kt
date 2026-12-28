@@ -47,10 +47,9 @@ import com.nola.ui.components.NolaColors
 import com.nola.ui.components.tabular
 import com.nola.ui.components.NolaDisclosureBar
 import com.nola.ui.components.NolaEmptyState
-import com.nola.ui.components.NolaListTab
-import com.nola.ui.components.NolaListTabs
 import com.nola.ui.components.NolaSlidingTabs
 import com.nola.ui.components.NolaPrimaryButton
+import com.nola.ui.components.NolaEmptyAction
 import com.nola.ui.components.NolaRootPageTitle
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
@@ -155,34 +154,26 @@ internal fun ActivityScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "activity_controls", contentType = "controls") {
-                NolaListTabs {
-                    NolaListTab(
-                        label = stringResource(R.string.activity_all),
-                        selected = selectedTab == "all",
-                        onSelect = { selectedTab = "all" },
-                        tabWeight = 1f,
-                    )
-                    NolaListTab(
-                        label = stringResource(R.string.activity_tab_attention),
-                        selected = selectedTab == "attention",
-                        onSelect = { selectedTab = "attention" },
-                        count = state.pendingCount,
-                        tabWeight = 1.25f,
-                    )
-                    NolaListTab(
-                        label = stringResource(R.string.activity_tab_running),
-                        selected = selectedTab == "running",
-                        onSelect = { selectedTab = "running" },
-                        count = allRunningEntries.size,
-                        tabWeight = 1.2f,
-                    )
-                    NolaListTab(
-                        label = stringResource(R.string.activity_tab_automation),
-                        selected = selectedTab == "automation",
-                        onSelect = { selectedTab = "automation" },
-                        tabWeight = 1.2f,
-                    )
-                }
+                NolaSlidingTabs(
+                    items = listOf("all", "attention", "running", "automation"),
+                    selected = selectedTab,
+                    title = { section ->
+                        stringResource(when (section) {
+                            "attention" -> R.string.activity_tab_attention
+                            "running" -> R.string.activity_tab_running
+                            "automation" -> R.string.activity_tab_automation
+                            else -> R.string.activity_all
+                        })
+                    },
+                    tag = { "activity.source.$it" },
+                    count = { section ->
+                        when (section) {
+                            "attention" -> state.pendingCount
+                            "running" -> allRunningEntries.size
+                            else -> 0
+                        }
+                    },
+                ) { selectedTab = it }
             }
 
             if (state.hasLoaded && !state.failed && !hasVisibleEntries) {
@@ -199,11 +190,7 @@ internal fun ActivityScreen(
                         message = if (selectedTab == "all") stringResource(R.string.activity_guide_detail) else null,
                     ) {
                         if (onOpenPlans != null && (selectedTab == "all" || selectedTab == "automation")) {
-                            OutlinedButton(onClick = onOpenPlans) {
-                                Icon(painterResource(R.drawable.nola_calendar), null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.activity_view_automations))
-                            }
+                            NolaEmptyAction(stringResource(R.string.activity_view_automations), painterResource(R.drawable.nola_calendar), onOpenPlans)
                         }
                         if (selectedTab != "all") {
                             TextButton(onClick = { selectedTab = "all" }) {

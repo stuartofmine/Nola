@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Nola 浏览器连接"
+  },
+  "extensionDescription": {
+    "message": "允许这台电脑上的 Nola 通过本机桥接程序操作 Chrome 标签页。"
+  },
+  "retry": {
+    "message": "重新连接"
+  },
+  "connecting": {
+    "message": "正在连接"
+  },
+  "connectingHint": {
+    "message": "正在等待本机桥接程序响应。"
+  },
+  "connected": {
+    "message": "已连接本机桥接程序"
+  },
+  "connectedHint": {
+    "message": "想使用已登录的网站时，告诉 Nola「用当前 Chrome 打开网页」。"
+  },
+  "disconnected": {
+    "message": "尚未连接"
+  },
+  "disconnectedHint": {
+    "message": "在这台电脑上打开 Nola，确认已安装浏览器桥接程序。扩展会自动重试。"
+  },
+  "unavailable": {
+    "message": "无法连接本机程序"
+  },
+  "unavailableHint": {
+    "message": "在 Chrome 的扩展程序管理页检查 Nola 是否可以与本机应用通信。"
+  }
+}

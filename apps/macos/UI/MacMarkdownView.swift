@@ -107,43 +107,6 @@ enum MacMarkdownTypography {
     }
 }
 
-@MainActor
-enum MacMarkdownTableLayout {
-    private final class Entry {
-        let widths: [CGFloat]
-        init(_ widths: [CGFloat]) { self.widths = widths }
-    }
-
-    private static let cache: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>()
-        cache.countLimit = 512
-        return cache
-    }()
-
-    /// Intrinsic, bounded columns; wide tables scroll instead of compressing
-    /// to the chat viewport. Widths depend on content, never on scroll offset.
-    static func columnWidths(headers: [String], rows: [[String]], maxColumnWidth: CGFloat = 380) -> [CGFloat] {
-        var cacheKeyParts: [String] = ["\(Int(maxColumnWidth)):\(headers.count):\(rows.count)"] + headers
-        for row in rows { cacheKeyParts.append("\u{1E}"); cacheKeyParts.append(contentsOf: row) }
-        let rawKey = cacheKeyParts.joined(separator: "\u{1F}")
-        let key: NSString? = rawKey.utf8.count <= 65_536 ? rawKey as NSString : nil
-        if let key, let cached = cache.object(forKey: key) { return cached.widths }
-
-        let widths: [CGFloat] = headers.indices.map { index in
-            let values = [headers[index]] + rows.compactMap { $0.indices.contains(index) ? $0[index] : nil }
-            let extent = values.map { value in
-                MacMarkdownInlinePreprocessor.plainTextForWidthMeasurement(value)
-                    .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { $0.unicodeScalars.reduce(CGFloat.zero) { $0 + ($1.isASCII ? 7.5 : 13.5) } }
-                    .max() ?? 0
-            }.max() ?? 0
-            return min(maxColumnWidth, max(extent <= 28 ? 72 : 148, extent + 26))
-        }
-        if let key { cache.setObject(Entry(widths), forKey: key) }
-        return widths
-    }
-}
-
 /// Explicit full-response selection uses one native text storage, so selection
 /// can cross semantic paragraphs, tables and code blocks without changing the
 /// chat renderer or its layout at completion.
@@ -170,7 +133,16 @@ struct MacSelectableResponseText: NSViewRepresentable {
         view.drawsBackground = false; view.isVerticallyResizable = true; view.isHorizontallyResizable = false
         view.autoresizingMask = [.width]
         view.isEditable = false; view.isSelectable = true; view.isRichText = false
-        view.font = .systemFont(ofSize: 14); view.textColor = .labelColor
+        let font = NSFont.preferredFont(forTextStyle: .body, options: [:])
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = font.pointSize * 0.24
+        view.defaultParagraphStyle = paragraph
+        view.font = font; view.textColor = .labelColor
+        view.markedTextAttributes = [
+            .font: font, .foregroundColor: NSColor.labelColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: NSColor.controlAccentColor
+        ]
         view.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
         view.textContainerInset = NSSize(width: 12, height: 12); view.string = text
         layoutManager.ensureLayout(for: textContainer)
@@ -181,9 +153,15 @@ struct MacSelectableResponseText: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? NSTextView else { return }
         let targetAppearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
-        if view.appearance?.name != targetAppearance?.name { view.appearance = targetAppearance }
-        view.textColor = .labelColor
-        if view.string != text { view.string = text }
+        if view.appearance?.name != targetAppearance?.name {
+            view.appearance = targetAppearance
+            view.textColor = .labelColor
+        }
+        if view.string != text {
+            view.string = text
+            if let container = view.textContainer { view.layoutManager?.ensureLayout(for: container) }
+            view.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        }
     }
 }
 
@@ -372,38 +350,55 @@ struct MacInlineMarkdownContent {
     func text(reveals: [AppleInlineAppendRevealState.Segment]) -> Text {
         var output = Text(verbatim: "")
         var offset = 0
+        var remaining = reveals[...]
         for piece in pieces {
+            if remaining.isEmpty {
+                switch piece {
+                case .attachment(let text): output = output + text
+                case .attributed(let value): output = output + Text(value)
+                }
+                continue
+            }
+            let end = offset + piece.count
             switch piece {
             case .attachment(let text):
-                if let reveal = reveals.first(where: { $0.range.contains(offset) }) {
+                if let reveal = remaining.first, reveal.range.contains(offset) {
                     output = output + text.customAttribute(ApplePhraseRevealAttribute(id: reveal.id))
                 } else { output = output + text }
             case .attributed(let value):
-                let end = offset + piece.count
+                if let next = remaining.first, next.range.lowerBound >= end {
+                    output = output + Text(value)
+                    offset = end
+                    continue
+                }
+                // Walk forward once, including when a reveal crosses links,
+                // emphasized runs or an inline math attachment.
+                let characters = value.characters
+                var start = value.startIndex
                 var cursor = offset
-                for reveal in reveals where reveal.range.overlaps(offset..<end) {
+                for reveal in remaining {
+                    guard reveal.range.lowerBound < end else { break }
                     let lower = max(cursor, reveal.range.lowerBound)
                     let upper = min(end, reveal.range.upperBound)
                     if cursor < lower {
-                        output = output + slice(value, range: (cursor - offset)..<(lower - offset))
+                        let next = characters.index(start, offsetBy: lower - cursor)
+                        output = output + Text(AttributedString(value[start..<next]))
+                        start = next
                     }
                     if lower < upper {
-                        output = output + slice(value, range: (lower - offset)..<(upper - offset))
+                        let next = characters.index(start, offsetBy: upper - lower)
+                        output = output + Text(AttributedString(value[start..<next]))
                             .customAttribute(ApplePhraseRevealAttribute(id: reveal.id))
+                        start = next
                     }
                     cursor = max(cursor, upper)
                 }
-                if cursor < end { output = output + slice(value, range: (cursor - offset)..<(end - offset)) }
+                if cursor < end { output = output + Text(AttributedString(value[start...])) }
             }
-            offset += piece.count
+            offset = end
+            while let first = remaining.first, first.range.upperBound <= end { remaining.removeFirst() }
         }
         return output
-    }
-
-    private func slice(_ value: AttributedString, range: Range<Int>) -> Text {
-        let lower = value.characters.index(value.startIndex, offsetBy: range.lowerBound)
-        let upper = value.characters.index(value.startIndex, offsetBy: range.upperBound)
-        return Text(AttributedString(value[lower..<upper]))
     }
 }
 
@@ -818,8 +813,10 @@ private struct MacMarkdownDocumentView: View, Equatable {
                 .opacity(0.55)
                 .padding(.vertical, 3)
 
-        case .table(let headers, let rows):
-            tableView(headers: headers, rows: rows)
+        case .table(let table):
+            MacTableBlockView(table: table) { maxColumnWidth in
+                tableGrid(table, maxColumnWidth: maxColumnWidth)
+            }
         }
     }
 
@@ -867,27 +864,28 @@ private struct MacMarkdownDocumentView: View, Equatable {
         .padding(.leading, CGFloat(depth) * 16)
     }
 
-    private func tableView(headers: [String], rows: [[String]]) -> some View {
-        MacTableBlockView(headers: headers, rows: rows) { maxColumnWidth in
-            tableGrid(headers: headers, rows: rows, maxColumnWidth: maxColumnWidth)
+    private func tableGrid(_ table: AppleMarkdownTable, maxColumnWidth: CGFloat) -> some View {
+        let headers = table.headers, rows = table.rows
+        let font = readingFont.nsFont(size: 13.5 * fontScale)
+        let widths = table.columnWidths(em: font.pointSize, padding: 14, limit: maxColumnWidth) {
+            let title = MacMarkdownInlinePreprocessor.plainTextForWidthMeasurement($0)
+            return (title as NSString).size(withAttributes: [.font: font]).width
         }
-    }
-
-    private func tableGrid(headers: [String], rows: [[String]], maxColumnWidth: CGFloat) -> some View {
-        let widths = MacMarkdownTableLayout.columnWidths(headers: headers, rows: rows, maxColumnWidth: maxColumnWidth)
         return Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 ForEach(Array(headers.enumerated()), id: \.offset) { index, header in
-                    tableCell(header, width: widths[index], isHeader: true, isLastRow: rows.isEmpty)
+                    tableCell(header, width: widths[index], alignment: table.alignment(at: index),
+                              isHeader: true, isLastRow: rows.isEmpty)
                 }
             }
 
             ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                 GridRow {
-                    ForEach(Array(normalized(row, count: headers.count).enumerated()), id: \.offset) { index, cell in
+                    ForEach(headers.indices, id: \.self) { index in
                         tableCell(
-                            cell,
+                            row.indices.contains(index) ? row[index] : "",
                             width: widths[index],
+                            alignment: table.alignment(at: index),
                             isHeader: false,
                             isAlternatingRow: !rowIndex.isMultiple(of: 2),
                             isLastRow: rowIndex == rows.count - 1
@@ -903,17 +901,19 @@ private struct MacMarkdownDocumentView: View, Equatable {
         }
     }
 
-    private func tableCell(_ source: String, width: CGFloat, isHeader: Bool, isAlternatingRow: Bool = false, isLastRow: Bool = false) -> some View {
+    private func tableCell(_ source: String, width: CGFloat, alignment: AppleMarkdownColumnAlignment,
+                           isHeader: Bool, isAlternatingRow: Bool = false, isLastRow: Bool = false) -> some View {
         inlineText(MacMarkdownInlinePreprocessor.normalizeTableCell(source))
             .font(MacMarkdownTypography.proseFont(size: isHeader ? 12.5 : 13.5, bold: isHeader, text: source, preference: readingFont, scale: fontScale).monospacedDigit())
-            .foregroundStyle(isHeader ? .secondary : .primary)
+            .foregroundStyle(.primary)
             .lineSpacing(isHeader ? 1.5 : 3)
             .lineLimit(nil)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(alignment.textAlignment)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, isHeader ? 9 : 10.5)
-            .frame(minWidth: width, maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
+            .frame(minWidth: width, maxWidth: .infinity, minHeight: 36,
+                   alignment: Alignment(horizontal: alignment.frameAlignment.horizontal, vertical: .top))
             .gridCellAnchor(.topLeading)
             .background(isHeader ? Color.primary.opacity(0.035) : (isAlternatingRow ? Color.primary.opacity(0.018) : Color.clear))
             .overlay(alignment: .bottom) {
@@ -921,9 +921,6 @@ private struct MacMarkdownDocumentView: View, Equatable {
             }
     }
 
-    private func normalized(_ row: [String], count: Int) -> [String] {
-        AppleMarkdownTableSerializer.normalizedRow(row, columnCount: count)
-    }
 }
 
 nonisolated indirect enum MacMarkdownTextBlock: Equatable {
@@ -936,7 +933,7 @@ nonisolated indirect enum MacMarkdownTextBlock: Equatable {
     case code(language: String, source: String)
     case mermaid(String)
     case divider
-    case table(headers: [String], rows: [[String]])
+    case table(AppleMarkdownTable)
 }
 
 private struct MacMathBlockView: View {
@@ -1041,22 +1038,25 @@ private struct MarkdownToolbarButtonStyle: ButtonStyle {
 }
 
 private struct MacTableBlockView<GridContent: View>: View {
-    let headers: [String]
-    let rows: [[String]]
+    let table: AppleMarkdownTable
     @ViewBuilder let makeGrid: (_ maxColumnWidth: CGFloat) -> GridContent
     @State private var copied = false
     @State private var isExpanded = false
+    @State private var copyReset: Task<Void, Never>?
 
-    private var markdownSource: String {
-        AppleMarkdownTableSerializer.markdownSource(headers: headers, rows: rows)
+    private var title: some View {
+        Text(String(localized: "Table", table: "Chat"))
+            .font(.body.weight(.medium))
+            .foregroundStyle(.primary)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func copyMarkdown() {
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(markdownSource, forType: .string) {
+        if AppleMarkdownClipboard.copy(table.markdownSource) {
+            copyReset?.cancel()
             copied = true
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1.5))
+            copyReset = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
                 copied = false
             }
         }
@@ -1077,6 +1077,7 @@ private struct MacTableBlockView<GridContent: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
+                title.padding(.leading, 4)
                 Spacer(minLength: 0)
                 copyButton(fontSize: 11.5)
                 Button { isExpanded = true } label: {
@@ -1095,9 +1096,11 @@ private struct MacTableBlockView<GridContent: View>: View {
         .background(MacDesignColor.panel)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(MacDesignColor.hairline, lineWidth: 0.75) }
+        .onDisappear { copyReset?.cancel(); copied = false }
         .sheet(isPresented: $isExpanded) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
+                    title
                     Spacer(minLength: 0)
                     copyButton(fontSize: 12.5)
                     Button { isExpanded = false } label: {
@@ -1112,9 +1115,11 @@ private struct MacTableBlockView<GridContent: View>: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10).background(Color.primary.opacity(0.035))
                 Divider()
-                ScrollView([.horizontal, .vertical], showsIndicators: true) { makeGrid(520) }.padding(16)
+                ScrollView([.horizontal, .vertical], showsIndicators: true) { makeGrid(520) }
+                    .defaultScrollAnchor(.topLeading)
+                    .padding(16)
             }
-            .frame(minWidth: 820, idealWidth: 1040, minHeight: 420, idealHeight: 620)
+            .presentationSizing(.page)
         }
     }
 }

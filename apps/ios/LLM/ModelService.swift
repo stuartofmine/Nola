@@ -71,12 +71,12 @@ public final class ModelService: LLMClient {
         return scoped
     }
 
-    func hostAgentSettings(config: WebAgentProvider.Config) async throws -> WebAgentProvider.HostAgentSettings {
+    func hostAgentSettings(config: WebAgentProvider.Config, retry: Bool = false) async throws -> WebAgentProvider.HostAgentSettings {
         let owner = makeScopedWebAgentClient(config: config)
         guard let host = owner.currentProvider() as? WebAgentProvider else {
             throw IOSApplicationRuntimeError.rejected("Host provider is unavailable")
         }
-        return try await host.hostAgentSettings()
+        return try await host.hostAgentSettings(retry: retry)
     }
 
     /// A caller may construct LLMSummaryInvocation through the LLMClient
@@ -222,8 +222,12 @@ public final class ModelService: LLMClient {
     }
 
     public func useOpenAIProvider(config: OpenAIProvider.Config) throws {
+        try useOpenAIProvider(config: config, application: nil)
+    }
+
+    func useOpenAIProvider(config: OpenAIProvider.Config, application: IOSApplicationRuntime?) throws {
         try OpenAIProvider.validateGenerationConfiguration(config)
-        let openai = OpenAIProvider(config: config)
+        let openai = OpenAIProvider(config: config, application: application)
         self.provider = openai
         // Installing a prepared provider must not publish credentials. Cloud
         // secrets/profile references belong to IOSCloudCredentialOwner.
@@ -231,11 +235,6 @@ public final class ModelService: LLMClient {
 
     public func useWebAgentProvider(config: WebAgentProvider.Config) {
         self.provider = WebAgentProvider(config: config)
-        KeychainService.save(service: "nola.llm", account: "webBackendBaseURL", value: Data(config.baseURL.absoluteString.utf8))
-        KeychainService.save(service: "nola.llm", account: "webBackendToken", value: Data(config.token.utf8))
-        if !config.model.isEmpty {
-            KeychainService.save(service: "nola.llm", account: "webBackendModel", value: Data(config.model.utf8))
-        }
     }
 
     // Expose the underlying provider for diagnostics (read-only)

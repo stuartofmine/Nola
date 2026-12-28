@@ -56,7 +56,7 @@ internal object CoreRemoteLlmClient {
         val payload = buildJsonObject {
             put("protocol", protocol)
             put("endpoint", config.baseUrl)
-            put("api_key", config.apiKey)
+            if (config.chatGptPlan == null) put("api_key", config.apiKey)
             put("model", config.model)
             put("max_output_tokens", config.maxCompletionTokens)
             put("stream", true)
@@ -124,7 +124,8 @@ internal object CoreRemoteLlmClient {
         config: OpenAiProvider.Config,
     ): Flow<LlmStreamEvent> = flow {
         check(AgentCoreNative.isLlmStreamAvailable)
-        val handle = AgentCoreNative.nativeLlmStreamStart(buildCoreRequestPayload(input, config))
+        val payload = buildCoreRequestPayload(input, config)
+        val handle = config.chatGptPlan?.startStream(payload) ?: AgentCoreNative.nativeLlmStreamStart(payload)
         if (handle == 0L) {
             throw IllegalStateException("Core remote LLM stream failed to start for model '${config.model}'")
         }

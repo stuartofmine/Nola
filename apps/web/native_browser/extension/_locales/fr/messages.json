@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Connexion de Nola à Chrome"
+  },
+  "extensionDescription": {
+    "message": "Permettez à Nola sur cet ordinateur d’utiliser vos onglets Chrome via un connecteur local."
+  },
+  "retry": {
+    "message": "Se reconnecter"
+  },
+  "connecting": {
+    "message": "Connexion en cours"
+  },
+  "connectingHint": {
+    "message": "En attente d’une réponse du connecteur local."
+  },
+  "connected": {
+    "message": "Connecteur local actif"
+  },
+  "connectedHint": {
+    "message": "Pour utiliser un site où vous êtes déjà connecté, demandez à Nola de l’ouvrir dans votre navigateur Chrome actuel."
+  },
+  "disconnected": {
+    "message": "Connexion interrompue"
+  },
+  "disconnectedHint": {
+    "message": "Ouvrez Nola sur cet ordinateur et vérifiez que le connecteur est installé. L’extension réessaiera automatiquement."
+  },
+  "unavailable": {
+    "message": "Connexion locale indisponible"
+  },
+  "unavailableHint": {
+    "message": "Vérifiez que Chrome autorise l’extension Nola à communiquer avec les applications de cet ordinateur."
+  }
+}

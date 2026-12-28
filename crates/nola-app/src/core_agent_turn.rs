@@ -518,14 +518,7 @@ fn parse_route_config(store: &Store, raw_route: Option<&Value>) -> Result<(bool,
     if crate::model_control::chatgpt_plan::is_plan_reference(endpoint)
         || crate::model_control::chatgpt_plan::is_plan_reference(&model)
     {
-        let source = if crate::model_control::chatgpt_plan::is_plan_reference(endpoint) {
-            endpoint.to_string()
-        } else {
-            model.split_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
-        };
-        let mut route = crate::model_control::chatgpt_plan::route(store, &source, &model)
-            .map_err(|e| format!("chatgpt_plan route unavailable: {e}"))?;
-        crate::config::ensure_fresh_route_credentials(store, &mut route);
+        let route = crate::model_control::chatgpt_plan::native_route(store, obj, endpoint, &model)?;
         return Ok((false, route));
     }
     if !is_local_host && endpoint.is_empty() {

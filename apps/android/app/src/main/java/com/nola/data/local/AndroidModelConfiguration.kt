@@ -1,6 +1,8 @@
 package com.nola.data.local
 
 import com.nola.core.NolaJson
+import com.nola.core.obj
+import com.nola.core.str
 import com.nola.data.local.datastore.ModelParametersStore
 import com.nola.domain.model.RemoteModelEndpointURL
 import com.nola.domain.model.ModelExecutionCapabilities
@@ -12,12 +14,25 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.net.URI
 import java.util.UUID
 
 data class ModelProfileTarget(val id: String, val revision: Long)
 class ModelEditConflict : IllegalStateException()
 class DuplicateModelRoute : IllegalArgumentException()
+
+/** Public route facts from the account catalog. Core owns the bearer token. */
+class ChatGptPlanRoute internal constructor(
+    private val runtime: AndroidApplicationRuntime,
+    val account: String, val model: String, val protocol: String, val capabilities: ModelExecutionCapabilities,
+) {
+    internal fun startStream(payload: ByteArray): Long = runtime.startAccountStream(payload)
+}
+
+internal val CanonicalModelProfile.isChatGptPlan: Boolean
+    get() = provider == "ChatGPT" && id.startsWith("chatgpt-plan:") && modelName == id
 
 /** API configuration is a projection of Application-owned model profiles. */
 class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) {
@@ -29,7 +44,49 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         it.provider == "openai-compatible" && it.runtime == "remote" && it.enabled
     }
 
-    fun configuredProfiles(): List<CanonicalModelProfile> = profiles()
+    fun configuredProfiles(): List<CanonicalModelProfile> = runtime.listModelProfiles().filter {
+        (it.provider == "openai-compatible" || it.isChatGptPlan) && it.runtime == "remote" && it.enabled && it.deletedAtMs == null
+    }
+
+    /** Called only on explicit selection. Reopening never recreates a removed profile. */
+    fun selectChatGptProfile(id: String): CanonicalModelProfile {
+        val status = runtime.chatgptPlanStatus()
+        val item = status.models.singleOrNull { it.id == id }
+        if (status.state != "connected" || item == null || !id.startsWith("chatgpt-plan:") || '/' !in id) {
+            throw UnavailableChatGptModel()
+        }
+        val saved = runtime.modelProfile(id)
+        if (saved == null) {
+            val now = System.currentTimeMillis()
+            val source = buildJsonObject {
+                put("baseURL", id.substringBefore('/'))
+                put("wireProtocol", ModelWireProtocol.Responses.wireValue)
+            }
+            runtime.upsertModelProfile(CanonicalModelProfile(
+                id = id, displayName = item.name, provider = "ChatGPT", modelName = id, runtime = "remote",
+                sourceJson = source.toString(), parametersJson = json.encodeToString(ModelParametersStore.defaultParameters),
+                selected = false, enabled = true, revision = 1, createdAtMs = now, updatedAtMs = now,
+            ), expectedRevision = 0)
+        }
+        return (saved ?: runtime.modelProfile(id))?.takeIf {
+            it.isChatGptPlan && it.runtime == "remote" && it.enabled && it.deletedAtMs == null
+        } ?: throw UnavailableChatGptModel()
+    }
+
+    class UnavailableChatGptModel : IllegalStateException()
+
+    internal fun planRoute(profile: CanonicalModelProfile, resolved: JsonObject): ChatGptPlanRoute? {
+        if (!profile.isChatGptPlan) return null
+        val account = source(profile).baseURL
+        val model = resolved.str("model")
+        val protocol = resolved.str("wire_protocol")
+        val capabilities = resolved.obj("runtime")?.obj("model_capabilities")
+        if (model.isNullOrEmpty() || profile.id != "$account/$model" || protocol == null ||
+            (protocol != "siwc_responses" && protocol != "responses") || capabilities == null ||
+            resolved.str("endpoint")?.startsWith("https://") != true) throw UnavailableChatGptModel()
+        return ChatGptPlanRoute(runtime, account, model, protocol,
+            NolaJson.Default.decodeFromJsonElement(ModelExecutionCapabilities.serializer(), capabilities))
+    }
 
     fun updateExecutionCapabilities(profileId: String, expectedRevision: Long, capabilities: ModelExecutionCapabilities) {
         val catalog = runtime.listModelProfiles().filter {

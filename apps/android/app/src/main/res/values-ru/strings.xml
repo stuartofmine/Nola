@@ -163,11 +163,11 @@
     <string name="chat_memory_saved">Память сохранена.</string>
     <string name="chat_run_compact">Запустить сжатие</string>
     <string name="chat_mcp_endpoints">Эндпоинты MCP</string>
-    <string name="chat_no_mcp_endpoints">MCP endpoints пока не настроены.</string>
+    <string name="chat_no_mcp_endpoints">Серверы MCP ещё не добавлены</string>
     <string name="chat_endpoint_url">URL endpoint</string>
     <string name="chat_mcp_endpoint_placeholder">http://10.0.2.2:3000</string>
     <string name="chat_new_mcp_server">Новый MCP-сервер</string>
-    <string name="chat_add_mcp_endpoint">Добавить MCP endpoint</string>
+    <string name="chat_add_mcp_endpoint">Добавить сервер MCP</string>
     <string name="chat_user_documents">Документы пользователя</string>
     <string name="chat_no_documents">Документы пока не загружены.</string>
     <string name="chat_characters_format">%1$d символов</string>
@@ -380,7 +380,7 @@
     <string name="intelligence_preferences_subtitle">Как Nola должна работать и отвечать</string>
     <string name="intelligence_preferences_empty">Долговременных предпочтений пока нет. Добавьте их или позвольте Nola учиться.</string>
     <string name="intelligence_empty_title">Пока ничего не сохранено</string>
-    <string name="intelligence_capability_empty_title">Возможности пока не добавлены</string>
+    <string name="intelligence_capability_empty_title">Навыков пока нет</string>
     <string name="intelligence_memories_title">Долговременная память</string>
     <string name="intelligence_memories_subtitle">Факты для будущих разговоров</string>
     <string name="intelligence_memories_empty">Долговременные факты ещё не сохранены.</string>
@@ -961,7 +961,7 @@
     <string name="chat_search_loaded_scope">Поиск по сообщениям, загруженным на это устройство.</string>
     <string name="tab_activity">Действия</string>
     <string name="models_saved_not_activated">Модель сохранена, но не активирована. Проверьте её настройки и возможности.</string>
-    <string name="mcp_mobile_http_execution">HTTP MCP работает на этом устройстве после подтверждения. Результат каждого вызова инструмента отправляется выбранной модели. Для серверов-процессов нужен подключённый Host.</string>
+    <string name="mcp_mobile_http_execution">С вашего разрешения устройство вызывает инструменты по HTTP и отправляет результаты текущей модели. Серверы с отдельным процессом запускаются на подключённом компьютере.</string>
     <string name="mcp_permission_http_server">Настроенный HTTP-сервер</string>
     <string name="mcp_permission_server_and_model">HTTP-сервер и выбранная модель</string>
     <string name="models_reasoning_effort">Уровень рассуждения</string>
@@ -1076,7 +1076,7 @@
     <string name="chat_permission_install_github_skill">Скачать навык из %1$s и включить его для будущих чатов на этом телефоне.</string>
     <string name="harness_plugins">Плагины</string>
     <string name="harness_device_note">Подключите компьютер, на котором работают плагины, чтобы пользоваться ими здесь.</string>
-    <string name="harness_connect">Подключить Host</string>
+    <string name="harness_connect">Подключить компьютер</string>
     <string name="harness_changed">Host изменился. Откройте управление заново.</string>
     <string name="chat_role_user">Вы</string>
     <string name="chat_ui_entry_unavailable">Интерактивный ввод недоступен.</string>
@@ -1115,7 +1115,7 @@
     <string name="chat_role_system">Система</string>
     <string name="activity_technical_details">Технические детали</string>
     <string name="scheduled_required_fields_hint">Заполните название, инструкцию и корректное время для сохранения.</string>
-    <string name="knowledge_search_hint">Поиск по знаниям</string>
+    <string name="knowledge_search_hint">Поиск по заголовкам, заметкам и вики</string>
     <string name="knowledge_search_empty">Подходящие знания не найдены</string>
     <string name="expert_empty_title">Экспертов пока нет</string>
     <string name="expert_empty_message">Создайте эксперта, чтобы повторно использовать инструкции, модели и инструменты.</string>
@@ -1164,6 +1164,7 @@
     <string name="models_device_fit_best">Оптимально</string>
     <string name="models_device_fit_light">Лёгкая и быстрая</string>
     <string name="models_device_fit_large">Крупная</string>
+    <string name="markdown_table_title">Таблица</string>
     <string name="markdown_code_block_default_label">Код</string>
     <string name="chat_access_title">Доступ в беседе</string>
     <string name="chat_access_host">Этот чат обрабатывает Nola на компьютере. Доступ к инструментам и данным настраивается на нём.</string>
@@ -1323,10 +1324,18 @@
     <string name="reply_attribution_external_agent">Внешний агент</string>
     <string name="reply_attribution_via_backend">через %1$s</string>
     <string name="models_chatgpt_title">Войти через ChatGPT</string>
-    <string name="models_chatgpt_subtitle">Подключите аккаунт ChatGPT, чтобы использовать модели GPT напрямую без API-ключа.</string>
+    <string name="models_chatgpt_subtitle">Отдельный ключ API не нужен.</string>
+    <string name="models_connections_api_title">Добавить модель через API</string>
+    <string name="models_connections_api_detail">Выберите провайдера или введите свой адрес.</string>
     <string name="models_chatgpt_sign_in_button">Войти через ChatGPT</string>
     <string name="models_chatgpt_pending">Ожидание авторизации в браузере…</string>
     <string name="models_chatgpt_reopen">Открыть</string>
+    <string name="models_chatgpt_expired">Срок действия сеанса ChatGPT истёк. Войдите снова в разделе «Подключения».</string>
+    <string name="models_chatgpt_unavailable">Эта модель недоступна для текущего аккаунта ChatGPT. Проверьте аккаунт в разделе «Подключения» или выберите другую модель.</string>
+    <string name="models_chatgpt_invalid">Не удалось проверить данные для входа в ChatGPT. Войдите снова.</string>
+    <string name="models_chatgpt_incomplete">Авторизация ChatGPT не завершена. Войдите снова.</string>
+    <string name="models_chatgpt_failed">Не удалось выполнить запрос для аккаунта ChatGPT. Повторите попытку позже.</string>
+    <string name="models_chatgpt_browser">Не удалось открыть страницу входа в ChatGPT. Проверьте настройки браузера и повторите попытку.</string>
     <string name="models_chatgpt_refresh">Обновить модели</string>
     <string name="models_chatgpt_sign_out">Выйти</string>
     <string name="models_chatgpt_use">Использовать</string>
@@ -1344,7 +1353,7 @@
     <string name="policy_reason_computer_control">Управление рабочим столом требует вашего подтверждения.</string>
     <string name="policy_reason_delete_file">Удаление файлов требует вашего подтверждения.</string>
     <string name="policy_reason_cautious_overwrite">Перезапись существующего файла через %1$s требует подтверждения в осторожном режиме.</string>
-    <string name="policy_reason_cautious_tool">Запуск %1$s требует вашего подтверждения.</string>
+    <string name="policy_reason_cautious_tool">Разрешить «%1$s»?</string>
     <string name="policy_reason_outside_workspace">Запуск %1$s вне рабочей области требует вашего подтверждения.</string>
     <string name="policy_reason_mutating_mcp">Запуск изменяющего MCP-инструмента %1$s требует вашего подтверждения.</string>
     <string name="policy_reason_network_tool">Запуск сетевого инструмента %1$s требует вашего подтверждения.</string>
@@ -1864,4 +1873,12 @@
     <string name="chat_copy_session_id">Копировать ID чата</string>
     <string name="chat_session_id_copied">ID скопирован. Вставьте его в другом чате, чтобы сослаться на эту историю.</string>
     <string name="chat_session_id_failed">Не удалось получить ID чата. Проверьте подключение.</string>
+    <string name="intelligence_capability_search">Поиск возможностей</string>
+    <string name="intelligence_capability_no_match">Совпадений нет</string>
+    <string name="intelligence_plugins_title">Используйте плагины компьютера в чате</string>
+    <string name="intelligence_plugins_manage">Управление плагинами</string>
+    <string name="intelligence_skills_help">Сохраните привычные действия как навык и включите его для использования в чате.</string>
+    <string name="chat_queue_to_first">В начало</string>
+    <string name="chat_queue_to_last">В конец</string>
+    <string name="host_model_inherited">Как на компьютере</string>
 </resources>

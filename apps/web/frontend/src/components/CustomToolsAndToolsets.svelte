@@ -665,6 +665,6 @@
         .ct-btn.small { min-height: 44px; }
     }
     @media (max-width: 700px) {
-        .ct-form-actions { position: sticky; bottom: var(--mobile-navigation-clearance, calc(116px + env(safe-area-inset-bottom, 0px))); padding: 6px; background: var(--surface); border-radius: 14px; }
+        .ct-form-actions { position: sticky; bottom: var(--mobile-navigation-clearance, env(safe-area-inset-bottom, 0px)); padding: 6px; background: var(--surface); border-radius: 14px; }
     }
 </style>

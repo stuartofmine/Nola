@@ -875,6 +875,7 @@
 "chat.history.short" = "历史";
 "chat.markdown.code" = "代码";
 "chat.markdown.code.copied" = "已复制";
+"chat.markdown.table.title" = "表格";
 "chat.markdown.code.copy" = "复制";
 "chat.markdown.expand" = "放大查看";
 "chat.message.copied" = "已复制";
@@ -2139,7 +2140,8 @@
 "information.knowledge" = "知识点";
 "information.memory" = "长期记忆";
 "information.activity" = "活动";
-"information.knowledge.empty" = "还没有会话知识点。";
+"information.knowledge.empty" = "还没有保存的知识点";
+"information.knowledge.guide" = "在对话里保存要点或 Wiki，之后可以从这里回到原对话。";
 
 /* Information reading hierarchy */
 "information.knowledge.detail" = "整理要点，保留来源对话";
@@ -2152,7 +2154,7 @@
 
 "chat.permission_state.next_message" = "已保存，下条消息生效";
 
-"information.activity.empty" = "暂无运行记录。";
+"information.activity.empty" = "暂无运行记录";
 
 // Application appearance
 "appearance.title" = "外观";
@@ -2188,7 +2190,7 @@
 "activity.status.running" = "运行中";
 "activity.status.waiting_input" = "等待输入";
 
-"activity.emptyResponse" = "当前没有待回应的项目。";
+"activity.emptyResponse" = "当前没有待回应的项目";
 
 "activity.search" = "搜索标题、来源或结果状态";
 "activity.result" = "结果";
@@ -2252,7 +2254,7 @@
 "chat.search.loaded.title" = "搜索本段对话";
 "chat.search.loaded.scope" = "仅搜索这台设备当前已加载的消息。";
 
-"mcp.mobile.http_execution" = "HTTP MCP 经批准后在本机运行。每次工具调用的结果都会发送给当前模型。进程型服务器需由已连接的 Host 运行。";
+"mcp.mobile.http_execution" = "经你批准后，本机会通过 HTTP 调用工具，并把结果发给当前模型。需要启动进程的服务器在已连接的电脑上运行。";
 
 "mcp.permission.http_server" = "已配置的 HTTP 服务器";
 "mcp.permission.server_and_model" = "HTTP 服务器与当前模型";
@@ -2441,10 +2443,10 @@
 "experts.executor.requiresHost" = "请连接已安装此编程助手的宿主机，然后在宿主机会话中选择这位专家。";
 
 "harness.plugins" = "插件";
-"harness.host" = "选择桌面 Host";
-"harness.device_note" = "连接运行插件的电脑，就能在这里使用它的插件。";
-"harness.connect" = "连接桌面 Host";
-"harness.pair" = "连接其他 Host";
+"harness.host" = "请选择已连接的电脑";
+"harness.device_note" = "连接运行插件的电脑，即可在这里管理插件。";
+"harness.connect" = "连接电脑";
+"harness.pair" = "连接另一台电脑";
 
 "Icon could not be rendered" = "无法渲染图标";
 
@@ -2454,7 +2456,7 @@
 "chat.permission.add_guidance" = "补充说明";
 "chat.permission.details" = "详情";
 "information.knowledge.open_conversation" = "打开会话";
-"information.knowledge.search" = "搜索知识点";
+"information.knowledge.search" = "搜索标题、要点或 Wiki";
 "model.center.active" = "使用中";
 "model.center.more_actions" = "模型操作";
 "model.download.source.label" = "下载来源";
@@ -2797,10 +2799,17 @@
 "reply.attribution.via_backend" = "经由 %@";
 "model.chatgpt.account" = "ChatGPT 账号";
 "model.chatgpt.title" = "使用 ChatGPT 账号登录";
-"model.chatgpt.subtitle" = "导入你的 ChatGPT 账号，无需填写 API Key 即可直接使用 GPT 模型。";
+"model.chatgpt.subtitle" = "无需单独填写 API 密钥。";
+"model.connections.api_title" = "通过 API 添加模型";
+"model.connections.api_detail" = "选择服务商，或填写自定义地址。";
 "model.chatgpt.sign_in_button" = "登录 ChatGPT 账号";
 "model.chatgpt.pending" = "等待浏览器完成授权…";
 "model.chatgpt.reopen" = "重新打开";
+"model.chatgpt.invalid" = "未能验证 ChatGPT 返回的登录信息。请重新登录。";
+"model.chatgpt.incomplete" = "未完成 ChatGPT 授权。请重新登录。";
+"model.chatgpt.expired" = "ChatGPT 登录已过期。请在「连接」中重新登录。";
+"model.chatgpt.unavailable" = "当前 ChatGPT 账号无法使用此模型。请在「连接」中确认登录账号，或选择其他模型。";
+"model.chatgpt.failed" = "暂时无法完成 ChatGPT 账号操作，请稍后重试。";
 "model.chatgpt.refresh" = "刷新模型";
 "model.chatgpt.sign_out" = "退出登录";
 
@@ -2816,7 +2825,7 @@
 "chat.permission.copy" = "复制";
 "chat.permission.high_risk" = "高风险";
 "policy.reason.cautious_overwrite" = "谨慎模式需要你确认后才能通过「%@」覆盖现有文件。";
-"policy.reason.cautious_tool" = "谨慎模式需要你确认后才能执行「%@」。";
+"policy.reason.cautious_tool" = "允许「%@」吗？";
 "policy.reason.computer_control" = "桌面控制操作需要你的明确确认。";
 "policy.reason.dangerous_shell" = "潜在高风险终端命令（%@）需要你的确认。";
 "policy.reason.delete_file" = "删除文件需要你的明确确认。";
@@ -3147,6 +3156,7 @@
 "runtime.error.incompatible_abi" = "Nola 应用运行时 ABI 不兼容（收到 %u）。";
 "runtime.error.incompatible_service_protocol" = "Nola 应用服务协议不兼容（期望 %u，收到 %u）。";
 "runtime.error.open_failed" = "无法打开 Nola 应用存储：%@";
+"runtime.error.workspace_unavailable" = "无法打开这个会话的工作目录。请确认原文件夹仍然存在且可以访问。";
 "runtime.error.invalid_response" = "Nola 应用运行时返回了无效响应。";
 "chat.message.raw_output" = "原始输出";
 
@@ -3381,3 +3391,20 @@
 "activity.automationTabFallback" = "自动化执行会话";
 "scheduled.timeline.firstSource" = "先添加要定期查看的数据源，保存后再设置运行时间。";
 "scheduled.timeline.noUpcomingRun" = "打开一项自动化，检查是否已启用并设置了运行时间。";
+"personal.capabilities.plugins.computer" = "在对话中使用电脑上的插件";
+"personal.capabilities.mcp.empty" = "还没有添加 MCP 服务器";
+"skills.builtin.nola-plugin-builder" = "创建、配置、更新并验证 Nola 插件包。";
+"sources.file.missing" = "找不到“%@”。请重新选择文件或文件夹。";
+"sources.folder.unreadable" = "无法读取“%@”。请重新选择文件夹。";
+"sources.editor.name_hint" = "例如，项目周报";
+"sources.editor.address" = "来源地址";
+"sources.editor.verify_first" = "填写名称和地址，验证通过后即可保存。";
+"sources.editor.file_hint" = "选择文件或文件夹后会自动验证。";
+"sources.editor.contract_details" = "查看验证详情";
+"chat.context.mcp.manage_local" = "管理本机的 MCP 服务器";
+"url_fetcher.error.limit" = "最多可添加 %ld 个数据源。请先移除不用的数据源。";
+"url_fetcher.error.rss" = "无法解析 RSS。请检查订阅地址和格式。%@";
+"url_fetcher.error.http.missing" = "找不到数据源（HTTP %ld）。请核对完整地址后重试。";
+"url_fetcher.error.http.access" = "无法读取数据源（HTTP %ld）。请确认该链接无需登录即可访问。";
+"url_fetcher.error.http.retry" = "数据源暂时不可用（HTTP %ld）。请稍后重试。";
+"url_fetcher.error.http.other" = "无法读取数据源（HTTP %ld）。请检查数据源地址。";

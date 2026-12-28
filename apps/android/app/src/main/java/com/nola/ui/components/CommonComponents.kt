@@ -43,6 +43,7 @@ import com.nola.core.AgentCoreNative
 import com.nola.core.AgentPermissionInstruction
 import com.nola.core.normalizedPermissionInstruction
 import com.nola.ui.screen.chat.MessageCopyAction
+import com.nola.ui.screen.chat.reviewedCommand
 import com.nola.util.hostToolContainsSensitiveData
 import com.nola.util.httpToolUriOrNull
 import com.nola.util.redactHostToolText
@@ -561,24 +562,30 @@ fun PermissionDialog(
     val context = LocalContext.current
     val displayName = hostToolDisplayName(toolName)
     val rawReasonText = reason?.trim().orEmpty()
-    val localizedReason = when {
-        rawReasonText.isNotEmpty() -> AndroidPermissionReasonLocalizer.localize(rawReasonText, fallbackTool = displayName)
-        AndroidPermissionReasonLocalizer.match(message, fallbackTool = displayName) != null ->
-            AndroidPermissionReasonLocalizer.localize(message, fallbackTool = displayName)
-        else -> ""
+    val reasonInput = rawReasonText.ifEmpty { message }
+    val policyReason = remember(reasonInput, displayName) {
+        AndroidPermissionReasonLocalizer.match(reasonInput, fallbackTool = displayName)
     }
-    val previewText = targetPreview?.takeIf { it.isNotBlank() } ?: commandPreview?.trim()?.takeIf { it.isNotEmpty() }
+    val localizedReason = policyReason?.let { AndroidPermissionReasonLocalizer.localize(it, reasonInput) }
+        ?: rawReasonText
+    val repeatsTitle = policyReason?.key == "policy_reason_cautious_tool" &&
+        (policyReason.arg == toolName || policyReason.arg == displayName)
+    val review = targetPreview?.takeIf { it.isNotBlank() } ?: commandPreview?.trim()?.takeIf { it.isNotEmpty() }
         ?: message.trim().takeIf { it.isNotEmpty() && it != rawReasonText && it != localizedReason }
+    val command = remember(toolName, review) { reviewedCommand(toolName, review) }
+    val previewText = command?.command ?: review
+    val guidance = if (permissionInstructions.isEmpty()) null else stringResource(R.string.permission_guidance_recorded) +
+        "\n" + permissionInstructions.joinToString("\n") { it.instruction }
     val detailsBody = listOfNotNull(
-        localizedReason.takeIf { it.isNotBlank() }, previewText, commandPreview?.trim()?.takeIf { it.isNotEmpty() },
-        message.trim().takeIf { it.isNotBlank() && it != rawReasonText && it != previewText && it != localizedReason },
+        localizedReason.takeIf { it.isNotBlank() }, review, commandPreview?.trim()?.takeIf { it.isNotEmpty() },
+        message.trim().takeIf { it.isNotBlank() && it != rawReasonText && it != review && it != localizedReason }, guidance,
     ).distinct().joinToString("\n\n")
     if (showingDetails) {
         NolaAlertDialog(
             onDismissRequest = { showingDetails = false },
             title = { Text(stringResource(R.string.permission_required_title, displayName)) },
             text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     SelectionContainer { Text(detailsBody.ifBlank { message }) }
                     Spacer(Modifier.height(12.dp))
                     if (!taskAttribution.isNullOrBlank()) PermissionDetailRow(stringResource(R.string.chat_task_agent), taskAttribution)
@@ -593,7 +600,7 @@ fun PermissionDialog(
     val isHighRisk = when (riskLevel?.trim()?.lowercase()) {
         "high" -> true
         "normal" -> false
-        else -> AndroidPermissionReasonLocalizer.isHighRisk(toolName, message, rawReasonText)
+        else -> AndroidPermissionReasonLocalizer.isHighRisk(toolName, "$detailsBody\n$message", rawReasonText)
     }
     val accentColor = if (isHighRisk) MaterialTheme.colorScheme.error else NolaColors.warning
     Card(
@@ -628,7 +635,9 @@ fun PermissionDialog(
                 Text(stringResource(R.string.permission_from_subagent, taskAttribution), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (localizedReason.isNotBlank()) {
+            // The heading already states that this tool needs permission.
+            // Always show specific risk reasons and retain the full text in Details.
+            if (localizedReason.isNotBlank() && !repeatsTitle) {
                 Spacer(Modifier.height(8.dp))
                 Text(localizedReason, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
@@ -639,15 +648,28 @@ fun PermissionDialog(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)), modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
-                        Box(Modifier.weight(1f).heightIn(max = 132.dp).verticalScroll(rememberScrollState()).padding(vertical = 2.dp)) {
+                        val reviewScroll = rememberScrollState()
+                        LaunchedEffect(permissionIdentity) { reviewScroll.scrollTo(0) }
+                        Box(Modifier.weight(1f).heightIn(max = replyDetailLimit()).verticalScroll(reviewScroll).padding(vertical = 2.dp)) {
                             SelectionContainer {
-                                Text(previewText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface)
+                                Text(previewText, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.testTag("permission.review"))
                             }
                         }
-                        MessageCopyAction(previewText, compact = true)
+                        MessageCopyAction(previewText, Modifier.testTag("permission.copy"), compact = true)
                     }
                 }
             }
+            command?.options?.let { options ->
+                SelectionContainer {
+                    Text(options, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                }
+            }
+            command?.description?.let { note ->
+                Text(note, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (guidance != null) Text(guidance, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
             Text("${stringResource(R.string.permission_detail_location)}: $executionLocation", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -660,7 +682,7 @@ fun PermissionDialog(
                     TextButton(onClick = { editingInstruction = !editingInstruction }, enabled = !historyFull) { Text(stringResource(R.string.permission_add_instruction)) }
                 }
             }
-            if (!allowEnabled) Text(stringResource(R.string.permission_review_unavailable), style = MaterialTheme.typography.bodySmall)
+            if (!allowEnabled) Text(stringResource(R.string.permission_review_unavailable), style = MaterialTheme.typography.bodyMedium)
             if (onProvideInstruction != null) {
                 if (historyFull) Text(stringResource(R.string.permission_instruction_history_full))
                 if (editingInstruction) {
@@ -702,7 +724,7 @@ fun PermissionDialog(
                     PermissionTactileButton(
                         label = stringResource(R.string.common_deny), enabled = true, shape = NolaDialogTokens.optionShape,
                         colors = nolaDestructiveButtonColors(), border = nolaDestructiveButtonBorder(), minHeight = 42.dp,
-                        modifier = btnMod, onClick = { haptics.warning(); onDeny() },
+                        modifier = btnMod.testTag("permission.deny.$permissionIdentity"), onClick = { haptics.warning(); onDeny() },
                     )
                 }
                 if (unifiedAllowLabel != null && onUnifiedAllow != null && !stackPrimaryButtons) {

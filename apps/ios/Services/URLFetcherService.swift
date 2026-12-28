@@ -378,12 +378,38 @@ extension URLFetcherService {
                 : String(format: NSLocalizedString("sources.file.read", comment: "File preview"), url.lastPathComponent)
             return (preferredFormat ?? .html, preview, desc)
         }
-        var request = URLRequest(url: url, timeoutInterval: timeout)
-        configureRequest(&request)
-        let (data, response) = try await IOSBoundedDataSourceBody.load(request, using: urlSession)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            throw URLFetcherError.httpError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? -1)
+        return try await detectRemoteFormat(url, preferredFormat: preferredFormat)
+    }
+
+    /// Capture one bounded read for the preview, record count and validation
+    /// contract. A second fetch could see a different version of a live feed.
+    func validateDraft(_ draft: URLDataSource, preferredFormat: URLDataFormat?) async throws
+        -> (format: URLDataFormat, kind: DataSourceKind, preview: [RawEvent], description: String?, result: ValidationResult) {
+        guard let url = URL(string: draft.url) else { throw URLFetcherError.invalidURL }
+        var source = draft
+        let events: [RawEvent]
+        let description: String?
+        if source.isLocalReadableSource {
+            guard url.isFileURL else { throw URLFetcherError.invalidURL }
+            if source.kind == .website { source.kind = URLDataSource.inferKind(format: source.format, url: source.url) }
+            events = try localFileEvents(from: source)
+            description = source.kind.usesLocalFolderImporter
+                ? (events.isEmpty ? nil : String(format: NSLocalizedString("sources.folder.count", comment: "Folder preview count"), events.count))
+                : String(format: NSLocalizedString("sources.file.read", comment: "File preview"), url.lastPathComponent)
+        } else {
+            let reading = try await detectRemoteFormat(url, preferredFormat: preferredFormat, includeReferer: true)
+            source.format = reading.format
+            if source.kind == .website { source.kind = URLDataSource.inferKind(format: source.format, url: source.url) }
+            events = reading.preview
+            description = reading.description
         }
+        try Task.checkCancellation()
+        return (source.format, source.kind, Array(events.prefix(5)), description, validationResult(for: source, events: events))
+    }
+
+    private func detectRemoteFormat(_ url: URL, preferredFormat: URLDataFormat?, includeReferer: Bool = false) async throws
+        -> (format: URLDataFormat, preview: [RawEvent], description: String?) {
+        let data = try await loadRemoteData(url, includeReferer: includeReferer)
         if let format = preferredFormat {
             let preview: [RawEvent], key: String
             switch format {
@@ -888,11 +914,7 @@ public final class URLFetcherService: ObservableObject {
         if source.isLocalReadableSource { return try localFileEvents(from: source) }
         guard let url = URL(string: source.url) else { throw URLFetcherError.invalidURL }
         logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.7782eb43", comment: "AUTOGEN"), metadata: ["name": source.name, "format": source.format.rawValue])
-        var request = URLRequest(url: url, timeoutInterval: timeout)
-        configureRequest(&request, referer: url.scheme.map { "\($0)://\(url.host ?? "")" })
-        let (data, response) = try await IOSBoundedDataSourceBody.load(request, using: urlSession)
-        guard let httpResponse = response as? HTTPURLResponse else { throw URLFetcherError.invalidResponse }
-        guard (200...299).contains(httpResponse.statusCode) else { throw URLFetcherError.httpError(statusCode: httpResponse.statusCode) }
+        let data = try await loadRemoteData(url, includeReferer: true)
         let rawEvents: [RawEvent] = switch source.format {
         case .json: try parseJSON(data)
         case .icalendar: try parseICalendar(data)
@@ -908,13 +930,25 @@ public final class URLFetcherService: ObservableObject {
         return events
     }
 
+    private func loadRemoteData(_ url: URL, includeReferer: Bool) async throws -> Data {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty else { throw URLFetcherError.invalidURL }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        configureRequest(&request, referer: includeReferer ? "\(scheme)://\(host)" : nil)
+        let (data, response) = try await IOSBoundedDataSourceBody.load(request, using: urlSession)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw URLFetcherError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else { throw URLFetcherError.httpError(statusCode: http.statusCode) }
+        return data
+    }
+
     private func localFileEvents(from source: URLDataSource, limit: Int = 20) throws -> [RawEvent] {
         let url = try source.resolvedLocalURL()
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            throw URLFetcherError.parseError(message: "本地数据源不存在：\(url.lastPathComponent)")
+            throw URLFetcherError.parseError(message: String(format: NSLocalizedString("sources.file.missing", comment: "Missing local source"), url.lastPathComponent))
         }
         return isDirectory.boolValue ? try localFolderEvents(from: url, source: source, limit: limit) : [try localFileEvent(from: url, source: source, relativePath: url.lastPathComponent)]
     }
@@ -922,13 +956,15 @@ public final class URLFetcherService: ObservableObject {
     private func localFolderEvents(from folderURL: URL, source: URLDataSource, limit: Int) throws -> [RawEvent] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
         guard let enumerator = FileManager.default.enumerator(at: folderURL, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
-            throw URLFetcherError.parseError(message: "无法读取文件夹：\(folderURL.lastPathComponent)")
+            throw URLFetcherError.parseError(message: String(format: NSLocalizedString("sources.folder.unreadable", comment: "Folder unavailable"), folderURL.lastPathComponent))
         }
         var events: [RawEvent] = []
-        for case let fileURL as URL in enumerator where events.count < limit {
+        for case let fileURL as URL in enumerator {
+            try Task.checkCancellation()
             guard (try? fileURL.resourceValues(forKeys: Set(keys)))?.isRegularFile == true,
                   let event = try? localFileEvent(from: fileURL, source: source, relativePath: localRelativePath(fileURL, base: folderURL)) else { continue }
             events.append(event)
+            if events.count >= limit { break }
         }
         return events
     }
@@ -987,29 +1023,36 @@ public final class URLFetcherService: ObservableObject {
     public func validateSource(_ source: URLDataSource) async -> ValidationResult {
         do {
             let events = try await readSourceForValidation(from: source)
-            let connectorID = source.isLocalReadableSource ? "ios.local-readable" : "ios.url-session"
-            let sample = events.first.map { ev in
-                let present = [ev.title.isEmpty ? nil : "title", ev.date == nil ? nil : "date", ev.notes?.isEmpty == false ? "notes" : nil].compactMap { $0 }
-                return "<redacted \(source.format.rawValue) record: \(present.joined(separator: ", "))>"
-            } ?? "<validated empty \(source.format.rawValue) source>"
-            var contract = URLDataSourceValidationContract(
-                sourceID: source.id, connectorID: connectorID, connectorVersion: 1,
-                readerDescription: "\(connectorID) -> \(source.format.rawValue) -> RawEvent",
-                schemaFields: validationSchemaFields(events: events), redactedSample: sample,
-                recordCount: events.count, maximumAgeMinutes: 60,
-                validationState: events.isEmpty ? .verifiedEmpty : .verified, validatedAt: Date(), observedAt: Date()
-            )
-            contract.configureReadRecipe(
-                method: source.isLocalReadableSource ? .localFileRead : .httpGet,
-                operationID: source.isLocalReadableSource ? "ios.local-readable.read" : "ios.url-session.get",
-                configurationKeys: source.isLocalReadableSource ? ["bookmark", "maximumBytes"] : ["url", "maximumBytes"]
-            )
-            return .success(eventCount: events.count, contract: contract)
+            return validationResult(for: source, events: events)
         } catch { return .failure(message: error.localizedDescription) }
+    }
+
+    private func validationResult(for source: URLDataSource, events: [RawEvent]) -> ValidationResult {
+        let connectorID = source.isLocalReadableSource ? "ios.local-readable" : "ios.url-session"
+        let sample = events.first.map { ev in
+            let present = [ev.title.isEmpty ? nil : "title", ev.date == nil ? nil : "date", ev.notes?.isEmpty == false ? "notes" : nil].compactMap { $0 }
+            return "<redacted \(source.format.rawValue) record: \(present.joined(separator: ", "))>"
+        } ?? "<validated empty \(source.format.rawValue) source>"
+        var contract = URLDataSourceValidationContract(
+            sourceID: source.id, connectorID: connectorID, connectorVersion: 1,
+            readerDescription: "\(connectorID) -> \(source.format.rawValue) -> RawEvent",
+            schemaFields: validationSchemaFields(events: events), redactedSample: sample,
+            recordCount: events.count, maximumAgeMinutes: 60,
+            validationState: events.isEmpty ? .verifiedEmpty : .verified, validatedAt: Date(), observedAt: Date()
+        )
+        contract.configureReadRecipe(
+            method: source.isLocalReadableSource ? .localFileRead : .httpGet,
+            operationID: source.isLocalReadableSource ? "ios.local-readable.read" : "ios.url-session.get",
+            configurationKeys: source.isLocalReadableSource ? ["bookmark", "maximumBytes"] : ["url", "maximumBytes"]
+        )
+        return .success(eventCount: events.count, contract: contract)
     }
 
     private func validationSchemaFields(events: [RawEvent]) -> [String] {
         var fields: Set<String> = ["id", "source", "title"]
+        // The runtime attaches these fields to non-empty source reads. The
+        // editor only needs their names, not a second copy of every event.
+        if !events.isEmpty { fields.formUnion(["sourceId", "sourceName"]) }
         for event in events.prefix(20) {
             if event.date != nil { fields.insert("date") }
             if event.notes?.isEmpty == false { fields.insert("notes") }
@@ -1128,7 +1171,8 @@ public final class URLFetcherService: ObservableObject {
         let delegate = RSSDelegate()
         parser.delegate = delegate
         guard parser.parse() else {
-            throw URLFetcherError.parseError(message: "RSS 解析失败: \(parser.parserError?.localizedDescription ?? NSLocalizedString("autogen.URLFetcherService.5f76edc5", comment: "AUTOGEN"))")
+            let detail = parser.parserError?.localizedDescription ?? L10n.string("autogen.URLFetcherService.5f76edc5")
+            throw URLFetcherError.parseError(message: L10n.format("url_fetcher.error.rss", detail))
         }
         return delegate.events
     }
@@ -1311,13 +1355,18 @@ public enum URLFetcherError: LocalizedError {
         case .sourceRevisionUnavailable:
             return NSLocalizedString("editor.reopen_required", tableName: "CanonicalDataSourceEditor", value: "Reopen this source before saving so its latest version can be checked.", comment: "Missing editor revision")
         case .tooManySources(let max):
-            return "URL 数量超过限制（最多 \(max) 个）"
+            return L10n.format("url_fetcher.error.limit", max)
         case .invalidURL:
             return NSLocalizedString("autogen.URLFetcherService.87ad1b2c", comment: "AUTOGEN")
         case .invalidResponse:
             return NSLocalizedString("autogen.URLFetcherService.0d43d6d8", comment: "AUTOGEN")
         case .httpError(let code):
-            return "HTTP 错误：\(code)"
+            switch code {
+            case 401, 403: return L10n.format("url_fetcher.error.http.access", code)
+            case 404, 410: return L10n.format("url_fetcher.error.http.missing", code)
+            case 429, 500...599: return L10n.format("url_fetcher.error.http.retry", code)
+            default: return L10n.format("url_fetcher.error.http.other", code)
+            }
         case .parseError(let message):
             return message
         }

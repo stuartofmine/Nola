@@ -654,6 +654,77 @@ fn real_sqlite_v2_store_wal_fts5_vault_and_rejects_legacy_v1_unmodified() {
 }
 
 #[test]
+fn real_chatgpt_plan_saved_selection_and_expired_session() {
+    // Exercise the real encrypted vault, profile resolver, application stream
+    // and agent admission without borrowing an account or sending a prompt.
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("plan.db");
+    let store = nola_store::Store::open(&db).unwrap();
+    let path = nola_app::config::default_vault_path(&db);
+    nola_app::config::bind_store_vault_path(&store, &path).unwrap();
+    let suite = nola_modules::ModulesSuite::new(store.clone(), tmp.path().to_owned(), None);
+    let vault_path = path.with_extension("chatgpt-plan.json");
+    let vault = nola_store::Vault::open(vault_path.clone()).unwrap();
+    let expired = json!({
+        "client_id": "", "subject": nola_types::new_id(), "label": "Expired mobile session",
+        "access": "expired-e2e-only", "refresh": "", "expires_at": 1,
+        "models": [{"slug": "gpt-4.1-mini", "display_name": "GPT-4.1 mini"}]
+    });
+    vault.set_secret("web:chatgpt-plan:v1", &expired.to_string()).unwrap();
+    let status = nola_app::daemon::dispatch_command(&store, &suite, "chatgpt_plan_status", &json!({})).unwrap();
+    assert_no_secret_keys_in_json(&status, "mobile catalog");
+    let selection = status["models"][0]["id"].as_str().unwrap();
+    let (source, slug) = selection.split_once('/').unwrap();
+    let profile = json!({
+        "id": selection, "model_name": selection, "revision": 1, "runtime": "remote",
+        "provider": "ChatGPT", "source_json": json!({"baseURL": source, "wireProtocol": "responses"}).to_string()
+    });
+    suite.upsert_record("model", selection, &profile).unwrap();
+    let resolve = || nola_app::daemon::dispatch_command(&store, &suite, "resolve_remote_model_profile",
+        &json!({"profile_id": selection, "expected_revision": 1}));
+    let result = resolve().unwrap();
+    assert_eq!(result["resolved"]["model"], slug);
+    assert_eq!(result["resolved"]["wire_protocol"], "siwc_responses");
+    assert_eq!(result["resolved"]["runtime"]["model_capabilities"]["toolCalls"], true);
+    assert_no_secret_keys_in_json(&result, "mobile profile");
+    let route = json!({"model": selection, "endpoint": source, "protocol": "openai_responses"});
+    let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(
+        store.clone(), std::sync::Arc::new(suite.clone()), tmp.path().to_owned(),
+        &json!({"prompt":"E2E", "route": route, "mobile_safe_builtins":true}),
+    );
+    assert!(matches!(turn, Err(reason) if reason.contains("chatgpt_plan_reauthorization_required")));
+    let bytes = serde_json::to_vec(&route).unwrap();
+    assert!(nola_app::core_llm_bridge::CoreLlmStream::start(&route).is_err());
+    unsafe {
+        use nola_app::ffi::*;
+        let name = db.to_str().unwrap();
+        let app = nola_core_application_open(name.as_ptr(), name.len());
+        assert!(!app.is_null());
+        let mut error = std::ptr::null_mut();
+        let stream = nola_core_application_llm_stream_start(app, bytes.as_ptr(), bytes.len(), &mut error);
+        assert!(stream.is_null() && !error.is_null());
+        let reason = std::ffi::CStr::from_ptr(error).to_string_lossy().into_owned();
+        nola_core_free_c_string(error);
+        nola_core_application_free(app);
+        assert!(reason.contains("chatgpt_plan_reauthorization_required"));
+    }
+
+    // Simulator tests open their own copy of this disposable, already expired
+    // fixture. Never export a vault opened from the user's configuration.
+    if let Some(dir) = std::env::var_os("NOLA_REAL_E2E_CHATGPT_FIXTURE") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir(&dir).unwrap();
+        for file in ["vault.chatgpt-plan.json", "vault.chatgpt-plan.json.key"] {
+            std::fs::copy(tmp.path().join(file), dir.join(file)).unwrap();
+        }
+    }
+    let mut different = expired;
+    different["subject"] = json!(nola_types::new_id());
+    vault.set_secret("web:chatgpt-plan:v1", &different.to_string()).unwrap();
+    assert!(resolve().is_err(), "A different account must not inherit the saved model");
+}
+
+#[test]
 fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let db_path = tmp.path().join("chatgpt-plan-e2e.db");
@@ -690,7 +761,9 @@ fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
     );
     assert_no_secret_keys_in_json(&status, "daemon chatgpt_plan_status");
 
-    // Verify start action produces the real OpenAI OAuth authorize URL (not rejected dynamic_agent_client) and cancel cleans up.
+    // Occupy the primary callback port to exercise the registered alternate
+    // through a real Core listener. Never print state or the full sign-in URL.
+    let _busy_port = std::net::TcpListener::bind("127.0.0.1:1455").ok();
     let started = nola_app::daemon::dispatch_command(
         &store,
         &suite,
@@ -704,21 +777,25 @@ fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
         .expect("authorizationUrl must be present");
     assert!(
         auth_url.starts_with("https://auth.openai.com/oauth/authorize?"),
-        "must use /oauth/authorize endpoint, got: {auth_url}"
+        "must use /oauth/authorize endpoint"
     );
+    let authorize = url::Url::parse(auth_url).expect("authorization URL");
+    assert!(authorize.query_pairs().any(|(name, value)| {
+        name == "redirect_uri" && value == "http://localhost:1457/auth/callback"
+    }));
     assert!(
         auth_url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"),
-        "must use registered Codex/ChatGPT OAuth client_id, got: {auth_url}"
+        "must use registered Codex/ChatGPT OAuth client_id"
     );
     assert!(
         auth_url.contains("codex_cli_simplified_flow=true")
             && auth_url.contains("id_token_add_organizations=true")
             && auth_url.contains("originator=codex_cli_rs"),
-        "must include required OpenAI OAuth flow parameters, got: {auth_url}"
+        "must include required OpenAI OAuth flow parameters"
     );
     assert!(
         !auth_url.contains("dynamic_agent_client") && !auth_url.contains("ext_agent_host_id"),
-        "must not emit rejected dynamic_agent_client / ext_agent_host_id parameters: {auth_url}"
+        "must not emit rejected dynamic_agent_client / ext_agent_host_id parameters"
     );
     let attempt_id = started["attemptId"].as_str().expect("attemptId");
     let cancelled = nola_app::daemon::dispatch_command(

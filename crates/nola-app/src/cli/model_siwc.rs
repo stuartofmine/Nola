@@ -106,14 +106,8 @@ fn store_siwc_oauth_tokens(vault: &Vault, account_id: Option<&str>, conn_secret_
 }
 
 fn jwt_is_expired_or_expiring(token: &str, leeway_secs: i64) -> bool {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    let mut parts = token.trim().split('.');
-    let (Some(_), Some(payload_b64), Some(_), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
-    let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload_b64.trim_end_matches('=')) else { return false };
-    let Ok(claims) = serde_json::from_slice::<Value>(&bytes) else { return false };
-    let Some(exp) = claims.get("exp").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))) else { return false };
-    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    exp <= now_secs.saturating_add(leeway_secs)
+    crate::model_control::chatgpt_plan::access_expiry_hint(token)
+        .is_some_and(|exp| exp <= (nola_types::now_ms() / 1000).saturating_add(leeway_secs))
 }
 
 pub(crate) fn ensure_fresh_siwc_access_token(store: &Store, connection_id: &str, current_token: &str) -> Option<String> {

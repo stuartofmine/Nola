@@ -14,6 +14,8 @@ struct IOSAgentRoomsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var agents: [IOSPersistentAgent]
     @State private var editing: IOSPersistentAgent?
@@ -96,7 +98,7 @@ struct IOSAgentRoomsView: View {
                 }
 
                 if !filteredRoles.isEmpty { starterRolesShelf }
-                myExpertsSection
+                if !filteredAgents.isEmpty || filteredRoles.isEmpty || trimmedSearch.isEmpty { myExpertsSection }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
@@ -120,13 +122,11 @@ struct IOSAgentRoomsView: View {
     }
 
     private var starterRolesShelf: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(NSLocalizedString("experts.starter_roles.title", value: "Quick Create · Featured Roles", comment: "Starter role templates section")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Text(NSLocalizedString("experts.starter_roles.hint", value: "Tap to use", comment: "One tap hint")).font(.caption2).foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 2)
+        let fraction: CGFloat = dynamicTypeSize.isAccessibilitySize ? 0.94 : (horizontalSizeClass == .regular ? 0.46 : 0.78)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("experts.starter_roles.title")
+                .font(.headline).foregroundStyle(DesignTokens.contentColor)
+                .accessibilityAddTraits(.isHeader)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
@@ -141,11 +141,16 @@ struct IOSAgentRoomsView: View {
                                         .frame(width: 30, height: 30)
                                         .background(tint.fill(colorScheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
-                                    Text(roleName).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                    Text(roleName).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
+                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
                                     Image(systemName: "plus.circle.fill").font(.subheadline).foregroundStyle(DesignTokens.actionColor.opacity(0.85))
                                 }
-                                Text(role.localizedDescription(locale: locale)).font(.caption).foregroundStyle(.secondary).lineSpacing(2.5).lineLimit(2).multilineTextAlignment(.leading)
+                                Text(role.localizedDescription(locale: locale))
+                                    .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                                    .multilineTextAlignment(.leading)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                                 if !role.toolPack.tools.isEmpty {
                                     Text(String(format: NSLocalizedString("experts.role.tools_count", value: "%d specialized tools", comment: "Role tool count"), role.toolPack.tools.count))
@@ -154,49 +159,43 @@ struct IOSAgentRoomsView: View {
                                         .background(DesignTokens.rowFillColor, in: Capsule())
                                 }
                             }
-                            .padding(14).frame(width: 196, height: 118, alignment: .topLeading)
+                            .padding(DesignTokens.spacing_lg)
+                            .frame(maxHeight: .infinity, alignment: .topLeading)
+                            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in width * fraction }
+                            .contentShape(Rectangle())
                             .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.nolaTactileCard)
                         .accessibilityIdentifier("experts.starter." + role.id)
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
+                .scrollTargetLayout()
                 .padding(.vertical, 2)
             }
+            .scrollTargetBehavior(.viewAligned)
         }
     }
 
     private var myExpertsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("chat.experts.title").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Text("chat.experts.title").font(.headline).foregroundStyle(DesignTokens.contentColor).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !agents.isEmpty { badgePill("\(filteredAgents.count)") }
             }
             .padding(.horizontal, 2)
 
             if filteredAgents.isEmpty {
-                VStack(spacing: 14) {
-                    Image(systemName: trimmedSearch.isEmpty ? "person.2.badge.plus" : "magnifyingglass")
-                        .font(.system(size: 30, weight: .light)).foregroundStyle(.secondary).padding(.top, 8)
-                    Text(trimmedSearch.isEmpty
-                         ? NSLocalizedString("experts.empty.title", value: "No custom experts yet", comment: "No experts yet title")
-                         : NSLocalizedString("experts.empty.search", value: "No matching experts", comment: "No matching experts"))
-                        .font(.headline).foregroundStyle(.primary)
-                    Text(trimmedSearch.isEmpty
-                         ? NSLocalizedString("experts.empty.subtitle", value: "Tap a role card above to create one quickly, or customize a model, prompt, and bubble color from scratch.", comment: "No experts subtitle")
-                         : NSLocalizedString("experts.empty.search_hint", value: "Try a different keyword, or create a new expert.", comment: "No matching experts subtitle"))
-                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 12)
-                    if trimmedSearch.isEmpty {
-                        Button { openEditor(for: nil) } label: {
-                            Label(String(localized: "room.create_agent"), systemImage: "plus")
-                                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_md)).padding(.top, 4)
+                if trimmedSearch.isEmpty {
+                    NolaEmptyPage(icon: "person.2.badge.plus", title: "experts.empty.title", message: "experts.empty.subtitle") {
+                        Button { openEditor(for: nil) } label: { Label(String(localized: "room.create_agent"), systemImage: "plus") }
+                    }
+                } else if filteredRoles.isEmpty {
+                    NolaEmptyPage(icon: "magnifyingglass", title: "experts.empty.search") {
+                        Button("chat.history.search.clear") { searchQuery = "" }
                     }
                 }
-                .padding(20).frame(maxWidth: .infinity)
-                .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(filteredAgents) { expertDirectoryCard($0) }
@@ -231,7 +230,8 @@ struct IOSAgentRoomsView: View {
                         if agent.availability != "active" { badgePill(String(localized: "experts.archive")) }
                     }
                     if !agent.description.isEmpty {
-                        Text(agent.description).font(.caption).foregroundStyle(.secondary).lineSpacing(2.5).lineLimit(2)
+                        Text(agent.description).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     }
                     if roleName != nil || modelName != nil || (draft?.allowedTools.isEmpty == false) || (draft?.subagentCallable ?? true) {
                         IOSBadgeFlowLayout(spacing: 6) {
@@ -254,7 +254,7 @@ struct IOSAgentRoomsView: View {
             .overlay(alignment: .bottom) { VStack { Divider() }.padding(.leading, 54) }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.nolaTactileCard)
         .accessibilityIdentifier("experts.edit." + agent.id)
     }
 
@@ -814,7 +814,7 @@ struct IOSAgentRoomTimeline: View {
             if let id = ordinaryConversationID, let execution = container.chatManager.executionForConversation(id) {
                 IOSOrdinaryExpertTimelineMessage(conversationID: id, message: ordinary, execution: execution, isLatestAssistant: ordinaryMessages.last?.id == ordinary.id, expertOwnerIsRunning: expertGroupIsBusy, onEditAndResend: resend)
             } else {
-                ChatBubble(conversationID: ordinaryConversationID, message: ordinary, isLatestAssistant: false, isStreaming: ordinary.isCanonicalLive, isRetrieving: false, pendingHostPermissionRequest: nil, onHostPermissionDecision: { _, _ in }, ownerIsRunning: ordinary.isCanonicalLive || expertGroupIsBusy, onEditAndResend: resend)
+                ChatBubble(conversationID: ordinaryConversationID, message: ordinary, isLatestAssistant: false, isStreaming: ordinary.isCanonicalLive, isRetrieving: false, ownerIsRunning: ordinary.isCanonicalLive || expertGroupIsBusy, onEditAndResend: resend)
             }
         } else if let row = item.row {
             if row.message.role == .user, let author = peerInputAuthors[row.projected.messageID] {
@@ -838,7 +838,7 @@ struct IOSAgentRoomTimeline: View {
                             )
                         } else {
                             let isRunning = row.projected.state == .running || row.projected.state == .pending
-                            ChatBubble(conversationID: UUID(uuidString: row.participant.contextConversationID), message: row.message, isLatestAssistant: false, isStreaming: isRunning, isRetrieving: false, pendingHostPermissionRequest: nil, onHostPermissionDecision: { _, _ in }, assistantBubbleFill: fill, ownerIsRunning: isRunning, surfaceInteractionsEnabled: false)
+                            ChatBubble(conversationID: UUID(uuidString: row.participant.contextConversationID), message: row.message, isLatestAssistant: false, isStreaming: isRunning, isRetrieving: false, assistantBubbleFill: fill, ownerIsRunning: isRunning, surfaceInteractionsEnabled: false)
                         }
                     }
                     .accessibilityElement(children: .contain)
@@ -940,8 +940,7 @@ private struct IOSAgentRoomLiveMessage: View {
         ChatBubble(
             conversationID: UUID(uuidString: row.participant.contextConversationID), message: row.message,
             isLatestAssistant: isLatestAssistant, isStreaming: row.projected.state == .running || row.projected.state == .pending,
-            isRetrieving: false, pendingHostPermissionRequest: nil,
-            onHostPermissionDecision: execution.permissionDecisionHandler(localRequest: execution.localAgentPermissionRequest, hostRequest: execution.pendingHostPermissionRequest),
+            isRetrieving: false,
             assistantBubbleFill: bubbleFill, ownerIsRunning: execution.processingState.blocksInput, surfaceInteractionsEnabled: false
         )
         if isLatestAssistant {
@@ -1161,8 +1160,6 @@ private struct IOSOrdinaryExpertTimelineMessage: View {
             conversationID: conversationID, message: message,
             isLatestAssistant: isLatestAssistant && message.role == .assistant,
             isStreaming: message.isCanonicalLive, isRetrieving: execution.retrievalInProgress,
-            pendingHostPermissionRequest: nil,
-            onHostPermissionDecision: execution.permissionDecisionHandler(localRequest: execution.localAgentPermissionRequest, hostRequest: execution.pendingHostPermissionRequest),
             ownerIsRunning: execution.processingState.blocksInput || expertOwnerIsRunning,
             onEditAndResend: onEditAndResend
         )

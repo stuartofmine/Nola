@@ -605,6 +605,8 @@ struct MacComposerView: View {
 
     private var queueRuntime: AppleConversationQueue { resolveQueue?() ?? .local(toolsetRuntime ?? MacApplicationPort.shared) }
 
+    // Animate mutations only. A queue restored while opening a chat must
+    // already be at its hit-test position when its controls appear.
     private func setQueuedMessagesAnimated(_ items: [AppleQueuedMessageItem]) {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { queuedMessages = items }
     }
@@ -850,7 +852,6 @@ struct MacComposerView: View {
                     .accessibilityIdentifier("chat.composer.submission-block-reason")
             }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: queuedMessages)
         .task(id: [state.conversationID, queueIsRemote ? "remote" : "local", state.isHandedOff ? "away" : "here"]) {
             let conversationID = state.conversationID, runtime = queueRuntime, revision = UUID()
             queueOwner = conversationID
@@ -896,45 +897,31 @@ struct MacComposerView: View {
 
     private var queuedMessagesTray: some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "clock").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                Text(verbatim: AppleQueueCopy.queuedHeader(count: queuedMessages.count)).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
-                Spacer(minLength: 0)
-            }
-            let steerLabel = state.isVisiblyRunning ? AppleQueueCopy.interruptAndSend : AppleQueueCopy.steerNow
-            let rows = VStack(spacing: 5) {
-                ForEach(Array(queuedMessages.enumerated()), id: \.element.id) { index, item in
-                    HStack(spacing: 8) {
-                        Text(verbatim: "\(index + 1)").font(.system(size: 10.5, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
-                            .frame(width: 18, height: 18).background(Color.primary.opacity(0.06), in: Circle())
-                        Text(verbatim: item.content).font(.system(size: 13)).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .help(String(item.content.prefix(800)))
-                        Button { steerQueuedMessage(item) } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "bolt.fill").font(.system(size: 9.5, weight: .semibold))
-                                Text(verbatim: steerLabel).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                            }
-                            .foregroundStyle(MacDesignColor.brand).padding(.horizontal, 9).frame(minHeight: 26).contentShape(Capsule())
-                            .background(MacDesignColor.brand.opacity(colorScheme == .dark ? 0.16 : 0.10), in: Capsule())
-                        }
-                        .buttonStyle(.plain).layoutPriority(1).help(steerLabel).accessibilityIdentifier("mac-composer-queue-steer-\(item.id)")
-                        Button { removeQueuedMessage(item) } label: {
-                            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(MacInlineIconButtonStyle(size: 26)).help(AppleQueueCopy.queueRemove)
-                        .accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("mac-composer-queue-remove-\(item.id)")
+        let steerLabel = state.isVisiblyRunning ? AppleQueueCopy.interruptAndSend : AppleQueueCopy.steerNow
+        return AppleMessageQueueTray(items: queuedMessages, visibleRows: 3, spacing: 5) { index, item in
+            HStack(spacing: 8) {
+                Text(verbatim: "\(index + 1)").font(.system(size: 10.5, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18).background(Color.primary.opacity(0.06), in: Circle())
+                Text(verbatim: item.content).font(.system(size: 13)).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(String(item.content.prefix(800)))
+                Button { steerQueuedMessage(item) } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bolt.fill").font(.system(size: 9.5, weight: .semibold))
+                        Text(verbatim: steerLabel).font(.system(size: 12, weight: .medium)).lineLimit(1)
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .foregroundStyle(MacDesignColor.brand).padding(.horizontal, 9).frame(minHeight: 26).contentShape(Capsule())
+                    .background(MacDesignColor.brand.opacity(colorScheme == .dark ? 0.16 : 0.10), in: Capsule())
                 }
+                .buttonStyle(.plain).layoutPriority(1).help(steerLabel).accessibilityIdentifier("mac-composer-queue-steer-\(item.id)")
+                Button { removeQueuedMessage(item) } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(MacInlineIconButtonStyle(size: 26)).help(AppleQueueCopy.queueRemove)
+                .accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("mac-composer-queue-remove-\(item.id)")
             }
-            if queuedMessages.count > 3 {
-                ScrollView { rows }
-                    .frame(height: 124)
-                    .scrollBounceBehavior(.basedOnSize)
-            } else { rows }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(MacDesignColor.canvas, in: shape).clipShape(shape)

@@ -1,9 +1,43 @@
 import { replyMotion } from './replyMotion';
 
+/** Repaint once per frame. Callers own the text, so tool boundaries can
+ * flush it immediately and stream resets can discard it without replay. */
+export function streamFrames(render: () => void) {
+    let frame: number | undefined, timer: number | undefined;
+    function cancel() {
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        if (timer !== undefined) clearTimeout(timer);
+        frame = timer = undefined;
+    }
+    function flush() {
+        cancel();
+        render();
+    }
+    function schedule(delayMs = 0) {
+        if (timer !== undefined) return;
+        if (document.hidden) {
+            // A frame requested before a tab was hidden can stay suspended.
+            cancel();
+            timer = window.setTimeout(flush, 50);
+        } else if (frame === undefined) {
+            if (delayMs <= 0) frame = requestAnimationFrame(flush);
+            else {
+                timer = window.setTimeout(() => {
+                    timer = undefined;
+                    if (document.hidden) flush();
+                    else frame = requestAnimationFrame(flush);
+                }, delayMs);
+            }
+        }
+    }
+    return { cancel, flush, schedule };
+}
+
 /** Presentation-only ink reveal. Accepted text and line layout are never paced. */
 export const TEXT_REVEAL_MS = replyMotion.appendMs;
 export const TEXT_COMPLETION_MS = replyMotion.leaveMs;
 export const MAX_REVEAL_PIECES = 32;
+const GRAPHEMES_PER_PIECE = 12;
 export type RevealPiece = {
     id: number; text: string; started: number; position: number; precedingStarted?: number;
 };
@@ -29,12 +63,12 @@ const graphemes = typeof Intl.Segmenter === 'function'
 
 function groups(text: string): string[] {
     // A whole delta is safer than splitting emoji or combining marks on older engines.
-    if (!graphemes) return [text];
+    if (!graphemes || text.length <= GRAPHEMES_PER_PIECE) return [text];
     const result: string[] = [];
     let group = '', count = 0;
     for (const { segment } of graphemes.segment(text)) {
         group += segment;
-        if (++count === 12) { result.push(group); group = ''; count = 0; }
+        if (++count === GRAPHEMES_PER_PIECE) { result.push(group); group = ''; count = 0; }
     }
     if (group) result.push(group);
     return result;
@@ -60,8 +94,11 @@ export class TextReveal {
                 this.pieces = [];
             }
         } else if (text.length > this.text.length) {
-            let known = Math.max(this.text.length, Math.min(text.length, visiblePrefix));
-            const cluster = graphemes?.segment(text).containing(known);
+            // A resumed stream can arrive in a single large burst. Only segment
+            // the tail that can actually animate, never split a grapheme at the cut.
+            let known = Math.max(this.text.length, Math.min(text.length, visiblePrefix),
+                graphemes ? text.length - GRAPHEMES_PER_PIECE * MAX_REVEAL_PIECES : 0);
+            const cluster = known > 0 && known < text.length ? graphemes?.segment(text).containing(known) : undefined;
             if (cluster && cluster.index < known) known = cluster.index + cluster.segment.length;
             if (known > this.text.length) {
                 this.retire(this.pieces.length);
@@ -70,15 +107,9 @@ export class TextReveal {
             if (known < text.length) {
                 const precedingStarted = this.pieces.at(-1)?.started;
                 const additions = groups(text.slice(known));
-                const offset = Math.max(0, additions.length - MAX_REVEAL_PIECES);
-                // A burst never creates an unbounded animation queue.
-                if (offset) {
-                    this.retire(this.pieces.length);
-                    this.settled += additions.slice(0, offset).join('');
-                }
-                additions.slice(offset).forEach((part, index) => this.pieces.push({
+                additions.forEach((part, index) => this.pieces.push({
                     id: this.nextId++, text: part, started: now,
-                    position: index / Math.max(1, additions.length - offset - 1), precedingStarted,
+                    position: index / Math.max(1, additions.length - 1), precedingStarted,
                 }));
                 this.retire(Math.max(0, this.pieces.length - MAX_REVEAL_PIECES));
             }

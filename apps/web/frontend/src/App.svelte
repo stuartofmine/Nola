@@ -11,6 +11,7 @@
     let confirmation: ConfirmationHandle;
     import { mobileInformationTabs } from './lib/dataSources';
     import { resolveSettingsCategory } from './lib/settingsCategories';
+    import { modelTestParent, requestedModelTarget } from './lib/modelTest';
     import { getCachedPage, pageLoader, prefetchPrimaryPages } from './lib/pageRoutes';
     import { observedPageLoad } from './lib/pageLoad';
     function loadPage(path: string) {
@@ -52,6 +53,19 @@
     let returnToChat = $state<number>();
     const inConnections = $derived(connectionRoot || path === '/model-test');
     const inWorkspace = $derived(['/activity', '/data-sources', '/scheduled-actions', '/automations', '/automation-session'].includes(path));
+    const inSettings = $derived(['/settings', '/capabilities', '/bots', '/experts', '/plugin', '/plugin-page'].includes(path));
+    const inConversations = $derived(path === '/conversations' || path === '/workspace-review');
+    // Direct links have no in-app back stack. Keep the destination in the
+    // same section as the selected bottom tab, including after a refresh.
+    function defaultParent() {
+        if (viewportWidth > 760) return '/chat';
+        if (path === '/plugin' || path === '/plugin-page') return '/capabilities?tab=plugins';
+        if (path === '/automation-session') return '/scheduled-actions';
+        if (inConnections) return modelsHref;
+        if (inWorkspace) return '/activity';
+        if (inSettings) return '/settings';
+        return '/conversations';
+    }
     let computerHref = $state('/connections');
     let modelsHref = $state('/models?tab=api');
     let lastWasModels = $state(false);
@@ -62,7 +76,10 @@
         if (viewportWidth > 760) return;
         const url = mobileLocation.read();
         if (url.pathname !== path) return;
-        if (connectionRoot) {
+        if (path === '/model-test') {
+            lastWasModels = true;
+            modelsHref = modelTestParent(requestedModelTarget(url.searchParams));
+        } else if (connectionRoot) {
             lastWasModels = path === '/models';
             if (path === '/models') {
                 const tab = url.searchParams.get('tab');
@@ -502,8 +519,8 @@
         <button type="button" aria-label={t($locale, 'shell.back')} onclick={() => {
             if (path === '/data-sources' && new URL(window.location.href).searchParams.has('tab')) window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: '/data-sources', cancelable: true}));
             else if ((history.state?.nolaWorkspaceIndex ?? 0) > 0) history.back();
-            else window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: viewportWidth > 760 ? '/chat' : '/conversations', cancelable: true}));
-        }}><PrototypeIcon name="back" size={18} /></button>
+            else window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: defaultParent(), cancelable: true}));
+        }}><PrototypeIcon name="back" size={18} />{#if viewportWidth <= 760}{t($locale, 'shell.back')}{/if}</button>
         {#if path === '/connections'}
             <strong class="management-title">{t($locale, 'settings.connections.tabTitle')}</strong>
         {/if}
@@ -520,8 +537,8 @@
                     {/each}
                 </nav>
             {/if}
-            {#if viewportWidth > 760 || !connectionRoot}
-                <a href={viewportWidth > 760 ? '/chat' : '/conversations'}>{t($locale, 'chatInspector.list.conversations')}</a>
+            {#if viewportWidth > 760}
+                <a href="/chat">{t($locale, 'chatInspector.list.conversations')}</a>
             {/if}
             {#if $unreadNotificationCount > 0}
                 <a href="/activity" class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
@@ -552,10 +569,10 @@
 {/if}
 {#if path !== '/chat' && path !== '/login'}
 <nav class="mobile-primary-navigation" aria-label={t($locale, 'shell.primaryNavigation')}>
-    <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={path === '/conversations' ? 'page' : undefined}><PrototypeIcon name="chat" size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
+    <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={inConversations ? 'page' : undefined}><PrototypeIcon name="chat" size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
     <a href={lastWasModels ? modelsHref : computerHref} data-mobile-root="connections" aria-current={inConnections ? 'page' : undefined}><PrototypeIcon name="link" size={19} /><span>{t($locale, 'shell.mobileConnections')}</span></a>
     <a href={workspaceHref} data-mobile-root="workspace" aria-current={inWorkspace ? 'page' : undefined}><PrototypeIcon name="folder" size={19} /><span>{t($locale, 'shell.mobileWorkspace')}</span></a>
-    <a href="/settings" aria-current={['/settings', '/capabilities'].includes(path) ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
+    <a href="/settings" aria-current={inSettings ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
 </nav>
 {/if}
 </div>
@@ -784,6 +801,10 @@
     .management-navigation { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: env(safe-area-inset-top, 0px) 16px 0; border-bottom: 1px solid var(--hairline); }
     .management-navigation button, .management-navigation a { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
     .management-navigation button { min-width: 44px; justify-content: center; border: 0; background: transparent; }
+    @media (max-width: 760px) {
+        .management-navigation > button { flex-shrink: 0; gap: 4px; margin-inline-start: -10px; padding-inline: 6px 12px; color: var(--content); font-size: var(--text-body); }
+        .management-navigation > button:active { background: var(--control-active-bg); }
+    }
     .management-navigation a { text-decoration: none; font-size: .875rem; }
     .management-title { flex: 1 0 auto; font-size: 1rem; font-weight: 600; }
     .management-nav-links { display: flex; align-items: center; gap: 14px; min-width: 0; }

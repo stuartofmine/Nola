@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Official ChatGPT plan authorization for the local Web/Windows Host.
+//! ChatGPT plan authorization for local mobile clients and the Web/Windows Host.
 //! Tokens never enter the public model catalog, applied config or gateway.
 use crate::json_args::JsonValueExt;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Read, path::PathBuf, sync::Mutex, time::{Duration, Instant}};
-use tiny_http::{Header, Method, Response, Server};
+use tiny_http::{Method, Server, StatusCode};
 use url::Url;
 
 const AUTHORIZE: &str = "https://auth.openai.com/oauth/authorize";
@@ -50,6 +50,13 @@ impl Account {
     fn source(&self) -> String {
         format!("{SOURCE_PREFIX}{}", hex::encode(Sha256::digest(
             format!("{}\0{}", self.client_id, self.subject).as_bytes())))
+    }
+    fn target(&self) -> (&'static str, ModelProtocol) {
+        if self.client_id == OAUTH_CLIENT_ID || self.client_id.is_empty() {
+            (SIWC_ENDPOINT, ModelProtocol::SiwcResponses)
+        } else {
+            (RESOURCE, ModelProtocol::OpenAiResponses)
+        }
     }
     fn plan_enabled(&self) -> bool { !self.access.is_empty() || !self.refresh.is_empty() }
     fn signed_in(&self) -> bool { !self.client_id.is_empty() && !self.subject.is_empty() }
@@ -307,22 +314,58 @@ fn verify_identity(raw: &str, client_id: &str, nonce: &str, jwks: &Value) -> Res
     }
     Ok(claims)
 }
-fn token_field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
-    value[name].as_str().filter(|s| !s.is_empty() && s.len() <= 32_768 && s.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or("invalid_token_response")
+/// A scheduling hint only. Identity and account binding must always come
+/// from the verified ID token, never from an unverified access token.
+pub(crate) fn access_expiry_hint(token: &str) -> Option<i64> {
+    let mut parts = token.trim().split('.');
+    let (Some(_), Some(payload), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+    if payload.len() > 32_768 { return None; }
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    let exp = claims.get("exp")?;
+    exp.as_i64().or_else(|| exp.as_f64().map(|v| v as i64))
 }
+
+fn invalid_token_field(field: &'static str) -> &'static str {
+    // Never log the response, request URL, or credential values.
+    eprintln!("[Nola][ChatGPT] Invalid token response field={field}");
+    "invalid_token_response"
+}
+
+fn token_field<'a>(value: &'a Value, name: &'static str) -> Result<&'a str> {
+    value[name].as_str().filter(|s| !s.is_empty() && s.len() <= 32_768 && s.bytes().all(|b| b.is_ascii_graphic()))
+        .ok_or_else(|| invalid_token_field(name))
+}
+
 fn install_access(account: &mut Account, value: &Value, keep_refresh: bool) -> Result<()> {
-    if value["token_type"].as_str().is_none_or(|s| !s.eq_ignore_ascii_case("bearer")) {
-        return Err("invalid_token_response");
+    // The ChatGPT exchange can return just the three tokens. If the server
+    // specifies a token type it must be compatible with our Bearer transport.
+    if let Some(kind) = value.get("token_type").filter(|v| !v.is_null()) {
+        if !kind.as_str().is_some_and(|s| s.eq_ignore_ascii_case("bearer")) {
+            return Err(invalid_token_field("token_type"));
+        }
     }
     let access = token_field(value, "access_token")?;
-    let lifetime = value["expires_in"].as_i64().filter(|n| *n > 0 && *n <= 604_800)
-        .ok_or("invalid_token_response")?;
-    let refresh = if value.get("refresh_token").is_none() { if keep_refresh { &account.refresh } else { "" } }
-        else { token_field(value, "refresh_token")? };
+    let issued = now();
+    let declared = value.get("expires_in").filter(|v| !v.is_null()).map(|v| {
+        let seconds = v.as_i64().or_else(|| v.as_str()?.parse::<i64>().ok());
+        seconds.filter(|n| *n > 0).and_then(|n| issued.checked_add(n))
+            .ok_or_else(|| invalid_token_field("expires_in"))
+    }).transpose()?;
+    // Respect the earlier deadline when both are present. For opaque tokens
+    // without a lifetime, schedule a conservative refresh after one hour.
+    let expires_at = declared.into_iter().chain(access_expiry_hint(access)).min()
+        .unwrap_or_else(|| issued.saturating_add(3600));
+    if expires_at <= issued { return Err(invalid_token_field("access_token.exp")); }
+    let refresh = match value.get("refresh_token") {
+        None | Some(Value::Null) if keep_refresh => account.refresh.as_str(),
+        None => "",
+        _ => token_field(value, "refresh_token")?,
+    };
     account.refresh = refresh.to_owned();
     account.access = access.to_owned();
-    account.expires_at = now() + lifetime;
+    account.expires_at = expires_at;
     Ok(())
 }
 fn model_slug(s: &str) -> bool {
@@ -344,11 +387,11 @@ fn models(account_id: &str, access: &str) -> Result<Vec<CatalogModel>> {
     }
     Ok(default_siwc_models(account_id))
 }
-fn refresh(vault: &Vault, account: &mut Account, client: &reqwest::blocking::Client) -> Result<()> {
+fn refresh(vault: &Vault, account: &mut Account) -> Result<()> {
     if !account.access.is_empty() && account.expires_at > now() + 60 { return Ok(()); }
     if account.refresh.is_empty() { return Err("chatgpt_plan_reauthorization_required"); }
     let client_id = if account.client_id.is_empty() { OAUTH_CLIENT_ID } else { account.client_id.as_str() };
-    let response = client.post(TOKEN).form(&[
+    let response = http()?.post(TOKEN).form(&[
         ("grant_type", "refresh_token"),
         ("client_id", client_id),
         ("refresh_token", account.refresh.as_str()),
@@ -371,11 +414,22 @@ fn callback_url(target: &str) -> Result<BTreeMap<String, String>> {
     Ok(fields)
 }
 fn callback_page(request: tiny_http::Request, status: u16, message: &'static str) {
-    let mut response = Response::from_string(message).with_status_code(status);
-    for (name, value) in [("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"), ("Content-Security-Policy", "default-src 'none'")] {
-        if let Ok(header) = Header::from_bytes(name.as_bytes(), value.as_bytes()) { response.add_header(header); }
-    }
-    let _ = request.respond(response);
+    use std::io::Write;
+
+    // This listener belongs to one attempt. tiny_http filters Connection
+    // headers on Response. Close the browser's HTTP connection explicitly
+    // so a subsequent callback cannot be sent to an abandoned request queue.
+    let head = request.method() == &Method::Head;
+    let mut writer = request.into_writer();
+    let _ = write!(writer, "HTTP/1.1 {status} {}\r\n\
+        Connection: close\r\n\
+        Content-Type: text/plain; charset=utf-8\r\n\
+        Content-Length: {}\r\n\
+        Cache-Control: no-store\r\n\
+        Referrer-Policy: no-referrer\r\n\
+        Content-Security-Policy: default-src 'none'\r\n\r\n{}",
+        StatusCode(status).default_reason_phrase(), message.len(), if head { "" } else { message });
+    let _ = writer.flush();
 }
 fn callback_client(params: &BTreeMap<String, String>, issued: &str) -> Result<String> {
     let returned = params.get("client_id").map(String::as_str);
@@ -451,21 +505,38 @@ fn listen(server: Server, store: Store, path: PathBuf, flow: Flow) {
         }
         // No script, credentials or application data are returned to this listener.
         callback_page(request, 200, "Return to Nola to check the result of your ChatGPT sign-in.");
+        drop(server);
         let result = exchange(&store, &path, &flow, &params);
         finish(&path, &flow.id, result);
         return;
     }
     finish(&path, &flow.id, Err("authorization_expired"));
 }
+fn callback_server() -> Result<Server> {
+    // The OAuth client has two registered loopback redirects. An ephemeral
+    // port can bind successfully but is not a valid redirect for this client.
+    let bind = || Server::http("127.0.0.1:1455").or_else(|_| Server::http("127.0.0.1:1457"));
+    match bind() {
+        Ok(server) => Ok(server),
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse) => {
+            // A cancelled listener can still be inside its 200 ms receive.
+            std::thread::sleep(Duration::from_millis(250));
+            bind().map_err(|_| "callback_unavailable")
+        }
+        Err(_) => Err("callback_unavailable"),
+    }
+}
+
 fn start(store: &Store) -> Result<Value> {
     let _session = SESSION.lock().map_err(|_| "session_unavailable")?;
     let _account = account_lock(store)?;
-    let mut attempt = ATTEMPT.lock().map_err(|_| "session_unavailable")?;
-    if attempt.as_ref().is_some_and(|v| v.pending) { return Err("authorization_already_pending"); }
+    // SESSION serializes sign-in actions. Release ATTEMPT while binding so a
+    // cancelled listener can observe cancellation and release its port.
+    if ATTEMPT.lock().map_err(|_| "session_unavailable")?.as_ref().is_some_and(|v| v.pending) {
+        return Err("authorization_already_pending");
+    }
     let account = read_if_present(store)?;
-    let srv = Server::http("127.0.0.1:1455")
-        .or_else(|_| Server::http("127.0.0.1:0"))
-        .map_err(|_| "callback_unavailable")?;
+    let srv = callback_server()?;
     let port = srv.server_addr().to_ip().ok_or("callback_unavailable")?.port();
     let flow = Flow { id: random()?, state: random()?, nonce: random()?, verifier: random()?,
         redirect: format!("http://localhost:{port}/auth/callback"),
@@ -489,6 +560,7 @@ fn start(store: &Store) -> Result<Value> {
     }
     let path = plan_vault_path(store);
     let id = flow.id.clone();
+    let mut attempt = ATTEMPT.lock().map_err(|_| "session_unavailable")?;
     *attempt = Some(Attempt { vault_path: path.clone(), id: id.clone(), pending: true, error: None });
     let owned_store = store.clone();
     if std::thread::Builder::new().name("nola-chatgpt-plan".into())
@@ -573,8 +645,7 @@ pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) 
             let _account = account_lock(store)?;
             let vault = vault(store)?;
             let mut account = read(&vault)?;
-            let client = http()?;
-            refresh(&vault,&mut account,&client)?;
+            refresh(&vault, &mut account)?;
             account.models = models(&account.subject, &account.access)?;
             save(&vault,&account)?;
             status(store)
@@ -584,34 +655,58 @@ pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) 
     match result { Ok(result) => (200,result), Err(e) => (400,json!({"error":e})) }
 }
 fn profile_id(source: &str, model: &str) -> String { format!("{source}/{model}") }
+
+fn plan_capabilities() -> ModelCapabilities {
+    ModelCapabilities { reasoning: true, ..ModelCapabilities::default() }
+}
+
+struct PlanCatalog {
+    source: String,
+    models: Vec<CatalogModel>,
+    endpoint: &'static str,
+    protocol: ModelProtocol,
+}
+
+fn plan_catalog(store: &Store) -> Option<PlanCatalog> {
+    let account = read_if_present(store).ok()?;
+    if account.plan_enabled() {
+        let (endpoint, protocol) = account.target();
+        return Some(PlanCatalog { source: account.source(), models: account.models, endpoint, protocol });
+    }
+    let siwc = read_siwc_fallback(store)?;
+    Some(PlanCatalog {
+        source: siwc.source, models: siwc.models,
+        endpoint: SIWC_ENDPOINT, protocol: ModelProtocol::SiwcResponses,
+    })
+}
+
+/// Check a saved selection against this account without refreshing credentials
+/// or materializing the entire Web profile list on each native request.
+pub(crate) fn profile_facts(store: &Store, id: &str, source: &str) -> Option<Value> {
+    let slug = id.strip_prefix(source)?.strip_prefix('/')?;
+    let catalog = plan_catalog(store)?;
+    if catalog.source != source || !catalog.models.iter().any(|m| m.slug == slug) {
+        return None;
+    }
+    Some(json!({
+        "model": slug,
+        "endpoint": catalog.endpoint,
+        "wire_protocol": catalog.protocol,
+        "capabilities": plan_capabilities(),
+    }))
+}
+
 pub(crate) fn add_profiles(store: &Store, payload: &mut Value) {
     let Some(profiles) = payload["profiles"].as_array_mut() else { return; };
-    if let Ok(account) = read_if_present(store) {
-        if account.plan_enabled() {
-            let source = account.source();
-            let use_siwc = account.client_id == OAUTH_CLIENT_ID || account.client_id.is_empty();
-            let base_url = if use_siwc { SIWC_ENDPOINT } else { RESOURCE };
-            let wire_protocol = if use_siwc { "siwc_responses" } else { "responses" };
-            for (index, model) in account.models.iter().enumerate() {
-                profiles.push(json!({
-                    "id":profile_id(&source,&model.slug), "provider":"chatgpt-plan", "connectionId":source,
-                    "displayName":model.display_name,"modelName":model.slug,"revision":0,"enabled":true,
-                    "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
-                    "endpoint":{"id":source,"name":"ChatGPT","baseURL":base_url,"wireProtocol":wire_protocol,"enabled":true,"order":999}
-                }));
-            }
-            return;
-        }
-    }
-    if let Some(siwc) = read_siwc_fallback(store) {
-        for (index, model) in siwc.models.iter().enumerate() {
-            profiles.push(json!({
-                "id":profile_id(&siwc.source,&model.slug), "provider":"chatgpt-plan", "connectionId":siwc.source,
-                "displayName":model.display_name,"modelName":model.slug,"revision":0,"enabled":true,
-                "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
-                "endpoint":{"id":siwc.source,"name":"ChatGPT","baseURL":SIWC_ENDPOINT,"wireProtocol":"siwc_responses","enabled":true,"order":999}
-            }));
-        }
+    let Some(catalog) = plan_catalog(store) else { return; };
+    for (index, model) in catalog.models.iter().enumerate() {
+        profiles.push(json!({
+            "id": profile_id(&catalog.source, &model.slug), "provider":"chatgpt-plan", "connectionId":catalog.source,
+            "displayName":model.display_name,"modelName":model.slug,"revision":0,"enabled":true,
+            "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
+            "endpoint":{"id":catalog.source,"name":"ChatGPT","baseURL":catalog.endpoint,
+                        "wireProtocol":catalog.protocol,"enabled":true,"order":999}
+        }));
     }
 }
 pub(crate) fn is_loopback_host(host: &str) -> bool {
@@ -621,6 +716,25 @@ pub(crate) fn is_loopback_host(host: &str) -> bool {
         })
 }
 pub(crate) fn is_plan_reference(s: &str) -> bool { s.starts_with(SOURCE_PREFIX) }
+
+/// Both native agent turns and auxiliary streams resolve credentials in the
+/// owning application. A caller cannot override the URL, key, or headers.
+pub(crate) fn native_route(
+    store: &Store, obj: &serde_json::Map<String, Value>, endpoint: &str, model: &str,
+) -> std::result::Result<ModelRouteConfig, String> {
+    let source = if is_plan_reference(endpoint) {
+        endpoint
+    } else {
+        model.split_once('/').map(|(id, _)| id).unwrap_or_default()
+    };
+    let mut route = route(store, source, model)
+        .map_err(|e| format!("chatgpt_plan route unavailable: {e}"))?;
+    route.max_output_tokens = obj.u64_any(&["max_output_tokens", "max_completion_tokens"])
+        .and_then(|n| usize::try_from(n).ok()).filter(|&n| n > 0);
+    route.reasoning_effort = obj.str_non_empty(&["reasoning_effort"]).map(str::to_owned);
+    Ok(route)
+}
+
 pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
     let _guard = SESSION.lock().map_err(|_| "session_unavailable")?;
     if plan_vault_path(store).is_file() {
@@ -630,10 +744,8 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
         if account.plan_enabled() && account.source() == source {
             let model = account.models.iter().find(|m| profile_id(source,&m.slug) == selection || m.slug == selection)
                 .map(|m| m.slug.clone()).ok_or("chatgpt_model_unavailable")?;
-            refresh(&vault, &mut account, &http()?)?;
-            let use_siwc = account.client_id == OAUTH_CLIENT_ID || account.client_id.is_empty();
-            let endpoint_url = if use_siwc { SIWC_ENDPOINT } else { RESOURCE };
-            let protocol = if use_siwc { ModelProtocol::SiwcResponses } else { ModelProtocol::OpenAiResponses };
+            refresh(&vault, &mut account)?;
+            let (endpoint_url, protocol) = account.target();
             let context_window = crate::model_catalog::resolve_model_context_window(
                 None,
                 endpoint_url,
@@ -641,8 +753,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 false,
             );
             let cache_key = profile_id(source, &model);
-            let mut capabilities = ModelCapabilities::default();
-            capabilities.reasoning = true;
+            let capabilities = plan_capabilities();
             return Ok(ModelRouteConfig {
                 connection_id:source.to_owned(), endpoint:endpoint_url.into(), protocol,
                 model, api_key:account.access, context_window, compact_threshold_tokens:None,
@@ -662,8 +773,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 false,
             );
             let cache_key = profile_id(source, &model);
-            let mut capabilities = ModelCapabilities::default();
-            capabilities.reasoning = true;
+            let capabilities = plan_capabilities();
             let mut route = ModelRouteConfig {
                 connection_id: source.to_owned(),
                 endpoint: SIWC_ENDPOINT.into(),

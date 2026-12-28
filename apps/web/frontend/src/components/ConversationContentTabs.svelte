@@ -488,6 +488,8 @@
     }
     @media (max-width: 600px) {
         .topbar-title-bar:has(.phone-model) .edit-hint { display: none; }
+        .topbar-title-bar:has(.phone-model) { gap: 2px; padding-inline: 0; }
+        .phone-model { flex: 1; container: phone-model / inline-size; }
     }
     .title-group:has(.phone-model) { flex: 1; justify-content: center; }
     .phone-model :global(.runtime-picker-wrap) { min-width: 0; flex: 0 1 auto; }
@@ -497,6 +499,29 @@
         background: transparent;
         font-size: 14px;
         font-weight: 600;
+    }
+    @container phone-model (width < 150px) {
+        .phone-model :global(.runtime-effort-badge),
+        .phone-model :global(.runtime-sep),
+        .phone-model :global(.runtime-engine-name) { display: none; }
+        .phone-model :global(.runtime-pill-trigger) { gap: 2px; padding-inline: 0; }
+    }
+    @container phone-model (width < 100px) {
+        .phone-model :global(.runtime-model-name) {
+            font-size: .8125rem;
+            line-height: 1.2;
+            white-space: normal;
+            text-wrap: balance;
+            overflow-wrap: anywhere;
+            display: -webkit-box;
+            -webkit-box-orient: vertical;
+            -webkit-line-clamp: 2;
+            line-clamp: 2;
+        }
+    }
+    @container phone-model (width < 70px) {
+        .phone-model :global(.runtime-caret) { display: none; }
+        .phone-model :global(.runtime-pill-trigger) { background: var(--control-bg); }
     }
     .title-group {
         display: inline-flex;

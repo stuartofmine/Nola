@@ -165,6 +165,22 @@ struct AppleActivityEmptyState: View {
     let reset: (() -> Void)?
 
     var body: some View {
+        #if os(iOS)
+        NolaEmptyPage(icon: kind.symbol, title: kind.title, message: kind == .all ? "activity.guide.detail" : nil) {
+            if kind == .all || kind == .background {
+                Button(action: openAutomations) {
+                    Label("activity.guide.automations", systemImage: "calendar")
+                }
+                .accessibilityIdentifier("activity.empty.automations")
+            }
+            if let reset {
+                Button("activity.resetFilters", action: reset)
+                    .foregroundStyle(DesignTokens.contentColor)
+                    .buttonStyle(NolaPressableButtonStyle())
+                    .accessibilityIdentifier("activity.resetFilters")
+            }
+        }
+        #else
         VStack(spacing: 12) {
             Image(systemName: kind.symbol)
                 .font(.system(size: 26, weight: .regular))
@@ -184,9 +200,6 @@ struct AppleActivityEmptyState: View {
                     Label("activity.guide.automations", systemImage: "calendar")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 6)
-                        #if os(iOS)
-                        .frame(minHeight: 32)
-                        #endif
                 }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
@@ -196,15 +209,13 @@ struct AppleActivityEmptyState: View {
                 Button("activity.resetFilters", action: reset)
                     .font(.subheadline.weight(.medium))
                     .buttonStyle(.borderless)
-                    #if os(iOS)
-                    .controlSize(.large)
-                    #endif
                     .accessibilityIdentifier("activity.resetFilters")
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
         .padding(.horizontal, 20)
+        #endif
     }
 }
 

@@ -1,11 +1,12 @@
 <script lang="ts">
-    import { locale, t } from '../../lib/i18n';
+    import { locale, t } from '../lib/i18n';
 
     let {
         formattedError,
         canRetry,
         onretry,
         ondismiss,
+        reload = false,
         reconnect = false,
         busy = false,
     }: {
@@ -13,12 +14,13 @@
         canRetry: boolean;
         onretry: () => void;
         ondismiss?: () => void;
+        reload?: boolean;
         reconnect?: boolean;
         busy?: boolean;
     } = $props();
 </script>
 
-<div class="chat-error-strip" class:host-recovery={reconnect} role="alert" aria-busy={busy}>
+<div class="inline-error" class:chat-error-strip={!reload} class:host-recovery={reconnect} class:read-error={reload} role="alert" aria-busy={busy}>
     <svg class="chat-error-icon" aria-hidden="true" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
         <path d="M12 8v4M12 16h.01" />
@@ -31,7 +33,7 @@
             onclick={onretry}
             disabled={busy}
         >
-            {t($locale, reconnect ? 'settings.connections.host.retry' : 'chatOverview.retry')}
+            {t($locale, reload ? 'models.reload' : reconnect ? 'settings.connections.host.retry' : 'chatOverview.retry')}
         </button>
     {/if}
     {#if ondismiss}
@@ -46,7 +48,7 @@
 </div>
 
 <style>
-    .chat-error-strip {
+    .inline-error {
         display: flex;
         align-items: flex-start;
         gap: 8px;
@@ -56,7 +58,7 @@
         box-shadow: none;
         color: color-mix(in srgb, var(--danger) 85%, var(--content));
     }
-    .chat-error-strip.host-recovery {
+    .inline-error.host-recovery {
         align-items: center;
         color: var(--content);
         background: color-mix(in srgb, #e99a28 10%, transparent);
@@ -83,8 +85,9 @@
         min-width: 0;
         white-space: normal;
         overflow-wrap: anywhere;
-        font-size: 12.5px;
-        line-height: 1.4;
+        font-size: .875rem;
+        line-height: 1.5;
+        text-wrap: pretty;
     }
     .chat-error-retry {
         flex: none;
@@ -95,7 +98,7 @@
         box-shadow: none;
         background: transparent;
         color: color-mix(in srgb, var(--danger) 88%, var(--content));
-        font-size: 12.5px;
+        font-size: .875rem;
         font-weight: 500;
         line-height: 1.4;
         text-decoration: underline;
@@ -146,5 +149,33 @@
             min-height: 44px;
             font-size: 18px;
         }
+    }
+    .inline-error.read-error {
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-card);
+        background: var(--surface);
+        color: var(--content);
+        font-size: .9375rem;
+        line-height: 1.5;
+    }
+    .read-error .chat-error-icon { width: 1.2em; height: 1.2em; stroke: var(--warning); margin: 0; }
+    .read-error .chat-error-text { font-size: inherit; }
+    .read-error .chat-error-retry {
+        padding: 0 6px;
+        color: var(--content);
+        font: inherit;
+        font-weight: 600;
+        max-width: 42%;
+        overflow-wrap: anywhere;
+        min-height: 36px;
+        text-underline-offset: .25em;
+    }
+    .read-error .chat-error-retry:hover:not(:disabled) { color: var(--content); text-decoration-thickness: 2px; }
+    .read-error .chat-error-retry:disabled { cursor: progress; opacity: .62; }
+    @media (pointer: coarse), (max-width: 760px) {
+        .read-error .chat-error-retry { min-height: 44px; }
     }
 </style>

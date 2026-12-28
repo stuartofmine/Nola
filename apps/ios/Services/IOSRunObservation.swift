@@ -226,6 +226,8 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
     private var task: Task<Void, Never>?
     private var generation: UInt64 = 0
 
+    var isRunning: Bool { task != nil }
+
     func cancel() { generation &+= 1; task?.cancel(); task = nil }
 
     func start(
@@ -239,6 +241,7 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
         cancel()
         let fence = generation
         task = Task { [weak self] in
+            defer { if self?.generation == fence { self?.task = nil } }
             var current = initial
             var failures = 0
             while !Task.isCancelled {
@@ -262,7 +265,7 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
                 catch {
                     guard self.generation == fence, !Task.isCancelled else { return }
                     failures += 1
-                    if failures >= 3 { failed(error); return }
+                    if IOSHostReadGate.offlineCode(error) != nil || failures >= 3 { failed(error); return }
                     do { try await sleep() } catch { return }
                 }
             }

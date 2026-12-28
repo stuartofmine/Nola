@@ -20,6 +20,7 @@
     import { displayConversationTitle } from '../lib/chatConversations';
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import { navigateTabs, slideTabs } from '../lib/slideTabs';
     import { executionConversationRoute, resultStatus } from '../lib/results';
     import { activityQueryKey, sameActivityOwner } from '../lib/activityRequest';
     import { activityErrorKey } from '../lib/activityErrors';
@@ -35,7 +36,12 @@
     const ownDialog = workspaceDialog();
     const TABS = [['all', 'activity.all'], ['attention', 'activity.tab.attention'], ['background', 'activity.tab.background']] as const;
 
-    let { onopen, full = false, requestedOwner }: { onopen: (path: string) => void; full?: boolean; requestedOwner?: ActivityOwner } = $props();
+    let { onopen, onrefresh, full = false, requestedOwner }: {
+        onopen: (path: string) => void;
+        onrefresh?: () => void;
+        full?: boolean;
+        requestedOwner?: ActivityOwner;
+    } = $props();
     const filters = mobileWorkspaceFilters(untrack(() => full) && !workspacePageLocation().key);
     let error = $state(''), loading = $state(false), visibleRefresh = $state(false), query = $state(filters?.activityQuery ?? '');
     let activeTab = $state<'all' | 'attention' | 'background'>(filters?.activityTab ?? 'all');
@@ -198,17 +204,19 @@
 
 <div class="activity-list" class:full class:is-refreshing={visibleRefresh && loading && entries.length > 0} aria-busy={loading}>
     <div class="act-toolbar">
-        <div class="act-tabs" role="tablist" aria-label={t($locale, 'activity.source')}>
+        <div class="tabs act-tabs" use:slideTabs={activeTab} role="tablist" aria-label={t($locale, 'activity.source')}>
             {#each TABS as [tabId, labelKey] (tabId)}
-                <button type="button" role="tab" aria-selected={activeTab === tabId} class:selected={activeTab === tabId} onclick={() => { activeTab = tabId; }}>
+                <button type="button" role="tab" aria-selected={activeTab === tabId} class:selected={activeTab === tabId}
+                    tabindex={activeTab === tabId ? 0 : -1} onkeydown={navigateTabs} onclick={() => { activeTab = tabId; }}>
                     {t($locale, labelKey)}{#if tabId === 'attention' && attentionCount > 0}<span class="act-badge">{attentionCount}</span>{/if}
                 </button>
             {/each}
         </div>
         <div class="act-search-wrap">
             <span class="act-search-icon"><PrototypeIcon name="search" size={16} /></span>
-            <input type="search" class="act-search" bind:this={searchInput} bind:value={query} maxlength="512" aria-label={t($locale, 'activity.search')} placeholder={t($locale, 'activity.canonicalSearch')} />
-            <button type="button" class="act-refresh" onclick={() => load(false, true)} disabled={loading}
+            <input type="search" class="act-search" bind:this={searchInput} bind:value={query} maxlength="512"
+                aria-label={t($locale, 'activity.canonicalSearch')} title={t($locale, 'activity.canonicalSearch')} placeholder={t($locale, 'activity.search')} />
+            <button type="button" class="act-refresh" onclick={() => { onrefresh?.(); void load(false, true); }} disabled={loading}
                 aria-label={t($locale, 'activity.refresh')} title={t($locale, 'activity.refresh')}>
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M20 10a8.2 8.2 0 1 0-.5 5M20 4v6h-6"/>
@@ -290,7 +298,7 @@
         {@const titleKey = searching ? 'activity.no_matches'
             : activeTab === 'attention' ? 'activity.emptyResponse'
             : activeTab === 'background' ? 'activity.guide.background' : 'chatInspector.noActivity'}
-        <div class="act-glass-card act-empty">
+        <section class="act-glass-card act-empty" aria-label={t($locale, 'chatInspector.list.activity')}>
             {#if full}
                 <span class="act-empty-icon"><PrototypeIcon name={searching ? 'search' : 'clock'} size={26} /></span>
             {/if}
@@ -300,7 +308,7 @@
             </div>
             <div class="act-empty-actions">
                 {#if full && !searching && activeTab !== 'attention'}
-                    <a class="act-pill-btn is-primary" href="/automations" onclick={openAutomations}>
+                    <a class="act-pill-btn button primary" href="/automations" onclick={openAutomations}>
                         <PrototypeIcon name="calendar" size={15} />
                         {t($locale, 'activity.guide.automations')}
                     </a>
@@ -309,7 +317,7 @@
                     <button type="button" class="act-pill-btn" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>
                 {/if}
             </div>
-        </div>
+        </section>
     {/if}
     {#if cursor && !error}<button type="button" class="act-pill-btn" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
     {#if !full}<button type="button" class="act-pill-btn" onclick={() => onopen('/activity')}>{t($locale, 'chatInspector.list.activity')}</button>{/if}
@@ -350,10 +358,8 @@
     .activity-list.is-refreshing .act-glass-card { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
     .full { width: 100%; }
     .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
-    .act-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); }
-    .act-tabs button { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-hit-size); padding: 0 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none; }
-    .act-tabs button:not(.selected):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-    .act-tabs button.selected { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
+    .act-tabs { align-items: center; border-radius: 999px; }
+    .act-tabs button { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-hit-size); padding: 0 12px; font-size: var(--text-panel); }
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; position: relative; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); }
     .full .act-search-wrap { flex-basis: 100%; }
@@ -412,8 +418,7 @@
     .act-empty-actions .act-pill-btn { display: inline-flex; align-items: center; justify-content: center; white-space: normal; overflow-wrap: anywhere; padding-block: 6px; text-decoration: none; }
     .act-empty-icon { display: inline-flex; color: var(--muted); }
     .full .act-empty { padding: 32px 20px; gap: 12px; border-color: var(--row-divider); background: var(--input-bg); }
-    .act-empty-actions a.act-pill-btn { gap: 6px; border: 1px solid transparent; background: var(--row-selected); color: var(--content); font-weight: 600; }
-    .act-empty-actions a.act-pill-btn:hover { border-color: var(--control-hover-border); background: var(--control-hover-bg); color: var(--content); }
+    .act-empty-actions a.act-pill-btn { gap: 6px; font-weight: 600; }
     .act-empty { background: transparent; border-color: transparent; box-shadow: none; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
     .execution-facts, .detail { display: grid; gap: 16px; }
     .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
@@ -435,10 +440,11 @@
     dialog { width: min(760px, calc(100vw - 24px)); }
     @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) {
-        .act-tabs { flex-wrap: nowrap; align-items: stretch; max-width: 100%; border-radius: 22px; }
+        .act-tabs { flex-wrap: nowrap; align-items: stretch; width: 100%; border-radius: 22px; --tab-radius: 18px; }
         .act-tabs button {
             min-width: 44px;
-            padding: 4px 8px;
+            padding: 4px 6px;
+            flex: 1 1 max-content;
             justify-content: center;
             text-wrap: balance;
             hyphens: auto;

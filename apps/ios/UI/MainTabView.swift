@@ -23,16 +23,17 @@ import UIKit
 
 struct MainTabView: View {
     @SceneStorage("main.selectedTab") private var selectedTabRawValue = NolaTab.chat.rawValue
+    @SceneStorage("main.workspacePage") private var workspacePage = IOSWorkspacePage.activity
 
     var body: some View {
-        IOSMainTabs(selectedTabRawValue: $selectedTabRawValue)
+        IOSMainTabs(selectedTabRawValue: $selectedTabRawValue, workspacePage: $workspacePage)
     }
 }
 
 struct IOSMainTabs: View {
     @Binding var selectedTabRawValue: String
+    @Binding var workspacePage: IOSWorkspacePage
     @EnvironmentObject var container: ServiceContainer
-    @SceneStorage("main.workspacePage") private var workspacePage = IOSWorkspacePage.activity
     @State private var connectionRequest: IOSModelSetupSection?
     private struct ChatModelSetup: Identifiable {
         let id = UUID()

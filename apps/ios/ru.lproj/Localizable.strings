@@ -764,6 +764,7 @@
 "chat.agent.permission_resume_failed" = "Диалог больше недоступен, поэтому продолжение запуска авторизованного инструмента хоста не удалось.";
 "chat.markdown.code" = "Код";
 "chat.markdown.code.copied" = "Скопировано";
+"chat.markdown.table.title" = "Таблица";
 "chat.markdown.code.copy" = "Копировать";
 "chat.markdown.expand" = "Развернуть";
 "chat.message.copied" = "Скопировано";
@@ -2061,7 +2062,7 @@
 "Model route changed" = "Маршрут модели изменён";
 "Request restarted" = "Запрос перезапущен";
 "a2ui.history.version" = "Просмотреть содержимое";
-"activity.emptyResponse" = "Сейчас нет запросов, требующих ответа.";
+"activity.emptyResponse" = "Сейчас нет запросов, требующих ответа";
 "activity.fullResultInSource" = "Откройте исходный разговор, чтобы увидеть полный результат.";
 "activity.localScope" = "Запуски, сохранённые на этом устройстве, включая полученные удалённые результаты.";
 "activity.localSummaries" = "Локальные сводки";
@@ -2077,9 +2078,10 @@
 "chat.run.unresolved.title" = "Предыдущая задача ещё выполняется";
 "chat.run.unresolved" = "Остановите предыдущую задачу, чтобы отправить черновик в этом чате.";
 "experts.manageTemplates" = "Управление шаблонами";
-"information.activity.empty" = "Запусков пока нет.";
+"information.activity.empty" = "Запусков пока нет";
 "information.knowledge.detail" = "Выводы из разговоров с сохранением источников";
-"information.knowledge.empty" = "Знаний из разговоров пока нет.";
+"information.knowledge.empty" = "Пока нет сохранённых знаний";
+"information.knowledge.guide" = "Сохраняйте заметки или вики в чате. Отсюда можно вернуться к этому чату.";
 "information.memory.detail" = "Категории, подтверждения и достоверность";
 "information.plans.detail" = "Расписания, состояние и история запусков";
 "information.sources.detail" = "Документы, подключения и правила доступа";
@@ -2130,7 +2132,7 @@
 "chat.search.loaded.title" = "Поиск в этом разговоре";
 "chat.search.loaded.scope" = "Поиск по сообщениям, загруженным на это устройство.";
 
-"mcp.mobile.http_execution" = "HTTP MCP работает на этом устройстве после подтверждения. Результат каждого вызова инструмента отправляется выбранной модели. Для серверов-процессов нужен подключённый Host.";
+"mcp.mobile.http_execution" = "С вашего разрешения устройство вызывает инструменты по HTTP и отправляет результаты выбранной модели. Серверы, которым нужен отдельный процесс, работают на подключённом компьютере.";
 
 "mcp.permission.http_server" = "Настроенный HTTP-сервер";
 "mcp.permission.server_and_model" = "HTTP-сервер и выбранная модель";
@@ -2308,10 +2310,10 @@
 "experts.executor.requiresHost" = "Подключитесь к хосту, на котором работает этот агент программирования, и выберите эксперта в чате этого хоста.";
 
 "harness.plugins" = "Плагины";
-"harness.host" = "Выберите Host";
-"harness.device_note" = "Подключите компьютер, на котором работают плагины, чтобы пользоваться ими здесь.";
-"harness.connect" = "Подключить настольный хост";
-"harness.pair" = "Подключить другой Host";
+"harness.host" = "Выберите подключённый компьютер";
+"harness.device_note" = "Подключите компьютер, на котором работают плагины, чтобы управлять ими здесь.";
+"harness.connect" = "Подключить компьютер";
+"harness.pair" = "Подключить другой компьютер";
 
 "Keep names as plain text" = "Оставить имена обычным текстом";
 "The expert selection changed. Remove the mention and select the expert again." = "Выбор эксперта изменился. Удалите упоминание и выберите эксперта снова.";
@@ -2325,7 +2327,7 @@
 "chat.permission.add_guidance" = "Добавить указания";
 "chat.permission.details" = "Подробности";
 "information.knowledge.open_conversation" = "Открыть беседу";
-"information.knowledge.search" = "Поиск по базе знаний";
+"information.knowledge.search" = "Поиск по заголовкам, заметкам и вики";
 "model.center.active" = "Активна";
 "model.center.more_actions" = "Действия с моделью";
 "model.download.source.label" = "Источник загрузки";
@@ -2667,10 +2669,17 @@
 "reply.attribution.via_backend" = "через %@";
 "model.chatgpt.account" = "Аккаунт ChatGPT";
 "model.chatgpt.title" = "Войти через ChatGPT";
-"model.chatgpt.subtitle" = "Подключите аккаунт ChatGPT, чтобы использовать модели GPT напрямую без API-ключа.";
+"model.chatgpt.subtitle" = "Отдельный ключ API не нужен.";
+"model.connections.api_title" = "Добавить модель через API";
+"model.connections.api_detail" = "Выберите провайдера или введите свой адрес.";
 "model.chatgpt.sign_in_button" = "Войти через ChatGPT";
 "model.chatgpt.pending" = "Ожидание авторизации в браузере…";
 "model.chatgpt.reopen" = "Открыть";
+"model.chatgpt.invalid" = "Не удалось проверить данные для входа в ChatGPT. Войдите снова.";
+"model.chatgpt.incomplete" = "Авторизация ChatGPT не завершена. Войдите снова.";
+"model.chatgpt.expired" = "Срок действия сеанса ChatGPT истёк. Войдите снова в разделе «Связь».";
+"model.chatgpt.unavailable" = "Эта модель недоступна для текущего аккаунта ChatGPT. Проверьте аккаунт в разделе «Связь» или выберите другую модель.";
+"model.chatgpt.failed" = "Не удалось выполнить запрос для аккаунта ChatGPT. Повторите попытку позже.";
 "model.chatgpt.refresh" = "Обновить модели";
 "model.chatgpt.sign_out" = "Выйти";
 
@@ -2686,7 +2695,7 @@
 "chat.permission.copy" = "Копировать";
 "chat.permission.high_risk" = "Высокий риск";
 "policy.reason.cautious_overwrite" = "Осторожный режим требует подтверждения для перезаписи существующего файла через %@.";
-"policy.reason.cautious_tool" = "Осторожный режим требует подтверждения перед выполнением %@.";
+"policy.reason.cautious_tool" = "Разрешить «%@»?";
 "policy.reason.computer_control" = "Управление рабочим столом требует явного подтверждения.";
 "policy.reason.dangerous_shell" = "Потенциально опасная команда оболочки (%@) требует подтверждения.";
 "policy.reason.delete_file" = "Удаление файлов требует явного подтверждения.";
@@ -3017,6 +3026,7 @@
 "runtime.error.incompatible_abi" = "Несовместимый ABI среды выполнения приложения Nola (получено: %u).";
 "runtime.error.incompatible_service_protocol" = "Несовместимый протокол службы приложения Nola (ожидалось: %u, получено: %u).";
 "runtime.error.open_failed" = "Не удалось открыть хранилище приложения Nola: %@";
+"runtime.error.workspace_unavailable" = "Не удаётся открыть рабочую папку этого чата. Проверьте, что исходная папка существует и у вас есть к ней доступ.";
 "runtime.error.invalid_response" = "Среда выполнения приложения Nola вернула недопустимый ответ.";
 "chat.message.raw_output" = "Исходный вывод";
 
@@ -3251,3 +3261,20 @@
 "activity.automationTabFallback" = "Сессия автоматизации";
 "scheduled.timeline.firstSource" = "Добавьте источник данных для регулярной проверки. После сохранения выберите время запуска.";
 "scheduled.timeline.noUpcomingRun" = "Откройте автоматизацию и проверьте, включена ли она и настроено ли расписание.";
+"personal.capabilities.plugins.computer" = "Используйте плагины с компьютера в чате";
+"personal.capabilities.mcp.empty" = "Пока нет серверов MCP";
+"skills.builtin.nola-plugin-builder" = "Создавайте, настраивайте, обновляйте и проверяйте пакеты плагинов Nola.";
+"sources.file.missing" = "Не удалось найти «%@». Выберите файл или папку ещё раз.";
+"sources.folder.unreadable" = "Не удалось прочитать «%@». Выберите папку ещё раз.";
+"sources.editor.name_hint" = "Например, «Еженедельный отчёт»";
+"sources.editor.address" = "Адрес источника";
+"sources.editor.verify_first" = "Укажите название и адрес, затем проверьте источник перед сохранением.";
+"sources.editor.file_hint" = "Файл или папка проверяется при выборе.";
+"sources.editor.contract_details" = "Подробности проверки";
+"chat.context.mcp.manage_local" = "Управление серверами MCP на устройстве";
+"url_fetcher.error.limit" = "Можно добавить до %ld источников. Сначала удалите ненужный источник.";
+"url_fetcher.error.rss" = "Не удалось прочитать RSS. Проверьте адрес и формат ленты. %@";
+"url_fetcher.error.http.missing" = "Источник не найден (HTTP %ld). Проверьте полный адрес и повторите попытку.";
+"url_fetcher.error.http.access" = "Доступ запрещён (HTTP %ld). Проверьте, открывается ли ссылка без входа в аккаунт.";
+"url_fetcher.error.http.retry" = "Источник недоступен (HTTP %ld). Повторите попытку позже.";
+"url_fetcher.error.http.other" = "Не удалось прочитать источник (HTTP %ld). Проверьте его адрес.";

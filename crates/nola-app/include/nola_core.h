@@ -146,6 +146,13 @@ NolaCoreLlmStream *nola_core_llm_stream_start(
     size_t json_len,
     char **error_out
 );
+/* Same stream contract with access to the calling application's account vault. */
+NolaCoreLlmStream *nola_core_application_llm_stream_start(
+    NolaCoreApplication *app,
+    const uint8_t *json_ptr,
+    size_t json_len,
+    char **error_out
+);
 char *nola_core_llm_stream_poll(NolaCoreLlmStream *stream, uint32_t wait_ms);
 void nola_core_llm_stream_cancel(NolaCoreLlmStream *stream);
 void nola_core_llm_stream_free(NolaCoreLlmStream *stream);

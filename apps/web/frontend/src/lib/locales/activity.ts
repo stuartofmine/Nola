@@ -27,7 +27,7 @@ const entries: Record<string, Translations> = {
     "activity.status.blocked": ["受阻", "Blocked", "Blockiert", "Bloqueada", "Bloqué", "ブロック中", "Заблокировано", "受阻", "차단됨"],
     "activity.status.cancelled": ["已取消", "Cancelled", "Abgebrochen", "Cancelada", "Annulé", "キャンセル済み", "Отменено", "已取消", "취소됨"],
     "activity.status.waiting_input": ["等待输入", "Waiting for input", "Eingabe erforderlich", "Esperando datos", "En attente de saisie", "入力待ち", "Ожидание ввода", "等待輸入", "입력 대기 중"],
-    "activity.tab.attention": ["待处理", "Needs Attention", "Ausstehend", "Pendientes", "À traiter", "要対応", "Требуют внимания", "待處理", "처리 필요"],
+    "activity.tab.attention": ["待处理", "Needs attention", "Offen", "Pendientes", "À traiter", "要対応", "Требуют внимания", "待處理", "처리 필요"],
     "activity.tab.background": ["后台与定时", "Background & Scheduled", "Hintergrund & Zeitplan", "Fondo y programadas", "Arrière-plan et planifié", "バックグラウンド・定時", "Фон и расписание", "背景與排程", "백그라운드 및 예약"],
     "activity.section.attention": ["待我处理", "Needs Your Attention", "Erfordert deine Aktion", "Requiere tu atención", "Action requise", "対応が必要", "Требует вашего участия", "待我處理", "확인 필요"],
     "activity.section.running": ["正在进行", "Running Now", "Läuft gerade", "En curso", "En cours", "実行中", "Выполняется", "正在進行", "진행 중"],

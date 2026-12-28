@@ -148,20 +148,13 @@ public final class DataManager {
                     ]
                     let key = "messages/" + conv.id
                     var pages: [[[String: Any]]] = []
-                    var cursor: Int64?
-                    var sequence: UInt64?
                     var count = 0
                     do {
-                        while true {
-                            let page = try runtime.loadConversationProjectionWindowV1(
-                                id: conv.id, beforeOrdinal: cursor, limit: 500, contentByteLimit: Int.max)
-                            guard let total = Int(exactly: page.totalMessageCount),
-                                  sequence == nil || sequence == page.eventSequence,
-                                  totals[key] == nil || totals[key] == total else {
+                        try runtime.readConversationWindows(id: conv.id) { page in
+                            guard let total = Int(exactly: page.totalMessageCount) else {
                                 throw IOSApplicationRuntimeError.invalidResponse
                             }
                             totals[key] = total
-                            sequence = page.eventSequence
                             let messages = page.projection.messages
                             pages.append(messages.map { message -> [String: Any] in
                                 let text = message.parts.compactMap { part -> String? in
@@ -178,11 +171,7 @@ public final class DataManager {
                                         "createdAt": iso.string(from: Date(timeIntervalSince1970: Double(message.createdAtMs) / 1000))]
                             })
                             count += messages.count
-                            guard page.hasMore else { break }
-                            guard let next = page.beforeOrdinal, next < (cursor ?? Int64.max), !messages.isEmpty else {
-                                throw IOSApplicationRuntimeError.invalidResponse
-                            }
-                            cursor = next
+                            return true
                         }
                         if count != totals[key] { issues[key] = "count_mismatch" }
                     } catch {

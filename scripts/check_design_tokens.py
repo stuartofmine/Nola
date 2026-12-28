@@ -31,7 +31,7 @@ REQUIRED_COLOR_ROLES = (
     "info",
 )
 
-CHAT_COLOR_ROLES = ("userBubble", "userBubbleBorder", "userBubbleInk")
+CHAT_COLOR_ROLES = ("userBubble", "userBubbleBorder", "userBubbleInk", "userBubbleMention")
 
 FORBIDDEN_COLD_SURFACES = {
     "#080808",
@@ -189,7 +189,11 @@ def check_tokens_schema_and_contrast(tokens: dict, errors: list[str]) -> int:
                         f"{bg_role} ({palette[bg_role]}) contrast {ratio:.2f} < 4.5:1"
                     )
 
-        for fg_role, bg_role in (("onAccent", "accent"), ("userBubbleInk", "userBubble")):
+        for fg_role, bg_role in (
+            ("onAccent", "accent"),
+            ("userBubbleInk", "userBubble"),
+            ("userBubbleMention", "userBubble"),
+        ):
             ratio = contrast_ratio(palette[fg_role], palette[bg_role])
             checks += 1
             if ratio < 4.5:
@@ -503,6 +507,22 @@ def check_android_theme(root: Path, light: dict[str, str], dark: dict[str, str],
             },
             errors,
         )
+        # Compose's dynamic getters put the dark branch first.
+        bubble_colors = re.findall(
+            r"val\s+(userBubble\w*):\s*Color\s+@Composable\s+get\(\)\s*=\s*if\s*\(isDark\)\s*"
+            r"Color\((0x[0-9A-Fa-f]{8})\)\s*else\s*Color\((0x[0-9A-Fa-f]{8})\)",
+            ds_source,
+        )
+        for index, (mode, palette) in enumerate((("dark", dark), ("light", light)), start=1):
+            assert_mapping(
+                f"DesignSystem.kt ({mode})",
+                {color[0]: normalize_hex(color[index]) for color in bubble_colors},
+                {
+                    "userBubbleText" if role == "userBubbleInk" else role: palette[role]
+                    for role in CHAT_COLOR_ROLES
+                },
+                errors,
+            )
 
     android_ui_root = root / "apps/android/app/src/main/java/com/nola/ui"
     if android_ui_root.is_dir():
@@ -589,6 +609,10 @@ def check_apple_fallbacks(root: Path, light: dict[str, str], dark: dict[str, str
         expected_ios = {
             "backgroundColor": (light["canvas"], dark["canvas"]),
             "chatBackgroundColor": (light["canvas"], dark["canvas"]),
+            "userBubbleColor": (light["userBubble"], dark["userBubble"]),
+            "userBubbleBorderColor": (light["userBubbleBorder"], dark["userBubbleBorder"]),
+            "userBubbleForegroundColor": (light["userBubbleInk"], dark["userBubbleInk"]),
+            "userBubbleMentionColor": (light["userBubbleMention"], dark["userBubbleMention"]),
             "surfaceColor": (light["surface"], dark["surface"]),
             "elevatedColor": (light["surfaceElevated"], dark["surfaceElevated"]),
             "rowFillColor": (light["surfaceSubtle"], dark["surfaceSubtle"]),

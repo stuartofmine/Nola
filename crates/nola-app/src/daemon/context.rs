@@ -1210,7 +1210,7 @@ pub(super) fn resolve_remote_model_profile(
                 "reasoning_summary_supported": reasoning_summary_supported
             }
         });
-        let resolved = json!({
+        let mut resolved = json!({
             "profile_id": profile_id,
             "id": profile_id,
             "provider": provider,
@@ -1222,6 +1222,15 @@ pub(super) fn resolve_remote_model_profile(
             "revision": revision,
             "runtime": runtime
         });
+        if crate::model_control::chatgpt_plan::is_plan_reference(profile_id) {
+            let facts = crate::model_control::chatgpt_plan::profile_facts(store, profile_id, endpoint)
+                .filter(|_| model_name == profile_id && credential_ref.is_none())
+                .ok_or(("model_unavailable", "chatgpt_model_unavailable".into()))?;
+            resolved["model"] = facts["model"].clone();
+            resolved["endpoint"] = facts["endpoint"].clone();
+            resolved["wire_protocol"] = facts["wire_protocol"].clone();
+            resolved["runtime"]["model_capabilities"] = facts["capabilities"].clone();
+        }
         return Ok(json!({
             "profile_id": profile_id,
             "id": profile_id,

@@ -41,9 +41,6 @@ struct MacHostPermissionCard: View {
             return nil
         }
         if AppleToolDisplayName.isCommand(request.toolName), obj["command"] != nil || obj["cmd"] != nil {
-            if let command = AppleToolDisplayName.commandText(request.arguments, tool: request.toolName) {
-                return ("$", command)
-            }
             return (isHighRisk ? "!" : "→", request.arguments)
         }
         for key in ["path", "file_path", "target_path", "destination", "source", "url", "endpoint"] {
@@ -69,7 +66,7 @@ struct MacHostPermissionCard: View {
                 requestContent
             }
             if !request.canApprove {
-                Text(String(localized: "host.permission.review_missing", table: "Chat")).foregroundStyle(.secondary)
+                Text(String(localized: "host.permission.review_missing", table: "Chat")).foregroundStyle(.primary)
             }
             VStack(spacing: 8) {
                 permissionActions
@@ -113,6 +110,12 @@ struct MacHostPermissionCard: View {
             return String(format: String(localized: "Task %@", table: "Chat"), String(taskID.prefix(12)))
         }
         return nil
+    }
+
+    private var reasonLabel: some View {
+        Text(verbatim: MacPermissionReasonLocalizer.localized(request.reason, fallbackTool: displayName))
+            .font(.body).foregroundStyle(.primary).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var requestContent: some View {
@@ -170,31 +173,17 @@ struct MacHostPermissionCard: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if request.safeReviewText == nil, !request.arguments.isEmpty {
-                    Button {
-                        withAnimation(MacDesignTokens.Motion.disclosureAnimation) {
-                            showsDetails.toggle()
-                        }
-                    } label: {
-                        Label(
-                            String(localized: "Details"),
-                            systemImage: showsDetails ? "chevron.up" : "chevron.down"
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(MacActionButtonStyle())
-                }
             }
 
-            if let review = request.safeReviewText {
-                if let command = AppleToolDisplayName.commandText(review, tool: request.toolName) {
-                    ApplePermissionTargetPreviewBox(prefix: "$", value: command, isHighRisk: isHighRisk, copied: $copiedTarget)
-                } else if !review.isEmpty {
-                    Text(verbatim: review).font(.body.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            let command = AppleToolDisplayName.reviewedCommand(request.safeReviewText ?? request.arguments, tool: request.toolName)
+            let repeatsTitle = command != nil && !isHighRisk &&
+                MacPermissionReasonLocalizer.repeatsToolTitle(request.reason, toolName: request.toolName)
+            let hasArguments = request.safeReviewText == nil && !request.arguments.isEmpty
+            if let command {
+                ApplePermissionCommandReview(command: command, isHighRisk: isHighRisk, copied: $copiedTarget)
+            } else if let review = request.safeReviewText {
+                Text(verbatim: review).font(.body.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if let folder = requestedFolder {
                 Label(folder.path, systemImage: "folder")
                     .font(.system(size: 12, design: .monospaced))
@@ -211,34 +200,40 @@ struct MacHostPermissionCard: View {
                     copied: $copiedTarget
                 )
             }
-            if !request.reason.isEmpty {
-                Text(MacPermissionReasonLocalizer.localized(request.reason, fallbackTool: displayName))
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !request.reason.isEmpty && !repeatsTitle {
+                reasonLabel
             }
             if !request.permissionInstructions.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(String(localized: "Guidance recorded. Explicit approval is still required.", table: "Chat"))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.body).foregroundStyle(.primary)
                     ForEach(Array(request.permissionInstructions.enumerated()), id: \.offset) { _, record in
-                        Text(record.instruction).font(.caption).textSelection(.enabled)
+                        Text(record.instruction).font(.body).textSelection(.enabled)
                     }
                 }
             }
-            if showsDetails, request.safeReviewText == nil, !request.arguments.isEmpty {
-                Text(MacPermissionArgumentPresentation.readable(request.arguments))
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(10)
-                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+            if repeatsTitle || hasArguments {
+                DisclosureGroup(isExpanded: $showsDetails) {
+                    if repeatsTitle { reasonLabel }
+                    if hasArguments {
+                        Text(MacPermissionArgumentPresentation.readable(request.arguments))
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(10)
+                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                            }
+                            .macDisclosureTransition()
                     }
-                    .macDisclosureTransition()
+                } label: {
+                    Text(String(localized: "Details")).font(.body).foregroundStyle(.primary)
+                }
+                .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "chat.permission.details", isPlain: true))
             }
 
             if request.allowsIntervention {

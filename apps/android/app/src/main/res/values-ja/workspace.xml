@@ -9,7 +9,8 @@
     <string name="composer_command_invalid">コマンドまたは引数が無効です。/ で一覧を表示。</string>
     <string name="composer_command_no_run">実行中のタスクはありません。</string>
     <string name="workspace_knowledge">ナレッジ</string>
-    <string name="workspace_knowledge_empty">会話のナレッジはまだ保存されていません。</string>
+    <string name="workspace_knowledge_empty">保存した知識はまだありません</string>
+    <string name="workspace_knowledge_guide">会話で要点や Wiki を保存すると、ここから元の会話に戻れます。</string>
     <string name="workspace_knowledge_failed">会話のナレッジを読み込めませんでした。もう一度お試しください。</string>
     <string name="workspace_knowledge_open">元の会話を開く</string>
     <string name="tab_information_short">資料</string>

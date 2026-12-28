@@ -626,7 +626,7 @@
             <PrototypeIcon name="chat" size={32} />
             <strong>{t($locale, 'chatConversations.firstTitle')}</strong>
             <p>{t($locale, 'chatConversations.firstPrompt')}</p>
-            <button type="button" class="start-chat" data-conversation-nav
+            <button type="button" class="start-chat primary" data-conversation-nav
                 disabled={navigationDisabled || writing} onclick={() => createConversation()}>
                 <PrototypeIcon name="edit" size={18} />
                 {t($locale, 'shell.conversations.new')}
@@ -735,10 +735,9 @@
     .first-conversation p { font-size: .9375rem; }
     .first-conversation .start-chat {
         display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-        min-height: 44px; font-size: 1rem; color: var(--content); font-weight: 600;
-        border: none; background: transparent; box-shadow: none; border-radius: 999px;
+        min-height: 44px; margin-top: 8px; padding: 8px 20px; border-radius: 999px;
+        font-size: .9375rem; font-weight: 600;
     }
-    .first-conversation .start-chat:active { background: var(--row-selected); }
     @media (max-width: 760px) {
         .page-list { display: flex; flex-direction: column; flex: 1; }
         .page-list .conversation-list:empty { display: none; }

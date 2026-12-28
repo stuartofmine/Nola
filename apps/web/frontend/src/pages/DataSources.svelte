@@ -1,20 +1,15 @@
-<script module lang="ts">
+<script lang="ts">
     import type { DataSource, SourceUsage } from '../lib/dataSources';
     import type { CoreProfileItem, MemoryRecord } from '../lib/memoryCenter';
-    import type { ChatConversation } from '../lib/chatConversations';
-    let cachedSources: DataSource[] = [], cachedSourcesLoaded = false, cachedUsage: SourceUsage[] = [], cachedUsageLoaded = false;
-    let cachedMemories: MemoryRecord[] = [], cachedMemoriesLoaded = false, cachedConversations: ChatConversation[] = [], cachedConversationsLoaded = false;
-    let cachedProfile: CoreProfileItem[] = [];
-</script>
-
-<script lang="ts">
+    import type { ConversationKnowledge } from '../lib/chatKnowledge';
     import PluginOrigin from '../components/PluginOrigin.svelte';
     import { onDestroy, onMount, tick } from 'svelte';
     import MobileSections from '../components/MobileSections.svelte';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { conversationHref } from '../lib/conversations';
-    import { listV2Conversations } from '../lib/v2Chat';
+    import { listV2ConversationKnowledge } from '../lib/v2Chat';
+    import { searchKnowledge } from '../lib/chatKnowledge';
     import { memoryRecords, memoryView } from '../lib/memoryCenter';
     import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, disclosureKey, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
@@ -24,6 +19,7 @@
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
+    import InformationEmpty from '../components/InformationEmpty.svelte';
     import InformationKnowledge from '../components/InformationKnowledge.svelte';
     import MemoryCenter from '../components/MemoryCenter.svelte';
     import MemoryEditor from '../components/MemoryEditor.svelte';
@@ -40,27 +36,25 @@
 
     let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
-    let sources = $state<DataSource[]>(cachedSources), usage = $state<SourceUsage[]>(cachedUsage);
-    let memories = $state.raw<MemoryRecord[]>(cachedMemories), conversations = $state<ChatConversation[]>(cachedConversations);
-    let profile = $state.raw<CoreProfileItem[]>(cachedProfile), memoriesFailed = $state(false), memoriesVersion = 0;
-    let memoriesLoaded = $state(cachedMemoriesLoaded), conversationsLoaded = $state(cachedConversationsLoaded);
+    let sources = $state<DataSource[]>([]), usage = $state<SourceUsage[]>([]);
+    let memories = $state.raw<MemoryRecord[]>([]), conversations = $state.raw<ConversationKnowledge[]>([]);
+    let profile = $state.raw<CoreProfileItem[]>([]), memoriesFailed = $state(false), memoriesVersion = 0;
+    let memoriesLoaded = $state(false), conversationsLoaded = $state(false), conversationsFailed = $state(false);
     let memoriesLoading = $state(false), conversationsLoading = $state(false);
     const filters = mobileWorkspaceFilters(!hostedInWorkspace);
     let hubQuery = $state(filters?.libraryQuery ?? ''), quickAddOpen = $state(false), addingMemory = $state(false);
     onDestroy(() => { if (filters) filters.libraryQuery = hubQuery; });
     let quickAddWrap = $state<HTMLDivElement>();
     const tabs = $derived<readonly InformationTab[]>(viewportWidth <= 760 ? mobileInformationTabs : desktopTabs);
-    const connectedCount = $derived(1 + sources.filter(item => { const state = sourceState(item); return state === 'verified' || state === 'empty'; }).length);
+    const connectedCount = $derived(sources.filter(item => { const state = sourceState(item); return state === 'verified' || state === 'empty'; }).length);
     const trimmedHubQuery = $derived(hubQuery.trim());
     const normalizedHubQuery = $derived(trimmedHubQuery.toLocaleLowerCase($locale));
     const filteredHubSources = $derived(normalizedHubQuery ? sources.filter(item =>
         [item.name, item.location, item.kind, sourceKindLabel(item.kind, $locale)].some(v => v.toLocaleLowerCase($locale).includes(normalizedHubQuery))
     ) : []);
     const filteredHubMemories = $derived(normalizedHubQuery ? memoryView(memories, trimmedHubQuery, $locale) : []);
-    const filteredHubConversations = $derived(normalizedHubQuery ? conversations.filter(item =>
-        (item.title || '').toLocaleLowerCase($locale).includes(normalizedHubQuery)
-    ) : []);
-    type HubHighlight = { tagKey: string; title: string; timestampMs: number; tab: InformationTab };
+    const filteredHubConversations = $derived(trimmedHubQuery ? searchKnowledge(conversations, trimmedHubQuery, $locale) : []);
+    type HubHighlight = { tagKey: string; title: string; timestampMs: number; tab: InformationTab; conversationId?: string };
     const latestHighlight = $derived.by<HubHighlight | null>(() => {
         let best: HubHighlight | null = null;
         const consider = (candidate: HubHighlight) => {
@@ -76,9 +70,9 @@
             consider({ tagKey: 'data_sources.hub.tag.data', title: (item.sourceTitle || item.purpose || item.sourceId).trim(), timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'usage' });
         }
         for (const item of conversations) {
-            const ts = Date.parse(item.updatedAt || item.createdAt);
+            const ts = Date.parse(item.updatedAt);
             const title = (item.title || '').trim();
-            if (title) consider({ tagKey: 'data_sources.hub.tag.knowledge', title, timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'knowledge' });
+            if (title) consider({ tagKey: 'data_sources.hub.tag.knowledge', title, timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'knowledge', conversationId: item.conversationId });
         }
         return best;
     });
@@ -117,9 +111,10 @@
         return (compact ? mobileInformationTabs : desktopTabs).find(item => item === requested) ?? (compact ? 'overview' : 'sources');
     }
     const initialTab = tabAt(pageLocation.read(), window.innerWidth);
+    let requestedKnowledge = $state(pageLocation.read().searchParams.get('knowledge') ?? '');
     let tab = $state<InformationTab>(initialTab), memoryVisited = $state(initialTab === 'memory'), knowledgeVisited = $state(initialTab === 'knowledge');
     let heading = $state<HTMLHeadingElement>(), directory = $state<HTMLElement>();
-    let sourcesLoaded = $state(cachedSourcesLoaded), usageLoaded = $state(cachedUsageLoaded), sourcesLoading = $state(false), usageLoading = $state(false);
+    let sourcesLoaded = $state(false), usageLoaded = $state(false), sourcesLoading = $state(false), usageLoading = $state(false);
     let sourcesError = $state<unknown>(), usageError = $state<unknown>(), formError = $state<unknown>();
     let notice = $state(''), operation = $state(''), confirming = $state(false), editorId = $state('');
     let existing = $state<DataSource>(), draft = $state(sourceDraft()), baseline = $state('');
@@ -128,23 +123,54 @@
     const localPath = $derived(['localFile', 'localFolder', 'directory', 'sqlite', 'git'].includes(draft.kind));
     let disposed = false, editorVersion = 0, sourcesVersion = 0, usageVersion = 0, editorOpener: HTMLElement | undefined;
     const sourceRead = latestRequest<DataSource[]>(), usageRead = latestRequest<SourceUsage[]>();
-    const memoryRead = latestRequest<{ records: MemoryRecord[]; profile?: CoreProfileItem[] }>(), conversationRead = latestRequest<ChatConversation[]>();
+    const memoryRead = latestRequest<{ records: MemoryRecord[]; profile?: CoreProfileItem[] }>(), conversationRead = latestRequest<ConversationKnowledge[]>();
     const busy = $derived(!!operation || confirming);
     const dirty = $derived(!!editorId && JSON.stringify(draft) !== baseline);
 
     const message = (error: unknown) => error instanceof DataSourceError ? t($locale, error.key) : errorMessage(error);
+    const failedSections = $derived([
+        sourcesError && 'data_sources.hub.sources_title',
+        memoriesFailed && 'memoryCenter.title',
+        conversationsFailed && 'chatKnowledge.knowledgePoints',
+        usageError && 'data_sources.tab.usage',
+    ].filter((key): key is string => typeof key === 'string'));
+    const retrying = $derived(Boolean((sourcesError && sourcesLoading) || (memoriesFailed && memoriesLoading)
+        || (conversationsFailed && conversationsLoading) || (usageError && usageLoading)));
+    function retryLibrary() {
+        if (retrying || busy) return;
+        if (sourcesError) void loadSources();
+        if (memoriesFailed) void loadMemories();
+        if (conversationsFailed) void loadConversations();
+        if (usageError) void loadUsage();
+    }
     const policyKey = (policy: string, hint = false) => `data_sources.policy.${policyKeys[policy]}${hint ? '_hint' : ''}`;
-    const tabLabel = (item: InformationTab) => item === 'knowledge' ? 'chatKnowledge.knowledgePoints' : item === 'memory' && viewportWidth <= 760 ? 'memoryCenter.title' : `data_sources.tab.${item}`;
-    const tabHint = (item: InformationTab) => item === 'overview' ? 'shell.informationOverviewHint' : item === 'usage' ? 'data_sources.section.usage_hint' : `shell.informationRow.${item}.hint`;
+    function tabLabel(item: InformationTab) {
+        if (item === 'knowledge') return 'chatKnowledge.knowledgePoints';
+        if (item === 'sources') return 'data_sources.hub.sources_title';
+        if (item === 'memory' && viewportWidth <= 760) return 'memoryCenter.title';
+        return `data_sources.tab.${item}`;
+    }
+    const tabHint = (item: InformationTab) => {
+        if (item === 'overview') return 'shell.informationOverviewHint';
+        if (item === 'memory') return 'memoryCenter.hint';
+        if (item === 'usage') return 'data_sources.section.usage_hint';
+        return `shell.informationRow.${item}.hint`;
+    };
+    const hasPageHeader = $derived(!hostedInWorkspace || viewportWidth <= 760);
 
-    function selectTab(next: InformationTab, updateLocation = true) {
+    function selectTab(next: InformationTab, updateLocation = true, knowledgeId = '') {
         if (next !== tab && !editorId) { notice = ''; formError = undefined; }
         tab = next; readSection(next);
         if (next === 'memory') memoryVisited = true;
-        if (next === 'knowledge') knowledgeVisited = true;
+        if (next === 'knowledge') {
+            knowledgeVisited = true;
+            requestedKnowledge = updateLocation ? knowledgeId : pageLocation.read().searchParams.get('knowledge') ?? '';
+        }
         if (updateLocation && pageLocation.active()) {
             const target = pageLocation.read();
             if (next === 'overview') target.searchParams.delete('tab'); else target.searchParams.set('tab', next);
+            if (next === 'knowledge' && knowledgeId) target.searchParams.set('knowledge', knowledgeId);
+            else target.searchParams.delete('knowledge');
             pageLocation.replace(target);
         }
     }
@@ -180,11 +206,16 @@
         if (!pageLocation.key && history.state?.nolaInformationSection) { history.back(); return; }
         const previous = tab; selectTab('overview'); focusSection(previous);
     }
-    function openInformation(event: MouseEvent, item: InformationTab) {
+    function sectionHref(item: InformationTab, id?: string) {
+        const params = new URLSearchParams({tab: item});
+        if (item === 'knowledge' && id) params.set('knowledge', id);
+        return '/data-sources?' + params;
+    }
+    function openInformation(event: MouseEvent, item: InformationTab, knowledgeId?: string) {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         if (!pageLocation.key) history.pushState({ ...history.state, nolaInformationSection: true }, '', (event.currentTarget as HTMLAnchorElement).href);
-        selectTab(item); focusSection('overview');
+        selectTab(item, true, knowledgeId); focusSection('overview');
         if (!pageLocation.key) window.scrollTo(0, 0);
     }
     function tabKey(event: KeyboardEvent, index: number) {
@@ -203,7 +234,7 @@
         const version = ++sourcesVersion; sourcesLoading = true;
         try {
             const value = await sourceRead.run(async signal => parseSources(await api('/api/data-sources', { signal })));
-            if (value && !disposed) { sources = cachedSources = value; sourcesLoaded = cachedSourcesLoaded = true; sourcesError = undefined; }
+            if (value && !disposed) { sources = value; sourcesLoaded = true; sourcesError = undefined; }
         } catch (cause) { if (!disposed && version === sourcesVersion) sourcesError = cause; }
         finally { if (!disposed && version === sourcesVersion) sourcesLoading = false; }
     }
@@ -212,7 +243,7 @@
         const version = ++usageVersion; usageLoading = true;
         try {
             const value = await usageRead.run(async signal => parseUsage(await api('/api/data-sources/usage', { signal })));
-            if (value && !disposed) { usage = cachedUsage = value; usageLoaded = cachedUsageLoaded = true; usageError = undefined; }
+            if (value && !disposed) { usage = value; usageLoaded = true; usageError = undefined; }
         } catch (cause) { if (!disposed && version === usageVersion) usageError = cause; }
         finally { if (!disposed && version === usageVersion) usageLoading = false; }
     }
@@ -229,9 +260,9 @@
                 return { records: memoryRecords(response), profile: Array.isArray(core?.items) ? core.items : undefined };
             });
             if (value && !disposed) {
-                memories = cachedMemories = value.records;
-                if (value.profile) profile = cachedProfile = value.profile;
-                memoriesLoaded = cachedMemoriesLoaded = true;
+                memories = value.records;
+                if (value.profile) profile = value.profile;
+                memoriesLoaded = true;
                 memoriesFailed = includeProfile && !value.profile;
             }
         } catch { if (!disposed && version === memoriesVersion) memoriesFailed = true; }
@@ -241,9 +272,9 @@
         if (disposed || conversationsLoading) return;
         conversationsLoading = true;
         try {
-            const value = await conversationRead.run(async signal => listV2Conversations(signal));
-            if (value && !disposed) { conversations = cachedConversations = value; conversationsLoaded = cachedConversationsLoaded = true; }
-        } catch { /* keep cached state on overview */ }
+            const value = await conversationRead.run(listV2ConversationKnowledge);
+            if (value && !disposed) { conversations = value; conversationsLoaded = true; conversationsFailed = false; }
+        } catch { if (!disposed) conversationsFailed = true; }
         finally { if (!disposed) conversationsLoading = false; }
     }
     function cancelReads() { sourceRead.cancel(); usageRead.cancel(); memoryRead.cancel(); conversationRead.cancel(); ++sourcesVersion; ++usageVersion; sourcesLoading = usageLoading = memoriesLoading = conversationsLoading = false; }
@@ -257,6 +288,7 @@
             return;
         }
         if (section === 'sources' && !sourcesLoaded && !sourcesLoading) void loadSources();
+        if (section === 'knowledge' && (!conversationsLoaded || conversationsFailed)) void loadConversations();
         if (section === 'usage' && !usageLoaded && !usageLoading) void loadUsage();
     }
     function handleWindowPointerDown(event: PointerEvent) {
@@ -267,6 +299,7 @@
     }
     onMount(() => {
         if (tab === 'overview' && viewportWidth <= 760) readSection('overview');
+        else if (tab === 'knowledge') void loadConversations();
         else if (tab === 'sources') void loadSources();
         else if (tab === 'usage') void loadUsage();
         return () => { disposed = true; ++editorVersion; cancelReads(); };
@@ -362,14 +395,17 @@
 {#snippet usageItems(records: SourceUsage[])}
     {#each records as record, index (`${record.id}:${index}`)}
         <article class="source"><div class="row between"><strong>{record.sourceTitle || record.sourceId}</strong><span>{t($locale, disclosureKey(record))}</span></div><p>{record.purpose}</p><p class="muted">{t($locale, 'data_sources.usage.consumer')}: {record.consumer} · {resultTime(record.usedAt, $locale)}</p>{#if record.conversationId}<a class="button" href={conversationHref(record.conversationId)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}</article>
-    {:else}<p class="muted">{t($locale, 'data_sources.usage.empty')}</p>{/each}
+    {:else}
+        {#if !usageError}
+        <InformationEmpty icon="clock" detail={t($locale, 'data_sources.usage.empty')} />{/if}
+    {/each}
 {/snippet}
 {#if viewportWidth <= 760 && tab !== 'overview'}<div class="information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.mobileInformation')}</button></div>{/if}
-{#if !hostedInWorkspace || viewportWidth <= 760}
+{#if hasPageHeader}
 <header class="page-header" class:mobile-root-heading={viewportWidth <= 760 && tab === 'overview'}>
     <div>
         <h1 tabindex="-1" bind:this={heading} id={viewportWidth <= 760 ? `data-tab-${tab}` : undefined}>{t($locale, tab !== 'overview' ? tabLabel(tab) : viewportWidth <= 760 ? 'shell.mobileWorkspace' : 'shell.information')}</h1>
-        {#if !(viewportWidth <= 760 && tab === 'overview')}<p class="muted">{t($locale, tabHint(tab))}</p>{/if}
+        {#if tab !== 'knowledge' && !(viewportWidth <= 760 && tab === 'overview')}<p class="muted">{t($locale, tabHint(tab))}</p>{/if}
     </div>
     <div class="actions page-actions">
         {#if tab === 'sources'}
@@ -408,6 +444,15 @@
                 </button>
             {/if}
         </div>
+        {#if failedSections.length}
+            <div role="alert" class="hub-failure">
+                <span>{t($locale, 'data_sources.hub.load_failed', {
+                    sections: new Intl.ListFormat($locale).format(failedSections.map(key => t($locale, key))),
+                })}</span>
+                <button type="button" class="secondary" disabled={busy || retrying} onclick={retryLibrary}>{t($locale, 'shell.retry')}</button>
+            </div>
+        {/if}
+        {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError && message(formError) !== t($locale, notice)}{message(formError)}{/if}</p>{/if}
         <nav bind:this={directory} class="information-navigation info-hub-nav" aria-label={t($locale, 'shell.mobileInformation')}>
             {#if trimmedHubQuery}
                 <div class="hub-search-results">
@@ -446,7 +491,7 @@
                             <h2 class="hub-group-label">{t($locale, 'chatKnowledge.knowledgePoints')}</h2>
                             <div class="hub-source-list">
                                 {#each filteredHubConversations.slice(0, 6) as conv (conv.conversationId)}
-                                    <a class="hub-source-row" href="/data-sources?tab=knowledge" onclick={e => openInformation(e, 'knowledge')}>
+                                    <a class="hub-source-row" href={sectionHref('knowledge', conv.conversationId)} onclick={e => openInformation(e, 'knowledge', conv.conversationId)}>
                                         <span class="hub-tag">{t($locale, 'data_sources.hub.tag.knowledge')}</span>
                                         <span class="hub-row-name">{conv.title || t($locale, 'chatConversations.untitled')}</span>
                                         <span class="hub-chevron" aria-hidden="true">›</span>
@@ -455,7 +500,7 @@
                             </div>
                         </section>
                     {/if}
-                    {#if filteredHubSources.length === 0 && filteredHubMemories.length === 0 && filteredHubConversations.length === 0}
+                    {#if sourcesLoaded && memoriesLoaded && conversationsLoaded && !sourcesError && !memoriesFailed && !conversationsFailed && filteredHubSources.length === 0 && filteredHubMemories.length === 0 && filteredHubConversations.length === 0}
                         <div class="hub-glass-card hub-search-empty" role="status">
                             <p class="muted">{t($locale, 'activity.no_matches')}</p>
                         </div>
@@ -468,18 +513,12 @@
                             <PrototypeIcon name="host" size={16} />
                             <strong>{t($locale, 'data_sources.hub.sources_title')}</strong>
                         </span>
-                        <span class="hub-hero-count">{t($locale, 'data_sources.hub.connected_count', { count: connectedCount })}<span class="hub-chevron" aria-hidden="true">›</span></span>
-                    </a>
-                    <a class="hub-host-inset" href="/data-sources?tab=sources" onclick={e => openInformation(e, 'sources')}>
-                        <span class="hub-host-icon" aria-hidden="true"><PrototypeIcon name="host" size={18} /></span>
-                        <span class="hub-host-copy">
-                            <span class="hub-host-name">
-                                <strong>{t($locale, 'data_sources.hub.local_host')}</strong>
-                                <span class="hub-dot is-ok" aria-hidden="true"></span>
-                            </span>
-                            <small>{t($locale, 'data_sources.hub.host_online')}</small>
+                        <span class="hub-hero-count">
+                            {#if sourcesLoaded && !sourcesError && sources.length}
+                                {t($locale, 'data_sources.hub.connected_count', { count: connectedCount })}
+                            {/if}
+                            <span class="hub-chevron" aria-hidden="true">›</span>
                         </span>
-                        <span class="hub-chevron" aria-hidden="true">›</span>
                     </a>
                     {#if sources.length > 0}
                         <div class="hub-source-list">
@@ -493,11 +532,11 @@
                                 </a>
                             {/each}
                         </div>
-                    {:else if sourcesLoaded}
-                        <a class="hub-source-row hub-source-empty-row" href="/data-sources?tab=sources" onclick={e => openInformation(e, 'sources')}>
-                            <span class="hub-row-name muted">{t($locale, 'data_sources.empty.title')}</span>
-                            <span class="hub-chevron" aria-hidden="true">›</span>
-                        </a>
+                    {:else if sourcesLoaded && !sourcesError}
+                        <button class="hub-source-row hub-source-add" type="button" disabled={busy} onclick={() => void edit()}>
+                            <PrototypeIcon name="plus" size={16} />
+                            <span>{t($locale, 'data_sources.action.add')}</span>
+                        </button>
                     {/if}
                 </section>
 
@@ -530,7 +569,7 @@
                             <h2>{t($locale, 'data_sources.hub.recent_title')}</h2>
                             <a class="hub-recent-all" href="/data-sources?tab=usage" onclick={e => openInformation(e, 'usage')}>{t($locale, 'data_sources.hub.all')}<span class="hub-chevron" aria-hidden="true">›</span></a>
                         </div>
-                        <a class="hub-glass-card hub-recent-row" href={`/data-sources?tab=${latestHighlight.tab}`} onclick={e => openInformation(e, latestHighlight.tab)}>
+                        <a class="hub-glass-card hub-recent-row" href={sectionHref(latestHighlight.tab, latestHighlight.conversationId)} onclick={e => openInformation(e, latestHighlight.tab, latestHighlight.conversationId)}>
                             <span class="hub-tag">{t($locale, latestHighlight.tagKey)}</span>
                             <span class="hub-recent-title">{latestHighlight.title}</span>
                             {#if latestHighlight.timestampMs > 0}<span class="hub-recent-time">{compactRelativeTime(latestHighlight.timestampMs)}</span>{/if}
@@ -549,11 +588,18 @@
         {#if hostedInWorkspace && tab === 'sources'}<div class="actions page-actions"><button type="button" class="primary" disabled={busy || !sourcesLoaded} onclick={() => edit()}>{t($locale, 'data_sources.action.add')}</button></div>{/if}
     </div>
     {/if}
-    <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-knowledge" hidden={tab !== 'knowledge'}>{#if knowledgeVisited}<InformationKnowledge />{/if}</div>
+    <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth > 760 ? 'data-tab-knowledge' : undefined} hidden={tab !== 'knowledge'}>
+        {#if knowledgeVisited}
+            {#key requestedKnowledge}
+                <InformationKnowledge entries={conversations} requested={requestedKnowledge}
+                    loaded={conversationsLoaded} loading={conversationsLoading} failed={conversationsFailed} refresh={loadConversations} />
+            {/key}
+        {/if}
+    </div>
     <div class="card data-panel sources-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
         {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError && message(formError) !== t($locale, notice)}{message(formError)}{/if}</p>{/if}
         <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
-        <p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>
+        {#if sources.length}<p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>{/if}
         {#if sourcesError}<div role="alert" class="error">{t($locale, 'data_sources.error.load')}{message(sourcesError)}{#if sourcesLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if sourcesLoading && !sourcesLoaded}<p class="initial-load-status" role="status">{t($locale, 'data_sources.status.loading')}</p>{/if}
         {#if operation === 'test'}<p role="status">{t($locale, 'data_sources.status.testing')}</p>{/if}
@@ -571,19 +617,19 @@
                     <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button><button type="button" disabled={busy} onclick={() => mutate('index', source)}>{t($locale, 'data_sources.action.index')}</button></div>
                 </article>
             {:else}
-                <div class="source-empty"><span class="nola-empty-icon" aria-hidden="true"><PrototypeIcon name="folder" size={21} /></span><h2>{t($locale, 'data_sources.empty.title')}</h2><p class="muted">{t($locale, 'data_sources.empty.body')}</p></div>
+                {#if !sourcesError}<InformationEmpty icon="folder" title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')} />{/if}
             {/each}
         {/if}
     </div>
     <div class="data-panel" id="data-panel-memory" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-memory" hidden={tab !== 'memory'}>
         {#if memoryVisited}
-            <MemoryCenter records={memories} coreProfileItems={profile} loading={memoriesLoading} loaded={memoriesLoaded}
-                readFailed={memoriesFailed} load={loadMemories} ondeleted={id => { memories = cachedMemories = memories.filter(m => m.id !== id); }} />
+            <MemoryCenter showHeading={!hasPageHeader} records={memories} coreProfileItems={profile} loading={memoriesLoading} loaded={memoriesLoaded}
+                readFailed={memoriesFailed} load={loadMemories} ondeleted={id => { memories = memories.filter(m => m.id !== id); }} />
         {/if}
     </div>
     <div class="card data-panel" id="data-panel-usage" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth <= 760 ? 'data-usage-heading' : 'data-tab-usage'} hidden={tab !== 'usage'} aria-busy={usageLoading}>
         <div class="row between"><h2 id="data-usage-heading">{t($locale, 'data_sources.section.usage')}</h2><RefreshButton disabled={busy} loading={usageLoading} refresh={loadUsage} /></div>
-        <p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>
+        {#if !hasPageHeader}<p class="muted">{t($locale, 'data_sources.section.usage_hint')}</p>{/if}
         {#if usageError}<div class="error" role="alert">{t($locale, 'data_sources.usage.load_failed')}: {message(usageError)}{#if usageLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if usageLoading && !usageLoaded}<p class="initial-load-status" role="status">{t($locale, 'activity.refreshing')}</p>{/if}
         {#if usageLoaded}{@render usageItems(usage)}{/if}
@@ -635,6 +681,9 @@
     </form>{/if}
 </dialog>
 <style>
+    /* Navigation focuses the section title for screen readers. Only the
+       controls on either side of it are interactive. */
+    .page-header h1[tabindex="-1"]:focus { outline: none; box-shadow: none; }
     .data-tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; justify-self: start; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 10px; }
     .data-tabs button { flex: 0 1 auto; min-height: 30px; border: 1px solid transparent; border-radius: 8px; padding-inline: 14px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-base) ease, color var(--motion-fast) ease, box-shadow var(--motion-base) ease; }
     .data-tabs button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
@@ -656,9 +705,6 @@
     .source-footer .danger { margin-inline-end: auto; }
     .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
     p { margin: 0; } .source h2 { font-size: 16px; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
-    .source-empty { display: grid; justify-items: center; gap: 10px; padding: clamp(40px, 8vh, 80px) 20px; text-align: center; }
-    .source-empty h2 { font-size: 15px; font-weight: 600; color: var(--content); margin: 2px 0 0; }
-    .source-empty .muted { max-width: 460px; margin: 0; color: var(--content); font-size: 14px; line-height: 1.65; text-wrap: balance; }
     .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: 13px; }
     .data-panel.card > .row.between h2 { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
     .data-panel.card > .row.between :global(button) { min-height: 30px; padding: 4px 12px; font-size: 12.5px; font-weight: 500; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
@@ -757,21 +803,24 @@
         min-width: 0;
     }
     .hub-hero-head { min-height: 44px; padding-block: 6px; flex-wrap: wrap; }
-    .hub-hero-title, .hub-host-name, .hub-counter-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .hub-hero-title strong { font-size: 15px; font-weight: 600; }
+    .hub-hero-title, .hub-counter-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .hub-hero-title strong { font-size: 15px; font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
     .hub-hero-count, .hub-recent-all { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
     .hub-hero-count { font-variant-numeric: tabular-nums; margin-inline-start: auto; }
-    .hub-hero-title :global(.prototype-icon), .hub-host-icon, .hub-counter-head { color: var(--muted); }
-    .hub-host-inset, .hub-source-row, .hub-recent-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; }
-    .hub-host-inset { padding-block: 12px; }
-    .hub-host-icon { display: inline-flex; flex: none; }
-    .hub-host-copy { flex: 1; min-width: 0; display: grid; gap: 2px; }
-    .hub-host-name strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-    .hub-host-copy small { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-    .hub-host-inset, .hub-source-row { border-top: 1px solid var(--row-divider); }
+    .hub-hero-title :global(.prototype-icon), .hub-counter-head { color: var(--muted); }
+    .hub-source-row, .hub-recent-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; }
+    .hub-source-row { border-top: 1px solid var(--row-divider); }
     .hub-source-row { padding-block: 8px; }
     .hub-source-list { min-width: 0; }
-    .hub-source-empty-row .hub-row-name { color: var(--content); }
+    .hub-source-add {
+        width: 100%; justify-content: flex-start; padding-inline: 0; text-align: start; color: var(--content);
+        font-size: var(--text-body); font-weight: 500; white-space: normal; overflow-wrap: anywhere;
+        border: 0; border-top: 1px solid var(--row-divider); border-radius: 0; background: transparent;
+    }
+    .hub-failure { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 12px 16px;
+        border-radius: var(--panel-radius); background: var(--surface); }
+    .hub-failure span { flex: 1 1 12em; overflow-wrap: anywhere; }
+    .hub-failure button { margin-inline-start: auto; }
     .hub-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
     .hub-dot.is-ok { background: var(--success); }
     .hub-dot.is-warn { background: var(--warning); }
@@ -779,10 +828,17 @@
     .hub-row-meta, .hub-recent-time { max-width: 42%; font-size: 13px; color: var(--muted); text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .hub-row-meta.is-warn { color: var(--warning); font-weight: 550; }
     .hub-chevron { flex: none; color: var(--muted); font-size: 16px; line-height: 1; }
-    .hub-counters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-    .hub-counter-card { display: grid; align-content: space-between; gap: 14px; padding: 14px 16px; }
+    .hub-counters { display: flex; flex-wrap: wrap; gap: 12px; }
+    .hub-counter-card {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-content: space-between;
+        flex: 1 1 max-content;
+        gap: 14px;
+        padding: 14px 16px;
+    }
     .hub-counter-head { font-size: 14px; font-weight: 550; }
-    .hub-counter-head span { color: var(--content); overflow-wrap: anywhere; }
+    .hub-counter-head span { min-width: 0; color: var(--content); overflow-wrap: anywhere; text-wrap: balance; }
     .hub-counter-num { font-size: 28px; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
     .hub-recent-section { display: grid; gap: 4px; }
     .hub-recent-head h2, .hub-group-label { font-size: 14px; font-weight: 600; color: var(--content); margin: 0; }

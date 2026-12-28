@@ -1,0 +1,35 @@
+{
+  "popupTitle": {
+    "message": "Nola 브라우저 연결"
+  },
+  "extensionDescription": {
+    "message": "이 컴퓨터의 Nola가 로컬 브리지를 통해 Chrome 탭을 사용할 수 있도록 합니다."
+  },
+  "retry": {
+    "message": "다시 연결"
+  },
+  "connecting": {
+    "message": "연결 중"
+  },
+  "connectingHint": {
+    "message": "로컬 브리지의 응답을 기다리는 중입니다."
+  },
+  "connected": {
+    "message": "로컬 브리지 연결됨"
+  },
+  "connectedHint": {
+    "message": "로그인한 사이트를 사용하려면 Nola에 현재 Chrome에서 열어 달라고 하세요."
+  },
+  "disconnected": {
+    "message": "연결되지 않음"
+  },
+  "disconnectedHint": {
+    "message": "이 컴퓨터에서 Nola를 열고 브라우저 브리지가 설치되어 있는지 확인하세요. 확장 프로그램이 자동으로 다시 시도합니다."
+  },
+  "unavailable": {
+    "message": "로컬 연결을 사용할 수 없음"
+  },
+  "unavailableHint": {
+    "message": "Chrome 확장 프로그램 설정에서 Nola가 이 컴퓨터의 앱과 통신할 수 있는지 확인하세요."
+  }
+}

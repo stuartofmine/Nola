@@ -42,7 +42,8 @@ internal object AndroidCoreAgentTurnRunner {
         }
         val effort = if (enableThinking && cfg.executionCapabilities.reasoning) cfg.reasoningSelection?.str("value") ?: "medium" else null
         return buildJsonObject {
-            put("protocol", protocol); put("endpoint", cfg.baseUrl); put("api_key", cfg.apiKey); put("model", cfg.model)
+            put("protocol", protocol); put("endpoint", cfg.chatGptPlan?.account ?: cfg.baseUrl); put("model", cfg.model)
+            if (cfg.chatGptPlan == null) put("api_key", cfg.apiKey)
             put("max_output_tokens", cfg.maxCompletionTokens); put("context_window", model.parameters.maxContextTokens)
             if (cfg.executionCapabilities.samplingParameters) {
                 put("temperature", cfg.temperature.toDouble()); put("top_p", cfg.topP.toDouble()); cfg.topK?.let { put("top_k", it) }

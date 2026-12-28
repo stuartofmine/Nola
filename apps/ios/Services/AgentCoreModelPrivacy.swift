@@ -50,7 +50,13 @@ nonisolated func coreToolPresentationMeta(_ toolName: String) -> CoreToolPresent
     #endif
 }
 
-/// Single-source Rust Core remote LLM streaming client for iOS (`nola-llm`).
+/// The account owner opens the stream without exposing credentials. The
+/// shared client takes ownership of the returned stream, never the application.
+nonisolated protocol CoreAccountStreamSource: Sendable {
+    func startAccountStream(_ request: Data) throws -> OpaquePointer
+}
+
+/// Remote LLM streaming client shared by the Apple targets.
 nonisolated enum CoreRemoteLlmStreamClient {
     static var isAvailable: Bool {
         #if canImport(NolaCore)
@@ -62,6 +68,7 @@ nonisolated enum CoreRemoteLlmStreamClient {
 
     static func stream(
         payload: [String: Any],
+        application: (any CoreAccountStreamSource)? = nil,
         producer: LLMStreamProducerControl? = nil
     ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -69,23 +76,20 @@ nonisolated enum CoreRemoteLlmStreamClient {
                 #if canImport(NolaCore)
                 do {
                     let reqData = try JSONSerialization.data(withJSONObject: payload)
-                    var errPtr: UnsafeMutablePointer<CChar>? = nil
-                    let handle = reqData.withUnsafeBytes { bytes in
-                        nola_core_llm_stream_start(
-                            bytes.bindMemory(to: UInt8.self).baseAddress,
-                            bytes.count,
-                            &errPtr
-                        )
-                    }
-                    if let errPtr {
-                        let msg = String(cString: errPtr)
-                        nola_core_free_c_string(errPtr)
-                        if handle == nil {
-                            throw NolaError.llm(.invalidInput(reason: msg))
+                    let handle: OpaquePointer
+                    if let application {
+                        handle = try application.startAccountStream(reqData)
+                    } else {
+                        var errPtr: UnsafeMutablePointer<CChar>? = nil
+                        let stream = reqData.withUnsafeBytes { bytes in
+                            nola_core_llm_stream_start(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &errPtr)
                         }
-                    }
-                    guard let handle else {
-                        throw NolaError.llm(.invalidResponse(reason: "Core LLM stream failed to start"))
+                        defer { if let errPtr { nola_core_free_c_string(errPtr) } }
+                        guard let stream else {
+                            if let errPtr { throw NolaError.llm(.invalidInput(reason: String(cString: errPtr))) }
+                            throw NolaError.llm(.notConfigured)
+                        }
+                        handle = stream
                     }
                     defer {
                         nola_core_llm_stream_cancel(handle)
