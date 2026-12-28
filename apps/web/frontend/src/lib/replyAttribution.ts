@@ -33,14 +33,30 @@ export interface ReplyAttributionInput {
 
 const KNOWN_BACKEND_DISPLAY_NAMES: Record<string, string> = {
     codex: 'Codex',
-    antigravity: 'Antigravity',
-    agy: 'Antigravity',
+    antigravity: 'Antigravity CLI',
+    agy: 'Antigravity CLI',
     claude_code: 'Claude Code',
     'claude-code': 'Claude Code',
     claude: 'Claude Code',
     opencode: 'OpenCode',
     open_code: 'OpenCode',
     'open-code': 'OpenCode',
+    dsh: 'DeepSeek Harness',
+    deepseek_harness: 'DeepSeek Harness',
+    'deepseek-harness': 'DeepSeek Harness',
+    cursor_agent: 'Cursor Agent',
+    'cursor-agent': 'Cursor Agent',
+    cursor: 'Cursor Agent',
+    kimi_code: 'Kimi Code',
+    'kimi-code': 'Kimi Code',
+    kimi: 'Kimi Code',
+    qwen_code: 'Qwen Code',
+    'qwen-code': 'Qwen Code',
+    qwen: 'Qwen Code',
+    copilot_cli: 'GitHub Copilot CLI',
+    'copilot-cli': 'GitHub Copilot CLI',
+    copilot: 'GitHub Copilot CLI',
+    goose: 'Goose',
 };
 
 const VALID_KINDS = new Set<ReplyAttributionKind>([

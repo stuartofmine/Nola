@@ -1009,6 +1009,7 @@ nonisolated final class MacApplicationPort:
         let canonicalDatabaseURL = databaseURL.standardizedFileURL
         self.databaseURL = canonicalDatabaseURL
         serviceClient = try MacApplicationServiceClient(databaseURL: canonicalDatabaseURL)
+        serviceClient.installRelayTransportHooks()
     }
 
     func assistantJournalReceptionState(sourceHostID: String, through: MacAssistantJournalCursor) throws -> MacAssistantJournalReceptionState {

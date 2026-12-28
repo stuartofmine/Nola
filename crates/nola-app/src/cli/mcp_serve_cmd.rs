@@ -110,12 +110,36 @@ fn build_mcp_call_content(res: &nola_types::ToolExecutionResult) -> Vec<Value> {
 pub(super) fn handle_mcp_serve_cmd(
     suite: &Arc<ModulesSuite>,
     workspace: &Path,
+    rest: &[String],
 ) -> Result<u8, String> {
     crate::execution_backends::ensure_external_expert_runner_registered();
     crate::execution_backends::hydrate_external_provider_env_policies(&suite.store);
 
+    let mut conv_id: Option<&str> = None;
+    let mut idx = 0;
+    while idx < rest.len() {
+        if rest[idx] == "--conversation" {
+            conv_id = rest.get(idx + 1).map(String::as_str).map(str::trim).filter(|s| !s.is_empty());
+            idx += 2;
+        } else if let Some(val) = rest[idx].strip_prefix("--conversation=") {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                conv_id = Some(trimmed);
+            }
+            idx += 1;
+        } else {
+            idx += 1;
+        }
+    }
+
+    let env_conv_id = std::env::var("NOLA_MCP_CONVERSATION_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let effective_conv_id = conv_id.or(env_conv_id.as_deref());
+
     let cfg = crate::config::load_active_config(&suite.store);
-    let turn_policy = crate::turn_context::resolve_turn_policy(&suite.store, &cfg, None, None, None);
+    let turn_policy = crate::turn_context::resolve_turn_policy(&suite.store, &cfg, effective_conv_id, None, None);
     let policy = crate::turn_context::hydrate_effective_policy(
         &suite.store,
         workspace,

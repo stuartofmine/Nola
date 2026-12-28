@@ -151,6 +151,7 @@ pub struct RelayPeerSession {
     active_relay_idx: Arc<AtomicUsize>,
     connected: Arc<AtomicBool>,
     tx_seq: Arc<AtomicU64>,
+    inbound_dedup: Mutex<super::desktop_bridge::SeqDedupWindow>,
     response_cache: Mutex<super::blocks::Cache>,
     last_snapshot: Arc<Mutex<Option<Value>>>,
     dispatch_notify: Arc<Mutex<Option<mpsc::Sender<Value>>>>,
@@ -254,6 +255,7 @@ impl RelayPeerSession {
             active_relay_idx,
             connected,
             tx_seq,
+            inbound_dedup: Mutex::new(super::desktop_bridge::SeqDedupWindow::new()),
             response_cache: Mutex::default(),
             last_snapshot,
             dispatch_notify,
@@ -686,6 +688,14 @@ impl RelayPeerSession {
         let Ok(plain) = open_relay_frame(&self.session_key, subject, &frame) else {
             return;
         };
+        if !self
+            .inbound_dedup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accept(frame.seq)
+        {
+            return;
+        }
         let Ok(msg) = serde_json::from_slice::<Value>(&plain) else {
             return;
         };
@@ -946,12 +956,22 @@ fn handle_proxy_http(
         if k == "accept" && v.to_ascii_lowercase().contains("text/event-stream") {
             wants_stream = true;
         }
-        if matches!(k.as_str(), "accept" | "accept-language" | "content-type" | "prefer" | "last-event-id" | "x-nola-handoff-key") {
+        if matches!(
+            k.as_str(),
+            "accept"
+                | "accept-language"
+                | "content-type"
+                | "prefer"
+                | "last-event-id"
+                | "x-nola-handoff-key"
+                | "x-nola-client-platform"
+                | "x-nola-mobile-client"
+        ) {
             headers.insert(k, Value::String(v));
         }
     }
 
-    let is_approve = path.contains("/approvals/") || path.contains("/questions/");
+    let is_approve = super::desktop_bridge::is_approve_http_path(&path);
     let subject = if is_approve {
         format!("nola.r.{}.approve", session.pairing.room_id)
     } else {

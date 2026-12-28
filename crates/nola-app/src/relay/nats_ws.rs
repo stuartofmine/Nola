@@ -218,13 +218,30 @@ impl NatsWsClient {
         };
         let host = parsed.host_str().ok_or("ws url missing host")?;
         let port = parsed.port().unwrap_or(if use_tls { 443 } else { 80 });
-        let addr = format!("{host}:{port}")
+        let addrs: Vec<_> = format!("{host}:{port}")
             .to_socket_addrs()
             .map_err(|e| format!("dns resolve failed: {e}"))?
-            .next()
-            .ok_or("no socket address resolved")?;
-        let tcp = TcpStream::connect_timeout(&addr, connect_timeout)
-            .map_err(|e| format!("tcp connect failed: {e}"))?;
+            .collect();
+        if addrs.is_empty() {
+            return Err("no socket address resolved".into());
+        }
+        let mut last_err = None;
+        let mut tcp_opt = None;
+        for addr in addrs {
+            match TcpStream::connect_timeout(&addr, connect_timeout) {
+                Ok(stream) => {
+                    tcp_opt = Some(stream);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let tcp = tcp_opt.ok_or_else(|| {
+            format!(
+                "tcp connect failed: {}",
+                last_err.map(|e| e.to_string()).unwrap_or_else(|| "no reachable address".into())
+            )
+        })?;
         let _ = tcp.set_nodelay(true);
         let _ = tcp.set_write_timeout(Some(connect_timeout));
         let _ = tcp.set_read_timeout(Some(connect_timeout));

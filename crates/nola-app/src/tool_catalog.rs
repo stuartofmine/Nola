@@ -46,11 +46,7 @@ pub(crate) fn register_mcp(
                 return true;
             }
             let is_self_cmd = server.id.eq_ignore_ascii_case("nola")
-                || server
-                    .args
-                    .last()
-                    .map(String::as_str)
-                    .is_some_and(|a| a == "mcp-serve");
+                || server.args.iter().any(|a| a == "mcp-serve");
             !is_self_cmd
         })
         .filter_map(|mut server| {

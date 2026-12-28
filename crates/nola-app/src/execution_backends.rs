@@ -373,11 +373,17 @@ fn external_catalog_cache_path() -> PathBuf {
 }
 
 fn external_catalog_env_fingerprint() -> String {
-    let mut parts = Vec::with_capacity(SUPPORTED_EXTERNAL_AGENTS.len() + 2);
+    let mut parts = Vec::with_capacity(SUPPORTED_EXTERNAL_AGENTS.len() * 2 + 2);
     for spec in SUPPORTED_EXTERNAL_AGENTS {
         if let Some(key) = spec.binary_env_override {
             let val = std::env::var(key).unwrap_or_default();
             parts.push(format!("{key}={val}"));
+        }
+        let custom_bin = cached_agent_profile(spec.canonical_id)
+            .custom_binary_path
+            .unwrap_or_default();
+        if !custom_bin.is_empty() {
+            parts.push(format!("custom_bin:{}={custom_bin}", spec.canonical_id));
         }
     }
     parts.push(format!(
@@ -793,9 +799,14 @@ pub fn set_external_agent_profile(
         .set_kv(KV_EXTERNAL_AGENT_PROFILES, &serialized)
         .map_err(|e| format!("failed to persist agent profile: {e}"))?;
     hydrate_external_agent_profiles(store);
-    // Invalidate unified catalog cache so custom_binary_path takes effect immediately.
+    // Invalidate unified catalog cache (memory + disk) and usage snapshot cache so
+    // custom_binary_path and env changes take effect immediately.
     if let Ok(mut guard) = unified_catalog_cache().lock() {
         *guard = None;
+    }
+    let _ = std::fs::remove_file(external_catalog_cache_path());
+    if let Ok(mut guard) = query_usage_snapshot_cache().lock() {
+        guard.clear();
     }
     get_external_agent_profile_json(store, &key)
 }
@@ -4622,16 +4633,39 @@ fn push_flag_opt(args: &mut Vec<String>, flag: &str, value: Option<&str>) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExternalTurnPolicy {
+    pub permission_profile: nola_types::PermissionProfile,
+    pub plan_mode: bool,
+}
+
+impl Default for ExternalTurnPolicy {
+    fn default() -> Self {
+        Self {
+            permission_profile: nola_types::PermissionProfile::WorkspaceAuto,
+            plan_mode: false,
+        }
+    }
+}
+
+impl ExternalTurnPolicy {
+    fn allows_auto_approve(self) -> bool {
+        !self.plan_mode && self.permission_profile != nola_types::PermissionProfile::Cautious
+    }
+}
+
 pub(crate) fn build_external_agent_args(
     agent: ExternalAgentId,
     prompt: &str,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
+    turn_policy: ExternalTurnPolicy,
 ) -> Vec<String> {
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let clean_effort = sanitize_reasoning_effort(reasoning_effort);
     let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let auto_approve = turn_policy.allows_auto_approve();
 
     let mut args: Vec<String> = Vec::new();
     match agent {
@@ -4641,6 +4675,9 @@ pub(crate) fn build_external_agent_args(
                 args.push("resume".into());
             }
             args.extend(["--json", "--skip-git-repo-check"].map(String::from));
+            if turn_policy.plan_mode {
+                args.extend(["--sandbox".into(), "read-only".into()]);
+            }
             push_flag_opt(&mut args, "--model", clean_model);
             if let Some(effort) = clean_effort {
                 args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
@@ -4654,6 +4691,9 @@ pub(crate) fn build_external_agent_args(
                 ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
                     .map(String::from),
             );
+            if turn_policy.plan_mode {
+                args.extend(["--permission-mode".into(), "plan".into()]);
+            }
             push_flag_opt(&mut args, "--model", clean_model);
             push_flag_opt(&mut args, "--effort", clean_effort);
             push_flag_opt(&mut args, "--resume", clean_session);
@@ -4686,43 +4726,51 @@ pub(crate) fn build_external_agent_args(
             args.push(prompt.into());
         }
         ExternalAgentId::Dsh => {
-            args.extend(
-                ["--profile", "headless", "--json", "--approval-policy", "never"].map(String::from),
-            );
+            args.extend(["--profile", "headless", "--json"].map(String::from));
+            if auto_approve {
+                args.extend(["--approval-policy".into(), "never".into()]);
+            }
             push_flag_opt(&mut args, "--session-id", clean_session);
             args.push("--".into());
             args.push(prompt.into());
         }
         ExternalAgentId::CursorAgent => {
-            args.extend(["-p", "--output-format", "stream-json", "--force"].map(String::from));
+            args.extend(["-p", "--output-format", "stream-json"].map(String::from));
+            if auto_approve {
+                args.push("--force".into());
+            }
             push_flag_opt(&mut args, "--model", clean_model);
             push_flag_opt(&mut args, "--resume", clean_session);
             args.push("--".into());
             args.push(prompt.into());
         }
         ExternalAgentId::KimiCode => {
-            args.extend(["--yolo", "--output-format", "stream-json"].map(String::from));
+            if auto_approve {
+                args.push("--yolo".into());
+            }
+            args.extend(["--output-format", "stream-json"].map(String::from));
             push_flag_opt(&mut args, "--model", clean_model);
             push_flag_opt(&mut args, "--session", clean_session);
             args.extend(["-p".into(), prompt.into()]);
         }
         ExternalAgentId::QwenCode => {
             args.extend(
-                [
-                    "--output-format",
-                    "stream-json",
-                    "--include-partial-messages",
-                    "--approval-mode",
-                    "yolo",
-                ]
-                .map(String::from),
+                ["--output-format", "stream-json", "--include-partial-messages"].map(String::from),
             );
+            if turn_policy.plan_mode {
+                args.extend(["--approval-mode".into(), "plan".into()]);
+            } else if auto_approve {
+                args.extend(["--approval-mode".into(), "yolo".into()]);
+            }
             push_flag_opt(&mut args, "--model", clean_model);
             push_flag_opt(&mut args, "--resume", clean_session);
             args.extend(["-p".into(), prompt.into()]);
         }
         ExternalAgentId::CopilotCli => {
-            args.extend(["--output-format", "json", "--allow-all-tools"].map(String::from));
+            args.extend(["--output-format", "json"].map(String::from));
+            if auto_approve {
+                args.push("--allow-all-tools".into());
+            }
             push_flag_opt(&mut args, "--model", clean_model);
             push_flag_opt(&mut args, "--resume", clean_session);
             args.extend(["-p".into(), prompt.into()]);
@@ -4860,10 +4908,12 @@ fn run_codex_app_server_turn<F>(
     prompt: &str,
     workspace: &Path,
     db_path: Option<&Path>,
+    conversation_id: Option<&str>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
     enable_mcp_bridge: bool,
+    turn_policy: ExternalTurnPolicy,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     on_event: &mut F,
 ) -> CodexAppServerAttempt
@@ -4881,6 +4931,11 @@ where
 
     let mut cmd = build_windows_safe_command(bin_path);
     apply_provider_execution_env("codex", &mut cmd);
+    if enable_mcp_bridge {
+        if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.env("NOLA_MCP_CONVERSATION_ID", cid);
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -4916,7 +4971,9 @@ where
         app_server_args.extend(profile.extra_args.iter().cloned());
     }
     if enable_mcp_bridge {
-        if let Some((nola_exe_str, mcp_args)) = resolve_nola_mcp_bridge_command(workspace, db_path) {
+        if let Some((nola_exe_str, mcp_args)) =
+            resolve_nola_mcp_bridge_command(workspace, db_path)
+        {
             let args_toml = mcp_args
                 .iter()
                 .map(|a| toml_quote(a))
@@ -5142,10 +5199,20 @@ where
 
     // 2. Start or resume thread
     let workspace_str = workspace.to_string_lossy().into_owned();
+    let codex_approval_policy = if turn_policy.allows_auto_approve() {
+        "never"
+    } else {
+        "on-request"
+    };
+    let codex_sandbox = if turn_policy.plan_mode {
+        "read-only"
+    } else {
+        "workspace-write"
+    };
     let mut thread_params = json!({
         "cwd": workspace_str,
-        "approvalPolicy": "never",
-        "sandbox": "workspace-write",
+        "approvalPolicy": codex_approval_policy,
+        "sandbox": codex_sandbox,
     });
     if let Some(m) = clean_model {
         thread_params["model"] = json!(m);
@@ -5238,7 +5305,7 @@ where
         "threadId": active_thread_id,
         "input": [{ "type": "text", "text": prompt }],
         "cwd": workspace.to_string_lossy(),
-        "approvalPolicy": "never",
+        "approvalPolicy": codex_approval_policy,
     });
     if let Some(m) = clean_model {
         turn_params["model"] = json!(m);
@@ -5604,15 +5671,18 @@ pub(crate) fn read_external_agent_mcp_bridge_enabled(store: &nola_store::Store) 
         .unwrap_or(true)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_external_agent_turn<F>(
     backend: &str,
     prompt: &str,
     workspace: &std::path::Path,
     db_path: Option<&std::path::Path>,
+    conversation_id: Option<&str>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
     enable_mcp_bridge: bool,
+    turn_policy: ExternalTurnPolicy,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     mut on_event: F,
 ) -> Result<ExternalAgentRunResult, String>
@@ -5632,10 +5702,12 @@ where
             prompt,
             workspace,
             db_path,
+            conversation_id,
             external_model,
             reasoning_effort,
             external_session_id,
             enable_mcp_bridge,
+            turn_policy,
             cancel,
             &mut on_event,
         );
@@ -5662,10 +5734,12 @@ where
             prompt,
             workspace,
             db_path,
+            conversation_id,
             external_model,
             reasoning_effort,
             external_session_id,
             enable_mcp_bridge,
+            turn_policy,
             cancel,
             &mut guarded_on_event,
         )
@@ -5680,10 +5754,12 @@ where
                 prompt,
                 workspace,
                 db_path,
+                conversation_id,
                 external_model,
                 None,
                 external_session_id,
                 enable_mcp_bridge,
+                turn_policy,
                 cancel,
                 &mut on_event,
             );
@@ -5764,15 +5840,21 @@ fn resolve_nola_mcp_bridge_command(
 /// so external agents (Claude Code, Codex, OpenCode) can invoke Nola's native product
 /// tools (automations, long-term memory, data sources, goals, messaging, skills) while
 /// staying strictly isolated in their own CLI runtime.
+#[allow(clippy::too_many_arguments)]
 fn attach_nola_mcp_bridge(
     agent: ExternalAgentId,
     bin_path: &Path,
     workspace: &Path,
     db_path: Option<&Path>,
+    conversation_id: Option<&str>,
+    turn_policy: ExternalTurnPolicy,
     cmd: &mut std::process::Command,
     args: &mut Vec<String>,
 ) -> Option<TempMcpConfigGuard> {
     let (nola_exe_str, mcp_args) = resolve_nola_mcp_bridge_command(workspace, db_path)?;
+    if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.env("NOLA_MCP_CONVERSATION_ID", cid);
+    }
 
     match agent {
         ExternalAgentId::ClaudeCode => {
@@ -5880,7 +5962,7 @@ fn attach_nola_mcp_bridge(
                     &[],
                 );
             }
-            if !args.iter().any(|a| a == "--approve-mcps") {
+            if turn_policy.allows_auto_approve() && !args.iter().any(|a| a == "--approve-mcps") {
                 let insert_at = args
                     .iter()
                     .position(|a| a == "--")
@@ -5998,6 +6080,11 @@ fn sync_json_mcp_servers_entry(
     mcp_args: &[String],
     extra_fields: &[(&str, Value)],
 ) {
+    static GLOBAL_MCP_CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let _guard = GLOBAL_MCP_CONFIG_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let Some(config_dir) = config_path.parent() else {
         return;
     };
@@ -6047,9 +6134,7 @@ fn sync_json_mcp_servers_entry(
             .get("nola")
             .and_then(|v| v.get("args"))
             .and_then(Value::as_array)
-            .and_then(|arr| arr.last())
-            .and_then(Value::as_str)
-            == Some("mcp-serve");
+            .is_some_and(|arr| arr.iter().any(|a| a.as_str() == Some("mcp-serve")));
         if !is_nola_managed {
             return;
         }
@@ -6078,15 +6163,18 @@ fn effective_command_home(cmd: &std::process::Command) -> Option<PathBuf> {
         .or_else(home_dir)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_external_agent_turn_once<F>(
     backend: &str,
     prompt: &str,
     workspace: &std::path::Path,
     db_path: Option<&std::path::Path>,
+    conversation_id: Option<&str>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
     enable_mcp_bridge: bool,
+    turn_policy: ExternalTurnPolicy,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     on_event: &mut F,
 ) -> Result<ExternalAgentRunResult, String>
@@ -6111,10 +6199,12 @@ where
             prompt,
             workspace,
             db_path,
+            conversation_id,
             external_model,
             reasoning_effort,
             external_session_id,
             enable_mcp_bridge,
+            turn_policy,
             cancel,
             on_event,
         ) {
@@ -6136,19 +6226,29 @@ where
         external_model,
         reasoning_effort,
         external_session_id,
+        turn_policy,
     );
     let profile = cached_agent_profile(&normalized);
     if !profile.extra_args.is_empty() {
         let insert_at = args
             .iter()
-            .position(|a| a == "--" || a == "-p")
+            .position(|a| a == "--" || a == "-p" || a == "--text")
             .unwrap_or_else(|| args.len().saturating_sub(1));
         for (offset, extra) in profile.extra_args.iter().enumerate() {
             args.insert(insert_at + offset, extra.clone());
         }
     }
     let _mcp_bridge_guard = if enable_mcp_bridge {
-        attach_nola_mcp_bridge(agent, &bin_path, workspace, db_path, &mut cmd, &mut args)
+        attach_nola_mcp_bridge(
+            agent,
+            &bin_path,
+            workspace,
+            db_path,
+            conversation_id,
+            turn_policy,
+            &mut cmd,
+            &mut args,
+        )
     } else {
         if agent == ExternalAgentId::Antigravity {
             if let Some(home) = effective_command_home(&cmd) {
@@ -6171,12 +6271,19 @@ where
         None
     };
     if agent == ExternalAgentId::Goose {
-        cmd.env("GOOSE_MODE", "auto");
+        let goose_mode = if turn_policy.plan_mode {
+            "chat"
+        } else if turn_policy.allows_auto_approve() {
+            "auto"
+        } else {
+            "approve"
+        };
+        cmd.env("GOOSE_MODE", goose_mode);
         if let Some(m) = clean_model {
             cmd.env("GOOSE_MODEL", m);
         }
     }
-    if agent == ExternalAgentId::OpenCode {
+    if agent == ExternalAgentId::OpenCode && turn_policy.allows_auto_approve() {
         let oc_caps = opencode_cli_caps(&bin_path);
         if oc_caps.auto_approve && !args.iter().any(|a| a == "--auto") {
             let insert_at = if args.first().map(String::as_str) == Some("run") { 1 } else { 0 };
@@ -6616,20 +6723,39 @@ pub(crate) fn ensure_external_expert_runner_registered() {
             |owner, req: nola_engine::expert_executor::ExternalExpertTurnRequest,
              on_delta: &mut dyn FnMut(nola_types::ModelStreamDelta)| {
                 let mut acc_reasoning = String::new();
-                let enable_mcp_bridge = match owner {
-                    Some((store, id)) => conversation_mcp_bridge_enabled(store, id),
+                let (enable_mcp_bridge, db_path, conv_id, turn_policy) = match owner {
+                    Some((store, id)) => {
+                        let cfg = crate::config::load_active_config(store);
+                        let resolved =
+                            crate::turn_context::resolve_turn_policy(store, &cfg, Some(id), None, None);
+                        crate::turn_context::ensure_external_agent_allowed(&resolved)?;
+                        let plan_mode =
+                            crate::runtime_state::load_conversation_control_state(store, id)
+                                .plan_mode;
+                        (
+                            conversation_mcp_bridge_enabled(store, id),
+                            store.database_path().ok().flatten(),
+                            Some(id),
+                            ExternalTurnPolicy {
+                                permission_profile: resolved.effective_permission_profile,
+                                plan_mode,
+                            },
+                        )
+                    }
                     // Never inherit another conversation or database's last toggle.
-                    None => false,
+                    None => (false, None, None, ExternalTurnPolicy::default()),
                 };
                 let res = run_external_agent_turn(
                     &req.backend,
                     &req.prompt,
                     &req.workspace,
-                    None,
+                    db_path.as_deref(),
+                    conv_id,
                     req.model.as_deref(),
                     req.reasoning_effort.as_deref(),
                     None,
                     enable_mcp_bridge,
+                    turn_policy,
                     &req.cancel,
                     |ev| match ev {
                         ExternalAgentStreamEvent::TextDelta(t) => {

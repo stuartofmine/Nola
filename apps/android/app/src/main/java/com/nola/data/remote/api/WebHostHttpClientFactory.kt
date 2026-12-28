@@ -155,7 +155,11 @@ class WebHostHttpClientFactory @Inject constructor(
         }
         install(Logging) {
             level = LogLevel.INFO
-            sanitizeHeader { it.equals("X-Nola-Handoff-Key", ignoreCase = true) }
+            sanitizeHeader { header ->
+                header.equals("X-Nola-Handoff-Key", ignoreCase = true) ||
+                    header.equals("Authorization", ignoreCase = true) ||
+                    header.equals("X-Nola-Mobile-Auth", ignoreCase = true)
+            }
         }
     }.let { client -> if (certificateSha256 == null) tailcat?.route(client) ?: client else client }
 }

@@ -780,7 +780,11 @@ pub(super) fn handle_sse_chat_turn(
         } else {
             crate::macos_productivity::register_macos_productivity_tools(&mut registry);
         }
-        let discovered_mcp_tools = crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel), &conversation_id, false);
+        let discovered_mcp_tools = if is_external_turn {
+            Vec::new()
+        } else {
+            crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel), &conversation_id, false)
+        };
         let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
         for (spec, capability) in hybrid_device_tools {
             registry.register(Arc::new(DeviceToolProxy {
@@ -954,11 +958,15 @@ pub(super) fn handle_sse_chat_turn(
         let mut external_reported_model = turn_execution_model.clone();
         let run_res = if is_external_turn {
             let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
+            let ext_policy = crate::execution_backends::ExternalTurnPolicy {
+                permission_profile: run_cfg.policy.profile,
+                plan_mode: run_cfg.policy.plan_mode,
+            };
             crate::turn_context::run_external_agent_as_engine_turn(
                 &store, &conv_id_c, ext_backend, &prompt,
                 if auto_recall_memory { &raw_prompt } else { "" }, &effective_workspace_root,
                 turn_execution_model.as_deref(), turn_reasoning_effort.as_deref(),
-                turn_external_session_id.as_deref(), &cancel, true, on_sse_event,
+                turn_external_session_id.as_deref(), ext_policy, &cancel, true, on_sse_event,
                 |sid| send_sse(&tx, &json!({
                     "type": "status", "title": ext_backend,
                     "detail": "external_session_started", "text": sid, "session_id": conv_id_c

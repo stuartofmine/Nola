@@ -12,9 +12,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -42,9 +42,51 @@ const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_HTTP_CHUNK_BYTES: usize = 512 * 1024;
 pub(super) const MAX_HTTP_CHUNKS: usize = MAX_HTTP_RESPONSE_BYTES.div_ceil(MAX_HTTP_CHUNK_BYTES);
 const RECENT_LOG_RING_SIZE: usize = 20;
+const MAX_CONCURRENT_RELAY_DISPATCH: usize = 64;
+const BUNDLE_HELPER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) fn is_worker_http_path(path: &str) -> bool {
     path.starts_with("/api/workers/") || path.starts_with("/api/mobile/workers/")
+}
+
+pub(super) fn is_approve_http_path(path: &str) -> bool {
+    let raw = path.split('?').next().unwrap_or(path);
+    let normalized = raw.strip_prefix("/api/mobile/").map(|rest| format!("/api/{rest}"));
+    let p = normalized.as_deref().unwrap_or(raw);
+    p == "/api/chat/agent/v2/device-tool"
+        || (p.starts_with("/api/chat/conversations/")
+            && (p.ends_with("/permission")
+                || p.ends_with("/user-input")
+                || p.ends_with("/device-tool")
+                || p.contains("/approvals/")
+                || p.contains("/questions/")))
+}
+
+struct DispatchSlotGuard(Arc<AtomicUsize>);
+
+impl Drop for DispatchSlotGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_dispatch_slot(counter: &Arc<AtomicUsize>) -> Option<DispatchSlotGuard> {
+    let mut cur = counter.load(Ordering::Acquire);
+    while cur < MAX_CONCURRENT_RELAY_DISPATCH {
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(DispatchSlotGuard(Arc::clone(counter))),
+            Err(next) => cur = next,
+        }
+    }
+    None
+}
+
+fn initial_monotonic_seq() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(1)
+        .max(1)
 }
 
 enum RelaySender {
@@ -76,20 +118,20 @@ struct OutboundNatsMsg {
     payload: Vec<u8>,
 }
 
-struct SeqDedupWindow {
+pub(super) struct SeqDedupWindow {
     highest: u64,
     seen: VecDeque<u64>,
 }
 
 impl SeqDedupWindow {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             highest: 0,
             seen: VecDeque::with_capacity(256),
         }
     }
 
-    fn accept(&mut self, seq: u64) -> bool {
+    pub(super) fn accept(&mut self, seq: u64) -> bool {
         if seq == 0 {
             return false;
         }
@@ -144,6 +186,7 @@ pub struct DesktopRelayBridge {
     peers: Arc<Mutex<HashMap<String, PeerSessionState>>>,
     active_streams: Arc<Mutex<HashMap<(String, String), Arc<AtomicBool>>>>,
     active_bundle_hosts: Arc<Mutex<HashMap<String, ActiveBundleHost>>>,
+    in_flight_dispatches: Arc<AtomicUsize>,
     dispatch_seq: AtomicU64,
 }
 
@@ -155,6 +198,7 @@ impl DesktopRelayBridge {
             peers: Arc::new(Mutex::new(HashMap::new())),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             active_bundle_hosts: Arc::new(Mutex::new(HashMap::new())),
+            in_flight_dispatches: Arc::new(AtomicUsize::new(0)),
             dispatch_seq: AtomicU64::new(1),
         })
     }
@@ -522,7 +566,7 @@ impl DesktopRelayBridge {
             session_key,
             last_relay_idx: relay_idx,
             dedup: SeqDedupWindow::new(),
-            tx_seq: 1,
+            tx_seq: initial_monotonic_seq(),
             recent_events: VecDeque::with_capacity(RECENT_LOG_RING_SIZE),
         });
         if !peer.dedup.accept(frame.seq) {
@@ -597,13 +641,37 @@ impl DesktopRelayBridge {
                 Err(_) => return,
             };
 
-        // Keep long-lived streams and worker jobs off the socket reader.
+        // Keep long-lived streams and worker jobs off the socket reader, with a bounded slot cap.
         let is_approve_subject = subject == format!("nola.r.{}.approve", gen.identity.room_id);
+        let Some(slot_guard) = try_acquire_dispatch_slot(&self.in_flight_dispatches) else {
+            if matches!(sender, RelaySender::Mobile)
+                && payload.get("kind").and_then(Value::as_str) == Some("http.request")
+            {
+                if let Some(req_id) = payload.get("req_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let state_subject = format!("nola.r.{}.state", gen.identity.room_id);
+                    let _ = self.send_encrypted_to_peer(
+                        gen,
+                        &sender_id,
+                        &state_subject,
+                        &json!({
+                            "kind": "http.response",
+                            "req_id": req_id,
+                            "status": 503,
+                            "headers": { "content-type": "application/json" },
+                            "body_b64": BASE64_STD.encode(br#"{"error":"relay_bridge_busy"}"#),
+                        }),
+                        false,
+                    );
+                }
+            }
+            return;
+        };
         let bridge = Arc::clone(self);
         let gen = Arc::clone(gen);
         if let Err(err) = std::thread::Builder::new()
             .name("nola-relay-dispatch".into())
             .spawn(move || {
+                let _slot = slot_guard;
                 if gen.stop.load(Ordering::Acquire) {
                     return;
                 }
@@ -721,8 +789,8 @@ impl DesktopRelayBridge {
             return;
         }
 
-        // Defense-in-depth: .approve subject only serves approval/question resolution routes.
-        if is_approve_subject && !(path.contains("/approvals/") || path.contains("/questions/")) {
+        // Defense-in-depth: .approve subject only serves approval/question/device-tool resolution routes.
+        if is_approve_subject && !is_approve_http_path(path) {
             let _ = self.send_encrypted_to_peer(
                 gen,
                 peer_id,
@@ -740,7 +808,7 @@ impl DesktopRelayBridge {
         }
 
         // Defense-in-depth: mobile relay peers cannot mutate host relay configuration/pairings.
-        if path.starts_with("/api/relay/") && method != "GET" {
+        if (path.starts_with("/api/relay/") || path.starts_with("/api/mobile/relay/")) && method != "GET" {
             let _ = self.send_encrypted_to_peer(
                 gen,
                 peer_id,
@@ -785,7 +853,14 @@ impl DesktopRelayBridge {
                 let kl = k.to_ascii_lowercase();
                 if matches!(
                     kl.as_str(),
-                    "accept" | "accept-language" | "content-type" | "prefer" | "last-event-id" | "x-nola-handoff-key"
+                    "accept"
+                        | "accept-language"
+                        | "content-type"
+                        | "prefer"
+                        | "last-event-id"
+                        | "x-nola-handoff-key"
+                        | "x-nola-client-platform"
+                        | "x-nola-mobile-client"
                 ) {
                     if let Some(vs) = v.as_str() {
                         builder = builder.header(k.as_str(), vs);
@@ -859,26 +934,55 @@ impl DesktopRelayBridge {
                 false,
             );
 
-            // 150-200ms local stream coalescing per RFC-002 Section 3.3, flushing immediately on
-            // control/interactive events (StreamReset, approval_requested, question_requested, done, error).
+            // 150-200ms local stream coalescing per RFC-002 Section 3.3, flushing on timer even when
+            // upstream pauses, and immediately on control/interactive events.
+            let (line_tx, line_rx) = mpsc::sync_channel::<String>(64);
+            let reader_cancel = Arc::clone(&cancel);
+            let reader_stop = Arc::clone(&gen.stop);
+            let _ = std::thread::Builder::new()
+                .name("nola-relay-sse-read".into())
+                .spawn(move || {
+                    let mut reader = BufReader::new(resp);
+                    let mut line = String::new();
+                    loop {
+                        if reader_cancel.load(Ordering::Acquire) || reader_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        line.clear();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if line_tx.send(std::mem::take(&mut line)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+
             let mut batch = Vec::new();
             let mut batch_started = Instant::now();
-            let mut reader = BufReader::new(resp);
-            let mut line = String::new();
             loop {
                 if cancel.load(Ordering::Acquire) || gen.stop.load(Ordering::Acquire) {
                     break;
                 }
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
+                let wait = if batch.is_empty() {
+                    Duration::from_millis(250)
+                } else {
+                    SSE_BATCH_WINDOW.saturating_sub(batch_started.elapsed())
+                };
+                match line_rx.recv_timeout(wait) {
+                    Ok(line) => {
                         let urgent = line.contains("approval_requested")
                             || line.contains("question_requested")
+                            || line.contains("device_tool_request")
                             || line.contains("stream_reset")
                             || line.contains("StreamReset")
                             || line.contains("\"type\":\"done\"")
                             || line.contains("\"type\":\"error\"");
+                        if batch.is_empty() {
+                            batch_started = Instant::now();
+                        }
                         batch.extend_from_slice(line.as_bytes());
                         if urgent
                             || batch.len() >= 32 * 1024
@@ -894,7 +998,19 @@ impl DesktopRelayBridge {
                             batch_started = Instant::now();
                         }
                     }
-                    Err(_) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !batch.is_empty() {
+                            let chunk_msg = json!({
+                                "kind": "http.stream_chunk",
+                                "req_id": req_id,
+                                "data_b64": BASE64_STD.encode(&batch),
+                            });
+                            let _ = self.send_encrypted_to_peer(gen, peer_id, &log_subject, &chunk_msg, true);
+                            batch.clear();
+                            batch_started = Instant::now();
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
             let mut streams = self.active_streams.lock().unwrap_or_else(|e| e.into_inner());
@@ -1080,7 +1196,7 @@ impl DesktopRelayBridge {
                 .map_err(|(c, m)| format!("{c}: {m}"))
             }
             "worker.claim_bundle" => {
-                self.handle_worker_claim_bundle(&worker, payload)
+                self.handle_worker_claim_bundle(peer_id, &worker, payload)
             }
             "worker.bundle_fetched" => {
                 if let Some(lease_key) = payload["bundle_lease_id"].as_str() {
@@ -1092,7 +1208,7 @@ impl DesktopRelayBridge {
                 Ok(json!({ "ok": true }))
             }
             "worker.blob_request" => {
-                self.handle_worker_blob_request(relay_idx, gen, &worker, session_key, payload)
+                self.handle_worker_blob_request(relay_idx, gen, peer_id, &worker, session_key, payload)
             }
             other => Err(format!("unknown worker relay kind '{other}'")),
         };
@@ -1117,6 +1233,7 @@ impl DesktopRelayBridge {
 
     fn handle_worker_claim_bundle(
         &self,
+        peer_id: &str,
         worker: &verify_runtime::VerifyWorkerTokenRecord,
         payload: &Value,
     ) -> Result<Value, String> {
@@ -1170,9 +1287,9 @@ impl DesktopRelayBridge {
             }
         }
 
-        // Each download deletes its object. Parallel slots and different peers in
-        // the same run must never overwrite or delete one another's ciphertext.
-        let blob_id = format!("b_{}", hex::encode(random_bytes::<16>()?));
+        // Each download deletes its object and scopes ownership to peer_id so sibling
+        // workers in the same room can never read or delete one another's ciphertext.
+        let blob_id = format!("b_{peer_id}_{}", hex::encode(random_bytes::<16>()?));
         data_sources.push(json!({
             "type": "relay_blob_lazy",
             "blob_id": blob_id,
@@ -1236,12 +1353,31 @@ impl DesktopRelayBridge {
             .and_then(|_| stdin.flush())
             .map_err(|e| e.to_string())?;
 
-        // Keep stdin open on child by reattaching? No, hold stdin in a background thread until dropped.
-        let mut line = String::new();
-        BufReader::new(stdout)
-            .take(64 * 1024)
-            .read_line(&mut line)
-            .map_err(|e| format!("read bundle_host ready: {e}"))?;
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
+        let _ = std::thread::Builder::new()
+            .name("nola-tailcat-ready".into())
+            .spawn(move || {
+                let mut line = String::new();
+                let res = BufReader::new(stdout)
+                    .take(64 * 1024)
+                    .read_line(&mut line)
+                    .map(|_| line)
+                    .map_err(|e| format!("read bundle_host ready: {e}"));
+                let _ = ready_tx.send(res);
+            });
+        let line = match ready_rx.recv_timeout(BUNDLE_HELPER_READY_TIMEOUT) {
+            Ok(Ok(line)) => line,
+            Ok(Err(e)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("timed out waiting for nola-tailcat bundle_host ready".into());
+            }
+        };
         let parsed: Value = serde_json::from_str(&line).map_err(|e| format!("parse ready: {e}"))?;
         if parsed["event"] != "ready" {
             let _ = child.kill();
@@ -1274,6 +1410,7 @@ impl DesktopRelayBridge {
         &self,
         relay_idx: usize,
         gen: &BridgeGeneration,
+        peer_id: &str,
         worker: &verify_runtime::VerifyWorkerTokenRecord,
         session_key: &[u8; 32],
         payload: &Value,
@@ -1284,10 +1421,16 @@ impl DesktopRelayBridge {
         let epoch = payload["epoch"]
             .as_u64()
             .ok_or_else(|| "missing epoch".to_string())? as u32;
+        let expected_prefix = format!("b_{peer_id}_");
         let blob_id = payload["blob_id"]
             .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 96)
-            .ok_or_else(|| "missing blob_id".to_string())?;
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 96
+                    && s.starts_with(&expected_prefix)
+                    && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            })
+            .ok_or_else(|| "invalid or unauthorized blob_id".to_string())?;
 
         // Tear down any superseded tailcat bundle host for this transfer.
         if let Some(lease_key) = payload["bundle_lease_id"].as_str() {

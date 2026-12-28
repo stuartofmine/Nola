@@ -280,7 +280,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             throw MacApplicationServiceError.invalidResponse
         }
         let isProjectionQuery = Self.isProjectionQuery(commandType: commandType, arguments: command)
-        let ephemeral = commandType == "conversation_side_question"
+        let ephemeral = commandType == "conversation_side_question" || commandType == "relay_client_start"
         guard queryCancellation == nil || isProjectionQuery else { throw MacApplicationServiceError.invalidResponse }
         let request = makeEnvelope(requestID: requestID, commandType: commandType, arguments: command, expectedRevision: expectedRevision)
         var response: [String: Any]
@@ -328,6 +328,63 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             throw MacApplicationServiceError.revisionConflict(scope: scope, expected: expected, actual: actual)
         case "accepted": throw MacApplicationServiceError.outcomePending(requestID: requestID)
         default: throw MacApplicationServiceError.invalidResponse
+        }
+    }
+
+    func installRelayTransportHooks() {
+        NolaRelayClientTransport.tunnelStarter = { [weak self] pairingURL in
+            guard let self else { throw MacApplicationServiceError.rejected("Application service deallocated.") }
+            struct StartCmd: Encodable, Sendable {
+                let type = "relay_client_start"
+                let pairing_url: String
+            }
+            struct StartResult: Decodable, Sendable {
+                let tunnel_id: String
+                let local_origin: String
+                let logical_origin: String?
+                let local_access_token: String
+                let room_id: String
+            }
+            try Task.checkCancellation()
+            let cmdData = try JSONEncoder().encode(StartCmd(pairing_url: pairingURL))
+            let responseData: Data = try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS) {
+                    continuation.resume(with: Result {
+                        try self.execute(commandData: cmdData)
+                    })
+                }
+            }
+            let res = try JSONDecoder().decode(StartResult.self, from: responseData)
+            guard !res.tunnel_id.isEmpty, !res.local_access_token.isEmpty,
+                  res.room_id == AppleHostConnectionSetup.extractRelayRoomID(pairingURL),
+                  let localURL = AppleHostConnectionSetup.endpoint(res.local_origin),
+                  localURL.scheme == "http", localURL.host == "127.0.0.1", localURL.port != nil,
+                  localURL.path.isEmpty || localURL.path == "/",
+                  let logicalURL = AppleHostConnectionSetup.relayLogicalOrigin(roomID: res.room_id),
+                  res.logical_origin == nil || res.logical_origin == logicalURL.absoluteString else {
+                throw MacApplicationServiceError.invalidResponse
+            }
+            return NolaRelayTunnelEndpoint(
+                tunnelID: res.tunnel_id,
+                localOrigin: localURL,
+                logicalOrigin: logicalURL,
+                localAccessToken: res.local_access_token,
+                roomID: res.room_id
+            )
+        }
+        NolaRelayClientTransport.tunnelStopper = { [weak self] tunnelID in
+            guard let self else { return }
+            struct StopCmd: Encodable, Sendable {
+                let type = "relay_client_stop"
+                let tunnel_id: String?
+            }
+            guard let cmdData = try? JSONEncoder().encode(StopCmd(tunnel_id: tunnelID)) else { return }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS) {
+                    _ = try? self.execute(commandData: cmdData)
+                    continuation.resume()
+                }
+            }
         }
     }
 

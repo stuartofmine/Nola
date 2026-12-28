@@ -298,7 +298,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "agent" | "agents" | "room" | "rooms" | "orch" => {
                 agent_cmd::handle_agent_cmd(&store, &suite, &workspace, cmd, rest, opts.json_mode)
             }
-            "mcp-serve" => mcp_serve_cmd::handle_mcp_serve_cmd(&suite, &workspace),
+            "mcp-serve" => mcp_serve_cmd::handle_mcp_serve_cmd(&suite, &workspace, rest),
             "plugin" => handle_plugin_cmd(&store, &suite, &db_path, rest),
             "scheduler" => handle_scheduler_cmd(&store, &suite, &opts, rest),
             "run" => handle_run_subcommand(&store, &suite, &db_path, &workspace, &home, &opts, rest),

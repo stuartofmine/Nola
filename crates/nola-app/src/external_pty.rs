@@ -709,6 +709,16 @@ pub fn takeover_external_pty(
         .map_err(|e| ("storage_error", e.to_string()))?
         .filter(|_| !state.retired)
         .ok_or(("not_found", "conversation not found".to_string()))?;
+    let active_cfg = crate::config::load_active_config(store);
+    let resolved_policy = crate::turn_context::resolve_turn_policy(
+        store,
+        &active_cfg,
+        Some(&session.id),
+        None,
+        None,
+    );
+    crate::turn_context::ensure_external_agent_allowed(&resolved_policy)
+        .map_err(|msg| ("external_agents_denied", msg))?;
     let root = Path::new(&session.workspace_root);
     let workspace = workspace_override
         .unwrap_or(root)
