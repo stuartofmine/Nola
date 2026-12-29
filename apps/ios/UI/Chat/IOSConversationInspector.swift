@@ -44,6 +44,7 @@ struct IOSConversationInspector: View {
     let loadProgress: @MainActor (String) async throws -> IOSInspectorProgressSnapshot
     var submitGoalControl: (@MainActor (String, AppleGoalControl?) async throws -> Bool)? = nil
     var discardGoalControl: (@MainActor (String) async throws -> Void)? = nil
+    let controlDispatch: IOSDispatchControl
     let documents: [UserUploadedContextItem]
     let processingState: ChatProcessingState
     var initialObjective: String = ""
@@ -79,6 +80,7 @@ struct IOSConversationInspector: View {
     @State private var goalToCancel: AppleGoalControl?
     @State private var goalWake = Date().addingTimeInterval(3600)
     @State private var copiedResourceID: UserUploadedContextItem.ID?
+    @State private var dispatch = IOSDispatchModel()
 
     init(
         pane: IOSConversationInspectorPane, conversationID: String?,
@@ -86,12 +88,12 @@ struct IOSConversationInspector: View {
         loadProgress: @escaping @MainActor (String) async throws -> IOSInspectorProgressSnapshot,
         submitGoalControl: (@MainActor (String, AppleGoalControl?) async throws -> Bool)? = nil,
         discardGoalControl: (@MainActor (String) async throws -> Void)? = nil,
-        documents: [UserUploadedContextItem], processingState: ChatProcessingState,
+        controlDispatch: @escaping IOSDispatchControl, documents: [UserUploadedContextItem], processingState: ChatProcessingState,
         initialObjective: String = "", embeddedInNavigationStack: Bool = false
     ) {
         self.displayCache = displayCache
         self.pane = pane; self.conversationID = conversationID; self.loadProgress = loadProgress
-        self.submitGoalControl = submitGoalControl; self.discardGoalControl = discardGoalControl
+        self.submitGoalControl = submitGoalControl; self.discardGoalControl = discardGoalControl; self.controlDispatch = controlDispatch
         self.documents = documents; self.processingState = processingState
         self.initialObjective = initialObjective; self.embeddedInNavigationStack = embeddedInNavigationStack
         let cached = conversationID.flatMap { displayCache[$0] }
@@ -177,7 +179,8 @@ struct IOSConversationInspector: View {
                             }
                         }
                     }
-                    let currentTasks = facts?.task_projection?.items(for: conversationID ?? "") ?? []
+                    let allTasks = facts?.task_projection?.items(for: conversationID ?? "") ?? []
+                    let dispatched = allTasks.filter { $0.view != nil }, currentTasks = allTasks.filter { $0.view == nil }
                     if pane == .goals, facts?.goal_projection?.active == nil, supportsGoalControl, submitGoalControl != nil {
                         Section { goalControls }
                     }
@@ -215,6 +218,9 @@ struct IOSConversationInspector: View {
                         }
                     }
                     if pane != .goals {
+                        if let owner = conversationID, !dispatched.isEmpty {
+                            IOSDispatchedWork(tasks: dispatched, model: dispatch, control: { try await controlDispatch(owner, $0, $1, $2) }) { retry += 1 }
+                        }
                         let todos = plan?.todos ?? []
                         if !todos.isEmpty {
                             Section(goalText("inspector.section.checklist", "Checklist")) {
@@ -238,7 +244,7 @@ struct IOSConversationInspector: View {
                             }
                         }
                     }
-                    if facts?.goal_projection?.active == nil && (pane == .goals || ((plan?.todos.isEmpty ?? true) && currentTasks.isEmpty)) {
+                    if facts?.goal_projection?.active == nil && (pane == .goals || ((plan?.todos.isEmpty ?? true) && allTasks.isEmpty)) {
                         ContentUnavailableView(
                             pane == .goals ? String(localized: "work.tools.noGoal") : String(localized: "inspector.no_plan", table: "ConversationInspector"),
                             systemImage: pane == .goals ? "target" : "checklist"
@@ -251,6 +257,7 @@ struct IOSConversationInspector: View {
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
+        .presentsDispatch(dispatch)
         .navigationTitle(pane == .goals ? String(localized: "work.tools.goals") : pane == .progress
             ? String(localized: "inspector.progress", table: "ConversationInspector")
             : String(localized: "inspector.resources", table: "ConversationInspector"))
@@ -315,7 +322,7 @@ struct IOSConversationInspector: View {
                     failed = true; loading = false; return
                 }
                 guard scenePhase == .active else { return }
-                let hasTasks = facts?.task_projection?.tasks.values.contains(where: \.isActive) ?? false
+                let hasTasks = facts?.task_projection?.tasks.values.contains { $0.isActive || $0.view?.tone == "active" } ?? false
                 let active = processingState.blocksInput || hasTasks || pendingGoalControl != nil
                     || ["running", "pending"].contains(facts?.goal_projection?.active?.status ?? "")
                 do { try await Task.sleep(for: .seconds(active ? 3 : 15)) } catch { return }

@@ -1033,6 +1033,8 @@
     <string name="inspector_focus_subagent">目前焦點 · 子代理</string>
     <string name="inspector_focus_plan_step">目前焦點 · 計畫步驟</string>
     <string name="inspector_focus_main_session">目前焦點 · 主對話</string>
+    <string name="dispatch_title">協作任務</string>
+    <string name="dispatch_continue_hint">接下來要做什麼？</string>
     <string name="inspector_delegation_title">主對話與委派關係</string>
     <string name="inspector_delegation_running_total">%1$d 執行中 · 共 %2$d</string>
     <string name="inspector_delegation_total">共 %1$d</string>

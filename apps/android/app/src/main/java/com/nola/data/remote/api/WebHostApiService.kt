@@ -194,6 +194,11 @@ class WebHostApiService @Inject constructor(
                 val payload = runCatching { json.parseToJsonElement(decryptedBody) as? JsonObject }.getOrNull()
                 throw WebHostStatusException(status, payload?.let(::boundedWebHostErrorCode))
             }
+            // Core explains a refused action on dispatched work itself, in the language of the request.
+            if (path.startsWith("orchestration/")) {
+                val message = runCatching { (json.parseToJsonElement(decryptedBody) as? JsonObject)?.nonBlankString("message") }.getOrNull()
+                if (message != null) error(message)
+            }
             val canonicalError = CanonicalErrorParser.parseFromJson(decryptedBody, status)
             if (onRoute != null || canonicalError != null) {
                 throw WebHostStatusException(status, canonicalError?.code, verificationRoute = route, canonicalError = canonicalError)
@@ -713,6 +718,22 @@ class WebHostApiService @Inject constructor(
     suspend fun goalControl(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
         postV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(extractConversationId(request))}/goal", request, pinnedCertificateSha256)
 
+    suspend fun controlDispatch(
+        hostBaseUrl: String, token: String, action: String, id: String, prompt: String?, pinnedCertificateSha256: String = "",
+    ): JsonObject {
+        val target = encodeUrlSegment(id)
+        if (action == "diff") return getV2Json(hostBaseUrl, token, "orchestration/work/$target/diff", pinnedCertificateSha256)
+        val path = when (action) {
+            "cancel" -> "runs/$target/cancel"
+            "continue" -> "work/$target/followup"
+            else -> "work/$target/$action"
+        }
+        return postV2Json(hostBaseUrl, token, "orchestration/$path", buildJsonObject {
+            put("locale", Locale.getDefault().toLanguageTag())
+            prompt?.let { put("prompt", it) }
+        }, pinnedCertificateSha256)
+    }
+
     suspend fun conversationProgress(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
         val convId = extractConversationId(request)
         val expectedHostId = request.nonBlankString("expected_host_id")
@@ -864,6 +885,7 @@ class WebHostApiService @Inject constructor(
         val path = buildString {
             append("chat/conversations/").append(encodeUrlSegment(conversationId))
             append("/tasks/events?afterCursor=").append(afterCursor.coerceAtLeast(0L))
+            append("&locale=").append(encodeUrlSegment(Locale.getDefault().toLanguageTag()))
             if (expectedHostId.isNotBlank()) append("&expected_host_id=").append(encodeUrlSegment(expectedHostId))
             if (expectedSourceStoreEpoch != null) {
                 require(expectedHostId.isNotBlank())

@@ -151,7 +151,7 @@
             <article class="run">
                 <header>
                     <h3>{run.title}</h3>
-                    <span class="state" data-tone={run.view.tone}>{run.view.status}{#if run.view.total > 1}<span class="count">{run.view.done}/{run.view.total}</span>{/if}</span>
+                    <span class="state" data-tone={run.view.tone}>{run.view.status}{#if run.view.count}<span class="count">{run.view.count}</span>{/if}</span>
                     {#each run.view.actions as action (action.id)}
                         <button type="button" class="quiet" disabled={!!busy} onclick={() => void act(action, run.id)}>{action.label}</button>
                     {/each}

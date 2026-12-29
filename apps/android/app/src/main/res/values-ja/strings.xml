@@ -1044,6 +1044,8 @@
     <string name="inspector_focus_subagent">現在のフォーカス · サブエージェント</string>
     <string name="inspector_focus_plan_step">現在のフォーカス · 計画ステップ</string>
     <string name="inspector_focus_main_session">現在のフォーカス · メインセッション</string>
+    <string name="dispatch_title">委任したタスク</string>
+    <string name="dispatch_continue_hint">次に何をしますか？</string>
     <string name="inspector_delegation_title">メインセッションと委任関係</string>
     <string name="inspector_delegation_running_total">%1$d 件実行中 · 計 %2$d</string>
     <string name="inspector_delegation_total">計 %1$d</string>

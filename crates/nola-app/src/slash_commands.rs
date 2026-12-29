@@ -646,8 +646,8 @@ pub(crate) fn execute_in(
 
         "/tasks" => {
             let Some(cid) = conv_id else { return Ok(no_conversation()) };
-            let tasks = crate::runtime_state::try_load_conversation_background_tasks(store, cid).map_err(storage)?;
-            let rows = tasks.iter().map(|t| list.row(&t.id, &t.title, lists::status(&t.status, loc as usize)));
+            let tasks = crate::runtime_state::try_load_conversation_background_tasks(store, cid, Some(loc)).map_err(storage)?;
+            let rows = tasks.iter().map(|t| list.row(&t.id, &t.title, t.view.as_ref().and_then(|view| view["status"].as_str()).unwrap_or_else(|| lists::status(&t.status, loc as usize))));
             Ok(message(list.show(rows, copy::NO_TASKS), false))
         }
 

@@ -267,6 +267,27 @@ extension ChatManager {
         }
     }
 
+    /// Acts on dispatched work where it lives: on the paired computer, or in the Core of this phone.
+    func controlDispatch(conversationID: String, action: String, id: String, prompt: String?) async throws -> AgentCoreJSONValue {
+        guard let owner = UUID(uuidString: conversationID) else { throw IOSApplicationRuntimeError.invalidResponse }
+        if let provider = try uiProvider(conversationID: owner) {
+            let answer = try await provider.controlDispatch(action: action, id: id, prompt: prompt)
+            // The hint above the composer has to follow what was decided here.
+            if action != "diff" { executionForConversation(owner)?.observeRemoteAgentTasks(conversationId: owner.uuidString) }
+            return answer
+        }
+        let runtime = container.applicationRuntime
+        return try await Task.detached {
+            var command: [String: AgentCoreJSONValue] = [
+                "type": .string(action == "continue" ? "orchestration_followup" : "orchestration_\(action)"),
+                action == "cancel" ? "run_id" : "work_id": .string(id),
+                "locale": .string(Locale.preferredLanguages.first ?? "en"),
+            ]
+            command["prompt"] = prompt.map(AgentCoreJSONValue.string)
+            return try runtime.executeAgentCommand(.object(command))
+        }.value
+    }
+
     func loadConversationProgress(conversationID: String) async throws -> IOSInspectorProgressSnapshot {
         guard let owner = UUID(uuidString: conversationID) else { throw IOSApplicationRuntimeError.invalidResponse }
         if let provider = try uiProvider(conversationID: owner) {
@@ -277,7 +298,7 @@ extension ChatManager {
         return try await Task.detached {
             let session = try runtime.executeAgentCommand(.object([
                 "type": .string("load_session_projection"), "conversation_id": .string(conversationID),
-                "view": .string("progress")
+                "view": .string("progress"), "locale": .string(Locale.preferredLanguages.first ?? "en")
             ]))
             var snapshot = try IOSInspectorProgressSnapshot.decode(session, sourceHostID: nil, conversationID: conversationID)
             snapshot.supportsGoalControl = true

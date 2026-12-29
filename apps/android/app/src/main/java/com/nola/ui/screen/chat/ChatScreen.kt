@@ -1326,6 +1326,7 @@ internal fun ChatScreen(
                         state = state, load = viewModel::loadConversationProgress, pendingControl = viewModel::pendingGoalControl,
                         submitControl = viewModel::submitGoalControl, onClose = { initialGoalObjective = ""; inspector = null },
                         discardControl = viewModel::discardPendingGoalControl, initialObjective = initialGoalObjective,
+                        controlDispatch = viewModel::controlDispatch,
                         expertChildren = { convId ->
                             key(convId, state.executionHostBinding) {
                                 ExpertChildTree(convId, load = { viewModel.loadExpertChildren(convId, it) }, onOpen = { expertHistoryTarget = it })
@@ -2375,6 +2376,19 @@ internal fun ChatScreen(
                                 showChevron = true, modifier = Modifier.testTag("chat.host.workspace.pill"),
                                 onClick = { hostSheetInitialTab = 0; showHostWorkspaceSheet = true },
                                 leading = { Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp)) },
+                            )
+                        }
+                        val dispatched = remember(state.hostTaskList, state.coreTaskProjection) {
+                            openDispatch((state.hostTaskList?.projection ?: state.coreTaskProjection).orderedTasks)
+                        }
+                        if (dispatched != null) {
+                            val title = stringResource(R.string.dispatch_title)
+                            ComposerToolbarPill(
+                                label = "$title ${dispatched.count ?: dispatched.status}",
+                                maxLabelWidth = androidx.compose.ui.unit.Dp.Unspecified,
+                                modifier = Modifier.testTag("chat.composer.dispatch"),
+                                onClick = { inspector = ConversationInspector.Progress },
+                                leading = { Box(Modifier.size(6.dp).clip(CircleShape).background(dispatchTone(dispatched.tone))) },
                             )
                         }
                         if (state.hostGoalInProgress) {
@@ -5240,7 +5254,7 @@ private fun V2WorkspaceReviewSheet(
             listOf(R.string.chat_v2_workspace_review_staged to review.stagedDiff, R.string.chat_v2_workspace_review_unstaged to review.unstagedDiff).forEach { (titleRes, diff) ->
                 if (diff.isNotBlank()) NolaCard {
                     Text(stringResource(titleRes), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                    Text(diff, style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    DiffText(diff)
                 }
             }
             if (review.truncated) Text(stringResource(R.string.chat_v2_workspace_review_truncated), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

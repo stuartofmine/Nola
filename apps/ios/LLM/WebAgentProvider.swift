@@ -1537,6 +1537,23 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
     var observationClientID: String { config.clientId }
 
+    /// Acts on work handed to other agents. Core's own words explain a refusal.
+    func controlDispatch(action: String, id: String, prompt: String?) async throws -> AgentCoreJSONValue {
+        try Self.requireAllowedTransport(config.baseURL)
+        let ep = endpoint(), target = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(["-", "_"])) ?? id
+        let path = switch action {
+        case "cancel": "runs/\(target)/cancel"
+        case "continue": "work/\(target)/followup"
+        default: "work/\(target)/\(action)"
+        }
+        var body = ["locale": Locale.preferredLanguages.first ?? "en"]
+        body["prompt"] = prompt
+        do {
+            return try await AppleRemoteHostHTTP.sendDecodable(AgentCoreJSONValue.self, endpoint: ep, url: ep.url(path: "orchestration/" + path),
+                method: action == "diff" ? "GET" : "POST", jsonBody: action == "diff" ? nil : body, encryptBody: action != "diff")
+        } catch AppleRemoteHostClientError.http(_, let message) { throw IOSApplicationRuntimeError.rejected(message) }
+    }
+
     func conversationProgress(conversationID: String, expectedSourceStoreEpoch: String? = nil) async throws -> IOSInspectorProgressSnapshot {
         guard let source = config.expectedHostId, !source.isEmpty else {
             throw IOSApplicationRuntimeError.rejected("Progress requires a paired Host")

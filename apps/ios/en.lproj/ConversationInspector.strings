@@ -78,3 +78,5 @@
 "goal.feedback.foreground" = "Local goals run in the foreground. Open this conversation at or after the scheduled time to continue.";
 "goal.feedback.host_model" = "Uses the model and tool permissions set on the host.";
 "goal.feedback.new" = "New goal";
+"dispatch.title" = "Delegated work";
+"dispatch.continue_hint" = "What should happen next?";

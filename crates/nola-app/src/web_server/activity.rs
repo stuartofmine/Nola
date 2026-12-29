@@ -62,6 +62,7 @@ pub(super) fn stream_conversation_task_events(
     oneshot: bool,
     timeout_ms: Option<u64>,
     emit_task_projection: bool,
+    locale: Option<crate::tui::i18n::TuiLocale>,
     crypto_tok: Option<String>,
 ) {
     // Canonical SQLite scope for reads. Paired clients expect the projection
@@ -73,7 +74,7 @@ pub(super) fn stream_conversation_task_events(
     // A slow or backgrounded consumer must not queue unlimited copies of
     // the task list. The sender never holds a database lock while writing.
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(2);
-    let initial = match crate::runtime_state::conversation_task_list(&store, &conv_id) {
+    let initial = match crate::runtime_state::conversation_task_list(&store, &conv_id, locale) {
         Ok(value) => value,
         Err(_) => {
             let _ = req.respond(Response::from_string(r#"{"error":"storage_error"}"#).with_status_code(StatusCode(500)));
@@ -148,7 +149,7 @@ pub(super) fn stream_conversation_task_events(
                 if resync || (emit_task_projection && had_activity)
                     || last_durable_poll.elapsed() >= Duration::from_secs(2)
                 {
-                    let Ok(fresh) = crate::runtime_state::conversation_task_list(&store, &conv_id) else { break; };
+                    let Ok(fresh) = crate::runtime_state::conversation_task_list(&store, &conv_id, locale) else { break; };
                     last_durable_poll = Instant::now();
                     if resync || emit_task_projection { cursor = cursor.max(fresh.cursor); }
                     if resync || fresh.tasks != last.tasks || fresh.todos != last.todos {

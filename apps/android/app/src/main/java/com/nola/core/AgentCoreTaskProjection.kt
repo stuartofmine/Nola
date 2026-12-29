@@ -29,7 +29,8 @@ enum class AgentCoreTaskKind(val wireValue: String) {
             val normalized = value?.trim()?.lowercase() ?: return null
             entries.firstOrNull { it.wireValue == normalized }?.let { return it }
             return when (normalized) {
-                "subagent" -> Agent
+                // The Host names who does the work: its own agent, an expert or another program.
+                "subagent", "expert", "external_agent" -> Agent
                 else -> null
             }
         }
@@ -133,6 +134,8 @@ data class AgentCoreTaskHandle(
     val assignment: TaskAssignment? = null,
     val claimedByNodeId: String? = null,
     val modelSource: String? = null,
+    /** Only a task handed to another agent has this. It is not run by this conversation's reply. */
+    val view: DispatchedTaskView? = null,
 ) {
     val awaitingCoordinatorReply: Boolean
         get() = waitingForCoordinator && state == AgentCoreTaskState.Running && !cancelRequested
@@ -370,6 +373,7 @@ private fun JsonObject.toAgentCoreTaskHandle(defaultOwnerSessionId: String = "")
         executionBackend = executionBackend,
         resolvedModel = resolvedModel,
         reasoningEffort = reasoningEffort,
+        view = objectValue("view")?.let { runCatching { NolaJson.Default.decodeFromJsonElement(DispatchedTaskView.serializer(), it) }.getOrNull() },
     ).takeIf { it.hasValidResultShape }
 }
 

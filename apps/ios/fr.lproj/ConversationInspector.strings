@@ -78,3 +78,5 @@
 "goal.feedback.foreground" = "Les objectifs locaux s’exécutent au premier plan. Ouvrez cette conversation à partir de l’heure prévue pour continuer.";
 "goal.feedback.host_model" = "Utilise le modèle et les autorisations d’outils définis sur l’hôte.";
 "goal.feedback.new" = "Nouvel objectif";
+"dispatch.title" = "Tâches déléguées";
+"dispatch.continue_hint" = "Que faut-il faire ensuite ?";

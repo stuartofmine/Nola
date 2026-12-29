@@ -138,7 +138,7 @@ extension ChatManager {
                     }
                     guard isCurrent() else { break }
                     let hasActiveTask = self.agentTaskProjection.orderedTasks.contains { !$0.state.isTerminal }
-                    let hasRunningSummary = observation.latestEvent?.items?.contains { $0.kind == "subagent" && $0.status == "running" } == true
+                    let hasRunningSummary = observation.latestEvent?.items?.contains { $0.kind != "todo" && ["queued", "running"].contains($0.status) } == true
                     if !hasActiveTask && !hasRunningSummary && !self.processingState.blocksInput { break }
                     try await Task.sleep(nanoseconds: retryDelayNanoseconds)
                 } catch is CancellationError { break }

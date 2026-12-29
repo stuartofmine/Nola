@@ -64,9 +64,8 @@ pub(super) fn sidebar_lines(dispatched: &Dispatched, locale: TuiLocale, spinner:
     let mut lines = Vec::new();
     for (_, entry) in dispatched.runs.iter().enumerate().filter(|(at, entry)| *at == last || text(entry, &["run", "status"]) == "running").rev() {
         let view = &entry["run"]["view"];
-        let count = format!("{}/{}", view["done"], view["total"]);
         lines.push(String::new());
-        lines.push(format!("  \x1b[38;5;245m{}  {count}\x1b[0m", heading(locale)));
+        lines.push(format!("  \x1b[38;5;245m{}  {}\x1b[0m", heading(locale), text(view, &["count"])));
         lines.push(format!("  \x1b[1;38;5;255m{}\x1b[0m", truncate_with_ellipsis(text(entry, &["run", "title"]), inner_w)));
         for item in entry["work_items"].as_array().into_iter().flatten() {
             let tone = text(item, &["view", "tone"]);
@@ -132,7 +131,7 @@ impl TuiApp {
         for task in self.dispatched.tasks() {
             if shown != Some(&task.run["id"]) {
                 let view = &task.run["view"];
-                lines.push(format!("{} · {} · {} {}/{}", heading(self.locale), text(task.run, &["title"]), text(view, &["status"]), view["done"], view["total"]));
+                lines.push(format!("{} · {} · {} {}", heading(self.locale), text(task.run, &["title"]), text(view, &["status"]), text(view, &["count"])).trim_end().to_owned());
                 shown = Some(&task.run["id"]);
             }
             lines.push(self.dispatched_line(task));

@@ -1053,6 +1053,8 @@
     <string name="inspector_focus_subagent">Current focus · Subagent</string>
     <string name="inspector_focus_plan_step">Current focus · Plan step</string>
     <string name="inspector_focus_main_session">Current focus · Main session</string>
+    <string name="dispatch_title">Delegated work</string>
+    <string name="dispatch_continue_hint">What should happen next?</string>
     <string name="inspector_delegation_title">Main session &amp; delegations</string>
     <string name="inspector_delegation_running_total">%1$d running · %2$d total</string>
     <string name="inspector_delegation_total">%1$d total</string>

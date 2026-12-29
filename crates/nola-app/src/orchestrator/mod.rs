@@ -861,11 +861,11 @@ pub fn uncommitted_files_for(run: &OrchestrationRun, items: &[WorkItem]) -> Vec<
 }
 
 pub fn list_background_task_summaries(store: &Store, conversation_id: &str) -> Vec<BackgroundTaskSummary> {
-    store.with_read_snapshot(|view| background_task_summaries(view, conversation_id)).unwrap_or_default()
+    store.with_read_snapshot(|view| background_task_summaries(view, conversation_id, None)).unwrap_or_default()
 }
 
 pub(crate) fn background_task_summaries(
-    view: &StoreSnapshot<'_>, conversation_id: &str,
+    view: &StoreSnapshot<'_>, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
     let mut runs = view.conversation_records::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &[conversation_id])?;
     runs.retain(|r| r.conversation_id.as_deref().is_some_and(|owner| nola_types::same_session_id(owner, conversation_id)));
@@ -876,6 +876,7 @@ pub(crate) fn background_task_summaries(
     let mut items = view.list_module_records_matching::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &owners)?;
     items.retain(|item| place.contains_key(item.id.as_str()));
     items.sort_by_key(|item| place[item.id.as_str()]);
+    let mut shown = locale.map_or_else(Vec::new, |locale| view::listed(&runs, &items, locale)).into_iter();
     Ok(items.into_iter()
         .map(|item| {
             let kind = match (item.role_kind, item.backend.as_str()) {
@@ -902,7 +903,7 @@ pub(crate) fn background_task_summaries(
                 parent_task_id: Some(item.run_id), child_session_id: item.external_session_id,
                 worktree_path: item.worktree_path, branch: item.branch,
                 execution_backend: Some(item.backend), resolved_model: item.model,
-                reasoning_effort: item.reasoning_effort, updated_at_ms: item.updated_at_ms,
+                reasoning_effort: item.reasoning_effort, updated_at_ms: item.updated_at_ms, view: shown.next(),
             }
         }).collect())
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.activity
 
+import com.nola.core.CoreAction
 import com.nola.core.NolaJson
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -25,19 +26,6 @@ internal data class ActivityCursor(val created_at_ms: Long, val run_id: String)
 internal data class ActivityQuery(val source: String?, val needs_response: Boolean,
     val query: String, val cursor: ActivityCursor?, val limit: Int,
     val locale: String = java.util.Locale.getDefault().toLanguageTag(), val section: String? = null)
-@Serializable
-internal data class ActivityAction(
-    val id: String,
-    val label: String,
-    val style: String? = null,
-    /** Sent to Core as it is. */
-    val command: JsonObject? = null,
-    /** Asked first, when work would be lost. */
-    val confirm: Confirmation? = null,
-) {
-    @Serializable
-    internal data class Confirmation(val title: String, val text: String)
-}
 @Serializable
 internal data class ActivityEntry(
     val run_id: String,
@@ -64,7 +52,7 @@ internal data class ActivityEntry(
     val notification_id: String? = null,
     val count: Int? = null,
     val tier: String? = null,
-    val actions: List<ActivityAction> = emptyList(),
+    val actions: List<CoreAction> = emptyList(),
 ) {
     fun displaySummary(): String = (summary ?: progress_text ?: "").trim()
 }
@@ -236,7 +224,7 @@ internal class ActivityViewModel internal constructor(
 
     fun closeDetail() { detailGeneration++; detailJob?.cancel(); mutableDetail.value = null }
 
-    fun executeCardAction(action: ActivityAction) {
+    fun executeCardAction(action: CoreAction) {
         val command = action.command ?: return
         viewModelScope.launch {
             dismissActionError()

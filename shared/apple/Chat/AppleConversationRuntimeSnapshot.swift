@@ -570,6 +570,56 @@ final class AppleInspectorDisplayCache<Entry> {
     }
 }
 
+/// A task handed to another agent. Core writes every text and decides which actions fit.
+nonisolated struct AppleDispatchedTask: Decodable, Equatable, Sendable {
+    struct Notice: Decodable, Equatable, Sendable {
+        let text, tone: String
+        let at_ms: Int64?
+        let detail: String?
+    }
+
+    struct Run: Decodable, Equatable, Sendable {
+        let title, status, tone: String
+        let count: String?
+        let actions: [AppleCoreAction]
+    }
+
+    let status, tone, agent: String
+    let progress, files: String?
+    let insertions, deletions: Int
+    let notice: Notice?
+    let actions: [AppleCoreAction]
+    let run: Run?
+
+    /// It works or waits for a decision.
+    var isOpen: Bool { ["active", "waiting", "attention"].contains(tone) }
+}
+
+/// The changes of one task as Core reports them, by file.
+nonisolated struct AppleDispatchChanges: Equatable, Sendable {
+    struct File: Identifiable, Equatable, Sendable {
+        let id: Int
+        let path: String
+        let lines: [Substring]
+        /// Without the lines that only name the file.
+        var body: ArraySlice<Substring> { lines.drop { !$0.hasPrefix("@@") } }
+    }
+
+    let files: [File]
+
+    init(_ patch: String) {
+        var chunks: [[Substring]] = []
+        for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.hasPrefix("diff --git ") { chunks.append([line]) } else if !chunks.isEmpty { chunks[chunks.count - 1].append(line) }
+        }
+        files = chunks.enumerated().map { index, lines in
+            let head = lines.prefix { !$0.hasPrefix("@@") }
+            let named = head.first { $0.hasPrefix("+++ b/") } ?? head.first { $0.hasPrefix("--- a/") }
+            return File(id: index, path: named.map { String($0.dropFirst(6)) } ?? lines[0].components(separatedBy: " b/").last ?? "", lines: lines)
+        }
+    }
+}
+
 nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
     struct Lineage: Decodable, Equatable, Sendable { let parent_task_id, child_session_id, title: String? }
     struct Item: Decodable, Equatable, Identifiable, Sendable {
@@ -597,6 +647,8 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
         let current_step, kind, title, expert_id, expert_name, execution_backend, resolved_model, reasoning_effort: String?
         let progress: Double?
         let lineage: Lineage?
+        /// Only a task handed to another agent has this.
+        let view: AppleDispatchedTask?
 
         init(
             id: String, owner_session_id: String, state: String, current_step: String?,
@@ -604,8 +656,9 @@ nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {
             execution_backend: String? = nil, resolved_model: String? = nil, reasoning_effort: String? = nil,
             progress: Double? = nil, lineage: Lineage? = nil, waiting_for_coordinator: Bool? = nil,
             verify_check_number: Int? = nil, assignment: AppleTaskAssignment? = nil,
-            claimed_by_node_id: String? = nil, model_source: String? = nil
+            claimed_by_node_id: String? = nil, model_source: String? = nil, view: AppleDispatchedTask? = nil
         ) {
+            self.view = view
             self.verify_check_number = verify_check_number
             self.assignment = assignment
             self.claimed_by_node_id = claimed_by_node_id
@@ -648,6 +701,7 @@ nonisolated struct AppleHostTaskListItem: Decodable, Equatable, Sendable {
         AppleWorkerText(locale).taskTitle(assignment, check: verify_check_number) ?? title
     }
     let role, summary, parent_task_id, child_session_id, execution_backend, resolved_model, reasoning_effort: String?
+    let view: AppleDispatchedTask?
     var routingPillText: String? { appleTaskRoutingPillText(executionBackend: execution_backend, resolvedModel: resolved_model) }
 
     static func decode(_ object: [String: Any], conversationID: String) throws -> [Self]? {

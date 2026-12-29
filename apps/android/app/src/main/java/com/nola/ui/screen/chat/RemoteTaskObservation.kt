@@ -30,7 +30,8 @@ internal class RemoteTaskObservation {
         provider: WebAgentProvider,
         configuration: WebAgentProvider.Config,
         conversationId: String,
-        sourceEpoch: suspend () -> String?,
+        /** The conversation as the Host names it, and the epoch of its store. */
+        target: suspend () -> Pair<String, String?>,
         isOwnerActive: () -> Boolean,
         shouldReconnect: () -> Boolean,
         onProjection: (SseEvent.TaskProjection) -> Unit,
@@ -46,20 +47,21 @@ internal class RemoteTaskObservation {
             var retryDelayMillis = INITIAL_RETRY_DELAY_MILLIS
             while (isActive && isOwnerActive()) {
                 try {
-                    val epoch = sourceEpoch()
+                    val (remoteId, epoch) = target()
                     if (!isActive || !isOwnerActive()) break
-                    provider.taskProjectionEvents(conversationId, cursor, configuration, epoch).collect { event ->
+                    provider.taskProjectionEvents(remoteId, cursor, configuration, epoch).collect { event ->
                         if (!isActive || !isOwnerActive()) throw kotlinx.coroutines.CancellationException("Task observation owner changed")
                         when (event) {
-                            is SseEvent.TaskProjection -> if (event.conversationId == conversationId && event.cursor >= cursor) onProjection(event)
-                            is SseEvent.TaskStreamCheckpoint -> if (event.conversationId == conversationId) {
+                            is SseEvent.TaskProjection -> if (event.conversationId == remoteId && event.cursor >= cursor)
+                                onProjection(event.copy(conversationId = conversationId))
+                            is SseEvent.TaskStreamCheckpoint -> if (event.conversationId == remoteId) {
                                 if (event.removed) throw kotlinx.coroutines.CancellationException("Host conversation removed")
                                 advance(event.cursor)
                             }
-                            is SseEvent.V2TaskSnapshot -> if (event.conversationId == conversationId && event.cursor > 0L) {
+                            is SseEvent.V2TaskSnapshot -> if (event.conversationId == remoteId && event.cursor > 0L) {
                                 advance(event.cursor)
                             }
-                            is SseEvent.V2TaskEvent -> if (event.conversationId == conversationId && event.seq > 0L) {
+                            is SseEvent.V2TaskEvent -> if (event.conversationId == remoteId && event.seq > 0L) {
                                 advance(event.seq)
                             }
                             else -> Unit
@@ -77,6 +79,8 @@ internal class RemoteTaskObservation {
                         is java.io.IOException -> error !is javax.net.ssl.SSLException
                         else -> false
                     }
+                    // A conversation that the Host does not have yet has no tasks either.
+                    if ((error as? com.nola.data.remote.sse.SseStatusException)?.statusCode == 404) break
                     if (!retryable) { onFailure(error); break }
                     if (!shouldReconnect()) break
                     delay(retryDelayMillis)

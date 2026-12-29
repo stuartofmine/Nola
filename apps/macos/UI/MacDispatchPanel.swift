@@ -4,16 +4,10 @@
 import SwiftUI
 
 nonisolated struct MacDispatchItem: Decodable, Identifiable, Equatable, Sendable {
-    struct Notice: Decodable, Equatable, Sendable {
-        let text, tone: String
-        let at_ms: Int64?
-        let detail: String?
-    }
-
     struct Presentation: Decodable, Equatable, Sendable {
         let status, tone, agent: String
         let progress, files: String?
-        let notice: Notice?
+        let notice: AppleDispatchedTask.Notice?
         let actions: [AppleCoreAction]
     }
 
@@ -29,7 +23,7 @@ nonisolated struct MacDispatchRun: Decodable, Identifiable, Equatable, Sendable 
     struct Head: Decodable, Equatable, Sendable {
         struct Presentation: Decodable, Equatable, Sendable {
             let status, tone: String
-            let done, total: Int
+            let count: String?
             let actions: [AppleCoreAction]
         }
 
@@ -55,15 +49,8 @@ nonisolated struct MacDispatchDiff: Equatable, Sendable {
 
     init(itemID: String, title: String, patch: String, fallback: String) {
         (self.itemID, self.title, self.fallback) = (itemID, title, fallback)
-        var chunks: [[Substring]] = []
-        for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("diff --git ") { chunks.append([line]) } else if !chunks.isEmpty { chunks[chunks.count - 1].append(line) }
-        }
-        files = chunks.enumerated().map { index, lines in
-            let head = lines.prefix { !$0.hasPrefix("@@") }
-            let named = head.first { $0.hasPrefix("+++ b/") } ?? head.first { $0.hasPrefix("--- a/") }
-            let path = named.map { String($0.dropFirst(6)) } ?? lines[0].components(separatedBy: " b/").last ?? ""
-            return File(id: index, path: path, hunks: MacUnifiedDiffParser.parse(lines.joined(separator: "\n")))
+        files = AppleDispatchChanges(patch).files.map {
+            File(id: $0.id, path: $0.path, hunks: MacUnifiedDiffParser.parse($0.lines.joined(separator: "\n")))
         }
     }
 }
@@ -212,7 +199,7 @@ struct MacDispatchPanel: View {
                 Spacer(minLength: 6)
                 HStack(spacing: 5) {
                     Text(run.view.status).foregroundStyle(dispatchTone(run.view.tone))
-                    if run.view.total > 1 { Text(verbatim: "\(run.view.done)/\(run.view.total)").monospacedDigit().foregroundStyle(.secondary) }
+                    if let count = run.view.count { Text(verbatim: count).monospacedDigit().foregroundStyle(.secondary) }
                 }
                 .font(.system(size: 11, weight: .medium))
                 ForEach(run.view.actions) { action in

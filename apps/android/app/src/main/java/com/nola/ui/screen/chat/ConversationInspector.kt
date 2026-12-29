@@ -107,6 +107,7 @@ internal fun ConversationProgressPanel(
     onClose: () -> Unit,
     discardControl: suspend (String) -> Unit = {},
     initialObjective: String = "",
+    controlDispatch: suspend (String, String, String, String?) -> JsonObject = { _, _, _, _ -> JsonObject(emptyMap()) },
     expertChildren: @Composable (String) -> Unit = {},
 ) {
     val owner = state.conversationId
@@ -278,11 +279,15 @@ internal fun ConversationProgressPanel(
                         (it.ownerSessionId == displayedProjection?.sessionId || it.ownerSessionId == owner)
                 }
             }
-            if (owner != null && (activeTasks.isNotEmpty() || busy || !displayedProgress?.todos.isNullOrEmpty())) {
+            val (dispatched, ownTasks) = remember(activeTasks) { activeTasks.partition { it.view != null } }
+            if (owner != null && dispatched.isNotEmpty()) DispatchedWork(
+                dispatched, control = { action, id, prompt -> controlDispatch(owner, action, id, prompt) }, onChanged = { refresh++ },
+            )
+            if (owner != null && (ownTasks.isNotEmpty() || busy || !displayedProgress?.todos.isNullOrEmpty())) {
                 FocusAndDelegationOverview(
                     mainSessionTitle = sessionTitle?.takeIf { it.isNotBlank() } ?: "Nola",
                     isMainRunning = state.processingState != ProcessingState.Idle || state.activeResponseId != null,
-                    progress = displayedProgress, tasks = activeTasks,
+                    progress = displayedProgress, tasks = ownTasks,
                 )
             }
             displayedProgress?.let { progress ->

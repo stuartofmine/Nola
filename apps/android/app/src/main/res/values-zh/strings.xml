@@ -1042,6 +1042,8 @@
     <string name="inspector_focus_subagent">当前专注 · 子代理</string>
     <string name="inspector_focus_plan_step">当前专注 · 计划步骤</string>
     <string name="inspector_focus_main_session">当前专注 · 主会话</string>
+    <string name="dispatch_title">协作任务</string>
+    <string name="dispatch_continue_hint">接下来要做什么？</string>
     <string name="inspector_delegation_title">主会话与委派关系</string>
     <string name="inspector_delegation_running_total">%1$d 运行中 · 共 %2$d</string>
     <string name="inspector_delegation_total">共 %1$d</string>

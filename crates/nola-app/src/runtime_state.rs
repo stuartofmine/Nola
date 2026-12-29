@@ -17,6 +17,7 @@ use nola_store::Store;
 use nola_types::{now_ms, presentation::ConversationShelf, PermissionProfile};
 use serde_json::{json, Value};
 
+use crate::tui::i18n::TuiLocale;
 use crate::web_api::session_meta_key;
 
 /// Native UUID casing varies. Inspect each distinct candidate once within
@@ -317,9 +318,10 @@ fn conversation_task_records(
 fn collaboration_summaries(
     view: &nola_store::db::StoreSnapshot<'_>,
     owner: &str,
+    locale: Option<TuiLocale>,
 ) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
     let mut tasks = crate::verify_runtime::background_tasks(view, owner)?;
-    tasks.extend(crate::orchestrator::background_task_summaries(view, owner)?);
+    tasks.extend(crate::orchestrator::background_task_summaries(view, owner, locale)?);
     Ok(tasks)
 }
 
@@ -338,22 +340,22 @@ pub fn load_conversation_background_tasks(
     store: &Store,
     conversation_id: &str,
 ) -> Vec<BackgroundTaskSummary> {
-    try_load_conversation_background_tasks(store, conversation_id).unwrap_or_default()
+    try_load_conversation_background_tasks(store, conversation_id, None).unwrap_or_default()
 }
 
 pub(crate) fn try_load_conversation_background_tasks(
-    store: &Store, conversation_id: &str,
+    store: &Store, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
     store.with_read_snapshot(|view| {
         let Some(owner) = session_in_snapshot(view, conversation_id)? else { return Ok(Vec::new()); };
-        background_tasks_in_snapshot(view, &owner.id)
+        background_tasks_in_snapshot(view, &owner.id, locale)
     })
 }
 
 /// Compact inspector read for native and paired clients. The whole result
 /// comes from one WAL snapshot and the wire id retains the caller's casing.
 pub(crate) fn inspector_projection(
-    store: &Store, wire_id: &str, include_tasks: bool,
+    store: &Store, wire_id: &str, include_tasks: bool, locale: Option<TuiLocale>,
 ) -> Result<Value, nola_store::StoreError> {
     store.with_read_snapshot(|view| {
         let session = session_in_snapshot(view, wire_id)?;
@@ -366,7 +368,7 @@ pub(crate) fn inspector_projection(
             "plan":checklist.progress(wire_id),
         });
         if include_tasks {
-            result["task_projection"] = task_projection_in_snapshot(view, wire_id, owner)?;
+            result["task_projection"] = task_projection_in_snapshot(view, wire_id, owner, locale)?;
         }
         Ok(result)
     })
@@ -390,16 +392,19 @@ fn project_worker_receipt(row: &mut Value, task: &BackgroundTaskSummary) {
     if task.waiting_for_coordinator {
         row["waiting_for_coordinator"] = json!(true);
     }
+    if let Some(view) = &task.view {
+        row["view"] = view.clone();
+    }
 }
 
 pub(crate) fn task_projection_in_snapshot(
-    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str,
+    view: &nola_store::db::StoreSnapshot<'_>, conv_id: &str, core_session_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Value, nola_store::StoreError> {
     let saved = view.get_kv(&format!("session_projection:{core_session_id}"))?;
     let mut projection = project_tasks(view, conv_id, core_session_id, saved.as_ref())?;
     // Inspection includes verification and orchestration reports. These are
     // display rows only. Never manufacture an actionable parent-turn ID.
-    for item in collaboration_summaries(view, core_session_id)? {
+    for item in collaboration_summaries(view, core_session_id, locale)? {
         if projection["tasks"].get(&item.id).is_some() { continue; }
         let revision = projection["revision"].as_i64().unwrap_or(0).max(item.updated_at_ms);
         projection["revision"] = json!(revision);
@@ -508,7 +513,7 @@ pub(crate) fn project_tasks(
 }
 
 fn background_tasks_in_snapshot(
-    view: &nola_store::db::StoreSnapshot<'_>, conversation_id: &str,
+    view: &nola_store::db::StoreSnapshot<'_>, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
     let records = conversation_task_records(view, conversation_id)?;
     let mut tasks = Vec::with_capacity(records.len());
@@ -593,9 +598,10 @@ fn background_tasks_in_snapshot(
             resolved_model,
             reasoning_effort,
             updated_at_ms,
+            view: None,
         });
     }
-    tasks.extend(collaboration_summaries(view, conversation_id)?);
+    tasks.extend(collaboration_summaries(view, conversation_id, locale)?);
     tasks.sort_by(|a, b| {
         let a_running = a.status == "running";
         let b_running = b.status == "running";
@@ -620,13 +626,13 @@ pub(crate) struct ConversationTaskList {
 /// Bind the event cursor, all worker sources and todos to one WAL snapshot.
 /// A reconnect can send this complete projection without replaying the history.
 pub(crate) fn conversation_task_list(
-    store: &Store, conversation_id: &str,
+    store: &Store, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<ConversationTaskList, nola_store::StoreError> {
     let (cursor, background, todos) = store.with_read_snapshot(|view| {
         let session = session_in_snapshot(view, conversation_id)?;
         let owner = session.as_ref().map_or(conversation_id, |s| s.id.as_str());
         let cursor = view.latest_event_sequence(owner)?;
-        let background = if session.is_some() { background_tasks_in_snapshot(view, owner)? } else { Vec::new() };
+        let background = if session.is_some() { background_tasks_in_snapshot(view, owner, locale)? } else { Vec::new() };
         let todos = nola_engine::planning::session_todos_snapshot(view, owner)?.raw;
         Ok((cursor, background, todos))
     })?;
@@ -639,6 +645,7 @@ pub(crate) fn conversation_task_list(
                 "agent": task.role,
                 "status": task.status,
                 "summary": task.summary.as_deref().unwrap_or_default(),
+                "current_step": task.summary,
                 "kind": task.kind,
                 "active_tool": task.active_tool,
                 "steps": task.steps,
@@ -689,7 +696,7 @@ pub(crate) fn try_hydrated_conversation_snapshot(
         let control = read_control(view, id)?;
         let queued = queue::in_snapshot(view, id)?;
         let handoff = crate::continuity::status_in_snapshot(view, id)?;
-        let tasks = if session.is_some() { background_tasks_in_snapshot(view, id)? } else { Vec::new() };
+        let tasks = if session.is_some() { background_tasks_in_snapshot(view, id, None)? } else { Vec::new() };
         Ok((id.to_owned(), control, queued, handoff, tasks))
     })?;
     let mut snapshot = runtime.snapshot_with_control(&owner, control);

@@ -213,15 +213,18 @@ pub(crate) fn item_status(value: WorkItemStatus, locale: TuiLocale) -> &'static 
 fn run_view(run: &OrchestrationRun, items: &[WorkItem], locale: TuiLocale) -> Value {
     let (tone, label) = match run.status {
         OrchestrationRunStatus::Running => status(WorkItemStatus::Running, locale),
+        // The agents are done, but the project does not have their work yet.
+        OrchestrationRunStatus::Completed if items.iter().any(|item| item.status == WorkItemStatus::ReadyToMerge) => status(WorkItemStatus::ReadyToMerge, locale),
         OrchestrationRunStatus::Completed => status(WorkItemStatus::Completed, locale),
         OrchestrationRunStatus::Failed => status(WorkItemStatus::Failed, locale),
         OrchestrationRunStatus::Cancelled => status(WorkItemStatus::Cancelled, locale),
         OrchestrationRunStatus::PartialFailed => ("danger", locale.pick([
             "Partly failed", "部分失败", "部分失敗", "一部失敗", "일부 실패", "Teilweise fehlgeschlagen", "Fallo parcial", "Échec partiel", "Частично с ошибкой"])),
     };
+    let done = items.iter().filter(|item| item.status.is_terminal_for_run()).count();
     json!({
         "status": label, "tone": tone,
-        "done": items.iter().filter(|item| item.status.is_terminal_for_run()).count(), "total": items.len(),
+        "count": (run.status == OrchestrationRunStatus::Running && items.len() > 1).then(|| format!("{done}/{}", items.len())),
         "actions": if run.status == OrchestrationRunStatus::Running { vec![action("cancel", locale)] } else { vec![] },
     })
 }
@@ -338,6 +341,23 @@ fn item_view(item: &WorkItem, items: &[WorkItem], locale: TuiLocale) -> Value {
         "status": label, "tone": tone, "agent": agent, "progress": progress(item, items, locale),
         "files": files, "notice": notice(item, locale), "actions": actions(item, locale),
     })
+}
+
+/// Tasks of several runs in the order given, as one flat list holds them. Each names the state of its run.
+pub(super) fn listed(runs: &[OrchestrationRun], items: &[WorkItem], locale: TuiLocale) -> Vec<Value> {
+    let run_views: HashMap<&str, Value> = runs.iter().map(|run| {
+        let own: Vec<WorkItem> = items.iter().filter(|item| item.run_id == run.id).cloned().collect();
+        let mut shown = run_view(run, &own, locale);
+        shown["title"] = json!(run.title);
+        (run.id.as_str(), shown)
+    }).collect();
+    items.iter().map(|item| {
+        let mut shown = item_view(item, items, locale);
+        shown["insertions"] = json!(item.state.insertions);
+        shown["deletions"] = json!(item.state.deletions);
+        shown["run"] = run_views.get(item.run_id.as_str()).cloned().unwrap_or(Value::Null);
+        shown
+    }).collect()
 }
 
 /// A run with its items, as the clients list it.

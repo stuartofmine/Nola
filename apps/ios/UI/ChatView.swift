@@ -1694,6 +1694,7 @@ struct ChatView: View {
                 loadProgress: { try await container.chatManager.loadConversationProgress(conversationID: $0) },
                 submitGoalControl: { try await container.chatManager.controlConversationGoal(conversationID: $0, control: $1) },
                 discardGoalControl: { try await container.chatManager.discardConversationGoalControl(conversationID: $0) },
+                controlDispatch: { try await container.chatManager.controlDispatch(conversationID: $0, action: $1, id: $2, prompt: $3) },
                 documents: currentUploadedDocuments + currentHostUploadedDocuments,
                 processingState: container.chatManager.processingState,
                 initialObjective: initialGoalObjective)
@@ -2154,6 +2155,15 @@ struct ChatView: View {
         }
         .buttonStyle(.nolaTactileControl)
         .accessibilityIdentifier("chat.host_model.pill")
+        dispatchHint
+    }
+
+    @ViewBuilder private var dispatchHint: some View {
+        if selectedModel?.isWebBackend == true, let owner = container.chatManager.currentConversationId,
+           let execution = container.chatManager.conversationExecutions[owner] {
+            IOSDispatchHint(observation: execution.remoteTaskObservation, conversationID: owner.uuidString) { activeSheet = .inspector(.progress) }
+                .id(owner)
+        }
     }
 
     private func externalBackendAccent(_ id: String) -> Color {
@@ -2353,6 +2363,7 @@ struct ChatView: View {
                 loadProgress: { try await container.chatManager.loadConversationProgress(conversationID: $0) },
                 submitGoalControl: { try await container.chatManager.controlConversationGoal(conversationID: $0, control: $1) },
                 discardGoalControl: { try await container.chatManager.discardConversationGoalControl(conversationID: $0) },
+                controlDispatch: { try await container.chatManager.controlDispatch(conversationID: $0, action: $1, id: $2, prompt: $3) },
                 documents: currentUploadedDocuments + currentHostUploadedDocuments,
                 processingState: container.chatManager.processingState,
                 initialObjective: initialGoalObjective,
@@ -2847,6 +2858,8 @@ struct ChatView: View {
             }
             if composerHostName != nil && hostQueueReady && !hostControlsInHeader {
                 hostComposerToolbar
+            } else {
+                dispatchHint.padding(.horizontal, 16)
             }
             if let queueError, hostQueueReady, queueOwner == container.chatManager.currentConversationId {
                 HStack(spacing: 12) {

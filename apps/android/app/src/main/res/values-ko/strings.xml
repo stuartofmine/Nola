@@ -1033,6 +1033,8 @@
     <string name="inspector_focus_subagent">현재 포커스 · 하위 에이전트</string>
     <string name="inspector_focus_plan_step">현재 포커스 · 계획 단계</string>
     <string name="inspector_focus_main_session">현재 포커스 · 메인 세션</string>
+    <string name="dispatch_title">위임한 작업</string>
+    <string name="dispatch_continue_hint">다음에 무엇을 할까요?</string>
     <string name="inspector_delegation_title">메인 세션 및 위임</string>
     <string name="inspector_delegation_running_total">%1$d개 실행 중 · 총 %2$d개</string>
     <string name="inspector_delegation_total">총 %1$d개</string>

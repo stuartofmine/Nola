@@ -2504,7 +2504,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/tasks") => {
             let conv_id = conv_path_id(p, "/tasks");
-            match crate::runtime_state::conversation_task_list(&store, &conv_id) {
+            match crate::runtime_state::conversation_task_list(&store, &conv_id, parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str)) {
                 Ok(list) => reply(req, 200, &json!({
                     "conversationId": conv_id, "tasks": list.tasks, "todos": list.todos
                 })),
@@ -2524,7 +2524,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .or_else(|| header_value(&req, "last-event-id").and_then(|s| s.trim().parse::<i64>().ok())).unwrap_or(0);
             let timeout_ms = parse_query_i64(query, "timeoutMs").or_else(|| parse_query_i64(query, "timeout_ms")).map(|v| v.clamp(50, 30_000) as u64);
             let oneshot = parse_query_str(query, "oneshot").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            stream_conversation_task_events(req, store.clone(), conv_id, after_cursor, oneshot, timeout_ms, raw_path.starts_with("/api/mobile/") || has_after_cursor, crypto_tok.map(ToString::to_string));
+            stream_conversation_task_events(req, store.clone(), conv_id, after_cursor, oneshot, timeout_ms, raw_path.starts_with("/api/mobile/") || has_after_cursor,
+                parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str), crypto_tok.map(ToString::to_string));
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.contains("/tasks/") && p.ends_with("/stop") => {
             let rest = p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/stop");
@@ -2562,7 +2563,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             if expected_host.is_some() {
                 let include_tasks = parse_query_str(query, "include_tasks").as_deref() == Some("1") || body["include_tasks"] == true;
-                let mut payload = match crate::runtime_state::inspector_projection(&store, &wire_id, include_tasks) {
+                let locale = query_or_body_str(query, &body, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str);
+                let mut payload = match crate::runtime_state::inspector_projection(&store, &wire_id, include_tasks, locale) {
                     Ok(value) => value,
                     Err(error) => return reply_err_msg(req, 500, "storage_error", error.to_string(), crypto_tok),
                 };

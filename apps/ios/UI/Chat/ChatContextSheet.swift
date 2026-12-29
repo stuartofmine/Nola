@@ -1275,7 +1275,7 @@ struct ChatContextSheet: View {
                 guard !Task.isCancelled else { return }
                 guard let event, event.conversationId == conversationID.uuidString else { delegatedTasks = []; planTodos = []; continue }
                 if let items = event.items {
-                    delegatedTasks = items.filter { $0.kind == "subagent" }.map {
+                    delegatedTasks = items.filter { $0.kind != "todo" }.map {
                         AppleInspectorTaskList.Item(
                             id: $0.id, owner_session_id: event.conversationId, state: $0.status, current_step: $0.summary,
                             kind: $0.kind, title: $0.title, expert_name: $0.role, execution_backend: $0.execution_backend,

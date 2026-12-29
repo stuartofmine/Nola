@@ -21,7 +21,7 @@ export interface DispatchRun {
     id: string;
     title: string;
     items: DispatchItem[];
-    view: { status: string; tone: DispatchTone; done: number; total: number; actions: DispatchAction[] };
+    view: { status: string; tone: DispatchTone; count?: string | null; actions: DispatchAction[] };
 }
 export interface DispatchDiff { patch: string; status: string; checks: string }
 

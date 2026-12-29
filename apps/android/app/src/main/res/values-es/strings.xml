@@ -1042,6 +1042,8 @@
     <string name="inspector_focus_subagent">Foco actual · Subagente</string>
     <string name="inspector_focus_plan_step">Foco actual · Paso del plan</string>
     <string name="inspector_focus_main_session">Foco actual · Sesión principal</string>
+    <string name="dispatch_title">Trabajo delegado</string>
+    <string name="dispatch_continue_hint">¿Qué debe hacer a continuación?</string>
     <string name="inspector_delegation_title">Sesión principal y delegaciones</string>
     <string name="inspector_delegation_running_total">%1$d en ejecución · %2$d en total</string>
     <string name="inspector_delegation_total">%1$d en total</string>

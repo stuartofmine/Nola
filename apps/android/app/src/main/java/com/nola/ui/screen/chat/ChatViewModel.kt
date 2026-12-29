@@ -1639,6 +1639,24 @@ class ChatViewModel @Inject constructor(
 
     internal suspend fun resolveConversationProgressHost(owner: String): WebAgentProvider.Config? = progressTarget(owner)?.host
 
+    /** Acts on dispatched work where it lives: on the paired computer, or in the Core of this phone. */
+    internal suspend fun controlDispatch(owner: String, action: String, id: String, prompt: String?): JsonObject = withContext(Dispatchers.IO) {
+        val host = resolveConversationProgressHost(owner)
+        if (host != null) {
+            val answer = webAgentProvider.controlDispatch(action, id, prompt, host)
+            // The list above the composer has to follow what was decided here.
+            if (action != "diff") withContext(Dispatchers.Main) { followRemoteWork(owner) }
+            return@withContext answer
+        }
+        val request = buildJsonObject {
+            put("type", if (action == "continue") "orchestration_followup" else "orchestration_$action")
+            put(if (action == "cancel") "run_id" else "work_id", id)
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
+            prompt?.let { put("prompt", it) }
+        }
+        (if (action == "diff") applicationRuntime.executeQuery(request) else applicationRuntime.execute(request)).jsonObject
+    }
+
     internal suspend fun loadConversationProgress(owner: String): com.nola.data.repository.ConversationProgress = withContext(Dispatchers.IO) {
         val target = progressTarget(owner) ?: return@withContext conversationProgress.load(owner)
         val host = target.host
@@ -2550,6 +2568,7 @@ class ChatViewModel @Inject constructor(
             val tasks = if (!local) null else runCatching {
                 val read = applicationRuntime.executeQuery(buildJsonObject {
                     put("type", "load_conversation_task_projection_v1")
+                    put("locale", java.util.Locale.getDefault().toLanguageTag())
                     put("conversation_id", convId)
                 }).jsonObject
                 decodeAgentCoreTaskProjection(read["task_projection"], read.getValue("core_session_id").jsonPrimitive.content)
@@ -2815,7 +2834,7 @@ class ChatViewModel @Inject constructor(
                                 withContext(Dispatchers.IO) { conversationRepo.readRemoteSubmissionIntent(convId) } == null
                             if (!currentWindow()) return@launch
                             startRemoteConversationObservation(convId)
-                            if (!session.directHostHistory) observeRemoteAgentTasks(convId)
+                            observeRemoteAgentTasks(convId)
                             val hostSettingsGeneration = modelSelectionGeneration
                             viewModelScope.launch { refreshHostAgentSettings(convId, hostSettingsGeneration) }
                             viewModelScope.launch {
@@ -6125,6 +6144,7 @@ class ChatViewModel @Inject constructor(
                 val owner = checkNotNull(remoteJournalTurn)
                 require(event.envelope["source_host_id"]?.jsonPrimitive?.content == owner.hostId && event.envelope["session_id"]?.jsonPrimitive?.content == convId)
                 applyRemoteJournal(event.envelope.getValue("through").jsonObject, owner)
+                followRemoteWork(convId)
             }
             is SseEvent.AssistantTerminal -> {
                 val owner = checkNotNull(remoteJournalTurn)
@@ -6144,6 +6164,7 @@ class ChatViewModel @Inject constructor(
                 executionSession.v2DeltaCoalescer.flush(_uiState)
                 executionSession.v2DeltaCoalescer.checkpoint(_uiState.value.thinking.length)
                 val fin = event as? SseEvent.V2ToolFinished
+                if (fin != null) followRemoteWork(convId)
                 val callId = event.callId.ifBlank { UUID.randomUUID().toString() }
                 val args = (event as? SseEvent.V2ToolStarted)?.arguments
                 _uiState.update { state ->
@@ -6789,6 +6810,11 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    /** A reply can hand work to agents that go on after it. Does nothing while the list is already followed. */
+    private fun followRemoteWork(conversationId: String) {
+        if (_uiState.value.conversationId == conversationId && remoteObservationConfiguration != null) observeRemoteAgentTasks(conversationId)
+    }
+
     private fun observeRemoteAgentTasks(conversationId: String) {
         val configuration = checkNotNull(remoteObservationConfiguration)
         remoteTaskObservation.observe(
@@ -6796,18 +6822,7 @@ class ChatViewModel @Inject constructor(
             provider = webAgentProvider,
             configuration = configuration,
             conversationId = conversationId,
-            sourceEpoch = {
-                withContext(Dispatchers.IO) {
-                    when (val owner = applicationRuntime.conversationSourceOwner(conversationId)) {
-                        ConversationSourceOwner.Local -> null
-                        ConversationSourceOwner.Unavailable -> throw IllegalStateException()
-                        is ConversationSourceOwner.Remote -> {
-                            require(owner.hostId == configuration.expectedHostId)
-                            owner.storeEpoch
-                        }
-                    }
-                }
-            },
+            target = { checkNotNull(progressTarget(conversationId)).let { it.remoteId to it.epoch } },
             isOwnerActive = { !executionSession.retired && _uiState.value.conversationId == conversationId },
             shouldReconnect = {
                 val state = _uiState.value

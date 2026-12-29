@@ -78,3 +78,5 @@
 "goal.feedback.foreground" = "Lokale Ziele laufen nur im Vordergrund. Öffne diese Unterhaltung ab dem geplanten Zeitpunkt, um fortzufahren.";
 "goal.feedback.host_model" = "Nutzt das Modell und die Werkzeugberechtigungen des Hosts.";
 "goal.feedback.new" = "Neues Ziel";
+"dispatch.title" = "Delegierte Aufgaben";
+"dispatch.continue_hint" = "Wie soll es weitergehen?";

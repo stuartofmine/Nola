@@ -72,3 +72,5 @@
 "goal.feedback.foreground" = "로컬 목표는 앱이 화면에 표시될 때만 실행됩니다. 예약한 시간 이후에 이 대화를 열면 계속됩니다.";
 "goal.feedback.host_model" = "호스트에 설정된 모델과 도구 권한을 사용합니다.";
 "goal.feedback.new" = "새 목표";
+"dispatch.title" = "위임한 작업";
+"dispatch.continue_hint" = "다음에 무엇을 할까요?";

@@ -85,6 +85,10 @@ class WebAgentProvider @Inject constructor(
         return webHostApi.goalControl(configuration.hostBaseUrl, configuration.token, request, configuration.pinnedCertificateSha256)
     }
 
+    /** Acts on work handed to other agents on that computer. */
+    suspend fun controlDispatch(action: String, id: String, prompt: String?, configuration: Config): JsonObject =
+        webHostApi.controlDispatch(configuration.hostBaseUrl, configuration.token, action, id, prompt, configuration.pinnedCertificateSha256)
+
     suspend fun conversationProgress(
         conversationId: String, configuration: Config, expectedSourceStoreEpoch: String? = null,
     ): ConversationProgress {
@@ -95,6 +99,7 @@ class WebAgentProvider @Inject constructor(
                 put("expected_host_id", configuration.expectedHostId)
                 put("conversation_id", conversationId)
                 put("include_tasks", true)
+                put("locale", Locale.getDefault().toLanguageTag())
                 expectedSourceStoreEpoch?.let {
                     require(it.isNotBlank())
                     put("expected_source_store_epoch", it)

@@ -487,7 +487,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 .map_err(|e| e.to_string())?;
             let (messages, _) = crate::web_api::reconstruct_v2_messages(store, id);
             let usage = crate::web_api::session_usage_json(store, id);
-            let children: Vec<Value> = crate::runtime_state::conversation_task_list(store, id).map_err(|e| e.to_string())?.tasks
+            let children: Vec<Value> = crate::runtime_state::conversation_task_list(store, id, None).map_err(|e| e.to_string())?.tasks
                 .into_iter().filter(|item| item["kind"] == "subagent").collect();
             output::print_value(&json!({
                     "session": session,

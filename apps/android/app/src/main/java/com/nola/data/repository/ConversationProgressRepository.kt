@@ -23,6 +23,7 @@ class ConversationProgressRepository(private val runtime: AndroidApplicationRunt
             put("type", "load_session_projection")
             put("conversation_id", owner)
             put("view", "progress")
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
         }).jsonObject
         return decode(owner, projection, projection.getValue("plan"))
     }

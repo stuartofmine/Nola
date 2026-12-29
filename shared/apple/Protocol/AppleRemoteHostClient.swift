@@ -15,7 +15,8 @@ nonisolated enum AppleRemoteHostURL {
         var items = [
             URLQueryItem(name: "expected_host_id", value: hostID),
             URLQueryItem(name: "conversation_id", value: conversationID),
-            URLQueryItem(name: "include_tasks", value: "1")
+            URLQueryItem(name: "include_tasks", value: "1"),
+            URLQueryItem(name: "locale", value: Locale.preferredLanguages.first ?? "en")
         ]
         if let storeEpoch {
             items.append(URLQueryItem(name: "expected_source_store_epoch", value: storeEpoch))
@@ -39,6 +40,7 @@ nonisolated enum AppleRemoteHostURL {
             URLQueryItem(name: "conversationId", value: conversationID),
             URLQueryItem(name: "afterCursor", value: String(afterCursor)),
             URLQueryItem(name: "timeoutMs", value: "25000"),
+            URLQueryItem(name: "locale", value: Locale.preferredLanguages.first ?? "en"),
         ]
         if let hostID {
             guard !hostID.isEmpty else { throw AppleRemoteHostClientError.invalidEnvelope }

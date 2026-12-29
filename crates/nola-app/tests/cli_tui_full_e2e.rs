@@ -2851,7 +2851,7 @@ echo '{"type":"result","result":"The form is split."}'
     assert!(pty.vt.screen_text().contains("split it"), "an approval shows what the worker is told:\n{}", pty.vt.screen_text());
     let _ = pty.send_raw(b"1");
     pty.wait_screen_contains("1 个任务已开始", t);
-    pty.wait_screen_contains("协作任务  0/1", t);
+    pty.wait_screen_contains("结算页", t); // One task needs no count.
     pty.wait_screen_contains("运行命令 · 1 步", t);
     // Leave at once. The worker goes on, and the next start knows its state.
     let _ = pty.send_command("/exit");

@@ -1138,6 +1138,11 @@ macro_rules! dispatch_handlers {
 }
 
 /// Why an action on dispatched work was refused, in the language of the person who asked for it.
+/// The language the client asks for. Without one, a list holds no words of its own.
+fn reader_locale(args: &Value) -> Option<crate::tui::i18n::TuiLocale> {
+    args.str_non_empty(&["locale"]).map(crate::tui::i18n::TuiLocale::from_lang_str)
+}
+
 fn orchestration_error(args: &Value, reason: String) -> (&'static str, String) {
     let code = if reason.ends_with("not found") { "not_found" } else { "orchestration_error" };
     (code, crate::orchestrator::view::explain(&reason, crate::continuity::locale(args.str_non_empty(&["locale"]))))
@@ -2120,7 +2125,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "load_session_projection" => {
             let raw_id = args.req_str(&["conversation_id", "session_id", "id"], "invalid_argument", "missing conversation_id")?;
             if args["view"] == "progress" {
-                return crate::runtime_state::inspector_projection(store, raw_id, true).storage_err();
+                return crate::runtime_state::inspector_projection(store, raw_id, true, reader_locale(args)).storage_err();
             }
             let (id_owned, durable_proj, goals, source, saved) = store.with_read_snapshot(|view| {
                 let session = crate::runtime_state::session_in_snapshot(view, raw_id)?;
@@ -3865,7 +3870,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 .and_then(|rid| store.kv_opt(&format!("committed_run:{rid}")));
             let core_session_id = committed.as_ref().and_then(|r| r.str_any(&["session_id"])).unwrap_or(&canonical);
             let (projection, todos) = store.with_read_snapshot(|view| Ok((
-                crate::runtime_state::task_projection_in_snapshot(view, conv_id, core_session_id)?,
+                crate::runtime_state::task_projection_in_snapshot(view, conv_id, core_session_id, reader_locale(args))?,
                 nola_engine::planning::session_todos_snapshot(view, &canonical)?.raw,
             ))).storage_err()?;
             Ok(json!({

@@ -78,3 +78,5 @@
 "goal.feedback.foreground" = "本机目标只在前台执行。到时或稍后打开此会话即可继续。";
 "goal.feedback.host_model" = "使用主节点配置的模型和工具权限。";
 "goal.feedback.new" = "新建目标";
+"dispatch.title" = "协作任务";
+"dispatch.continue_hint" = "接下来要做什么？";

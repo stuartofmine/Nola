@@ -72,3 +72,5 @@
 "goal.feedback.foreground" = "本機目標只在前景執行。屆時或稍後開啟此對話即可繼續。";
 "goal.feedback.host_model" = "使用主節點設定的模型和工具權限。";
 "goal.feedback.new" = "新增目標";
+"dispatch.title" = "協作任務";
+"dispatch.continue_hint" = "接下來要做什麼？";

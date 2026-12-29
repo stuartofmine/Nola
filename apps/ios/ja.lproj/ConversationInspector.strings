@@ -78,3 +78,5 @@
 "goal.feedback.foreground" = "この端末の目標はフォアグラウンドでのみ実行されます。指定時刻以降にこの会話を開くと再開します。";
 "goal.feedback.host_model" = "ホストで設定されたモデルとツールの権限を使用します。";
 "goal.feedback.new" = "新しい目標";
+"dispatch.title" = "委任したタスク";
+"dispatch.continue_hint" = "次に何をしますか？";

@@ -1042,6 +1042,8 @@
     <string name="inspector_focus_subagent">Текущий фокус · Субагент</string>
     <string name="inspector_focus_plan_step">Текущий фокус · Шаг плана</string>
     <string name="inspector_focus_main_session">Текущий фокус · Основная сессия</string>
+    <string name="dispatch_title">Порученные задачи</string>
+    <string name="dispatch_continue_hint">Что сделать дальше?</string>
     <string name="inspector_delegation_title">Основная сессия и делегирования</string>
     <string name="inspector_delegation_running_total">%1$d выполняется · всего %2$d</string>
     <string name="inspector_delegation_total">Всего %1$d</string>

@@ -32,6 +32,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
+import com.nola.core.CoreAction
 import com.nola.data.local.OnCoreChange
 import com.nola.domain.model.ConversationTitlePresentationPolicy
 import com.nola.ui.components.*
@@ -85,7 +86,7 @@ internal fun ActivityScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val detail by viewModel.detail.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableStateOf("all") }
-    var confirming by remember { mutableStateOf<ActivityAction?>(null) }
+    var confirming by remember { mutableStateOf<CoreAction?>(null) }
     val source: String? = if (selectedTab == "automation") "background" else null
     val needsResponse = selectedTab == "attention"
     val section = selectedTab.takeIf { it == "running" || it == "attention" }
@@ -225,18 +226,7 @@ internal fun ActivityScreen(
         }
     }
 
-    confirming?.let { action ->
-        val question = action.confirm ?: return@let
-        NolaAlertDialog(
-            onDismissRequest = { confirming = null },
-            title = { Text(question.title) },
-            text = { Text(question.text) },
-            confirmButton = {
-                NolaActionButton(onClick = { confirming = null; viewModel.executeCardAction(action) }, destructive = true, modifier = Modifier.heightIn(min = 44.dp)) { Text(action.label) }
-            },
-            dismissButton = { TextButton(onClick = { confirming = null }) { Text(stringResource(R.string.common_cancel)) } },
-        )
-    }
+    confirming?.let { action -> CoreActionQuestion(action, { confirming = null }) { viewModel.executeCardAction(action) } }
 
     detail?.let { selected ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -434,7 +424,7 @@ private fun ActivitySectionHeader(title: String, openPlans: (() -> Unit)?) {
 /** One row for every kind of activity: what it is, what it says, where and when it ran, and what Core offers to do. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActivityRow(entry: ActivityEntry, fallbackTitle: String, onClick: () -> Unit, act: (ActivityAction) -> Unit) {
+private fun ActivityRow(entry: ActivityEntry, fallbackTitle: String, onClick: () -> Unit, act: (CoreAction) -> Unit) {
     val failed = entry.status == "failed" || entry.status == "error"
     val running = entry.section == "running"
     val summary = entry.displaySummary().ifBlank { if (running) stringResource(activityStatus(entry.status)) else "" }
@@ -479,16 +469,7 @@ private fun ActivityRow(entry: ActivityEntry, fallbackTitle: String, onClick: ()
         ) {
             entry.actions.forEach { action ->
                 // One offer alone needs no emphasis: a list of filled buttons has none.
-                val primary = action.style == "primary" && entry.actions.size > 1
-                Button(
-                    { act(action) }, Modifier.heightIn(min = 40.dp), shape = NolaDialogTokens.buttonShape, elevation = nolaFlatButtonElevation(),
-                    colors = if (primary) nolaPrimaryButtonColors() else nolaOptionButtonColors(),
-                    border = if (primary) nolaPrimaryButtonBorder() else nolaOptionButtonBorder(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text(action.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium,
-                        color = if (action.style == "destructive") MaterialTheme.colorScheme.error else Color.Unspecified)
-                }
+                CoreActionButton(action, primary = action.style == "primary" && entry.actions.size > 1) { act(action) }
             }
         }
     }

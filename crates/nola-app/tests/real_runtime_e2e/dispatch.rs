@@ -136,7 +136,7 @@ fn real_dispatch_builds_on_unmerged_results_and_merges_them() {
     assert_eq!((&actions[0]["confirm"], &actions[3]["confirm"]["title"]), (&Value::Null, &json!("放弃这项成果？")), "{actions}");
     assert_eq!(shown, json!({"status": "待合并", "tone": "attention", "agent": "Claude Code", "progress": null,
         "files": "2 个文件", "notice": null}));
-    assert_eq!(done["run"]["view"], json!({"status": "已完成", "tone": "success", "done": 4, "total": 4, "actions": []}));
+    assert_eq!(done["run"]["view"], json!({"status": "待合并", "tone": "attention", "count": null, "actions": []}));
     assert!(item(&done, "look")["worktree_path"].is_null(), "an item without changes gives its copy back");
     let told = host.told();
     let review = told.iter().find(|entry| text(&entry["prompt"]).contains("Read it.")).unwrap();
