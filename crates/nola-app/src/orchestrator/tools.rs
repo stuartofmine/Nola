@@ -232,11 +232,17 @@ impl ToolHandler for DispatchExternalWorkTool {
         ) {
             Ok((run, items)) => {
                 let mut report = run_report(&run, &items);
+                let mut warnings = Vec::new();
                 let unseen = super::uncommitted_files_for(&run, &items);
                 if !unseen.is_empty() {
                     report["uncommitted_files"] = json!(unseen);
-                    report["warning"] = json!("The workers start from the last commit and do not see these uncommitted files. Commit them and dispatch again if a task needs them.");
+                    warnings.push("The workers start from the last commit and do not see these uncommitted files. Commit them and dispatch again if a task needs them.");
                 }
+                let policy = crate::turn_context::resolve_turn_policy(&self.store, &crate::config::load_active_config(&self.store), Some(&ctx.session_id), None, None);
+                if policy.effective_permission_profile == nola_types::PermissionProfile::Cautious {
+                    warnings.push("This conversation asks before every change, and nobody can be asked while a worker runs: the workers can read, but their edits and commands are refused. For tasks that change files, tell the user to choose another permission mode for this conversation first.");
+                }
+                if !warnings.is_empty() { report["warning"] = json!(warnings.join(" ")); }
                 ToolExecutionResult::ok_structured(report, "Dispatched external-agent orchestration run")
             }
             Err(e) => ToolExecutionResult::err_structured("orchestration_dispatch_failed", &e, None),
