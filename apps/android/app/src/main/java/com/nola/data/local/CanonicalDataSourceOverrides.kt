@@ -47,7 +47,7 @@ internal class CanonicalDataSourceOverrides(
         return projectionJson.decodeFromJsonElement(ListSerializer(CanonicalDataSourceSelection.serializer()), result)
     }
     fun get(conversationId: String, sourceId: String): CanonicalDataSourceOverride =
-        Json.decodeFromJsonElement(CanonicalDataSourceOverride.serializer(), command(
+        NolaJson.Default.decodeFromJsonElement(CanonicalDataSourceOverride.serializer(), command(
             "get_conversation_override", conversationId, sourceId
         ))
 

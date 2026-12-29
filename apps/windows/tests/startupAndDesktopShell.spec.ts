@@ -421,7 +421,7 @@ test("Windows desktop shell integration against isolated real nola web renders S
         expect((await conversations.json()).conversations.map((value: {conversationId: string}) => value.conversationId)).toEqual([owner]);
         await action('send-without-configured-model', () => page.getByRole('button', {name:'Send', exact:true}).click(),
             async () => {
-                await expect(page.getByRole('link', {name:'Add a chat model'})).toBeVisible();
+                await expect(page.getByRole('button', {name:'Add a chat model'})).toBeVisible();
                 await expect(composer).toHaveValue('Windows desktop shell roundtrip');
             });
         await page.route('**/api/chat/conversations', async route => {
@@ -444,7 +444,7 @@ test("Windows desktop shell integration against isolated real nola web renders S
             await page.getByRole('button', {name: 'Send', exact: true}).click();
             await confirmDiscard();
         }, async () => {
-            await expect(page.locator('.composer-wrap [role="alert"]')).toBeVisible();
+            await expect(page.locator('.toast[role="alert"]')).toBeVisible();
             await expect(composer).toHaveValue('/clear');
             await expect(page.locator('.composer-staged-chips')).toContainText('pending.txt');
             expect(new URL(page.url()).searchParams.get('conversation')).toBe(owner);
@@ -483,7 +483,7 @@ test("Windows desktop shell integration against isolated real nola web renders S
         }
         await page.unroute('**/api/chat/conversations');
         await expect(composer).toHaveValue('Draft in the new conversation');
-        await expect(page.locator('.composer-wrap [role="alert"]')).toHaveCount(0);
+        await expect(page.locator('.toast[role="alert"]')).toHaveCount(0);
 
         await action('03-open-settings', () => page.getByRole('button', {name:'Settings', exact:true}).click(),
             () => expect(settingsSidebar).toBeVisible());
@@ -494,13 +494,24 @@ test("Windows desktop shell integration against isolated real nola web renders S
         async function categoryReady(id: string) {
             const panel = page.locator('[id$="settings-panel-' + id + '"]');
             await expect(panel).toBeVisible();
-            await expect(panel.getByRole('heading').first()).toBeVisible();
+            if (id !== 'diagnostics') await expect(panel.getByRole('heading').first()).toBeVisible();
             if (id === 'diagnostics') await expect(panel.locator('dl')).toBeVisible();
             if (id === 'agent') await expect(panel.getByRole('button', { name: 'Open Permissions & Data' })).toBeVisible();
             if (id === 'permissions') await expect(panel.locator('[id$="sec-trust-tier-title"]')).toBeVisible();
         }
+        const connectionsReady = async () => {
+            await expect(page).toHaveURL(/(\/|%2F)connections/);
+            await expect(page.getByRole('region', {name:'Connections', exact:true})).toBeVisible();
+        };
         for (const [id, label] of categories) {
             const tab = page.getByRole('tab', {name:label, exact:true});
+            if (id === 'connections') {
+                // Connections is a workspace of its own; Settings only links to it.
+                await action('desktop-' + id, () => tab.click(), () => connectionsReady());
+                await action('desktop-back-' + id, () => page.getByRole('button', {name:'Settings', exact:true}).click(),
+                    () => expect(settingsSidebar).toBeVisible());
+                continue;
+            }
             await action('desktop-' + id, () => tab.click(), async () => {
                 await expect(tab).toHaveAttribute('aria-selected','true');
                 await categoryReady(id);
@@ -524,10 +535,15 @@ test("Windows desktop shell integration against isolated real nola web renders S
 
         await page.setViewportSize({width:390,height:844});
         // Re-enter the settings workspace, then use only the visible narrow-screen
-        // category and back controls to traverse all six sections.
+        // category and back controls. Connections and its providers have their own
+        // tab in the bottom bar there, so the list leaves them out.
         await page.goto(origin + '/settings');
         for (const [id,label] of categories) {
             const link = settings.getByRole('link',{name:label, exact:true});
+            if (id === 'connections' || id === 'providers') {
+                await expect(link).toHaveCount(0);
+                continue;
+            }
             await action('narrow-open-' + id, () => link.click(), async () => {
                 await categoryReady(id);
                 await expect(settings).toBeHidden();
@@ -535,6 +551,9 @@ test("Windows desktop shell integration against isolated real nola web renders S
             await action('narrow-back-' + id, () => page.locator('.settings-back button:visible').click(),
                 () => expect(link).toBeVisible());
         }
+
+        await action('narrow-connections-tab', () => page.getByRole('navigation', {name:'Primary navigation'}).getByRole('link', {name:'Connections', exact:true}).click(),
+            () => expect(page).toHaveURL(/\/connections/));
 
         expect(pageErrors).toEqual([]);
         await context.close();
@@ -694,7 +713,7 @@ test("real browser chat E2E: CJK IME Enter guard, mid-stream SSE cancel preserve
         await composer.fill("Stream long answer");
         await page.getByRole("button", { name: "Send", exact: true }).click();
         await expect(page.locator(".chat-main")).toContainText("Partial streamed reply before cancel.", { timeout: 10_000 });
-        const stopBtn = page.getByRole("button", { name: /Stop|Cancel/i }).first();
+        const stopBtn = page.locator(".composer-wrap").getByRole("button", { name: /Stop|Cancel/i }).first();
         await expect(stopBtn).toBeVisible();
         await stopBtn.click();
         // Composer returns to idle and partial text remains visible (never wiped on cancel).

@@ -3,8 +3,6 @@ import Foundation
 
 nonisolated protocol ConversationParameterSnapshotStore: AnyObject {
     func conversationParameters(conversationId: UUID, modelKey: String) throws -> ModelParameters
-    func hasConversationParameters(conversationId: UUID, modelKey: String) throws -> Bool
-    func saveConversationParameters(conversationId: UUID, modelKey: String, parameters: ModelParameters) throws
 }
 
 /// Shared provider parameters have one authority: canonical modelOverrides.
@@ -33,50 +31,35 @@ nonisolated enum ConversationParameterSnapshot {
         } else { result.customSystemPrompt = "" }
         return result
     }
-    static func read(_ json: String?, modelKey: String) throws -> ModelParameters {
+    static func read(_ json: String?, modelKey: String, defaults: ModelParameters? = nil) throws -> ModelParameters {
         let root = try IOSConversationSettingsObject.decode(json)
+        let fields: [String: Any]
         if modelKey == "execution-host" {
-            guard let fields = root["clientHostParameters"] as? [String: Any] else {
+            guard let saved = root["clientHostParameters"] as? [String: Any],
+                  saved["maxContextLength"] is Int, saved["maxOutputTokens"] is Int,
+                  saved["temperature"] is Double, saved["topP"] is Double else {
                 throw IOSApplicationRuntimeError.rejected("Conversation Host parameters are missing")
             }
-            var projection = root
-            projection["modelOverrides"] = ["host-parameters": fields]
-            if let options = (root["clientModelPresentation"] as? [String: Any])?[modelKey] {
-                projection["clientModelPresentation"] = ["host-parameters": options]
+            fields = saved
+        } else {
+            // Core can project a model selection without writing any overrides.
+            let empty: [String: Any] = [:]
+            guard defaults != nil,
+                  let models = root["modelOverrides", default: empty] as? [String: Any],
+                  let saved = models[modelKey, default: empty] as? [String: Any] else {
+                throw IOSApplicationRuntimeError.rejected("Conversation model parameters are missing; select and configure a model for this conversation.")
             }
-            return try read(String(decoding: JSONSerialization.data(withJSONObject: projection), as: UTF8.self), modelKey: "host-parameters")
+            fields = saved
         }
-        guard let models = root["modelOverrides"] as? [String: Any],
-              let values = models[modelKey] as? [String: Any],
-              let context = values["maxContextLength"] as? Int,
-              let output = values["maxOutputTokens"] as? Int,
-              let temperature = values["temperature"] as? Double,
-              let topP = values["topP"] as? Double else {
-            throw IOSApplicationRuntimeError.rejected("Conversation model parameters are missing; select and configure a model for this conversation.")
-        }
-        var value = ModelParameters(maxContextLength: context, maxOutputTokens: output,
-            topK: values["topK"] as? Int, topP: topP, temperature: temperature,
-            presencePenalty: values["presencePenalty"] as? Double ?? 0,
-            frequencyPenalty: values["frequencyPenalty"] as? Double ?? 0,
-            repetitionPenalty: values["repetitionPenalty"] as? Double)
-        if let seed = values["seed"] as? [String: String], seed["kind"] == "value" { value.seed = seed["value"].flatMap(Int.init) }
-        value.reasoningTier = values["reasoningTier"] as? String
-        value.reasoningPreference = values["reasoningPreference"] as? String
-        value.stopSequences = values["stopSequences"] as? String ?? ""
-        if let clients = root["clientModelPresentation"] as? [String: Any], let options = clients[modelKey] as? [String: Any] {
+        var value = try applyingOverrides(fields, to: defaults ?? .webAlignedCloudDefaults)
+        if let options = (root["clientModelPresentation"] as? [String: Any])?[modelKey] {
             value = try applyingPresentation(JSONDecoder().decode(AgentCoreJSONValue.self,
                 from: JSONSerialization.data(withJSONObject: options)), to: value)
         }
         return value
     }
-    /// Apply the current conversation override contract to an already frozen
-    /// profile projection. Null scalars inherit that profile, never a selection.
-    static func applyingOverrides(_ json: String?, modelKey: String, to profile: ModelParameters) throws -> ModelParameters {
-        let root = try IOSConversationSettingsObject.decode(json)
-        guard let encodedModels = root["modelOverrides"], !(encodedModels is NSNull) else { return profile }
-        guard let models = encodedModels as? [String: Any] else { throw IOSApplicationRuntimeError.invalidResponse }
-        guard let encoded = models[modelKey] else { return profile }
-        guard let raw = encoded as? [String: Any] else { throw IOSApplicationRuntimeError.invalidResponse }
+
+    static func applyingOverrides(_ raw: [String: Any], to profile: ModelParameters) throws -> ModelParameters {
         var fields = raw
         if let seed = fields["seed"], !(seed is NSNull) {
             guard let selection = seed as? [String: Any], let kind = selection["kind"] as? String else { throw IOSApplicationRuntimeError.rejected("Invalid conversation seed override") }
@@ -94,7 +77,7 @@ nonisolated enum ConversationParameterSnapshot {
         return try ModelParameters.decodeProfile(String(decoding: data, as: UTF8.self), inheriting: profile)
     }
 
-    static func updating(_ json: String?, modelKey: String, parameters: ModelParameters) throws -> String {
+    static func updating(_ json: String?, modelKey: String, parameters: ModelParameters, defaults: ModelParameters? = nil) throws -> String {
         // Reject known-invalid editor input before it becomes a durable pending
         // command. An outer wire error is not a confirmed command outcome.
         let lines = parameters.stopSequences.components(separatedBy: "\n")
@@ -126,8 +109,15 @@ nonisolated enum ConversationParameterSnapshot {
         var models = root["modelOverrides"] as? [String: Any] ?? [:]
         var fields = models[modelKey] as? [String: Any] ?? [:]
         fields["reasoningPreference"] = parameters.reasoningPreference.map { $0 as Any } ?? NSNull()
+        // A new selection follows the profile. Saving an unrelated option must
+        // neither pin an inherited limit nor clear an explicit one.
+        if fields["maxContextLength"] is Int || parameters.maxContextLength != defaults?.maxContextLength {
+            fields["maxContextLength"] = parameters.maxContextLength
+        }
+        if fields["maxOutputTokens"] is Int || parameters.maxOutputTokens != defaults?.maxOutputTokens {
+            fields["maxOutputTokens"] = parameters.maxOutputTokens
+        }
         fields.merge([
-            "maxContextLength": parameters.maxContextLength, "maxOutputTokens": parameters.maxOutputTokens,
             "temperature": parameters.temperature, "topP": parameters.topP, "topK": parameters.topK.map { $0 as Any } ?? NSNull(),
             "presencePenalty": parameters.presencePenalty, "frequencyPenalty": parameters.frequencyPenalty,
             "repetitionPenalty": parameters.repetitionPenalty.map { $0 as Any } ?? NSNull(),

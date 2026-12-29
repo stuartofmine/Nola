@@ -1,5 +1,6 @@
 <script module lang="ts">
     import type { ActivityCursor, ActivityEntry } from '../lib/activity';
+    import RefreshButton from './RefreshButton.svelte';
 
     interface ActivityCacheEntry { entries: ActivityEntry[]; cursor: ActivityCursor | null; attentionCount?: number; }
 
@@ -15,6 +16,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onDestroy, onMount, untrack, tick } from 'svelte';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { displayConversationTitle } from '../lib/chatConversations';
@@ -31,6 +33,7 @@
     import { workspaceDialog, workspacePageLocation } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
+    import SearchField from './SearchField.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     const ownDialog = workspaceDialog();
@@ -56,7 +59,7 @@
     let entries = $state<ActivityEntry[]>(initialCached?.entries ?? []), cursor = $state<ActivityCursor | null>(initialCached?.cursor ?? null);
     let hasCached = $state(Boolean(initialCached)), attentionCount = $state(initialCached?.attentionCount ?? 0);
     let detail = $state<ActivityDetail | null>(null), detailError = $state(''), detailLoading = $state(false), retryMore = $state(false);
-    let searchInput: HTMLInputElement;
+    let searchInput = $state<HTMLInputElement>();
     let selected = $state<ActivityOwner | null>(null), dialog = $state<HTMLDialogElement>();
     const filtered = $derived(Boolean(activeTab !== 'all' || query.trim()));
     const attentionEntries = $derived(entries.filter(e => e.section === 'attention'));
@@ -199,6 +202,7 @@
         lastRequestedOwner = owner;
         untrack(() => { void showDetail(owner); });
     });
+    onCoreChange(['activity', 'automations', 'goals'], () => { if (entries.length <= 40) return load(); }, () => loading || !!selected);
     onMount(() => () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); });
 </script>
 
@@ -213,15 +217,8 @@
             {/each}
         </div>
         <div class="act-search-wrap">
-            <span class="act-search-icon"><PrototypeIcon name="search" size={16} /></span>
-            <input type="search" class="act-search" bind:this={searchInput} bind:value={query} maxlength="512"
-                aria-label={t($locale, 'activity.canonicalSearch')} title={t($locale, 'activity.canonicalSearch')} placeholder={t($locale, 'activity.search')} />
-            <button type="button" class="act-refresh" onclick={() => { onrefresh?.(); void load(false, true); }} disabled={loading}
-                aria-label={t($locale, 'activity.refresh')} title={t($locale, 'activity.refresh')}>
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M20 10a8.2 8.2 0 1 0-.5 5M20 4v6h-6"/>
-                </svg>
-            </button>
+            <SearchField class="act-search" bind:input={searchInput} bind:value={query} maxlength={512} title={t($locale, 'activity.canonicalSearch')} label={t($locale, 'activity.canonicalSearch')} placeholder={t($locale, 'activity.search')} />
+            <RefreshButton {loading} label={t($locale, 'activity.refresh')} refresh={() => { onrefresh?.(); void load(false, true); }} />
         </div>
     </div>
     {#if showLoader && loading && entries.length === 0 && !hasCached}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
@@ -270,7 +267,7 @@
             <div class="act-section-bar">
                 <h2 class="act-section-head">{t($locale, 'activity.section.briefings')}</h2>
                 <a class="act-manage-rules" href="/automations" onclick={openAutomations}>
-                    {t($locale, 'activity.briefings.manageRules')}<span class="act-chevron" aria-hidden="true">›</span>
+                    {t($locale, 'activity.briefings.manageRules')}<span class="act-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                 </a>
             </div>
             <div class="act-glass-card act-briefing-list">
@@ -283,7 +280,7 @@
                             <span class="act-briefing-top">
                                 <strong class="act-briefing-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
                                 <span class="act-briefing-time">{relativeTime(entry.created_at_ms)}</span>
-                                <span class="act-chevron" aria-hidden="true">›</span>
+                                <span class="act-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                             </span>
                             {#if summary}<span class="act-briefing-summary">{summary}</span>{/if}
                         </span>
@@ -324,7 +321,7 @@
 </div>
 {#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={close} oncancel={e => { e.preventDefault(); close(); }} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
-        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" class="detail-close-btn" aria-label={t($locale, 'activity.close')} title={t($locale, 'activity.close')} onclick={close}><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" class="detail-close-btn" aria-label={t($locale, 'activity.close')} title={t($locale, 'activity.close')} onclick={close}><PrototypeIcon name="close" size={14} /></button></div>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
         {#if detailError}<p role="alert" class="error">{t($locale, detailError)}</p>{#if selected}<button type="button" onclick={() => { if (selected) void showDetail(selected); }}>{t($locale, 'activity.retry')}</button>{/if}{/if}
         {#if detail}
@@ -360,21 +357,16 @@
     .act-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
     .act-tabs { align-items: center; border-radius: 999px; }
     .act-tabs button { display: inline-flex; align-items: center; gap: 6px; min-height: var(--control-hit-size); padding: 0 12px; font-size: var(--text-panel); }
-    .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
+    .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; position: relative; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); }
     .full .act-search-wrap { flex-basis: 100%; }
-    .act-search-icon { display: inline-flex; position: absolute; inset-inline-start: 13px; color: var(--muted); pointer-events: none; }
-    .act-search, .act-refresh { min-height: max(38px, var(--control-hit-size)); border-radius: 999px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); }
-    .act-search { min-width: 0; flex: 1; padding: 6px 14px; padding-inline-start: 36px; }
-    .act-search:focus-visible { border-color: var(--input-focus-border); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
-    .act-refresh { flex: none; width: max(38px, var(--control-hit-size)); display: grid; place-items: center; padding: 0; box-shadow: none; }
     .act-section { display: grid; gap: 10px; }
     .act-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 2px; }
-    .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
-    .act-section-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .act-manage-rules { display: inline-flex; align-items: center; gap: 3px; font-size: 13px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+    .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--muted); }
+    .act-section-count { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
+    .act-manage-rules { display: inline-flex; align-items: center; gap: 3px; font-size: var(--text-detail); font-weight: 500; color: var(--muted); white-space: nowrap; }
     .act-manage-rules:hover { color: var(--content); }
-    .act-chevron { color: var(--muted); font-size: 15px; line-height: 1; flex: none; opacity: 0.75; }
+    .act-chevron { display: inline-flex; color: var(--ink-muted); flex: none; }
     .act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
     .act-dot.is-warn { background: var(--warning); }
     .act-dot.is-danger { background: var(--danger); }
@@ -384,13 +376,13 @@
     .act-briefing-row { position: relative; display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 13px 16px; border: 0; border-radius: 0; background: transparent; color: var(--content); text-align: start; box-shadow: none; min-width: 0; }
     .act-briefing-row + .act-briefing-row::before { content: ''; position: absolute; inset: 0 16px auto 16px; height: 1px; background: var(--row-divider); }
     .act-briefing-row:hover:not(:disabled) { background: var(--row-hover); border-color: transparent; }
-    .act-briefing-tag { flex: none; margin-top: 2px; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--content) 7%, transparent); color: var(--muted); white-space: nowrap; }
+    .act-briefing-tag { flex: none; margin-top: 2px; padding: 2px 7px; border-radius: 6px; font-size: var(--text-micro); font-weight: 600; background: color-mix(in srgb, var(--content) 7%, transparent); color: var(--muted); white-space: nowrap; }
     .act-briefing-tag.is-failed { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
     .act-briefing-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
     .act-briefing-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-    .act-briefing-title { flex: 1; min-width: 0; font-size: 14.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .act-briefing-time { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .act-briefing-summary { font-size: 13px; line-height: 1.45; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .act-briefing-title { flex: 1; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .act-briefing-time { flex: none; font-size: var(--text-caption); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .act-briefing-summary { font-size: var(--text-detail); line-height: 1.45; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .act-cards { display: grid; gap: 8px; }
     .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; min-width: 0; border-radius: var(--panel-radius); background: var(--surface); border: 1px solid var(--row-divider); transition: background-color var(--motion-fast) ease; }
     .act-glass-card.act-briefing-list { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; gap: 0; overflow: hidden; }
@@ -400,19 +392,19 @@
     .act-card-main { flex: 1; min-width: 0; display: grid; gap: 6px; text-align: start; border: 0; border-radius: 12px; background: transparent; padding: 0; box-shadow: none; }
     .act-card-main:hover:not(:disabled), .act-card-main:active:not(:disabled) { background: transparent; border-color: transparent; }
     .act-card-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-    .act-card-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .act-card-time { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .act-target-badge { display: inline-flex; align-items: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); background: var(--surface-subtle); color: var(--muted); border: 1px solid var(--border); }
-    .act-card-summary { margin: 0; padding-inline-start: 16px; font-size: 13.5px; line-height: 1.55; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .act-card-title { flex: 1; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .act-card-time { font-size: var(--text-caption); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .act-target-badge { display: inline-flex; align-items: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px; font-size: var(--text-micro); font-weight: 500; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); background: var(--surface-subtle); color: var(--muted); border: 1px solid var(--border); }
+    .act-card-summary { margin: 0; padding-inline-start: 16px; font-size: var(--text-panel); line-height: 1.55; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .act-progress { margin-inline-start: 16px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
     .act-progress-bar { width: 45%; height: 100%; border-radius: 999px; background: var(--success); animation: act-indeterminate 1.4s ease-in-out infinite; }
     @keyframes act-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
     .act-card-actions { flex: none; display: flex; align-items: center; gap: 8px; }
-    .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 550; white-space: nowrap; }
+    .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: var(--button-radius); font-size: var(--text-button); font-weight: 550; white-space: nowrap; }
     .act-pill-btn.is-primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
     button.act-pill-btn.is-primary:hover:not(:disabled), button.act-pill-btn.is-primary:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
-    .act-empty-message { display: grid; gap: 6px; font-size: 15px; line-height: 1.5; color: var(--content); }
-    .act-empty-message p { margin: 0; max-width: 48ch; font-size: 14px; text-wrap: pretty; }
+    .act-empty-message { display: grid; gap: 6px; font-size: var(--text-section); line-height: 1.5; color: var(--content); }
+    .act-empty-message p { margin: 0; max-width: 48ch; font-size: var(--text-panel); text-wrap: pretty; }
     .act-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
     .act-empty-actions:empty { display: none; }
     .act-empty-actions .act-pill-btn { display: inline-flex; align-items: center; justify-content: center; white-space: normal; overflow-wrap: anywhere; padding-block: 6px; text-decoration: none; }
@@ -421,16 +413,16 @@
     .act-empty-actions a.act-pill-btn { gap: 6px; font-weight: 600; }
     .act-empty { background: transparent; border-color: transparent; box-shadow: none; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
     .execution-facts, .detail { display: grid; gap: 16px; }
-    .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+    .execution-facts dt { color: var(--muted); font-size: var(--text-caption); margin-bottom: 6px; }
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
     .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-    .status-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500; background: var(--panel); color: var(--muted); white-space: nowrap; }
+    .status-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); font-weight: 500; background: var(--panel); color: var(--muted); white-space: nowrap; }
     .status-pill[data-status="completed"], .status-pill[data-status="answered"], .status-pill[data-status="succeeded"] { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
     .status-pill[data-status="failed"], .status-pill[data-status="error"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
     .status-pill[data-status="running"], .status-pill[data-status="pending"] { color: var(--accent); background: var(--accent-subtle); }
     .attention-pill { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); font-weight: 600; }
     .execution-details { display: grid; gap: 12px; padding-top: 10px; }
-    .scope { color: var(--muted); font-size: 13px; margin: 0; }
+    .scope { color: var(--muted); font-size: var(--text-detail); margin: 0; }
     .detail-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
     .detail-heading h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
     .detail-heading > button { flex: none; white-space: nowrap; }
@@ -438,7 +430,7 @@
     .detail-close-btn:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
     dialog { width: min(760px, calc(100vw - 24px)); }
-    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) {
         .act-tabs { flex-wrap: nowrap; align-items: stretch; width: 100%; border-radius: 22px; --tab-radius: 18px; }
         .act-tabs button {
@@ -457,7 +449,7 @@
         .act-card-actions { justify-content: flex-end; flex-wrap: wrap; }
         .act-card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
         .act-target-badge, .act-card-time { grid-column: 2; justify-self: start; }
-        .act-card-title { font-size: 14px; }
-        .act-card-summary { font-size: 13px; }
+        .act-card-title { font-size: var(--text-panel); }
+        .act-card-summary { font-size: var(--text-detail); }
     }
 </style>

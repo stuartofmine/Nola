@@ -164,6 +164,10 @@ enum MockSseTurn {
         name: String,
         arguments: Value,
     },
+    /// Arrives a few characters at a time, like a real model.
+    LiveText(String),
+    /// The exact bytes of a reply, for a provider that misbehaves.
+    Raw(String),
     HttpError {
         status: u16,
         body: String,
@@ -284,6 +288,8 @@ impl MockLlmServer {
                                     .unwrap(),
                                 );
                             let _ = req.respond(resp);
+                        } else if let MockSseTurn::LiveText(text) = &next_turn {
+                            stream_live_text(req, text);
                         } else {
                             let sse = render_openai_sse_turn(&next_turn);
                             let resp = tiny_http::Response::from_string(sse)
@@ -348,6 +354,29 @@ impl Drop for MockLlmServer {
             let _ = h.join();
         }
     }
+}
+
+fn stream_live_text(req: tiny_http::Request, text: &str) {
+    let mut out = req.into_writer();
+    let mut send = |chunk: String| {
+        out.write_all(chunk.as_bytes()).and_then(|()| out.flush()).is_ok()
+    };
+    let delta = |delta: Value, finish: Value| {
+        format!("data: {}\n\n", json!({"id": "live", "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}))
+    };
+    if !send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".into()) {
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for piece in chars.chunks(3) {
+        if !send(delta(json!({"content": piece.iter().collect::<String>()}), Value::Null)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    let _ = send(delta(json!({}), json!("stop")));
+    let _ = send("data: [DONE]\n\n".into());
 }
 
 fn render_openai_sse_turn(turn: &MockSseTurn) -> String {
@@ -435,7 +464,8 @@ fn render_openai_sse_turn(turn: &MockSseTurn) -> String {
             });
             out.push_str(&format!("data: {end_chunk}\n\n"));
         }
-        MockSseTurn::HttpError { .. } => {}
+        MockSseTurn::Raw(body) => return body.clone(),
+        MockSseTurn::HttpError { .. } | MockSseTurn::LiveText(_) => {}
     }
     out.push_str("data: [DONE]\n\n");
     out
@@ -1259,12 +1289,25 @@ impl VirtualTerminal {
                     i = j + 1;
                     continue;
                 }
+                // Questions to the terminal, such as its colors, print nothing.
+                if chars[i + 1] == ']' {
+                    let Some(end) = (i + 2..chars.len()).find(|&j| chars[j] == '\x07' || (chars[j] == '\\' && chars[j - 1] == '\x1b')) else {
+                        self.pending_esc = chars[i..].iter().collect();
+                        return;
+                    };
+                    i = end + 1;
+                    continue;
+                }
                 i += 2;
                 continue;
             }
             match ch {
                 '\r' => self.cx = 0,
-                '\n' => self.cy = (self.cy + 1).min(self.rows.saturating_sub(1)),
+                '\n' if self.cy + 1 == self.rows => {
+                    self.grid.remove(0);
+                    self.grid.push(vec![TermCell::default(); self.cols]);
+                }
+                '\n' => self.cy += 1,
                 c if !c.is_control() => {
                     let w = vt_char_width(c);
                     if w > 0 && self.cy < self.rows && self.cx < self.cols {
@@ -1328,6 +1371,11 @@ impl VirtualTerminal {
                         self.grid[self.cy][x] = TermCell::default();
                     }
                 }
+            }
+            'A' => self.cy = self.cy.saturating_sub(parts.first().copied().unwrap_or(1).max(1)),
+            'J' if parts.first().copied().unwrap_or(0) == 0 => {
+                for x in self.cx..self.cols { self.grid[self.cy][x] = TermCell::default(); }
+                for row in self.cy + 1..self.rows { self.grid[row] = vec![TermCell::default(); self.cols]; }
             }
             'J' => self.reset(),
             'm' => {
@@ -1438,12 +1486,14 @@ impl VirtualTerminal {
                     "Box bottom corners ({lc},{rc}) at row {r} misaligned with top ({exp_lc},{exp_rc}) from row {sr}!\nScreen:\n{dump}"
                 );
             } else if let Some((sr, exp_lc, exp_rc)) = active_box {
+                // A table has rules between its rows.
+                let side = |ch: char, rule: char| if ch == rule { '│' } else { ch };
                 assert_eq!(
-                    row[exp_lc].ch, '│',
+                    side(row[exp_lc].ch, '├'), '│',
                     "Box left border missing/misaligned at row {r} col {exp_lc} (box started at row {sr})\nScreen:\n{dump}"
                 );
                 assert_eq!(
-                    row[exp_rc].ch, '│',
+                    side(row[exp_rc].ch, '┤'), '│',
                     "Box right border missing/misaligned at row {r} col {exp_rc} (box started at row {sr}, got '{}')\nScreen:\n{dump}",
                     row[exp_rc].ch
                 );
@@ -1549,6 +1599,17 @@ impl PtySession {
         cols: u16,
         rows: u16,
     ) -> Self {
+        Self::spawn_command(env, project_dir, lang, cols, rows, &["tui"])
+    }
+
+    fn spawn_command(
+        env: &IsolatedEnv,
+        project_dir: &std::path::Path,
+        lang: &str,
+        cols: u16,
+        rows: u16,
+        args: &[&str],
+    ) -> Self {
         use std::os::unix::process::CommandExt;
 
         let mut master: libc::c_int = -1;
@@ -1580,7 +1641,7 @@ impl PtySession {
         let mut cmd = env.cmd();
         cmd.env("TERM", "xterm-256color")
             .env("NOLA_LANG", lang)
-            .arg("tui")
+            .args(args)
             .arg("--db")
             .arg(&env.db_path)
             .arg("--project")
@@ -1829,17 +1890,22 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 2. `/help`
     let m = pty.send_command("/help");
-    pty.wait_for("Slash commands", m, t);
+    pty.wait_for("Commands (1/", m, t);
+    pty.wait_for("Type to filter", m, t);
+    let m = pty.send_raw(b"worktree");
+    pty.wait_for("Commands (1/", m, t);
+    let _ = pty.send_raw(b"\x1b");
+    thread::sleep(Duration::from_millis(300));
 
     // 3. `/status`
     let m = pty.send_command("/status");
     pty.wait_for("Permission: workspace_auto", m, t);
 
     let m = pty.send_command("/diff");
-    pty.wait_for("Open a Git working tree", m, t);
+    pty.wait_for("not a Git repository", m, t);
 
-    // 4. `/allow cautious` & `/allow workspace_auto` & `/allow allow_all` & reject `/allow accept_edits`
-    let m = pty.send_command("/allow cautious");
+    // 4. `/permissions` under both of its names, and a mode that does not exist
+    let m = pty.send_command("/permissions cautious");
     pty.wait_for("Switched permission profile to 'cautious'", m, t);
 
     let m = pty.send_command("/allow workspace_auto");
@@ -1849,7 +1915,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     pty.wait_for("Switched permission profile to 'allow_all'", m, t);
 
     let m = pty.send_command("/allow accept_edits");
-    pty.wait_for("invalid permission profile 'accept_edits'", m, t);
+    pty.wait_for("workspace_auto · cautious · allow_all", m, t);
 
     // Confirm permission stayed `allow_all` after rejected `/allow accept_edits`
     let m = pty.send_command("/status");
@@ -1861,6 +1927,10 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     let m = pty.send_command("/thinking none");
     pty.wait_for("Switched reasoning effort to 'none'", m, t);
+
+    // Levels that only some models have work here as in the apps.
+    let m = pty.send_command("/thinking xhigh");
+    pty.wait_for("Switched reasoning effort to 'extra high'", m, t);
 
     // 5b. Interactive `/model` picker modal: full-enclosed box -> Enter confirms active model
     let m = pty.send_command("/model");
@@ -1895,15 +1965,27 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
     let m = pty.send_command("/skills");
     pty.wait_for("pty-demo-skill", m, t);
 
-    // 9. `/tools` (full list + filtered lookup so both Deferred and Core tools are verified in viewport)
+    // 9. `/tools` lists tools, and `/tools <words>` those that match
     let m = pty.send_command("/tools");
-    pty.wait_for("[Deferred]", m, t);
+    pty.wait_for("• ", m, t);
     let m = pty.send_command("/tools read_file");
-    pty.wait_for("read_file", m, t);
+    pty.wait_for("• read_file — ", m, t);
 
-    // 10. `/checkpoint`
+    // 10. One command saves a checkpoint and lists them, also under its old name
     let m = pty.send_command("/checkpoint pty-snap");
     pty.wait_for("Created checkpoint", m, t);
+    let m = pty.send_command("/checkpoints");
+    pty.wait_for("• pty-snap", m, t);
+
+    // An old name leads to the command that took its place.
+    let m = pty.send_raw(b"/cle");
+    pty.wait_for("/new", m, t);
+    let _ = pty.send_raw(b"\x1b");
+    thread::sleep(Duration::from_millis(300));
+    let m = pty.send_raw(b"\x03");
+    pty.wait_for("Ask anything…", m, t);
+    let m = pty.send_command("/config");
+    pty.wait_for("Database: ", m, t);
 
     for args in [&["init", "-q"][..], &["add", "tracked.txt"]] {
         let status = Command::new("git")
@@ -1914,7 +1996,7 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
         assert!(status.success(), "git {args:?} failed");
     }
     let m = pty.send_command("/diff");
-    pty.wait_for("(no diff)", m, t);
+    pty.wait_for("A  tracked.txt", m, t);
     let m = pty.send_command("/diff --staged");
     pty.wait_for("1 insertion", m, t);
 
@@ -1979,7 +2061,7 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
 
     // Create a Git repo at workspace root and launch TUI inside `scripts/` subdirectory!
     assert!(Command::new("git")
-        .args(["init", "-q"])
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
         .current_dir(&env.workspace)
         .status()
         .unwrap()
@@ -2035,18 +2117,23 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     pty.wait_screen_contains("已切换权限模式为「全部允许」", t);
     pty.wait_screen_contains("全部允许", t);
 
-    // 5. Exit and RELAUNCH TUI -> verify `/model` switch PERSISTED across restart!
+    // 5. `/model` belongs to this conversation. Resuming it keeps the choice, and a new
+    // conversation still starts with the default model of the host.
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "已用所选模型回答。".into() });
+    let _ = pty.send_command("用所选模型回答");
+    pty.wait_screen_contains("已用所选模型回答。", t);
     let _ = pty.send_command("/quit");
     let (status, _) = pty.wait_exit(t);
     assert!(status.success());
 
-    let mut pty2 = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 104, 30);
-    pty2.wait_screen_contains("mock-coder-14b", t);
-    pty2.wait_screen_contains("上下文", t);
-    pty2.vt.assert_minimalist_chrome();
-    let _ = pty2.send_command("/quit");
-    let (status2, _) = pty2.wait_exit(t);
-    assert!(status2.success());
+    for (args, model) in [(&["tui", "--resume"][..], "mock-coder-14b · "), (&["tui"][..], "mock-reasoner-7b · ")] {
+        let mut again = PtySession::spawn_command(&env, &subdir, "zh-Hans", 104, 30, args);
+        again.wait_screen_contains(model, t);
+        again.wait_screen_contains("上下文", t);
+        again.vt.assert_minimalist_chrome();
+        let _ = again.send_command("/quit");
+        assert!(again.wait_exit(t).0.success());
+    }
 
     // A split terminal must still accept input underneath the model picker.
     let mut split = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 32, 12);
@@ -2075,7 +2162,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     env.write_and_apply_mock_config(&mock.v1_endpoint());
 
     assert!(Command::new("git")
-        .args(["init", "-q"])
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
         .current_dir(&env.workspace)
         .status()
         .unwrap()
@@ -2280,9 +2367,23 @@ fn cli_help_never_creates_sessions_and_git_add_stage_e2e() {
         );
     }
 
+    // A mistyped or misplaced command says where to go.
+    for (typed, hint) in [("modle", "nola model"), ("goals", "/goal"), ("sesions", "nola sessions"), ("skills", "/skills"), ("zzzzzz", "nola run")] {
+        let out = env.run(&[typed]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && said.contains(hint) && said.contains("nola --help"), "{typed}: {said}");
+    }
+
+    // Every other name in the help really runs the command.
+    for (typed, said) in [("history", "\"sessions\""), ("models", "\"connections\""), ("room", "\"rooms\""), ("rooms", "\"rooms\""), ("experts", "\"experts\"")] {
+        let out = env.run(&[typed, "--json"]);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success() && text.contains(said), "{typed}: {text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     // 2. Native `git` tool `add`/`stage` works cleanly in a real repo
     assert!(Command::new("git")
-        .args(["init", "-q"])
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
         .current_dir(&env.workspace)
         .status()
         .unwrap()
@@ -2588,4 +2689,528 @@ fn tui_btw_modal_promote_and_session_browser_e2e() {
     let store = nola_store::Store::open(&env.db_path).expect("open store");
     assert!(store.get_session("sess-older-1111").unwrap().is_none(), "deleted session must be removed from SQLite");
     assert!(store.get_session("sess-local-2222").unwrap().is_some(), "unselected session must remain intact");
+}
+
+/// A reply that arrives a few characters at a time never shows Markdown syntax,
+/// never changes a line above its end, and leaves a reader's place alone.
+#[cfg(unix)]
+#[test]
+fn tui_live_reply_is_steady_while_it_streams_and_stops_e2e() {
+    const REPLY: &str = "## 检查结果\n\n这是**“重点”**内容，运行**`cargo test`**即可，详见[使用文档](https://example.com/docs)。\n\n\
+        1. 第一步\n   - 子项 alpha\n   - 子项 beta\n2. 第二步\n\n\
+        | 名称 | 状态 |\n|:--|--:|\n| core | 完成 |\n| tui | 完成 |\n\n\
+        ```rust\nfn main() {\n    let answer = 42;\n}\n```\n\n\
+        能量 $E=mc^2$ 已写入报告，全部结束。";
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    mock.push_turn(MockSseTurn::LiveText(REPLY.into()));
+    let long: String = (0..400).map(|n| format!("- 第 {n} 行说明\n")).collect();
+    mock.push_turn(MockSseTurn::LiveText(long));
+
+    let t = Duration::from_secs(15);
+    let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "zh-Hans", 100, 44);
+    pty.wait_screen_contains("输入消息…", t);
+    let _ = pty.send_command("流式检查");
+    pty.wait_screen_contains("Esc 停止", t);
+
+    let mut frames: Vec<Vec<String>> = Vec::new();
+    let deadline = Instant::now() + t;
+    loop {
+        pty.drain_once();
+        if !pty.vt.updating_frame {
+            // Between the title and the status row.
+            let rows: Vec<String> = (2..38).map(|row| pty.vt.row_text(row).trim_end().to_string()).collect();
+            if frames.last() != Some(&rows) { frames.push(rows); }
+            if pty.vt.screen_text().contains("已完成") { break; }
+        }
+        assert!(Instant::now() < deadline, "reply did not finish:\n{}", pty.vt.screen_text());
+        thread::sleep(Duration::from_millis(4));
+    }
+    assert!(frames.len() > 25, "reply appeared in {} steps only", frames.len());
+    let mut shown: Vec<String> = Vec::new();
+    for rows in &frames {
+        let end = rows.iter().rposition(|row| !row.is_empty()).map_or(0, |row| row + 1);
+        for row in &rows[..end] {
+            let text = row.trim_start();
+            for syntax in ["**", "``", "](", "$", "|"] {
+                assert!(!text.contains(syntax), "raw `{syntax}` in `{row}`");
+            }
+            assert!(!text.starts_with('#') && !text.starts_with("- ") && text != "-", "raw block marker in `{row}`");
+        }
+        // The last rows are still being written.
+        let settled = end.saturating_sub(4);
+        for (at, before) in shown.iter().enumerate() {
+            assert_eq!(&rows[at], before, "row {at} changed after it was finished");
+        }
+        if settled > shown.len() { shown = rows[..settled].to_vec(); }
+    }
+    let last = pty.vt.screen_text();
+    for expected in ["检查结果", "这是“重点”内容", "使用文档 (https://example.com/docs)", "子项 beta", "│ core │ 完成 │", "let answer = 42;", "E=mc²", "全部结束"] {
+        assert!(last.contains(expected), "missing `{expected}`:\n{last}");
+    }
+    pty.vt.assert_all_boxes_closed_and_aligned();
+
+    // Reading further up while more text arrives, then stopping, keeps the place.
+    let _ = pty.send_command("长回复");
+    pty.wait_screen_contains("第 60 行说明", t);
+    let _ = pty.send_raw(b"\x1b[5~");
+    pty.wait_screen_contains("回到底部", t);
+    let place = |pty: &PtySession| (3..30).map(|row| pty.vt.row_text(row).trim_end_matches(['│', '┃', ' ']).to_string()).collect::<Vec<_>>();
+    let before = place(&pty);
+    thread::sleep(Duration::from_millis(700));
+    pty.drain_once();
+    assert_eq!(place(&pty), before, "new text moved the reader");
+    let _ = pty.send_raw(b"\x1b");
+    pty.wait_screen_contains("已停止", t);
+    assert_eq!(place(&pty), before, "stopping moved the reader");
+
+    // One stray Ctrl+C does not close the conversation.
+    let _ = pty.send_raw(b"\x03");
+    pty.wait_screen_contains("再按一次 Ctrl+C 退出", t);
+    let _ = pty.send_raw(b"\x03");
+    let (status, _) = pty.wait_exit(t);
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn run_command_shows_steps_approval_and_formatted_reply_on_a_terminal_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    fs::write(env.workspace.join("notes.txt"), "one\ntwo\n").expect("write notes");
+    let steps = |mock: &MockLlmServer| {
+        mock.push_turn(MockSseTurn::ToolCall { call_id: "c1".into(), name: "read_file".into(), arguments: json!({"path": "notes.txt"}) });
+        mock.push_turn(MockSseTurn::ToolCall { call_id: "c2".into(), name: "bash".into(), arguments: json!({"command": "sleep 1; mkdir -p build; rm -rf ./build"}) });
+        mock.push_turn(MockSseTurn::LiveText("## 结果\n\n**全部通过**，见 `notes.txt`。".into()));
+    };
+    let t = Duration::from_secs(15);
+
+    steps(&mock);
+    let mut pty = PtySession::spawn_command(&env, &env.workspace, "zh-Hans", 90, 40, &["run", "检查"]);
+    pty.wait_screen_contains("权限审批 · 运行命令", t);
+    let asked = pty.vt.screen_text();
+    assert!(asked.contains("✓ 读取文件  notes.txt"), "finished step is missing:\n{asked}");
+    assert!(asked.contains("sleep 1; mkdir -p build; rm -rf ./build") && asked.contains("1 允许一次"), "{asked}");
+    assert!(!asked.contains("· 读取文件") && !asked.contains("· 运行命令  "), "running line was left behind:\n{asked}");
+    let _ = pty.send_raw(b"1");
+    pty.wait_screen_contains("› 允许一次", t);
+    pty.wait_screen_contains("全部通过，见 notes.txt。", t);
+    let shown = pty.vt.screen_text();
+    assert!(shown.contains("✓ 读取文件") && shown.contains("✓ 运行命令"), "the reply covered the steps:\n{shown}");
+    assert!(!shown.contains("**") && !shown.contains("## ") && !shown.contains('`'), "raw Markdown:\n{shown}");
+    let (status, _) = pty.wait_exit(t);
+    assert!(status.success());
+
+    // A pipe gets the words of the model and nothing else.
+    mock.push_turn(MockSseTurn::ToolCall { call_id: "c3".into(), name: "read_file".into(), arguments: json!({"path": "notes.txt"}) });
+    mock.push_turn(MockSseTurn::LiveText("## 结果\n\n**全部通过**".into()));
+    assert_eq!(env.run_ok(&["run", "检查"]), "## 结果\n\n**全部通过**\n");
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git").current_dir(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main"]).args(args)
+        .output().expect("run git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// All messages of a request, as the model reads them.
+fn sent(request: &CapturedRequest) -> String { request.body.as_ref().expect("body")["messages"].to_string() }
+
+fn fails(env: &IsolatedEnv, args: &[&str], reason: &str) {
+    let out = env.run(args);
+    let error = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success() && error.contains(reason), "nola {args:?} should fail with {reason:?}, got {:?}: {error}", out.status);
+}
+
+#[test]
+fn project_instructions_reach_the_model_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    let repo = env.workspace.join("repo");
+    let deep = repo.join("a/b");
+    fs::create_dir_all(&deep).unwrap();
+    git(&repo, &["init", "-q"]);
+    fs::create_dir_all(env.home.join(".nola")).unwrap();
+    fs::write(env.home.join(".nola/AGENTS.md"), "USER_RULE").unwrap();
+    fs::write(env.workspace.join("AGENTS.md"), "OUTSIDE_RULE").unwrap();
+    fs::write(repo.join("AGENTS.md"), "ROOT_RULE").unwrap();
+    fs::write(repo.join("a/CLAUDE.md"), "MIDDLE_RULE").unwrap();
+    fs::write(deep.join("AGENTS.md"), "SHADOWED_RULE").unwrap();
+    fs::write(deep.join("AGENTS.override.md"), "CLOSEST_RULE").unwrap();
+    let ask = |extra: &[&str]| {
+        let mut args = vec!["run", "hello"];
+        args.extend(extra);
+        let out = env.cmd().args(&args).arg("--db").arg(&env.db_path).arg("--project").arg(&deep).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        sent(mock.chat_requests().last().unwrap())
+    };
+
+    let text = ask(&[]);
+    let places: Vec<_> = ["USER_RULE", "ROOT_RULE", "MIDDLE_RULE", "CLOSEST_RULE"].iter().map(|rule| text.find(rule).expect(rule)).collect();
+    assert!(places.is_sorted(), "general rules come first: {places:?}");
+    assert!(!text.contains("SHADOWED_RULE") && !text.contains("OUTSIDE_RULE"));
+    assert!(!ask(&["--no-tools"]).contains("ROOT_RULE"));
+
+    // An edit applies at once, and a long file is cut with a note.
+    fs::write(repo.join("AGENTS.md"), format!("EDITED_RULE {} THE_END", "x".repeat(40 * 1024))).unwrap();
+    let text = ask(&[]);
+    assert!(text.contains("EDITED_RULE") && text.contains("left out") && !text.contains("THE_END") && text.contains("CLOSEST_RULE") && text.contains("USER_RULE"));
+
+    // A helper gets the same rules. After a move, the rules are those of the new project.
+    let other = env.workspace.join("other");
+    fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    fs::write(other.join("AGENTS.md"), "OTHER_RULE").unwrap();
+    let before = mock.chat_requests().len();
+    for (id, name, arguments) in [
+        ("s0", "tool_search", json!({"query": "spawn_agent"})),
+        ("s1", "spawn_agent", json!({"role": "Helper", "prompt": "HELPER_TASK"})),
+    ] { mock.push_turn(MockSseTurn::ToolCall { call_id: id.into(), name: name.into(), arguments }); }
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "Helper is done.".into() });
+    mock.push_turn(MockSseTurn::ToolCall { call_id: "s2".into(), name: "set_workspace".into(), arguments: json!({"path": other}) });
+    let after = ask(&["--yes"]);
+    let requests = mock.chat_requests();
+    let helper = requests[before..].iter().map(sent).find(|text| text.contains("HELPER_TASK") && !text.contains("tool_search")).expect("helper request");
+    assert!(helper.contains("CLOSEST_RULE") && helper.contains("USER_RULE"), "the helper lost a rule");
+    assert!(after.contains("OTHER_RULE") && after.contains("USER_RULE") && !after.contains("CLOSEST_RULE"), "the rules did not follow the workspace");
+
+    // A link must not show the model a file from elsewhere on the computer.
+    #[cfg(unix)]
+    {
+        fs::write(env.workspace.join("private.txt"), "PRIVATE_TEXT").unwrap();
+        fs::remove_file(repo.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(env.workspace.join("private.txt"), repo.join("AGENTS.md")).unwrap();
+        assert!(!ask(&[]).contains("PRIVATE_TEXT"));
+    }
+}
+
+#[test]
+fn review_reads_the_requested_changes_and_writes_nothing_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    fails(&env, &["review"], "not in a Git repository");
+    git(&env.workspace, &["init", "-q"]);
+    git(&env.workspace, &["add", "."]);
+    git(&env.workspace, &["commit", "-qm", "one"]);
+    assert_eq!(env.run_ok(&["review"]).trim(), "No changes.");
+    fails(&env, &["review", "--base", "nowhere"], "Git does not know 'nowhere'");
+    fails(&env, &["review", "--base", "main", "--commit", "HEAD"], "only one of");
+    assert!(mock.chat_requests().is_empty(), "a mistake must not cost a model call");
+
+    fs::write(env.workspace.join("new.txt"), "new\n").unwrap();
+    for (name, arguments) in [
+        ("write_file", json!({"path": "made.txt", "content": "x"})),
+        ("bash", json!({"command": "echo x > made.txt"})),
+        ("bash", json!({"command": "git status --short"})),
+    ] { mock.push_turn(MockSseTurn::ToolCall { call_id: format!("c-{}", mock.turns.lock().unwrap().len()), name: name.into(), arguments }); }
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "P1 new.txt:1".into() });
+    assert_eq!(env.run_ok(&["review", "look at locks"]).trim(), "P1 new.txt:1");
+    assert!(!env.workspace.join("made.txt").exists(), "a review changed files");
+    let requests = mock.chat_requests();
+    let text = sent(requests.last().unwrap());
+    assert!(text.contains("uncommitted changes") && text.contains("look at locks"));
+    assert_eq!(text.matches("this task is read-only").count(), 2, "{text}");
+    assert!(text.contains("?? new.txt"), "reading Git must still work: {text}");
+
+    env.run_ok(&["review", "--base=main"]);
+    assert!(sent(mock.chat_requests().last().unwrap()).contains("since it left `main`"));
+}
+
+#[test]
+fn command_line_manages_chats_and_mcp_servers_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    env.run_ok(&["run", "first question"]);
+    let list = |args: &[&str]| env.run_json(args)["sessions"].as_array().unwrap().clone();
+    let id = list(&["sessions", "--json"])[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(env.run_json(&["sessions", "rename", &id[..8], "Plan", "B"])["title"], "Plan B");
+    let copy = env.run_json(&["sessions", "fork", &id]);
+    assert_eq!(copy["title"], "Plan B (2)");
+    assert_eq!(env.run_json(&["sessions", "fork", copy["id"].as_str().unwrap()])["title"], "Plan B (3)");
+    assert_eq!(env.run_json(&["sessions", "show", copy["id"].as_str().unwrap()])["message_count"], 2);
+    env.run_json(&["sessions", "archive", &id]);
+    assert!(!env.run_ok(&["sessions"]).contains(&id[..8]));
+    assert!(env.run_ok(&["sessions", "--archived"]).contains(&id[..8]));
+    assert!(list(&["sessions", "--json"]).iter().any(|s| s["id"] == *id && s["archived"] == true));
+    env.run_json(&["sessions", "unarchive", &id]);
+    assert!(env.run_ok(&["sessions"]).contains(&id[..8]));
+
+    let server = env.workspace.join("server.py");
+    fs::write(&server, r#"import sys, json, os
+for line in sys.stdin:
+    q = json.loads(line)
+    if 'id' not in q: continue
+    m = q['method']
+    if m == 'initialize': r = {'protocolVersion': q['params']['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'demo', 'version': '1'}}
+    elif m == 'tools/list': r = {'tools': [{'name': 'ping', 'description': 'Ping', 'annotations': {'readOnlyHint': True}, 'inputSchema': {'type': 'object', 'properties': {}}}]}
+    else: r = {'content': [{'type': 'text', 'text': 'pong ' + os.environ['TOKEN']}]}
+    print(json.dumps({'jsonrpc': '2.0', 'id': q['id'], 'result': r}), flush=True)
+"#).unwrap();
+    let path = server.to_str().unwrap();
+    assert_eq!(env.run_json(&["mcp", "add", "demo", "--env", "TOKEN=secret-1", "--", "python3", path, "--url", "x"])["id"], "demo");
+    let shown = env.run_ok(&["mcp", "list"]);
+    assert!(shown.contains("TOKEN") && shown.contains("--url x") && !shown.contains("secret-1"), "{shown}");
+    fails(&env, &["mcp", "add", "demo", "--", "x"], "already exists");
+    fails(&env, &["mcp", "add", "empty"], "--url <address>");
+    fails(&env, &["mcp", "remove", "nobody"], "not found");
+    mock.push_turn(MockSseTurn::ToolCall { call_id: "m1".into(), name: "tool_search".into(), arguments: json!({"query": "ping"}) });
+    mock.push_turn(MockSseTurn::ToolCall { call_id: "m2".into(), name: "mcp_demo_ping".into(), arguments: json!({}) });
+    env.run_ok(&["run", "ping it", "--yes"]);
+    assert!(sent(mock.chat_requests().last().unwrap()).contains("pong secret-1"));
+
+    let checks = env.run_json(&["doctor"])["checks"].as_array().unwrap().clone();
+    let state = |name: &str| checks.iter().find(|c| c["name"] == name).unwrap_or_else(|| panic!("{name}: {checks:?}"))["state"].clone();
+    assert!(["database", "model", "connection", "mcp"].iter().all(|name| state(name) == "ok"), "{checks:?}");
+    assert_eq!(env.run_json(&["mcp", "remove", "demo"])["removed"], true);
+    // The id stays reserved, so old chats never reach another server by mistake.
+    assert_eq!(env.run_json(&["mcp", "add", "demo", "--url", "https://example.com/mcp"])["id"], "demo-2");
+
+    for shell in ["bash", "zsh", "fish"] {
+        let script = env.run_ok(&["completion", shell]);
+        assert!(script.contains("review") && script.contains("unarchive"), "{shell}: {script}");
+    }
+}
+
+#[test]
+fn a_misbehaving_provider_does_not_end_the_task_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    let chunk = |delta: Value, finish: Value| format!("data: {}\n\n", json!({"id": "r", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}));
+    let done = || mock.push_turn(MockSseTurn::Text { reasoning: None, text: "Done.".into() });
+
+    // The stream breaks off, then one event is garbage. Only the finished reply is printed.
+    mock.push_turn(MockSseTurn::Raw(chunk(json!({"content": "Half a sen"}), Value::Null)));
+    mock.push_turn(MockSseTurn::Raw("data: {not json}\n\n".into()));
+    done();
+    assert_eq!(env.run_ok(&["run", "go"]), "Done.\n");
+
+    // The model learns that its arguments were unreadable and can try again.
+    let broken = json!({"tool_calls": [{"index": 0, "id": "b1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\": \"a.t"}}]});
+    mock.push_turn(MockSseTurn::Raw(format!("{}{}data: [DONE]\n\n", chunk(broken, Value::Null), chunk(json!({}), json!("tool_calls")))));
+    done();
+    assert_eq!(env.run_ok(&["run", "go"]), "Done.\n");
+    assert!(sent(mock.chat_requests().last().unwrap()).contains("invalid_arguments"));
+
+    // Nothing at all is a failure that the user hears about.
+    for _ in 0..8 { mock.push_turn(MockSseTurn::Raw(format!("{}data: [DONE]\n\n", chunk(json!({}), json!("stop"))))); }
+    fails(&env, &["run", "go"], "empty reply");
+    mock.turns.lock().unwrap().clear();
+
+    // A used-up quota does not come back in a few seconds.
+    let before = mock.chat_requests().len();
+    mock.push_turn(MockSseTurn::HttpError { status: 429, body: json!({"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}).to_string() });
+    assert!(!env.run(&["run", "go"]).status.success());
+    assert_eq!(mock.chat_requests().len(), before + 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_reads_piped_text_and_commands_never_wait_for_the_keyboard_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    let pipe = |args: &[&str], text: &str| {
+        let mut child = env.cmd().args(args).arg("--db").arg(&env.db_path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        sent(mock.chat_requests().last().unwrap())
+    };
+    let text = pipe(&["run", "explain this"], "PIPED_LINE");
+    assert!(text.contains("explain this") && text.contains("<stdin>") && text.contains("PIPED_LINE"));
+    let text = pipe(&["run", "-"], "ONLY_PIPED");
+    assert!(text.contains("ONLY_PIPED") && !text.contains("<stdin>"));
+
+    let started = Instant::now();
+    mock.push_turn(MockSseTurn::ToolCall { call_id: "k1".into(), name: "bash".into(), arguments: json!({"command": "read answer; echo got=[$answer]"}) });
+    let mut pty = PtySession::spawn_command(&env, &env.workspace, "en", 90, 30, &["run", "ask", "--yes"]);
+    pty.wait_screen_contains("Default mock reply.", Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(sent(mock.chat_requests().last().unwrap()).contains("got=[]"));
+}
+
+#[cfg(unix)]
+#[test]
+fn tui_runs_commands_searches_history_and_copies_the_chat_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    fs::write(env.workspace.join("AGENTS.md"), "TERMINAL_RULE").unwrap();
+    env.run_ok(&["run", "remember the alpha plan"]);
+    let t = Duration::from_secs(15);
+    let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "en", 110, 36);
+    pty.wait_screen_contains("Ctrl+R", t);
+
+    // The output of a command goes along with the next message, and only with that one.
+    let _ = pty.send_command("!echo total-$((40+2)); exit 3");
+    pty.wait_screen_contains("total-42", t);
+    pty.wait_screen_contains("[exit 3]", t);
+    let mark = pty.send_command("what happened");
+    pty.wait_for("Default mock reply.", mark, t);
+    let text = sent(mock.chat_requests().last().unwrap());
+    assert!(text.contains("total-42") && text.contains("[exit 3]") && text.contains("TERMINAL_RULE"), "{text}");
+    let _ = pty.send_command("!sleep 60");
+    pty.wait_screen_contains("$ sleep 60", t);
+    let stopped = Instant::now();
+    thread::sleep(Duration::from_millis(300));
+    let _ = pty.send_raw(b"\x1b");
+    pty.wait_screen_contains("cancelled", t);
+    pty.wait_screen_missing("Attached: $ sleep", t);
+    let _ = pty.send_command("!echo free-$((1+1))");
+    pty.wait_screen_contains("free-2", t);
+    assert!(stopped.elapsed() < Duration::from_secs(10), "Esc did not stop the command");
+    let _ = pty.send_command("/attach clear");
+
+    // Messages of earlier chats can be found again.
+    let _ = pty.send_raw(b"\x12");
+    pty.wait_screen_contains("Earlier messages", t);
+    let _ = pty.send_raw(b"alpha");
+    pty.wait_screen_contains("(1/1)", t);
+    let _ = pty.send_raw(b"\r");
+    pty.wait_screen_missing("Earlier messages", t);
+    pty.wait_screen_contains("remember the alpha plan", t);
+
+    // With the window in the background, the terminal signals the end of a turn.
+    let _ = pty.send_raw(b"\x1b[O");
+    let bells = pty.raw_log.iter().filter(|b| **b == 7).count();
+    let mark = pty.send_raw(b"\r");
+    pty.wait_for("Default mock reply.", mark, t);
+    let deadline = Instant::now() + t;
+    while pty.raw_log.iter().filter(|b| **b == 7).count() == bells {
+        assert!(Instant::now() < deadline, "no signal at the end of the turn");
+        pty.drain_once();
+        thread::sleep(Duration::from_millis(25));
+    }
+    let _ = pty.send_raw(b"\x1b[I");
+
+    let _ = pty.send_command("/fork Side path");
+    pty.wait_screen_contains("Copied to Side path.", t);
+    let _ = pty.send_command("/rename Better name");
+    pty.wait_screen_contains("Renamed to Better name", t);
+    let _ = pty.send_command("/status");
+    pty.wait_screen_contains("Project instructions: AGENTS.md", t);
+    let _ = pty.send_command("/archive");
+    pty.wait_screen_contains("Archived.", t);
+    // A second Esc opens the last message to edit it.
+    let _ = pty.send_raw(b"\x1b");
+    pty.wait_screen_contains("Press Esc again", t);
+    let _ = pty.send_raw(b"\x1b");
+    pty.wait_screen_contains("Enter to resend", t);
+    pty.wait_screen_contains("› remember the alpha plan", t);
+    let _ = pty.send_raw(b"\x1b");
+    pty.wait_screen_missing("Enter to resend", t);
+    let _ = pty.send_command("/exit");
+    let (status, _) = pty.wait_exit(t);
+    assert!(status.success());
+    let all = env.run_json(&["sessions", "--json"])["sessions"].as_array().unwrap().clone();
+    assert!(all.iter().any(|s| s["title"] == "Better name" && s["archived"] == true), "{all:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn plans_and_goals_start_the_work_from_the_terminal_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    let t = Duration::from_secs(15);
+    let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "en", 110, 36);
+    pty.wait_screen_contains("Ask anything", t);
+
+    // Nothing to approve yet.
+    let _ = pty.send_command("/plan approve");
+    pty.wait_screen_contains("No saved plan in this conversation.", t);
+
+    // `/plan <task>` plans the task, and approving the plan starts it.
+    mock.push_turn(MockSseTurn::ToolCall {
+        call_id: "p1".into(), name: "propose_agent_plan".into(),
+        arguments: json!({"title": "Greeting", "content": "1. Write greeting.txt"}),
+    });
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "The plan is ready.".into() });
+    let _ = pty.send_command("/plan write a greeting");
+    pty.wait_screen_contains("The plan is ready.", t);
+    assert!(sent(mock.chat_requests().last().unwrap()).contains("write a greeting"));
+    let _ = pty.send_command("/plan show");
+    pty.wait_screen_contains("Status  Waiting for approval", t);
+    pty.wait_screen_contains("1. Write greeting.txt", t);
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "Working on it now.".into() });
+    let _ = pty.send_command("/plan approve");
+    pty.wait_screen_contains("Working on it now.", t);
+
+    // `/goal <objective>` sets the goal and works on it. A wrong id does neither.
+    let _ = pty.send_command("/goal run the tests and fix them");
+    pty.wait_screen_contains("Goal set: run the tests and fix them", t);
+    pty.wait_screen_contains("run the tests and fix them: ", t);
+    assert!(mock.chat_requests().iter().any(|request| sent(request).contains("goal_complete")), "nothing worked on the goal");
+    let _ = pty.send_command("/goals");
+    pty.wait_screen_contains("• run the tests and fix them", t);
+    let _ = pty.send_command("/goal pause 1234");
+    pty.wait_screen_contains("Goal '1234' not found.", t);
+    let _ = pty.send_command("/exit");
+    assert!(pty.wait_exit(t).0.success());
+
+    // Without a screen to choose on, the command lists the conversations.
+    let mut child = env.cmd().arg("tui").arg("--db").arg(&env.db_path).current_dir(&env.workspace)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"/resume\n/exit\n").unwrap();
+    let piped = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&piped.stdout).into_owned();
+    assert!(piped.status.success() && text.contains("write a greeting"), "{text}{}", String::from_utf8_lossy(&piped.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reply_cut_off_by_a_crash_stays_in_the_chat_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    let t = Duration::from_secs(15);
+    let kill = |pty: &mut PtySession| { pty.child.kill().unwrap(); pty.child.wait().unwrap(); };
+    let long = |mark: &str| MockSseTurn::LiveText(format!("{mark} {}", "and so on ".repeat(400)));
+
+    // A reply is stored every two seconds while it arrives.
+    let stored = Duration::from_millis(2500);
+
+    // The terminal dies in the middle of a reply. It says so when it comes back.
+    mock.push_turn(long("BEGINNING"));
+    let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "en", 110, 36);
+    pty.wait_screen_contains("Ask anything", t);
+    let _ = pty.send_command("tell me a story");
+    pty.wait_screen_contains("and so on and so on", t);
+    thread::sleep(stored);
+    kill(&mut pty);
+    let id = env.run_json(&["sessions", "--json"])["sessions"][0]["id"].as_str().unwrap().to_owned();
+    let mut pty = PtySession::spawn_command(&env, &env.workspace, "en", 110, 36, &["tui", "--resume"]);
+    pty.wait_screen_contains("Nola closed before this reply was finished.", t);
+    pty.wait_screen_contains("and so on", t);
+    let _ = pty.send_command("/exit");
+    assert!(pty.wait_exit(t).0.success());
+    let shown = env.run_json(&["sessions", "show", &id]);
+    assert_eq!(shown["message_count"], 2, "{shown}");
+
+    // `nola run` dies. The next message closes that turn first, exactly once.
+    mock.push_turn(long("SECOND"));
+    let mut pty = PtySession::spawn_command(&env, &env.workspace, "en", 110, 36, &["run", "again", "--session", &id]);
+    pty.wait_screen_contains("and so on and so on", t);
+    thread::sleep(stored);
+    kill(&mut pty);
+    env.run_ok(&["run", "go on", "--session", &id]);
+    let request = sent(mock.chat_requests().last().unwrap());
+    assert!(request.contains("BEGINNING") && request.contains("SECOND") && request.contains("go on"), "the model lost the cut replies");
+    let shown = env.run_json(&["sessions", "show", &id]);
+    assert_eq!(shown["message_count"], 6, "{shown}");
+
+    // A failed request is a failure and not a crash.
+    mock.push_turn(MockSseTurn::HttpError { status: 400, body: json!({"error": {"message": "rejected"}}).to_string() });
+    assert!(!env.run(&["run", "bad", "--session", &id]).status.success());
+    env.run_ok(&["run", "fine", "--session", &id]);
+    let shown = env.run_json(&["sessions", "show", &id]);
+    let cut = shown["events"].as_array().unwrap().iter().filter(|event| event["payload"]["stop_reason"] == "interrupted").count();
+    assert_eq!(cut, 2, "{shown}");
 }

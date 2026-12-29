@@ -8,11 +8,119 @@
 //
 import SwiftUI
 
+struct ChatModelMenuCatalog {
+    let models: [ModelInfo]
+    let details: [String: String]
+
+    init(profiles: [IOSCanonicalModelProfile]) {
+        models = profiles.compactMap(ModelSelectionManager.modelInfo(from:))
+        let groups = Dictionary(grouping: models.filter { !$0.isLocal && !$0.isWebBackend }) {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let duplicates = groups.values.filter { $0.count > 1 }
+        guard !duplicates.isEmpty else { details = [:]; return }
+
+        // Core's endpoint name is the user-facing connection label. Never show
+        // a profile ID or the path, query or credentials from a service URL.
+        struct Endpoint: Decodable { let endpointName, connectionID: String? }
+        let decoder = JSONDecoder()
+        let sources = Dictionary(profiles.map { ($0.id, $0.sourceJSON) }, uniquingKeysWith: { first, _ in first })
+        var labels: [String: String] = [:]
+        for group in duplicates {
+            let byLabel = Dictionary(grouping: group) { model -> String in
+                let endpoint = sources[model.id].flatMap { try? decoder.decode(Endpoint.self, from: Data($0.utf8)) }
+                let name = endpoint?.endpointName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Setup can use the full endpoint as a default display name.
+                if let name, !name.isEmpty, name != endpoint?.connectionID, name != model.baseURL,
+                   !name.contains("://"), !name.contains("?"), !name.contains("/") {
+                    return name
+                }
+                if let url = (model.baseURL ?? name).flatMap(URL.init(string:)), let host = url.host {
+                    return host + (url.port.map { ":\($0)" } ?? "")
+                }
+                return NSLocalizedString("chat.model.group.cloud", value: "Cloud", comment: "Cloud model group")
+            }
+            for (label, matches) in byLabel {
+                for (index, model) in matches.sorted(by: { $0.id < $1.id }).enumerated() {
+                    labels[model.id] = matches.count == 1 ? label : "#\(index + 1) · \(label)"
+                }
+            }
+        }
+        details = labels
+    }
+}
+
 struct ChatSidebarGlyph: View {
     var body: some View {
         Image("nola-sidebar").renderingMode(.template).resizable().scaledToFit()
             .frame(width: 18, height: 18)
         .accessibilityHidden(true)
+    }
+}
+
+/// The header and recovery actions offer the same accounts, in the same order.
+struct ChatModelChoices: View {
+    let selectedModel: ModelInfo?
+    let modelCatalog: ChatModelMenuCatalog
+    let hybridDeviceToolsEnabled: Bool
+    let onConfigure: () -> Void
+    let onSelectModel: (ModelInfo) -> Void
+
+    var hasModels: Bool { !modelCatalog.models.isEmpty }
+
+    var body: some View {
+        if hasModels {
+            let models = modelCatalog.models
+            modelMenuSection(String(localized: "chat.model.group.device"), models: models.filter(\.isLocal))
+            modelMenuSection(String(localized: "chat.model.group.host"), models: models.filter(\.isWebBackend))
+            modelMenuSection(String(localized: "chat.model.group.cloud"), models: models.filter { !$0.isLocal && !$0.isWebBackend })
+            Divider()
+            Button(action: onConfigure) { Label("chat.model.manage", systemImage: "slider.horizontal.3") }
+        } else {
+            Button(action: onConfigure) { Label("model.setup.title", systemImage: "plus.circle") }
+        }
+    }
+
+    @ViewBuilder
+    func picker<Content: View>(@ViewBuilder label: () -> Content) -> some View {
+        if hasModels {
+            Menu { self } label: { label() }
+        } else {
+            Button(action: onConfigure, label: label)
+        }
+    }
+
+    private func modelIcon(for model: ModelInfo) -> String {
+        if model.isLocal { return "iphone" }
+        if model.isWebBackend { return hybridDeviceToolsEnabled ? "arrow.triangle.2.circlepath" : "desktopcomputer" }
+        return "cloud"
+    }
+
+    @ViewBuilder
+    private func modelMenuSection(_ title: String, models: [ModelInfo]) -> some View {
+        if !models.isEmpty {
+            Section(title) {
+                ForEach(models) { model in
+                    Button {
+                        onSelectModel(model)
+                    } label: {
+                        let title = modelCatalog.details[model.id].map { "\(model.name) · \($0)" } ?? model.name
+                        Label(title, systemImage: isSelected(model) ? "checkmark.circle.fill" : modelIcon(for: model))
+                    }
+                    .disabled(!isConfigured(model))
+                }
+            }
+        }
+    }
+
+    private func isConfigured(_ model: ModelInfo) -> Bool {
+        guard model.isWebBackend else { return true }
+        return model.baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            && model.resolvedAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    private func isSelected(_ model: ModelInfo) -> Bool {
+        selectedModel?.id == model.id && selectedModel?.isLocal == model.isLocal
     }
 }
 
@@ -32,17 +140,14 @@ struct ChatTopBar: View {
     let modelSourceLabel: String
     let modelTint: Color
     var hostConnectionPhase: ChatHostConnectionPhase = .notApplicable
-    let selectedModel: ModelInfo?
-    let hybridDeviceToolsEnabled: Bool
-    let availableModels: [ModelInfo]
+    let modelChoices: ChatModelChoices
+    private var selectedModel: ModelInfo? { modelChoices.selectedModel }
     let executionBackends: [WebAgentProvider.HostAgentSettings.ExecutionBackend]
     let selectedExecutionBackendID: String
     let executionBackendSelectionEnabled: Bool
     let onToggleHistory: () -> Void
     let onShowAccess: () -> Void
     let onShowConversationSettings: () -> Void
-    let onShowModelPicker: () -> Void
-    let onSelectModel: (ModelInfo) -> Void
     let onSelectExecutionBackend: (String) -> Void
     var onShowProgress: () -> Void = {}
     var onShowResources: () -> Void = {}
@@ -63,24 +168,34 @@ struct ChatTopBar: View {
     var onOpenBotSettings: (() -> Void)? = nil
 
     private var actionForeground: Color {
-        colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+        DesignTokens.contentColor
+    }
+
+    @ViewBuilder private var collaborationIndicator: some View {
+        if hostConnectionPhase == .connected, let verifyHostEndpoint {
+            IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint,
+                                          conversationID: verifyConversationID,
+                                          conversationActive: verifyConversationActive,
+                                          onChooseProject: onChooseHostProject)
+        }
     }
 
     @ViewBuilder var body: some View {
         switch presentation {
         case .model:
-            if let bot = botIdentity {
-                botHeaderButton(bot)
-            } else {
-                modelPicker
+            HStack(spacing: 6) {
+                if let bot = botIdentity {
+                    botHeaderButton(bot)
+                } else {
+                    modelPicker
+                }
+                collaborationIndicator
             }
         case .actions:
             HStack(spacing: 4) {
-                if hostConnectionPhase == .connected, let verifyHostEndpoint {
-                    IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, conversationActive: verifyConversationActive, onChooseProject: onChooseHostProject)
-                }
+                collaborationIndicator
                 Button(action: onShowResources) {
-                    Image("nola-file").renderingMode(.template).resizable().scaledToFit()
+                    NolaConcept.artifacts.image
                         .foregroundStyle(actionForeground)
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
                 }
@@ -88,7 +203,7 @@ struct ChatTopBar: View {
                 .help(String(localized: "inspector.resources", table: "ConversationInspector"))
                 .accessibilityIdentifier("chat.inspector.resources")
                 Button(action: onShowRooms) {
-                    Image("nola-person").renderingMode(.template).resizable().scaledToFit()
+                    NolaConcept.experts.image
                         .foregroundStyle(actionForeground)
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
                 }
@@ -247,9 +362,7 @@ struct ChatTopBar: View {
 
             if roomTitle == nil {
                 HStack(spacing: 6) {
-                    if hostConnectionPhase == .connected, let verifyHostEndpoint {
-                        IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint, conversationID: verifyConversationID, conversationActive: verifyConversationActive, onChooseProject: onChooseHostProject)
-                    }
+                    collaborationIndicator
                     actionsMenu
                 }
             } else {
@@ -301,32 +414,7 @@ struct ChatTopBar: View {
                         Divider()
                     }
                 }
-                if availableModels.isEmpty {
-                    Button {
-                        onShowModelPicker()
-                    } label: {
-                        Label(NSLocalizedString("model.setup.title", value: "Configure model", comment: "Configure model"), systemImage: "plus.circle")
-                    }
-                } else {
-                    modelMenuSection(
-                        NSLocalizedString("chat.model.group.device", value: "On Device", comment: "Device model group"),
-                        models: availableModels.filter(\.isLocal)
-                    )
-                    modelMenuSection(
-                        NSLocalizedString("chat.model.group.host", value: "Host", comment: "Host model group"),
-                        models: availableModels.filter(\.isWebBackend)
-                    )
-                    modelMenuSection(
-                        NSLocalizedString("chat.model.group.cloud", value: "Cloud", comment: "Cloud model group"),
-                        models: availableModels.filter { !$0.isLocal && !$0.isWebBackend }
-                    )
-                    Divider()
-                    Button {
-                        onShowModelPicker()
-                    } label: {
-                        Label(NSLocalizedString("chat.model.manage", value: "Manage models and parameters", comment: "Open model management"), systemImage: "slider.horizontal.3")
-                    }
-                }
+                modelChoices
             } label: {
                 HStack(spacing: 6) {
                     if presentation == .model || selectedModel != nil {
@@ -359,12 +447,19 @@ struct ChatTopBar: View {
                             Text(currentModelShortLabel)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(selectedModel == nil ? modelTint : DesignTokens.contentColor)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                .lineLimit(selectedModel == nil || dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                .multilineTextAlignment(.leading)
                                 .truncationMode(.tail)
                                 .frame(maxWidth: presentation == .model ? nil : 250, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)
+                        if let currentModelDetail {
+                            Text(verbatim: currentModelDetail)
+                                .font(.caption2).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                                .frame(maxWidth: presentation == .model ? nil : 250, alignment: .leading)
+                        }
                     }
                     Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 9, height: 9).rotationEffect(.degrees(90))
@@ -390,7 +485,7 @@ struct ChatTopBar: View {
                 String(
                     format: NSLocalizedString("chat.topbar.accessibility.summary", value: "%@, %@", comment: "Top bar summary accessibility label"),
                     conversationSubtitle,
-                    modelConnectionLabel
+                    [modelConnectionLabel, currentModelDetail].compactMap { $0 }.joined(separator: ", ")
                 )
             )
             .animation(.snappy(duration: 0.24), value: currentModelShortLabel)
@@ -559,40 +654,8 @@ struct ChatTopBar: View {
         selectedModel == nil ? NSLocalizedString("model.not_selected", value: "No model selected", comment: "No selected model") : modelConnectionLabel
     }
 
-    private func modelIcon(for model: ModelInfo) -> String {
-        if model.isLocal { return "iphone" }
-        if model.isWebBackend { return hybridDeviceToolsEnabled ? "arrow.triangle.2.circlepath" : "desktopcomputer" }
-        return "cloud"
-    }
-
-    @ViewBuilder
-    private func modelMenuSection(_ title: String, models: [ModelInfo]) -> some View {
-        if !models.isEmpty {
-            Section(title) {
-                ForEach(models) { model in
-                    Button {
-                        onSelectModel(model)
-                    } label: {
-                        Label {
-                            Text(model.name)
-                        } icon: {
-                            Image(systemName: isSelected(model) ? "checkmark.circle.fill" : modelIcon(for: model))
-                        }
-                    }
-                    .disabled(!isConfigured(model))
-                }
-            }
-        }
-    }
-
-    private func isConfigured(_ model: ModelInfo) -> Bool {
-        guard model.isWebBackend else { return true }
-        return model.baseURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            && model.resolvedAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-    }
-
-    private func isSelected(_ model: ModelInfo) -> Bool {
-        selectedModel?.id == model.id && selectedModel?.isLocal == model.isLocal
+    private var currentModelDetail: String? {
+        selectedModel.flatMap { modelChoices.modelCatalog.details[$0.id] }
     }
 
     private var sidebarToggleButton: some View {
@@ -615,7 +678,7 @@ struct ChatTopBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.primary)
                 .frame(width: 44, height: 44)
-                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)

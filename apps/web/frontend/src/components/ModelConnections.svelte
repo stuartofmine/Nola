@@ -7,6 +7,7 @@
     const api = workspacePageApi(unscopedApi);
     import { onMount, tick } from 'svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { api as unscopedApi } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -92,7 +93,7 @@
                 {#if gatewayToken}<div class="gateway-token"><label>{t($locale, 'connections.tokenOnce')}<input readonly type="text" class="token-value" value={gatewayToken} onclick={event => event.currentTarget.select()} /></label><button type="button" aria-label={t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')} onclick={copyGatewayToken}>{t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')}</button></div>{/if}
             </details>
             <details class="disclosure"><summary>{t($locale, 'connections.gatewayUsage')}</summary>
-                <button type="button" aria-label={t($locale, 'rooms.refresh')} disabled={busy} onclick={readAttempts}>{t($locale, 'rooms.refresh')}</button>
+                <RefreshButton disabled={busy} refresh={readAttempts} />
                 {#each attempts as attempt (attempt.record.id)}<p>{attemptLabel(attempt.record.profile_id)} · {attempt.record.outcome} · {attempt.record.usage?.input_tokens ?? '—'} / {attempt.record.usage?.output_tokens ?? '—'}</p>{/each}
             </details>
         </div>
@@ -102,7 +103,7 @@
 <style>
     .connections { display: grid; gap: 20px; min-width: 0; }
     .integrations { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-    .integrations > h3 { font-size: var(--text-section); font-weight: 600; margin: 0; padding-inline: 4px; }
+    .integrations > h3 { font-size: var(--text-section); font-weight: 600; margin: 0;  }
     .integration-list {
         display: grid; grid-template-columns: minmax(0, 1fr); align-items: start;
         background: var(--group-bg); border-radius: var(--panel-radius); overflow-wrap: anywhere;

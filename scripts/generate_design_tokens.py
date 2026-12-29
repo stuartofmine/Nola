@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate unified cross-platform button and reply motion tokens from shared/design-tokens/tokens.json.
+"""Generate unified cross-platform button, identity color and reply motion tokens from shared/design-tokens/tokens.json.
 
 Single source of truth for macOS, iOS, Android, and Web/Windows button surfaces,
 borders, foregrounds, hover/pressed/disabled states, choice pills and chat reply transitions.
@@ -22,6 +22,10 @@ TOKENS_PATH = ROOT / "shared/design-tokens/tokens.json"
 APPLE_OUT = ROOT / "shared/apple/Presentation/AppleGeneratedButtonTokens.swift"
 ANDROID_OUT = ROOT / "apps/android/app/src/main/java/com/nola/ui/components/NolaGeneratedButtonTokens.kt"
 WEB_OUT = ROOT / "apps/web/frontend/src/generated-button-tokens.css"
+APPLE_IDENTITY_OUT = ROOT / "shared/apple/Presentation/AppleIdentityColor.swift"
+ANDROID_IDENTITY_OUT = ROOT / "apps/android/app/src/main/java/com/nola/ui/components/NolaIdentityColor.kt"
+WEB_IDENTITY_OUT = ROOT / "apps/web/frontend/src/lib/identityColors.ts"
+CORE_IDENTITY = ROOT / "crates/nola-types/src/identity_color.rs"
 
 HEX_RE = re.compile(r"^#([0-9A-Fa-f]{6})$")
 RGBA_RE = re.compile(
@@ -392,7 +396,142 @@ object NolaButtonTokens {{
 """
 
 
-def render_web(buttons: dict, motion: dict) -> str:
+def verify_identity_colors(colors: dict) -> list[str]:
+    """Core names the colours. The values must stay readable with a white initial."""
+    declared = re.search(r"IDENTITY_COLORS: \[&str; \d+\] = \[([^\]]+)\]", CORE_IDENTITY.read_text(encoding="utf-8"))
+    names = re.findall(r'"(\w+)"', declared.group(1)) if declared else []
+    errors = [] if names == list(colors) else [f"identityColor must list {names}, in the order of {CORE_IDENTITY.name}"]
+    white, black = (255.0, 255.0, 255.0), (0.0, 0.0, 0.0)
+    for name, color in colors.items():
+        solid, dark = (parse_color(color["accent"][mode])[:3] for mode in ("light", "dark"))
+        if contrast_ratio(white, solid) < 4.5:
+            errors.append(f"identityColor.{name}: a white initial needs 4.5:1 on {color['accent']['light']}")
+        if contrast_ratio(dark, black) < 4.5:
+            errors.append(f"identityColor.{name}: {color['accent']['dark']} needs 4.5:1 on black")
+    return errors
+
+
+def render_identity_apple(colors: dict) -> str:
+    def table(kind: str, mode: str) -> str:
+        return "\n".join(f"        case .{name}: 0x{color[kind][mode].lstrip('#')}" for name, color in colors.items())
+
+    return f"""// SPDX-License-Identifier: AGPL-3.0-only
+// GENERATED FROM shared/design-tokens/tokens.json — DO NOT EDIT BY HAND.
+// Regenerate via: python3 scripts/generate_design_tokens.py
+
+import SwiftUI
+
+/// The colour of a Bot or an expert. Core names it; this file only holds its values.
+nonisolated enum AppleIdentityColor: String, CaseIterable, Identifiable, Sendable {{
+    case {", ".join(colors)}
+    var id: String {{ rawValue }}
+    var localizationKey: String {{ "expert.color.\\(rawValue)" }}
+
+    /// Older hosts send no colour or a name that this app does not know.
+    init(core name: String?) {{ self = name.flatMap(Self.init(rawValue:)) ?? .blue }}
+
+    /// For text, symbols and tints on a page.
+    func accent(_ scheme: ColorScheme) -> Color {{ Self.color(scheme == .dark ? darkAccentHex : solidHex) }}
+    /// Below a white initial. It is the same in light and dark.
+    var solid: Color {{ Self.color(solidHex) }}
+    /// Behind a whole reply.
+    func fill(_ scheme: ColorScheme) -> Color {{ Self.color(scheme == .dark ? darkBubbleHex : lightBubbleHex) }}
+
+    private static func color(_ hex: UInt32) -> Color {{
+        Color(red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
+    }}
+    private var solidHex: UInt32 {{
+        switch self {{
+{table("accent", "light")}
+        }}
+    }}
+    private var darkAccentHex: UInt32 {{
+        switch self {{
+{table("accent", "dark")}
+        }}
+    }}
+    private var lightBubbleHex: UInt32 {{
+        switch self {{
+{table("bubble", "light")}
+        }}
+    }}
+    private var darkBubbleHex: UInt32 {{
+        switch self {{
+{table("bubble", "dark")}
+        }}
+    }}
+}}
+"""
+
+
+def render_identity_android(colors: dict) -> str:
+    def hex_long(spec: str) -> str:
+        return f"0xFF{spec.lstrip('#')}"
+
+    rows = ",\n".join(
+        f'    {name.capitalize()}("{name}", R.string.expert_color_{name}, '
+        + ", ".join(hex_long(color[kind][mode]) for kind in ("accent", "bubble") for mode in ("light", "dark")) + ")"
+        for name, color in colors.items()
+    )
+    return f"""// SPDX-License-Identifier: AGPL-3.0-only
+// GENERATED FROM shared/design-tokens/tokens.json — DO NOT EDIT BY HAND.
+// Regenerate via: python3 scripts/generate_design_tokens.py
+
+package com.nola.ui.components
+
+import androidx.annotation.StringRes
+import androidx.compose.ui.graphics.Color
+import com.nola.R
+
+/** The colour of a Bot or an expert. Core names it; this file only holds its values. */
+internal enum class NolaIdentityColor(
+    val key: String, @StringRes val label: Int,
+    private val solidArgb: Long, private val darkAccentArgb: Long, private val lightBubbleArgb: Long, private val darkBubbleArgb: Long,
+) {{
+{rows};
+
+    /** For text, icons and tints on a page. */
+    fun accent(dark: Boolean): Color = Color(if (dark) darkAccentArgb else solidArgb)
+    /** Below a white initial. It is the same in light and dark. */
+    val solid: Color get() = Color(solidArgb)
+    /** Behind a whole reply. */
+    fun bubble(dark: Boolean): Color = Color(if (dark) darkBubbleArgb else lightBubbleArgb)
+
+    companion object {{
+        /** Older hosts send no colour or a name that this app does not know. */
+        fun fromCore(name: String?): NolaIdentityColor = entries.firstOrNull {{ it.key == name }} ?: Blue
+    }}
+}}
+"""
+
+
+def render_identity_web(colors: dict) -> str:
+    names = ", ".join(f"'{name}'" for name in colors)
+    return f"""// Generated by scripts/generate_design_tokens.py from shared/design-tokens/tokens.json
+/** Every colour of a Bot or an expert. Core names the colour of each one. */
+export const identityColors = [{names}] as const;
+export type IdentityColor = typeof identityColors[number];
+
+/** Older hosts send no colour or a name that this app does not know. */
+const known = (name?: string | null): IdentityColor => identityColors.find(color => color === name) ?? 'blue';
+/** For text, icons and tints on a page. */
+export const identityAccent = (name?: string | null) => `var(--identity-${{known(name)}})`;
+/** Below a white initial. It is the same in light and dark. */
+export const identitySolid = (name?: string | null) => `var(--identity-${{known(name)}}-solid)`;
+/** Behind a whole reply. */
+export const identityBubble = (name?: string | null) => `var(--identity-${{known(name)}}-bubble)`;
+"""
+
+
+def identity_vars(colors: dict, mode: str, indent: str) -> str:
+    lines = [f"{indent}--identity-{name}-solid: {color['accent']['light']};" for name, color in colors.items()] if mode == "light" else []
+    for name, color in colors.items():
+        lines.append(f"{indent}--identity-{name}: {color['accent'][mode]};")
+        lines.append(f"{indent}--identity-{name}-bubble: {color['bubble'][mode]};")
+    return "\n".join(lines)
+
+
+def render_web(buttons: dict, motion: dict, identity: dict) -> str:
     def emit_vars(p: dict, indent: str) -> str:
         lines: list[str] = []
         mapping = [
@@ -439,9 +578,9 @@ def render_web(buttons: dict, motion: dict) -> str:
         )
         return "\n".join(lines)
 
-    light_vars = emit_vars(buttons["light"], "    ")
-    dark_vars = emit_vars(buttons["dark"], "    ")
-    media_dark_vars = emit_vars(buttons["dark"], "        ")
+    light_vars = emit_vars(buttons["light"], "    ") + "\n" + identity_vars(identity, "light", "    ")
+    dark_vars = emit_vars(buttons["dark"], "    ") + "\n" + identity_vars(identity, "dark", "    ")
+    media_dark_vars = emit_vars(buttons["dark"], "        ") + "\n" + identity_vars(identity, "dark", "        ")
     return f"""/* GENERATED FROM shared/design-tokens/tokens.json — DO NOT EDIT BY HAND.
  * Regenerate via: python3 scripts/generate_design_tokens.py
  */
@@ -470,7 +609,8 @@ def main() -> int:
 
     contrast_errors = verify_button_contrast(tokens)
     hygiene_errors = check_button_hygiene()
-    all_errors = contrast_errors + hygiene_errors
+    identity = tokens["identityColor"]
+    all_errors = contrast_errors + hygiene_errors + verify_identity_colors(identity)
     if all_errors:
         for err in all_errors:
             print(f"ERROR: {err}", file=sys.stderr)
@@ -484,7 +624,10 @@ def main() -> int:
         ),
         APPLE_OUT: render_apple(buttons, motion),
         ANDROID_OUT: render_android(buttons, motion),
-        WEB_OUT: render_web(buttons, motion),
+        WEB_OUT: render_web(buttons, motion, identity),
+        APPLE_IDENTITY_OUT: render_identity_apple(identity),
+        ANDROID_IDENTITY_OUT: render_identity_android(identity),
+        WEB_IDENTITY_OUT: render_identity_web(identity),
     }
 
     if check_mode:
@@ -502,7 +645,7 @@ def main() -> int:
                 )
             return 1
         print(
-            "Button and reply motion tokens match on Apple, Android, and Web. "
+            "Button, identity color and reply motion tokens match on Apple, Android, and Web. "
             "All WCAG AA contrast and dark mode checks passed."
         )
         return 0
@@ -511,7 +654,7 @@ def main() -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     print(
-        "Generated button and reply motion tokens for Apple, Android, and Web from shared/design-tokens/tokens.json "
+        "Generated button, identity color and reply motion tokens for Apple, Android, and Web from shared/design-tokens/tokens.json "
         "(all WCAG AA contrast & Dark Mode hygiene checks passed)."
     )
     return 0

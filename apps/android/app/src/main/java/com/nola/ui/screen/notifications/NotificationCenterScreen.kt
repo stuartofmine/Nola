@@ -1,37 +1,27 @@
 package com.nola.ui.screen.notifications
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import com.nola.data.local.OnCoreChange
+import com.nola.ui.components.*
+import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.nola.R
@@ -45,151 +35,53 @@ fun NotificationCenterScreen(
     viewModel: NotificationCenterViewModel = hiltViewModel(),
 ) {
     BackHandler(onBack = onBack)
+    OnCoreChange("notifications") { viewModel.follow() }
     val uiState by viewModel.uiState.collectAsState()
     val prefs = uiState.prefs
     val loc = rememberNotifLocaleStrings()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.notifications_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (uiState.isLoading) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) { CircularProgressIndicator() }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), horizontalAlignment = Alignment.CenterHorizontally) {
+        NolaTopAppBar(stringResource(R.string.notifications_title), Modifier.widthIn(max = 720.dp), onBack = onBack) {
+            if (uiState.isLoading) CircularProgressIndicator(Modifier.padding(end = NolaSpacing.md).size(18.dp), strokeWidth = 2.dp)
+        }
+        NolaPage(topPadding = 0.dp) {
+            NolaGroup {
+                NolaToggleRow(
+                    label = loc.criticalTitle, detail = loc.criticalSub, checked = prefs.tiers.critical, enabled = !uiState.isSaving,
+                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("critical", checked) }) }) },
+                )
+                NolaGroupDivider()
+                NolaToggleRow(
+                    label = loc.actionableTitle, detail = loc.actionableSub, checked = prefs.tiers.actionable, enabled = !uiState.isSaving,
+                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("actionable", checked) }) }) },
+                )
+                NolaGroupDivider()
+                NolaToggleRow(
+                    label = loc.digestTitle, detail = loc.digestSub, checked = prefs.tiers.digest, enabled = !uiState.isSaving,
+                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("tiers", buildJsonObject { put("digest", checked) }) }) },
+                )
             }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(loc.policyTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                    Text(loc.policyHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            Text(loc.policyHint, Modifier.padding(horizontal = NolaSpacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            NolaGroup {
+                NolaToggleRow(
+                    label = loc.quietHoursTitle, detail = "${"%02d".format(prefs.quiet_hours.start_hour)}:00 – ${"%02d".format(prefs.quiet_hours.end_hour)}:00 · ${loc.quietHoursSub}", checked = prefs.quiet_hours.enabled, enabled = !uiState.isSaving,
+                    onCheckedChange = { checked -> viewModel.patchPreferences(buildJsonObject { put("quiet_hours", buildJsonObject { put("enabled", checked) }) }) },
+                )
+                NolaGroupDivider()
+                PolicyValueRow(loc.cooldownLabel, stringResource(R.string.notifications_cooldown_seconds, prefs.cooldown_secs))
+                NolaGroupDivider()
+                PolicyValueRow(loc.rateLimitLabel, stringResource(R.string.notifications_rate_limit_per_minute, prefs.max_alerts_per_minute))
             }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    PolicySwitchRow(
-                        title = loc.criticalTitle,
-                        subtitle = loc.criticalSub,
-                        checked = prefs.tiers.critical,
-                        enabled = !uiState.isSaving,
-                        onCheckedChange = { checked ->
-                            viewModel.patchPreferences(buildJsonObject {
-                                put("tiers", buildJsonObject { put("critical", checked) })
-                            })
-                        },
-                    )
-                    HorizontalDivider()
-                    PolicySwitchRow(
-                        title = loc.actionableTitle,
-                        subtitle = loc.actionableSub,
-                        checked = prefs.tiers.actionable,
-                        enabled = !uiState.isSaving,
-                        onCheckedChange = { checked ->
-                            viewModel.patchPreferences(buildJsonObject {
-                                put("tiers", buildJsonObject { put("actionable", checked) })
-                            })
-                        },
-                    )
-                    HorizontalDivider()
-                    PolicySwitchRow(
-                        title = loc.digestTitle,
-                        subtitle = loc.digestSub,
-                        checked = prefs.tiers.digest,
-                        enabled = !uiState.isSaving,
-                        onCheckedChange = { checked ->
-                            viewModel.patchPreferences(buildJsonObject {
-                                put("tiers", buildJsonObject { put("digest", checked) })
-                            })
-                        },
-                    )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                tonalElevation = 1.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    PolicySwitchRow(
-                        title = loc.quietHoursTitle,
-                        subtitle = "${"%02d".format(prefs.quiet_hours.start_hour)}:00 – ${"%02d".format(prefs.quiet_hours.end_hour)}:00 · ${loc.quietHoursSub}",
-                        checked = prefs.quiet_hours.enabled,
-                        enabled = !uiState.isSaving,
-                        onCheckedChange = { checked ->
-                            viewModel.patchPreferences(buildJsonObject {
-                                put("quiet_hours", buildJsonObject { put("enabled", checked) })
-                            })
-                        },
-                    )
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(loc.cooldownLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(stringResource(R.string.notifications_cooldown_seconds, prefs.cooldown_secs), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(loc.rateLimitLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(stringResource(R.string.notifications_rate_limit_per_minute, prefs.max_alerts_per_minute), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
 
 @Composable
-private fun PolicySwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+private fun PolicyValueRow(label: String, value: String) = Row(
+    Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg), verticalAlignment = Alignment.CenterVertically,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        com.nola.ui.components.NolaSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
-    }
+    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+    Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 private data class NotifPolicyStrings(

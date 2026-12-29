@@ -430,6 +430,8 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     let previous = &version.stored;
     let old = previous.as_ref().unwrap_or(&Value::Null);
     let endpoint = input.str_non_empty(&["base_url", "endpoint", "baseURL"]);
+    let was_off = old["enabled"] == false;
+    let online = input["enabled"].as_bool().unwrap_or(!was_off);
     let config = (preview || endpoint.is_some()).then(|| config::load_active_config(store));
     let configured = config.as_ref().is_some_and(|cfg| cfg.llm.connections.iter().any(|c| c.id == id));
     if preview {
@@ -452,6 +454,12 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
     let rows = payload.arr_any(&["models"]).or_else(|| input.arr_any(&["models"]));
     let models = rows.map(|rows| catalog_models(rows, default)).unwrap_or_default();
     let mut fields = fields.clone();
+    if endpoint.is_none() && input["enabled"].is_boolean() {
+        for (key, value) in old.as_object().into_iter().flatten() {
+            fields.entry(key).or_insert_with(|| value.clone());
+        }
+    }
+    if !online { fields.insert("enabled".into(), json!(false)); }
     for field in ["clear_catalog", "account", "update_existing", "enable_models", "clear_api_key", "clearApiKey"] {
         fields.remove(field);
     }
@@ -549,27 +557,36 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
         record["credential_configured"] = json!(conn.credential_is_bound(cfg.connection_extras.get(&id))
             || record.str_non_empty(&["account_id"]).is_some());
         if reset_route {
-            inactive = super::profiles::partition_route_models(
-                conn, version.selection.as_ref(), &std::collections::HashSet::new(),
-            )?;
+            inactive = super::profiles::partition_route_models(conn, version.selection.as_ref(), |_, _| false)?;
             if cfg.llm.default_model.as_ref().is_some_and(|d| d.connection == id) {
                 cfg.llm.default_model = None;
             }
         } else if let Some(keys) = &mut enabled {
             // Import merges into the active route. Keep pre-existing models in the picker too.
             let incoming: std::collections::HashSet<_> = models.iter().filter_map(|m| m["model_id"].as_str()).collect();
+            if let Some(selection) = &version.selection {
+                let suspended: std::collections::HashSet<_> = selection["enabled"].as_array().into_iter().flatten()
+                    .filter_map(Value::as_str).map(|k| super::remote::split_model_key(k, &id).1).collect();
+                super::profiles::partition_route_models(conn, Some(selection), |name, active|
+                    active || incoming.contains(name) || (was_off && suspended.contains(name)))?;
+            }
             keys.extend(
                 conn.models.iter().filter(|m| !incoming.contains(m.id.as_str())).map(|m| format!("{default}:{}", m.id)),
             );
         }
         if !reset_route && (!import || activate) {
             let mut seen: std::collections::HashSet<_> = conn.models.iter().map(|m| m.id.clone()).collect();
+            // Saving catalog metadata alone must not re-enable a removed model.
+            if !activate {
+                seen.extend(version.selection.iter().filter_map(|s| s["inactive_models"].as_array()).flatten()
+                    .filter_map(|m| m["id"].as_str().map(str::to_owned)));
+            }
             conn.models.extend(models.iter().map(entry).filter(|m| seen.insert(m.id.clone())));
         }
         if let Some(name) = input.str_non_empty(&["display_name", "name"]).filter(|s| *s != id) {
             cfg.connection_extras.entry(id.clone()).or_default().name = Some(name.into());
         }
-        if preview && activate && cfg.llm.default_model.is_none() {
+        if online && preview && activate && cfg.llm.default_model.is_none() {
             cfg.llm.default_model =
                 models.first().map(|m| config::DefaultModelSelection { connection: id.clone(), model: entry(m).id });
         }
@@ -619,6 +636,9 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
                 ).map_err(StoreError::Other)?;
                 tx.set_kv(KV_APPLIED_CONFIG, &saved)?;
             }
+            if !reset_route && (was_off || !online) {
+                super::profiles::set_endpoint_availability(tx, &record, ts)?;
+            }
             Ok(())
         })
         .map_err(write_error)?;
@@ -651,7 +671,9 @@ pub(crate) fn delete(store: &Store, payload: &Value, args: &Value) -> Outcome<Va
         rows.retain(|row| row["id"] != id);
         removed = n != rows.len();
     }
-    if let Some(extras) = config["connection_extras"].as_object_mut() {
+    // Empty maps are omitted on save. Indexing mutably would insert null,
+    // which makes the entire AppliedConfig unreadable on the next load.
+    if let Some(extras) = config.get_mut("connection_extras").and_then(Value::as_object_mut) {
         extras.remove(id);
     }
     if config["llm"]["default_model"]["connection"] == id {

@@ -6,6 +6,9 @@
 "Download the selected model before choosing Local Model in chat." = "채팅에서 로컬 모델을 선택하기 전에 선택한 모델을 다운로드하세요.";
 "Estimated download" = "예상 다운로드";
 "Keep Editing" = "계속 편집";
+"%@ must be between %@ and %@." = "%@ 값은 %@에서 %@ 사이여야 합니다.";
+"%@ must be at least %@." = "%@ 값은 %@ 이상이어야 합니다.";
+"Seed must be a whole number." = "시드에는 정수를 입력하거나 비워 두세요.";
 "Local MLX inference parameters" = "로컬 MLX 추론 매개변수";
 "Local models" = "로컬 모델";
 "Native MLX inference" = "네이티브 MLX 추론";

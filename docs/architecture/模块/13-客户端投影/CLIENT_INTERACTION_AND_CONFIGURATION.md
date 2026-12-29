@@ -18,6 +18,20 @@
 
 全局默认、会话覆盖、临时编辑草稿与冻结调用是不同对象。窗口切换、面板开合与后台执行拥有不同生命周期；异步结果不能读取“当前选中会话”来决定写入目标。
 
+## 已打开页面的数据更新
+
+存储事务提交时，Core 按 `crates/nola-types/src/changes.rs` 的唯一映射把变更记录归入主题（模型、Bot、会话、数据源等）。客户端持有游标，用 `changes_since` 命令或 `GET /api/changes` 取得变化的主题，再重读受影响的页面。返回 `reset` 时视为全部变化。
+
+| 平台 | 订阅入口 |
+| --- | --- |
+| Web | `lib/changes.ts` 的 `onCoreChange` |
+| Android | `CoreChanges.kt` 的 `OnCoreChange` |
+| iOS、macOS | `AppleCoreChanges.swift` 的 `onCoreChange` |
+
+新增页面应订阅它展示的全部主题：对话列表显示 Bot 名称和模型，所以同时订阅会话、Bot 和模型。正在编辑的表单不被后台刷新覆盖。值没有变化的写入不产生通知。
+
+用户自己的保存也会触发通知。因此后台刷新只能清除读取失败的提示，要保留用户上一次操作的结果和错误，否则“已保存”会立刻消失。
+
 ## 原生推理档位的调用链
 
 1. 模型目录声明 `reasoning.control`、实际 `efforts`/`budgets`、执行能力和协议。客户端不得按名称、模型家族或旧固定三档制造声明。

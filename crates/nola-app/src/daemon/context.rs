@@ -3,7 +3,6 @@
 
 use crate::json_args::{pick_str, pick_u64, JsonValueExt, StorageErrExt};
 use nola_engine::load_session_usage;
-use nola_modules::ModulesSuite;
 use nola_store::Store;
 use nola_types::{new_id, now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
@@ -399,12 +398,14 @@ pub(super) fn load_conversation_settings_str(store: &Store, id: &str) -> Option<
 
 pub(super) fn settings_with_meta(store: &Store, id: &str, meta: &Value) -> Option<String> {
     let raw = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().and_then(settings_json_string);
-    crate::bot_conversation::live_settings(store, meta, raw)
+    crate::conversation_model::projected_settings(store, id, meta, crate::bot_conversation::live_settings(store, meta, raw))
 }
 
 pub(super) fn settings_with_header(store: &Store, id: &str, header: &Value) -> Option<String> {
     let raw = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().and_then(settings_json_string);
-    crate::bot_conversation::settings_from_header(store, header, raw)
+    // The header does not say whether the conversation overrides its Bot's model.
+    let meta = store.get_kv(&crate::web_api::session_meta_key(id)).ok().flatten().unwrap_or_default();
+    crate::conversation_model::projected_settings(store, id, &meta, crate::bot_conversation::settings_from_header(store, header, raw))
 }
 
 pub(super) fn settings_json_string(value: Value) -> Option<String> {
@@ -468,77 +469,20 @@ pub(crate) fn estimate_history_tokens(rows: &[Value]) -> u64 {
 }
 
 pub(crate) fn context_usage_with_history(store: &Store, conv_id: &str, rev: i64, history_tokens: impl FnOnce() -> u64) -> Value {
-    context_usage_with_preloaded(store, conv_id, rev, None, None, history_tokens)
+    let session = store.get_session(conv_id).ok().flatten();
+    let route = crate::conversation_model::context_route(store, None, session.as_ref());
+    context_usage_with_preloaded_state(store, conv_id, rev, route.as_ref(), None, None, history_tokens)
 }
 
-pub(crate) fn context_usage_with_preloaded(
-    store: &Store,
-    conv_id: &str,
-    rev: i64,
-    preloaded_cfg: Option<&crate::config::AppliedConfig>,
-    preloaded_session: Option<&nola_types::Session>,
-    history_tokens: impl FnOnce() -> u64,
-) -> Value {
-    context_usage_with_preloaded_state(
-        store,
-        conv_id,
-        rev,
-        preloaded_cfg,
-        None,
-        None,
-        preloaded_session,
-        None,
-        history_tokens,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn context_usage_with_preloaded_state(
     store: &Store,
     conv_id: &str,
     rev: i64,
-    preloaded_cfg: Option<&crate::config::AppliedConfig>,
-    preloaded_default_route: Option<Option<&nola_types::ModelRouteConfig>>,
+    route: Option<&nola_types::ModelRouteConfig>,
     preloaded_auto_compact_percent: Option<Option<u8>>,
-    preloaded_session: Option<&nola_types::Session>,
     preloaded_session_state: Option<Option<&Value>>,
     history_tokens: impl FnOnce() -> u64,
 ) -> Value {
-    let owned_sess = if preloaded_session.is_none() {
-        store.get_session(conv_id).ok().flatten()
-    } else {
-        None
-    };
-    let effective_sess = preloaded_session.or(owned_sess.as_ref());
-    let sess_override = effective_sess.and_then(|sess| {
-        let conn = sess.model_connection.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-        let model = sess.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-        Some((conn, model))
-    });
-    let owned_route: Option<nola_types::ModelRouteConfig>;
-    let route: Option<&nola_types::ModelRouteConfig> = match sess_override {
-        None => {
-            if let Some(pre) = preloaded_default_route {
-                pre
-            } else {
-                owned_route = preloaded_cfg
-                    .map(|c| crate::config::resolve_model_route(c).ok())
-                    .unwrap_or_else(|| crate::config::resolve_model_route(&crate::config::load_active_config(store)).ok());
-                owned_route.as_ref()
-            }
-        }
-        Some((conn, model)) => {
-            let mut cfg = preloaded_cfg
-                .cloned()
-                .unwrap_or_else(|| crate::config::load_active_config(store));
-            cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
-                connection: conn.to_owned(),
-                model: model.to_owned(),
-            });
-            owned_route = crate::config::resolve_model_route(&cfg).ok();
-            owned_route.as_ref()
-        }
-    };
     let owned_state;
     let state: &Value = match preloaded_session_state {
         Some(Some(s)) => s,
@@ -559,23 +503,7 @@ pub(crate) fn context_usage_with_preloaded_state(
         .unwrap_or_default();
     let percent = preloaded_auto_compact_percent
         .unwrap_or_else(|| store.get_auto_compact_percent());
-    let saved_window = state.get("effective_context_window").and_then(Value::as_u64).map(|w| w as usize);
-    let saved_model = state.get("effective_context_model").and_then(Value::as_str);
-    let budget = if let Some(r) = route {
-        let configured = nola_types::resolve_context_window(Some(r.context_window));
-        let learned = saved_window
-            .filter(|&w| w >= nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
-            .filter(|_| saved_model.is_none_or(|m| m == r.model));
-        nola_types::ContextBudget::for_window(learned.unwrap_or(configured), r.capabilities.reasoning)
-            .with_explicit_output_limit(r.max_output_tokens)
-            .with_auto_compact_percent(percent)
-            .with_explicit_compact_threshold(r.compact_threshold_tokens)
-    } else {
-        let window = saved_window
-            .filter(|&w| w >= nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS)
-            .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS);
-        nola_types::ContextBudget::for_window(window, false).with_auto_compact_percent(percent)
-    };
+    let budget = nola_engine::loop_runner::session_budget(percent, route, state);
     let context_window_tokens = (budget.context_window_tokens as u64).max(1);
     let prompt_token_limit = (budget.prompt_token_limit() as u64).max(1);
     let auto_compact_threshold = budget.auto_compact_threshold() as u64;
@@ -1091,7 +1019,6 @@ fn projection_response(
 
 pub(super) fn resolve_remote_model_profile(
     store: &Store,
-    suite: &ModulesSuite,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     let input = args.get("input").unwrap_or(args);
@@ -1099,7 +1026,8 @@ pub(super) fn resolve_remote_model_profile(
         .filter(|s| !s.trim().is_empty())
         .ok_or(("invalid_argument", "missing 'profile_id'".into()))?;
 
-    if let Ok(Some(rec)) = suite.get_record::<Value>("model", profile_id) {
+    let rec = crate::model_control::profiles::get(store, profile_id)?;
+    if !rec.is_null() {
         let source_val: Value = rec.str_any(&["source_json"])
             .and_then(|s| serde_json::from_str(s).ok())
             .or_else(|| rec.get("source").cloned())

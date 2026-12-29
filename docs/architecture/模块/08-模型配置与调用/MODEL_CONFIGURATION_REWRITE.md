@@ -77,6 +77,20 @@ ConfigurationError包含stage、connectionID、modelID、fieldPath、code、reco
 - 记录配置解析耗时、目录请求数、凭据读取数；性能数值在实测前不得称已达标。
 - 测试仅隔离数据；不自动转换现有用户库。全平台构建和真实交互验收通过前，不宣称完成重写。
 
+## 单一事实源与跨端 ID（2026-12-28）
+
+| 数据 | 唯一存储位置 | 其他形式 |
+| --- | --- | --- |
+| 上下文长度、输出上限、采样参数 | 模型目录条目（`llm.connections[].models[]`） | 原生 profile 与 `web_model_profiles` 中的同名字段只在读取时投影，写入时归入目录 |
+| 普通会话选用的模型 | `sessions` 行的 `model_connection`、`model_id` | 原生端 `modelSelectionID` 由 `conversation_model.rs` 读取时推导、写入时换算 |
+| Bot 会话的模型 | Bot 记录的 `model_override`；用户在会话内显式改选后以会话行为准 | 会话里的 `botModelOverride` 是读取时的投影 |
+
+设备本地模型、已配对主机上的模型和已删除的 profile 无法写成连接与模型名，仍按原名保存在会话设置中。
+
+Web 草稿与原生 profile 对同一模型使用不同 ID。Core 保存 Web 草稿 ID，没有草稿时保存 `连接:模型`；原生命令返回原生 ID，HTTP 接口返回 Web ID。客户端不自行换算。找不到的模型保留原值，并附带 `model_missing`。
+
+旧数据在打开数据库时迁移一次，标记为 KV `conversation_models_in_session`。
+
 ## 当前接口归属（2026-10-28核对）
 
 当前账户、连接、catalog、profile与probe用例集中在Application ModelCommand；会话选择通过SelectConversationExecution配置CAS提交。paired execution-selection只修改源会话，不能修改Host默认模型。服务凭据与公开profile分离；恢复按冻结profile/config身份解析，不能用最新界面选中模型替换原Run。字段入口见[当前接口索引](../01-领域与协议/INTERFACE_CATALOG.md)。

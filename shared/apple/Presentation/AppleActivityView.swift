@@ -379,6 +379,7 @@ struct AppleActivityView: View {
         #else
         .background(DesignTokens.backgroundColor)
         #endif
+        .onCoreChange([.activity, .automations, .goals]) { if entries.count <= 40 { requestReload(more: false) } }
         .task(id: requestKey) {
             guard !Task.isCancelled else { return }
             if activeRequestKey != nil && activeRequestKey != requestKey {

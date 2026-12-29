@@ -399,8 +399,8 @@ private struct ScheduledRunsSummary: View {
                 .foregroundStyle(.secondary)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                let selectedForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-                let unselectedForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
+                let selectedForeground = DesignTokens.contentColor
+                let unselectedForeground = DesignTokens.secondaryContentColor
                 HStack(spacing: 8) {
                     ForEach(ScheduledRunFilter.allCases) { filter in
                         let isSelected = selectedFilter == filter

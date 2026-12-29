@@ -33,6 +33,53 @@ export function streamFrames(render: () => void) {
     return { cancel, flush, schedule };
 }
 
+const WORD = /[A-Za-z0-9\u00C0-\u024F\u0400-\u04FF'’_-]/;
+const MIN_CHARS_PER_SECOND = 60, CATCH_UP = 7.5, MAX_FRAME_SECONDS = 0.1;
+const MAX_WORD = 32, WORD_WAIT_SECONDS = 0.12;
+
+function graphemeCut(source: string, count: number): number {
+    if (count >= source.length) return source.length;
+    if (!graphemes) {
+        // Avoid splitting UTF-16 surrogate pairs when Intl.Segmenter is absent.
+        const code = source.charCodeAt(count - 1);
+        return code >= 0xd800 && code <= 0xdbff ? count + 1 : count;
+    }
+    let seen = 0;
+    for (const { index } of graphemes.segment(source)) if (seen++ === count) return index;
+    return source.length;
+}
+
+/** Shows words whole. Half a word at the end of a line would jump to the next one. */
+function wholeWord(text: string, cut: number, quiet: number): number {
+    // A space appears together with the word behind it.
+    if (quiet < WORD_WAIT_SECONDS && /^ *$/.test(text.slice(0, cut))) return 0;
+    if (cut <= 0 || !WORD.test(text[cut - 1]) || (cut < text.length && !WORD.test(text[cut]))) return cut;
+    let end = cut;
+    while (end < text.length && end - cut < MAX_WORD && WORD.test(text[end])) end++;
+    if (end - cut < MAX_WORD && end < text.length) return end;
+    let start = cut;
+    while (start > 0 && WORD.test(text[start - 1])) start--;
+    if (end - cut >= MAX_WORD || cut - start >= MAX_WORD) return cut;
+    // The rest of the last word may still be arriving.
+    return quiet >= WORD_WAIT_SECONDS ? text.length : start;
+}
+
+/**
+ * How much of the waiting text to show in this frame, and the pace that is left over.
+ * `elapsed` is the time since the last frame and `quiet` the time since text arrived, in
+ * seconds. The same rules as `reveal_step` in `crates/nola-types/src/reveal.rs`.
+ */
+export function revealStep(waiting: string, elapsed: number, quiet: number, carry: number): [cut: number, carry: number] {
+    if (!waiting) return [0, 0];
+    const pace = Math.max(MIN_CHARS_PER_SECOND, waiting.length * CATCH_UP);
+    const budget = pace * Math.min(MAX_FRAME_SECONDS, Math.max(0, elapsed)) + carry;
+    if (budget < 1) return [0, budget];
+    const count = Math.floor(budget);
+    const cut = wholeWord(waiting, graphemeCut(waiting, count), quiet);
+    // A long word is paid back by the next frames. A held one must not build up a burst.
+    return [cut, cut > 0 ? budget - cut : Math.min(budget, count)];
+}
+
 /**
  * Adaptive display-synced stream pacer (60/120Hz via requestAnimationFrame).
  * Decouples bursty SSE network arrival from smooth visual character reveal.
@@ -48,29 +95,10 @@ export function createAdaptiveStreamPacer(
     let frame: number | undefined;
     let timer: number | undefined;
     let lastTick = 0;
+    let lastPush = 0;
     let firstText = true;
     let firstReasoning = true;
-
-    function takeGraphemes(source: string, count: number): [string, string] {
-        if (count >= source.length) return [source, ''];
-        if (!graphemes) {
-            // Avoid splitting UTF-16 surrogate pairs when Intl.Segmenter is absent.
-            let cut = count;
-            const code = source.charCodeAt(cut - 1);
-            if (code >= 0xd800 && code <= 0xdbff && cut < source.length) cut += 1;
-            return [source.slice(0, cut), source.slice(cut)];
-        }
-        let seen = 0;
-        let cut = source.length;
-        for (const { index, segment } of graphemes.segment(source)) {
-            seen += 1;
-            if (seen >= count) {
-                cut = index + segment.length;
-                break;
-            }
-        }
-        return [source.slice(0, cut), source.slice(cut)];
-    }
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
 
     function stopTimers() {
         if (frame !== undefined) cancelAnimationFrame(frame);
@@ -101,20 +129,10 @@ export function createAdaptiveStreamPacer(
         if (t || r) emit(t, r);
     }
 
-    function stepBuffer(buf: string, carry: number, dt: number, isFirst: boolean): [string, string, number] {
-        if (!buf) return ['', '', 0];
-        if (isFirst) {
-            const [head, rest] = takeGraphemes(buf, Math.min(2, buf.length));
-            return [head, rest, 0];
-        }
-        const backlog = buf.length;
-        const rate = Math.max(60, backlog * 7.5);
-        const exact = rate * dt + carry;
-        const count = Math.min(backlog, Math.floor(exact));
-        const nextCarry = exact - count;
-        if (count <= 0) return ['', buf, nextCarry];
-        const [head, rest] = takeGraphemes(buf, count);
-        return [head, rest, nextCarry];
+    function stepBuffer(buf: string, carry: number, elapsed: number, isFirst: boolean): [string, string, number] {
+        // The first words appear at once.
+        const [cut, rest] = revealStep(buf, elapsed, isFirst ? 1 : (performance.now() - lastPush) / 1000, carry);
+        return [buf.slice(0, cut), buf.slice(cut), rest];
     }
 
     function tick(now: number) {
@@ -123,8 +141,9 @@ export function createAdaptiveStreamPacer(
             lastTick = 0;
             return;
         }
-        const rawDt = lastTick > 0 ? (now - lastTick) / 1000 : 1 / 60;
-        const dt = Math.min(0.05, Math.max(0.004, rawDt));
+        // Phones lay out new text about 30 times a second. The fade still runs on every frame.
+        if (coarse && lastTick > 0 && now - lastTick < 30) { scheduleNext(0); return; }
+        const dt = lastTick > 0 ? (now - lastTick) / 1000 : 1 / 60;
         lastTick = now;
 
         const [tChunk, nextT, nextTCarry] = stepBuffer(textBuf, textCarry, dt, firstText);
@@ -164,11 +183,12 @@ export function createAdaptiveStreamPacer(
 
     function push(kind: 'text' | 'reasoning', delta: string, delayMs = 0) {
         if (!delta) return;
+        lastPush = performance.now();
         if (kind === 'text') {
             textBuf += delta;
             if (firstText && delayMs <= 0 && !document.hidden) {
                 firstText = false;
-                const [head, rest] = takeGraphemes(textBuf, Math.min(2, textBuf.length));
+                const [head, rest] = stepBuffer(textBuf, 0, 1 / 60, true);
                 textBuf = rest;
                 lastTick = performance.now();
                 if (head) emit(head, '');
@@ -180,7 +200,7 @@ export function createAdaptiveStreamPacer(
             reasoningBuf += delta;
             if (firstReasoning && delayMs <= 0 && !document.hidden) {
                 firstReasoning = false;
-                const [head, rest] = takeGraphemes(reasoningBuf, Math.min(2, reasoningBuf.length));
+                const [head, rest] = stepBuffer(reasoningBuf, 0, 1 / 60, true);
                 reasoningBuf = rest;
                 lastTick = performance.now();
                 if (head) emit('', head);
@@ -230,7 +250,9 @@ function groups(text: string): string[] {
         group += segment;
         if (++count === GRAPHEMES_PER_PIECE) { result.push(group); group = ''; count = 0; }
     }
-    if (group) result.push(group);
+    // A space alone has nothing to fade in, and the browser counts it as moving at each line break.
+    if (group && !group.trim()) result[result.length - 1] += group;
+    else if (group) result.push(group);
     return result;
 }
 
@@ -267,6 +289,10 @@ export class TextReveal {
             if (known < text.length) {
                 const precedingStarted = this.pieces.at(-1)?.started;
                 const additions = groups(text.slice(known));
+                const last = this.pieces.at(-1);
+                if (last && !additions.some(part => part.trim())) {
+                    this.pieces[this.pieces.length - 1] = { ...last, text: last.text + additions.splice(0).join('') };
+                }
                 additions.forEach((part, index) => this.pieces.push({
                     id: this.nextId++, text: part, started: now,
                     position: index / Math.max(1, additions.length - 1), precedingStarted,
@@ -309,6 +335,16 @@ export class TextReveal {
 }
 
 export const STREAMING_TEXT_SELECTION = Symbol('streaming-text-selection');
+
+// Reading a selection forces layout, so a stream must not ask on every frame.
+let selecting = false;
+if (typeof document !== 'undefined') {
+    document.addEventListener('selectionchange', () => {
+        const selection = document.getSelection();
+        selecting = !!selection && !selection.isCollapsed;
+    }, { passive: true });
+}
+export const hasTextSelection = () => selecting;
 
 /** Preserve a reading selection when settled spans merge in one Markdown view. */
 export function captureTextSelection(root: HTMLElement): (() => void) | undefined {

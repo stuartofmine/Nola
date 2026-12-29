@@ -143,10 +143,7 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
     match args.first().map(String::as_str) {
         Some("list") | None => {
             let (records, _) = crate::memory_control::active_memories(store, "").map_err(|e| e.to_string())?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({"records": records})).unwrap()
-            );
+            output::print_value(&json!({"records": records}));
             Ok(0)
         }
         Some("create") | Some("add") | Some("revise") => {
@@ -185,10 +182,7 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
                     _ => message,
                 })?;
             let record = crate::memory_control::memory_record(&item, meta.as_ref());
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({"record": record})).unwrap()
-            );
+            output::print_value(&json!({"record": record}));
             Ok(0)
         }
         Some("delete") => {
@@ -342,19 +336,21 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
         format!("{truncated}{}", " ".repeat(width.saturating_sub(w)))
     }
 
-    match args.first().map(String::as_str) {
+    match args.first().map(String::as_str).filter(|first| !first.starts_with('-')) {
         Some("list") | None => {
             let tail = if args.first().map(String::as_str) == Some("list") { &args[1..] } else { args };
             let mut limit: usize = 30;
             let mut search_query: Option<String> = None;
             let mut workspace_filter: Option<PathBuf> = None;
             let mut local_json = json_mode;
+            let mut archived_only = false;
             let mut i = 0;
             while i < tail.len() {
                 let raw = tail[i].as_str();
                 let (flag, inline_val) = if let Some((f, v)) = raw.split_once('=') { (f, Some(v.to_string())) } else { (raw, None) };
                 match flag {
                     "--json" => local_json = true,
+                    "--archived" => archived_only = true,
                     "--all" | "-a" => limit = 200,
                     "--limit" | "-n" => {
                         let val = if let Some(v) = inline_val {
@@ -414,93 +410,70 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                         || s.model_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(q)
                 });
             }
+            // A program gets every chat with its state. A person gets the list of the apps.
+            if archived_only || !local_json { sessions.retain(|s| crate::web_api::session_is_archived(store, s) == archived_only); }
             let total_matched = sessions.len();
+            let locale = TuiLocale::detect();
             sessions.truncate(limit);
 
             if local_json {
                 let summaries: Vec<Value> = sessions
                     .iter()
                     .map(|s| {
-                        let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, &s.id);
+                        let messages = crate::tui::session_message_count(store, &s.id);
                         json!({
                             "id": s.id,
                             "title": s.title,
                             "model_id": s.model_id,
                             "workspace_root": s.workspace_root,
+                            "archived": crate::web_api::session_is_archived(store, s),
                             "updated_at": crate::web_api::ms_to_rfc3339(s.updated_at_ms),
                             "created_at": crate::web_api::ms_to_rfc3339(s.created_at_ms),
-                            "message_count": msgs.len()
+                            "message_count": messages
                         })
                     })
                     .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({"sessions": summaries})).unwrap()
-                );
+                output::print_value(&json!({"sessions": summaries}));
             } else if sessions.is_empty() {
-                if search_query.is_some() || workspace_filter.is_some() {
-                    println!("No sessions matched the filter.");
+                println!("{}", if search_query.is_some() || workspace_filter.is_some() {
+                    locale.pick(["No sessions matched the filter.", "没有符合条件的会话。", "沒有符合條件的工作階段。", "条件に合う会話はありません。", "조건에 맞는 대화가 없습니다.",
+                        "Keine passenden Chats.", "Ningún chat coincide.", "Aucune discussion ne correspond.", "Подходящих чатов нет."])
                 } else {
-                    println!("No sessions recorded yet.");
-                }
+                    locale.pick(["No sessions recorded yet.", "还没有会话。", "還沒有工作階段。", "会話はまだありません。", "아직 대화가 없습니다.",
+                        "Noch keine Chats.", "Aún no hay chats.", "Aucune discussion pour l’instant.", "Чатов пока нет."])
+                });
             } else {
+                // A pipe keeps the English table that scripts already read.
                 let tty = io::stdout().is_terminal();
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as i64);
-                let header = format!(
-                    "{}  {}  {:>4}  {}  {}  {}",
-                    pad_display("ID", 10),
-                    pad_display("UPDATED", 10),
-                    "MSGS",
-                    pad_display("MODEL", 22),
-                    pad_display("WORKSPACE", 16),
-                    "TITLE"
-                );
-                if tty {
-                    println!("\x1b[1m{header}\x1b[0m");
-                    println!("\x1b[2m{}\x1b[0m", "─".repeat(94));
-                } else {
-                    println!("{header}");
-                    println!("{}", "-".repeat(94));
-                }
+                let locale = if tty { locale } else { TuiLocale::En };
+                let dim = |text: String| if tty { format!("\x1b[2m{text}\x1b[0m") } else { text };
+                let head: Vec<&str> = locale.pick([
+                    "ID\tUPDATED\tMSGS\tMODEL\tWORKSPACE\tTITLE", "ID\t更新\t消息\t模型\t目录\t标题", "ID\t更新\t訊息\t模型\t目錄\t標題",
+                    "ID\t更新\t件数\tモデル\tフォルダー\tタイトル", "ID\t수정\t메시지\t모델\t폴더\t제목", "ID\tGEÄNDERT\tNACHR.\tMODELL\tORDNER\tTITEL",
+                    "ID\tCAMBIO\tMSJS\tMODELO\tCARPETA\tTÍTULO", "ID\tMODIFIÉ\tMSGS\tMODÈLE\tDOSSIER\tTITRE", "ID\tИЗМЕНЁН\tСООБЩ.\tМОДЕЛЬ\tПАПКА\tНАЗВАНИЕ",
+                ]).split('\t').collect();
+                let count_width = crate::tui::str_display_width(head[2]).max(4);
+                let count = |text: &str| format!("{}{text}", " ".repeat(count_width.saturating_sub(crate::tui::str_display_width(text))));
+                let header = format!("{}  {}  {}  {}  {}  {}", pad_display(head[0], 10), pad_display(head[1], 12), count(head[2]),
+                    pad_display(head[3], 22), pad_display(head[4], 16), head[5]);
+                println!("{}", if tty { format!("\x1b[1m{header}\x1b[0m") } else { header });
+                println!("{}", dim(if tty { "─" } else { "-" }.repeat(94)));
                 for s in &sessions {
-                    let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, &s.id);
-                    let short_id: String = s.id.chars().take(8).collect();
-                    let rel = crate::tui::format_relative_time(s.updated_at_ms, now_ms, crate::tui::i18n::TuiLocale::En);
-                    let model = s.model_id.as_deref().unwrap_or("-");
-                    let ws = std::path::Path::new(&s.workspace_root)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&s.workspace_root);
-                    let title = s.title.replace('\n', " ");
-                    if tty {
-                        println!(
-                            "\x1b[36m{}\x1b[0m  \x1b[2m{}\x1b[0m  {:>4}  \x1b[2m{}  {}\x1b[0m  {}",
-                            pad_display(&short_id, 10),
-                            pad_display(&rel, 10),
-                            msgs.len(),
-                            pad_display(model, 22),
-                            pad_display(ws, 16),
-                            title
-                        );
-                    } else {
-                        println!(
-                            "{}  {}  {:>4}  {}  {}  {}",
-                            pad_display(&short_id, 10),
-                            pad_display(&rel, 10),
-                            msgs.len(),
-                            pad_display(model, 22),
-                            pad_display(ws, 16),
-                            title
-                        );
-                    }
+                    let messages = crate::tui::session_message_count(store, &s.id);
+                    let short_id = pad_display(&s.id.chars().take(8).collect::<String>(), 10);
+                    let ws = Path::new(&s.workspace_root).file_name().and_then(|n| n.to_str()).unwrap_or(&s.workspace_root);
+                    println!("{}  {}  {}  {}  {}",
+                        if tty { format!("\x1b[36m{short_id}\x1b[0m") } else { short_id },
+                        dim(pad_display(&crate::tui::format_relative_time(s.updated_at_ms, now_ms(), locale), 12)),
+                        count(&messages.to_string()),
+                        dim(format!("{}  {}", pad_display(s.model_id.as_deref().unwrap_or("-"), 22), pad_display(ws, 16))),
+                        s.title.replace('\n', " "));
                 }
                 if tty {
                     if total_matched > sessions.len() {
-                        println!("\x1b[2m… showing {} of {} sessions (use --all or --limit N)\x1b[0m", sessions.len(), total_matched);
+                        println!("{}", dim(format!("… {} / {total_matched} · nola sessions --all", sessions.len())));
                     }
-                    println!("\x1b[2mTip: nola --session <id> to resume · nola sessions show <id> · nola sessions list -q <query>\x1b[0m");
+                    println!("{}", dim("nola --session <id> · nola sessions show <id> · nola sessions -q <text>".into()));
                 }
             }
             Ok(0)
@@ -516,9 +489,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             let usage = crate::web_api::session_usage_json(store, id);
             let children: Vec<Value> = crate::runtime_state::conversation_task_list(store, id).map_err(|e| e.to_string())?.tasks
                 .into_iter().filter(|item| item["kind"] == "subagent").collect();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "session": session,
                     "child_sessions": children,
                     "message_count": messages.len(),
@@ -526,9 +497,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                     "messages": messages,
                     "events": events,
                     "usage": usage
-                }))
-                .unwrap()
-            );
+                }));
             Ok(0)
         }
         Some("part") => {
@@ -546,7 +515,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 .into_iter()
                 .find(|ev| ev.seq == seq)
                 .ok_or_else(|| format!("session '{id}' has no event at seq {seq}"))?;
-            println!("{}", serde_json::to_string_pretty(&part).unwrap());
+            output::print_value(&part);
             Ok(0)
         }
         Some("sources") => {
@@ -573,17 +542,18 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                         .map(ToString::to_string)
                 })
                 .collect();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "session_id": id,
                     "knowledge": knowledge,
                     "data_source_usage": usage,
                     "referenced_tools": referenced_tools
-                }))
-                .unwrap()
-            );
+                }));
             Ok(0)
+        }
+        Some(action @ ("archive" | "unarchive" | "rename" | "fork")) => {
+            let raw_id = args.get(1).ok_or_else(|| format!("usage: nola sessions {action} <id>"))?;
+            let session = resolve_session_id_prefix(store, raw_id)?;
+            project_cmd::change_session(store, suite, action, &session.id, &args[2..].join(" "))
         }
         Some("delete") => {
             let raw_id = args.get(1).ok_or("usage: nola sessions delete <id>")?;
@@ -605,7 +575,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             Ok(0)
         }
         Some(other) => Err(format!(
-            "unknown sessions subcommand '{other}' (expected list|show|part|sources|delete|backup)"
+            "unknown sessions subcommand '{other}' (expected list|show|part|sources|rename|fork|archive|unarchive|delete|backup)"
         )),
     }
 }
@@ -618,11 +588,11 @@ pub(super) fn handle_modules_cmd(suite: &ModulesSuite, args: &[String]) -> Resul
             &suite.workspace_root,
             suite.user_home.as_deref(),
         );
-        println!("{}", serde_json::to_string_pretty(&skills).unwrap());
+        output::print_value(&skills);
         return Ok(0);
     }
     let items: Vec<Value> = suite.list_records(kind).map_err(|e| e.to_string())?;
-    println!("{}", serde_json::to_string_pretty(&items).unwrap());
+    output::print_value(&items);
     Ok(0)
 }
 
@@ -647,7 +617,7 @@ fn run_mac_scheduler_worker(
             last_minute = Some(minute);
             if AutomationScheduler::has_scheduled_work(suite, at) {
                 let cfg = load_active_config(store);
-                let model = resolve_route_with_overrides(&cfg, opts, None).ok().and_then(|route| {
+                let model = resolve_route_with_overrides(&cfg, opts, None, None).ok().and_then(|route| {
                     let caller: Arc<dyn ModelCaller> =
                         Arc::new(crate::config::http_model_caller(300).ok()?);
                     Some((caller, route))
@@ -685,7 +655,7 @@ pub(super) fn handle_scheduler_cmd(
                 return run_mac_scheduler_worker(store, suite, opts);
             }
             let cfg = load_active_config(store);
-            let route = resolve_route_with_overrides(&cfg, opts, None)?;
+            let route = resolve_route_with_overrides(&cfg, opts, None, None)?;
             let caller: Arc<dyn ModelCaller> =
                 Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);
@@ -709,7 +679,7 @@ pub(super) fn handle_scheduler_cmd(
                     }
                 })
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&items).unwrap());
+            output::print_value(&items);
             Ok(if any_failed { 1 } else { 0 })
         }
         Some("list") | None => handle_modules_cmd(suite, &["automation".to_string()]),
@@ -722,7 +692,7 @@ pub(super) fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
         Some("check") | None => {
             let url = args.get(1).map(String::as_str).unwrap_or("");
             let res = check_for_update(url, env!("CARGO_PKG_VERSION"))?;
-            println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            output::print_value(&res);
             Ok(0)
         }
         Some("verify-feed") => {
@@ -778,13 +748,13 @@ pub(super) fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
                 &feed,
                 target_filter.as_deref(),
             )?;
-            println!("{}", serde_json::to_string_pretty(&verified).unwrap());
+            output::print_value(&verified);
             Ok(0)
         }
         Some("download") => {
             if let [_, directory] = args {
                 let receipt = crate::updater_control::download_latest_to_dir(Path::new(directory))?;
-                println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+                output::print_value(&receipt);
                 return Ok(0);
             }
             let url = args
@@ -809,7 +779,7 @@ pub(super) fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
                 i += 1;
             }
             let res = download_update_package(url, sha256.as_deref(), Path::new(dest_dir))?;
-            println!("{}", serde_json::to_string_pretty(&res).unwrap());
+            output::print_value(&res);
             Ok(0)
         }
         Some(other) => Err(format!(

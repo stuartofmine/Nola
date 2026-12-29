@@ -19,6 +19,25 @@ nonisolated enum ModelParameterLimits {
     static let remoteContextTokens = 512...4_000_000
 }
 
+#if os(iOS)
+nonisolated enum ModelParameterValidationError: LocalizedError {
+    case outputLimit(output: Int, context: Int)
+    case responses, anthropic
+
+    var errorDescription: String? {
+        switch self {
+        case let .outputLimit(output, context):
+            return String(format: String(localized: "model.parameters.output_below_context"),
+                          output.formatted(), context.formatted())
+        case .responses:
+            return String(localized: "model.parameters.responses_unsupported")
+        case .anthropic:
+            return String(localized: "model.parameters.anthropic_unsupported")
+        }
+    }
+}
+#endif
+
 /// Strict editor parsing: reject incomplete input rather than saving an old
 /// bound value. Decimal keyboards use the current locale's decimal separator;
 /// grouping separators are deliberately not accepted in these ungrouped fields.
@@ -80,7 +99,7 @@ nonisolated public enum PromptResponseStyle: String, Codable, CaseIterable, Iden
 }
 
 nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
-    public var maxContextLength: Int = 65_536
+    public var maxContextLength: Int = appleCoreDefaultContextWindowTokens
     public var compactThresholdTokens: Int? = nil
     public var maxOutputTokens: Int = 16_384
     public var topK: Int? = nil
@@ -121,7 +140,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     }
 
     public static let localDefaults = ModelParameters(
-        maxContextLength: 262_144,
+        maxContextLength: appleCoreDefaultContextWindowTokens,
         maxOutputTokens: 4096,
         topK: 40,
         topP: 0.9,
@@ -138,7 +157,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     )
 
     public static let webAlignedCloudDefaults = ModelParameters(
-        maxContextLength: 262_144,
+        maxContextLength: appleCoreDefaultContextWindowTokens,
         maxOutputTokens: 16_384,
         topK: nil,
         topP: 0.9,
@@ -155,7 +174,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     )
 
     public init(
-        maxContextLength: Int = 65_536,
+        maxContextLength: Int = appleCoreDefaultContextWindowTokens,
         compactThresholdTokens: Int? = nil,
         maxOutputTokens: Int = 16_384,
         topK: Int? = nil,
@@ -296,22 +315,7 @@ public final class ModelParametersStore: ObservableObject {
     #endif
 
     nonisolated public func loadParameters(for modelID: String, isLocal: Bool? = nil) -> ModelParameters {
-        let defaultParams = isLocal.map { ModelParameters.defaults(isLocal: $0) } ?? ModelParameters.localDefaults
-        #if os(macOS)
-        let profile = (try? applicationPort.modelProfile(modelID)) ??
-            (try? applicationPort.listModelProfiles().first(where: {
-                $0.modelName == modelID && $0.deletedAtMs == nil
-            }))
-        if let profile,
-           let data = profile.parametersJSON.data(using: .utf8),
-           let params = try? JSONDecoder().decode(ModelParameters.self, from: data) { return params }
-        #else
-        if let port = applicationPort,
-           let profile = try? port.modelProfile(id: modelID),
-           let params = try? ModelParameters.decodeProfile(profile.parametersJSON,
-               inheriting: .defaults(isLocal: profile.runtime == "mlx")) { return params }
-        #endif
-        return defaultParams
+        (try? parameterSnapshot(for: modelID).parameters) ?? ModelParameters.defaults(isLocal: isLocal ?? true)
     }
 
     public func saveParameters(_ params: ModelParameters, for modelID: String, isLocal: Bool? = nil) throws {
@@ -345,46 +349,37 @@ public final class ModelParametersStore: ObservableObject {
         lastUpdated = Date()
     }
 
-    #if os(macOS)
-    struct ParameterSnapshot {
-        let parameters: ModelParameters
-        fileprivate let profile: MacCanonicalModelProfile
-        let revision: UInt64
-    }
-
-    func parameterSnapshot(for modelID: String) throws -> ParameterSnapshot {
-        let profile: MacCanonicalModelProfile?
-        if let exact = try applicationPort.modelProfile(modelID) {
-            profile = exact
-        } else {
-            let matches = try applicationPort.listModelProfiles().filter { $0.modelName == modelID && $0.deletedAtMs == nil }
-            guard matches.count == 1 else { throw MacApplicationServiceError.invalidResponse }
-            profile = matches.first
-        }
-        guard let profile, profile.deletedAtMs == nil, profile.revision >= 0,
-              let data = profile.parametersJSON.data(using: .utf8) else { throw MacApplicationServiceError.invalidResponse }
-        return ParameterSnapshot(parameters: try JSONDecoder().decode(ModelParameters.self, from: data),
-                                 profile: profile, revision: UInt64(profile.revision))
-    }
-
-    @discardableResult
-    func saveParameters(_ params: ModelParameters, snapshot: ParameterSnapshot) throws -> ParameterSnapshot {
-        let profile = snapshot.profile
-        let input = MacCanonicalModelProfile(
-            id: profile.id, displayName: profile.displayName, provider: profile.provider,
-            modelName: profile.modelName, runtime: profile.runtime, sourceJSON: profile.sourceJSON,
-            parametersJSON: String(decoding: try JSONEncoder().encode(params), as: UTF8.self),
-            selected: false, enabled: true, revision: 0,
-            createdAtMs: profile.createdAtMs, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000), deletedAtMs: nil
-        )
-        let revision = try applicationPort.configureModelParameters(input, expectedRevision: snapshot.revision)
-        lastUpdated = Date()
-        return ParameterSnapshot(parameters: params, profile: input, revision: revision)
-    }
-    #else
     nonisolated struct ParameterSnapshot: Sendable {
         let parameters: ModelParameters
-        fileprivate let profile: IOSCanonicalModelProfile
+        fileprivate let profile: AppleCanonicalModelProfile
+        let revision: UInt64
+
+        #if os(iOS)
+        func validateForSave(_ draft: ModelParameters) throws {
+            guard draft.maxOutputTokens < draft.maxContextLength else {
+                throw ModelParameterValidationError.outputLimit(output: draft.maxOutputTokens, context: draft.maxContextLength)
+            }
+            try validateProtocolParameters(draft)
+        }
+
+        func validateProtocolParameters(_ draft: ModelParameters) throws {
+            guard profile.runtime == "remote", let model = ModelSelectionManager.modelInfo(from: profile),
+                  !model.isWebBackend, let wireProtocol = model.wireProtocol else { return }
+            do {
+                try OpenAIProvider.validateProtocolParameters(
+                    wireProtocol, presencePenalty: draft.presencePenalty, frequencyPenalty: draft.frequencyPenalty,
+                    seed: draft.seed, hasStopSequences: draft.stopSequences.contains { !$0.isNewline }
+                )
+            } catch {
+                switch wireProtocol {
+                case .responses: throw ModelParameterValidationError.responses
+                case .anthropic: throw ModelParameterValidationError.anthropic
+                default: throw error
+                }
+            }
+        }
+        #endif
+
         var offersReasoningTiers: Bool {
             guard let source = try? JSONSerialization.jsonObject(with: Data(profile.sourceJSON.utf8)) as? [String: Any],
                   let reasoning = source["reasoning"] as? [String: Any] else { return false }
@@ -412,32 +407,52 @@ public final class ModelParametersStore: ObservableObject {
     }
 
     nonisolated func parameterSnapshot(for modelID: String) throws -> ParameterSnapshot {
-        guard let port = applicationPort,
-              let profile = try port.modelProfile(id: modelID), profile.revision >= 0 else {
+        #if os(macOS)
+        let profile: AppleCanonicalModelProfile
+        if let exact = try applicationPort.modelProfile(modelID) {
+            profile = exact
+        } else {
+            let matches = try applicationPort.listModelProfiles().filter { $0.modelName == modelID && $0.deletedAtMs == nil }
+            guard matches.count == 1, let match = matches.first else { throw MacApplicationServiceError.invalidResponse }
+            profile = match
+        }
+        guard profile.deletedAtMs == nil, profile.revision >= 0 else { throw MacApplicationServiceError.invalidResponse }
+        #else
+        guard let profile = try applicationPort?.modelProfile(id: modelID), profile.deletedAtMs == nil, profile.revision >= 0 else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
-        return ParameterSnapshot(parameters: try ModelParameters.decodeProfile(profile.parametersJSON,
-            inheriting: .defaults(isLocal: profile.runtime == "mlx")), profile: profile)
+        #endif
+        let parameters = try ModelParameters.decodeProfile(profile.parametersJSON, inheriting: .defaults(isLocal: profile.runtime == "mlx"))
+        return ParameterSnapshot(parameters: parameters, profile: profile, revision: UInt64(profile.revision))
+    }
+
+    nonisolated func commitParameters(_ params: ModelParameters, snapshot: ParameterSnapshot) throws -> ParameterSnapshot {
+        #if os(macOS)
+        let port = applicationPort
+        #else
+        guard let port = applicationPort else { throw IOSApplicationRuntimeError.invalidResponse }
+        #endif
+        #if os(iOS)
+        try snapshot.validateForSave(params)
+        #endif
+        let profile = snapshot.profile
+        let input = AppleCanonicalModelProfile(
+            id: profile.id, displayName: profile.displayName, provider: profile.provider,
+            modelName: profile.modelName, runtime: profile.runtime, sourceJSON: profile.sourceJSON,
+            parametersJSON: String(decoding: try JSONEncoder().encode(params), as: UTF8.self),
+            selected: profile.selected, enabled: profile.enabled, revision: profile.revision, createdAtMs: profile.createdAtMs,
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000), deletedAtMs: nil
+        )
+        let revision = try port.configureModelParameters(input, expectedRevision: snapshot.revision)
+        return ParameterSnapshot(parameters: params, profile: input, revision: revision)
     }
 
     @discardableResult
     func saveParameters(_ params: ModelParameters, snapshot: ParameterSnapshot) throws -> UInt64 {
-        guard let port = applicationPort else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let profile = snapshot.profile
-        let input = IOSCanonicalModelProfile(
-            id: profile.id, displayName: profile.displayName, provider: profile.provider,
-            modelName: profile.modelName, runtime: profile.runtime, sourceJSON: profile.sourceJSON,
-            parametersJSON: String(decoding: try JSONEncoder().encode(params), as: UTF8.self),
-            selected: false, enabled: true, revision: 0, createdAtMs: profile.createdAtMs,
-            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000), deletedAtMs: nil
-        )
-        let revision = try port.configureModelParameters(input, expectedRevision: UInt64(profile.revision))
+        let updated = try commitParameters(params, snapshot: snapshot)
         lastUpdated = Date()
-        return revision
+        return updated.revision
     }
-    #endif
 }
 
 extension ModelParameters {

@@ -20,8 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nola.R
+import com.nola.ui.theme.NolaIcons
 import java.io.ByteArrayOutputStream
 import kotlin.math.max
 import kotlin.math.min
@@ -54,17 +53,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private fun botAccentColor(key: String?): Color {
-    val normalized = when (val value = key?.lowercase()) {
-        "indigo" -> "purple"
-        "emerald" -> "green"
-        "amber" -> "orange"
-        "rose" -> "pink"
-        else -> value
-    }
-    return nolaAccentColors[normalized] ?: nolaAccentColors.getValue("teal")
-}
 
 private object BotAvatarCache : LruCache<String, Bitmap>(4 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap) = key.length * 2 + value.allocationByteCount
@@ -113,7 +101,7 @@ fun NolaBotAvatarBadge(
         if (trimmed.isEmpty()) "B" else trimmed.substring(0, trimmed.offsetByCodePoints(0, 1)).uppercase()
     }
     Box(
-        modifier = modifier.size(size).clip(CircleShape).background(botAccentColor(avatarColor)),
+        modifier = modifier.size(size).clip(CircleShape).background(NolaIdentityColor.fromCore(avatarColor).solid),
         contentAlignment = Alignment.Center,
     ) {
         val badge = bitmap
@@ -241,7 +229,7 @@ internal fun AndroidAvatarCropperDialog(sourceBitmap: Bitmap, onConfirm: (String
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(20.dp).clip(RoundedCornerShape(22.dp))
+            modifier = Modifier.fillMaxWidth().padding(20.dp).clip(RoundedCornerShape(NolaRadius.message))
                 .background(MaterialTheme.colorScheme.surface).verticalScroll(rememberScrollState()).padding(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -249,12 +237,12 @@ internal fun AndroidAvatarCropperDialog(sourceBitmap: Bitmap, onConfirm: (String
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(botCopy("crop"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 IconButton(enabled = !busy, onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, stringResource(R.string.common_close))
+                    Icon(NolaIcons.Close, stringResource(R.string.common_close))
                 }
             }
             AvatarPreview(
                 sourceBitmap, region, botCopy("cropArea"),
-                Modifier.sizeIn(maxWidth = 300.dp, maxHeight = 300.dp).aspectRatio(1f).clip(RoundedCornerShape(16.dp))
+                Modifier.sizeIn(maxWidth = 300.dp, maxHeight = 300.dp).aspectRatio(1f).clip(RoundedCornerShape(NolaRadius.panel))
                     .pointerInput(sourceBitmap, busy) {
                         if (busy) return@pointerInput
                         detectTransformGestures { centroid, pan, zoom, _ ->

@@ -109,10 +109,10 @@ struct AppleWorkerPairingSheet: View {
                 Label(workerLabel(model.readFailed ? "pairingsUnavailable" : "pairFailed"),
                       systemImage: "exclamationmark.triangle.fill")
                     .font(controlFont)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color("NolaDanger"))
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                    .background(Color("NolaDanger").opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
             }
 
             if useTwoColumns {
@@ -257,14 +257,14 @@ struct AppleWorkerPairingSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 20))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color("NolaSuccess"))
                 Text(workerLabel("pairComplete", ["name": model.connectedName]))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Color("NolaSuccess"))
                     .font(stepTitleFont)
             }
             .padding(isPage ? 20 : 16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.green.opacity(0.09), in: RoundedRectangle(cornerRadius: isPage ? 16 : 14))
+            .background(Color("NolaSuccess").opacity(0.09), in: RoundedRectangle(cornerRadius: isPage ? 16 : 14))
         } else {
             nextStep
         }
@@ -367,13 +367,13 @@ struct AppleWorkerPairingSheet: View {
             sourcePicker
             Text(modelSourceNoteText)
                 .font(bodyFont)
-                .foregroundStyle(model.draft.modelSource == "delegated" ? Color.orange : Color.primary.opacity(0.88))
+                .foregroundStyle(model.draft.modelSource == "delegated" ? Color("NolaWarning") : Color.primary.opacity(0.88))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    (model.draft.modelSource == "delegated" ? Color.orange.opacity(0.10) : Color.primary.opacity(0.045)),
+                    (model.draft.modelSource == "delegated" ? Color("NolaWarning").opacity(0.10) : Color.primary.opacity(0.045)),
                     in: RoundedRectangle(cornerRadius: 10)
                 )
             DisclosureGroup(isExpanded: $options) {
@@ -414,7 +414,7 @@ struct AppleWorkerPairingSheet: View {
             if model.nameInUse {
                 Label(workerLabel("nameInUse"), systemImage: "exclamationmark.triangle")
                     .font(bodyFont)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color("NolaDanger"))
             }
             HStack(spacing: 10) {
                 if pairMode == "relay" {
@@ -538,7 +538,7 @@ struct AppleWorkerPairingSheet: View {
                     if model.relayInvitation != nil {
                         Label(relayLabel("optionsChanged"), systemImage: "exclamationmark.circle.fill")
                             .font(labelFont)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color("NolaWarning"))
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text(relayLabel("workerWaitingTitle"))
@@ -569,7 +569,7 @@ struct AppleWorkerPairingSheet: View {
                         if remaining > 0 {
                             invitationDetails(invitation, seconds: remaining)
                         } else {
-                            Text(workerLabel("pairCodeEnded")).font(bodyFont).foregroundStyle(.orange)
+                            Text(workerLabel("pairCodeEnded")).font(bodyFont).foregroundStyle(Color("NolaWarning"))
                         }
                     }
                 } else {
@@ -600,7 +600,7 @@ struct AppleWorkerPairingSheet: View {
                 Spacer(minLength: 6)
                 Label(String(format: "%d:%02d", seconds / 60, seconds % 60), systemImage: "timer")
                     .font(controlFont.monospacedDigit())
-                    .foregroundStyle(seconds <= 30 ? Color.orange : Color.secondary)
+                    .foregroundStyle(seconds <= 30 ? Color("NolaWarning") : Color.secondary)
             }
             Text(verbatim: "\(invitation.code.prefix(4)) \(invitation.code.suffix(4))")
                 .font(.system(size: isPage ? 36 : 32, weight: .semibold, design: .monospaced)).tracking(2)
@@ -610,8 +610,8 @@ struct AppleWorkerPairingSheet: View {
                 .accessibilityIdentifier("worker.pair.code")
             Text(workerLabel("tokenScopeNote")).font(metaFont).foregroundStyle(.secondary)
             if invitation.localOnly {
-                Label(workerLabel("localOnly"), systemImage: "exclamationmark.triangle")
-                    .font(bodyFont).foregroundStyle(.orange)
+                Label(relayLabel("connections.share.worker.localOnly"), systemImage: "exclamationmark.triangle")
+                    .font(bodyFont).foregroundStyle(Color("NolaWarning"))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if invitation.target.os == "linux" {
@@ -631,7 +631,7 @@ struct AppleWorkerPairingSheet: View {
                         copiedLinuxCmd = true
                     } label: {
                         Image(systemName: copiedLinuxCmd ? "checkmark" : "doc.on.doc")
-                            .foregroundStyle(copiedLinuxCmd ? Color.green : Color.primary)
+                            .foregroundStyle(copiedLinuxCmd ? Color("NolaSuccess") : Color.primary)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

@@ -639,19 +639,19 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .about: macL9(["关于", "關於", "About", "このアプリについて", "정보", "Über", "Acerca de", "À propos", "О приложении"])
         }
     }
-    var image: Image {
+    var concept: NolaConcept {
         switch self {
-        case .general: Image("nola-settings"); case .providers: Image("nola-models"); case .agent: Image("nola-person")
-        case .hooks: Image(systemName: "bolt.horizontal"); case .permissions: Image(systemName: "lock.shield"); case .data: Image("nola-folder")
-        case .connections: Image("nola-host"); case .messaging: Image("nola-chat")
-        case .notifications: Image("nola-bell"); case .diagnostics: Image("nola-execution"); case .about: Image(systemName: "info.circle")
-        }
-    }
-    var symbol: String {
-        switch self {
-        case .general: "gearshape"; case .providers: "server.rack"; case .agent: "brain"; case .hooks: "bolt.horizontal"
-        case .permissions: "lock.shield"; case .connections: "network"; case .messaging: "message.badge.waveform"
-        case .data: "square.stack.3d.up"; case .diagnostics: "stethoscope"; case .notifications: "bell"; case .about: "info.circle"
+        case .general: .settings
+        case .providers: .models
+        case .agent: .agent
+        case .hooks: .hooks
+        case .permissions: .permissions
+        case .data: .sources
+        case .connections: .computers
+        case .messaging: .messaging
+        case .notifications: .notifications
+        case .diagnostics: .diagnostics
+        case .about: .about
         }
     }
 }
@@ -886,9 +886,9 @@ struct MacSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in
-            Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in reloadPreferences() }
+        // Web, the command line and an agent write the same settings.
+        .onCoreChange([.settings]) { reloadPreferences() }
         .onChange(of: initialCategory, initial: true) { _, category in
             if category == "connections" {
                 selectedCategory = .general
@@ -1024,7 +1024,7 @@ struct MacSettingsView: View {
 
     private var settingsHeader: some View {
         HStack(spacing: 9) {
-            selectedCategory.image.renderingMode(.template).resizable().scaledToFit()
+            selectedCategory.concept.image
                 .frame(width: 16, height: 16)
                 .foregroundStyle(.secondary)
                 .frame(width: 22, height: 22)
@@ -1278,7 +1278,7 @@ struct MacSettingsView: View {
                 }
             }
             if let managedServerTailcatError {
-                Text(managedServerTailcatError).font(.caption).foregroundStyle(.red)
+                Text(managedServerTailcatError).font(.caption).foregroundStyle(MacDesignColor.danger)
             } else if case .ready(let info) = managedServer.state, info.tailcatIngressActive {
                 Label(macSettingsText("mac.settings.server.tailcat.status_active", "Tailcat remote tunnel is active."), systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
             } else if MacManagedTailcatConfiguration.bundledHelperURL() != nil && managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1410,6 +1410,21 @@ struct MacSettingsView: View {
             .background(background, in: Capsule())
     }
 
+    private func reloadPreferences() {
+        MacAssistantPreferences.invalidateCache()
+        sendShortcut = MacAssistantPreferences.sendShortcut
+        initialSection = MacAssistantPreferences.initialSection
+        defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
+        defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
+        defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
+        hooksEnabled = MacAssistantPreferences.hooksEnabled
+        pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
+        externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
+        // Text being typed is saved a moment later, so it stays.
+        if userPreferencesSaveTask == nil { userPreferences = MacAssistantPreferences.userPreferences }
+        Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
+    }
+
     private func persistedBinding<T>(_ binding: Binding<T>, save: @escaping (T) -> Void) -> Binding<T> {
         Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; save($0) })
     }
@@ -1449,7 +1464,7 @@ struct MacSettingsView: View {
                     .buttonStyle(MacActionButtonStyle()).controlSize(.mini)
                 }
                 if let error = lanHostBrowser.lastError, !error.isEmpty {
-                    Text(error).font(.caption2).foregroundStyle(.red)
+                    Text(error).font(.caption2).foregroundStyle(MacDesignColor.danger)
                 }
                 if lanHostBrowser.hosts.isEmpty {
                     Text(String(localized: "Searching for `_nola._tcp` hosts on your local network…")).font(.caption2).foregroundStyle(.secondary)
@@ -1564,7 +1579,7 @@ struct MacSettingsView: View {
                                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             if isLoadingRemoteModels { ProgressView().controlSize(.mini) }
                             Spacer()
-                            if let feedback = hostModelSwitchFeedback { Text(feedback).font(.caption2).foregroundStyle(.green) }
+                            if let feedback = hostModelSwitchFeedback { Text(feedback).font(.caption2).foregroundStyle(MacDesignColor.success) }
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -1593,7 +1608,7 @@ struct MacSettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             Text(String(localized: "Host Workspace Directory")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            if isScratch { capsuleBadge(String(localized: "Sandbox"), foreground: .orange, background: Color.orange.opacity(0.14)) }
+                            if isScratch { capsuleBadge(String(localized: "Sandbox"), foreground: MacDesignColor.warning, background: MacDesignColor.warning.opacity(0.14)) }
                             Spacer()
                             if isSwitchingActiveHostWorkspace { ProgressView().controlSize(.mini) }
                         }
@@ -1633,17 +1648,17 @@ struct MacSettingsView: View {
 
                         if isScratch {
                             HStack(spacing: 6) {
-                                Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+                                Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(MacDesignColor.warning)
                                 Text(String(localized: "Sandbox directory notice: temporary sandbox files are not synced across hosts."))
-                                    .font(.caption2).foregroundStyle(.orange)
+                                    .font(.caption2).foregroundStyle(MacDesignColor.warning)
                             }
                             .padding(.horizontal, 8).padding(.vertical, 5)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                            .background(MacDesignColor.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
                         }
 
                         if let feedback = workspaceSwitchFeedback {
-                            Label(feedback, systemImage: "checkmark.circle.fill").font(.caption2).foregroundStyle(.green)
+                            Label(feedback, systemImage: "checkmark.circle.fill").font(.caption2).foregroundStyle(MacDesignColor.success)
                         }
                     }
                 }
@@ -1666,10 +1681,10 @@ struct MacSettingsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(host.displayName).font(.callout.weight(.semibold)).lineLimit(1)
-                        Circle().fill(isOnline ? Color.green : Color.secondary.opacity(0.6)).frame(width: 6, height: 6)
+                        Circle().fill(isOnline ? MacDesignColor.success : Color.secondary.opacity(0.6)).frame(width: 6, height: 6)
                         if isOnline {
                             Text(latency.map { "\(String(localized: "Online")) · \($0)ms · \(transport)" } ?? "\(String(localized: "Online")) · \(transport)")
-                                .font(.caption2).foregroundStyle(.green)
+                                .font(.caption2).foregroundStyle(MacDesignColor.success)
                         } else {
                             Text(offlineSubtitle(for: host)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -1854,7 +1869,7 @@ struct MacSettingsView: View {
                     }
                 }
                 if let error = remoteModelCatalogError {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                    Text(error).font(.caption).foregroundStyle(MacDesignColor.danger)
                 } else if !profiles.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(profiles, id: \.profileID) { profile in
@@ -1889,7 +1904,7 @@ struct MacSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(String(localized: "Host Workspace Directory")).font(.callout.weight(.semibold))
-                            if isScratch { capsuleBadge(String(localized: "Sandbox"), foreground: .orange, background: Color.orange.opacity(0.12)) }
+                            if isScratch { capsuleBadge(String(localized: "Sandbox"), foreground: MacDesignColor.warning, background: MacDesignColor.warning.opacity(0.12)) }
                         }
                         Text(resolvedWorkspace.isEmpty ? String(localized: "Default Host workspace") : resolvedWorkspace)
                             .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
@@ -1901,7 +1916,7 @@ struct MacSettingsView: View {
                         .accessibilityIdentifier("mac.host.browseWorkspace")
                 }
                 if let feedback = workspaceSwitchFeedback {
-                    Label(feedback, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                    Label(feedback, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(MacDesignColor.success)
                 }
                 if !sharedRoots.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
@@ -1984,7 +1999,7 @@ struct MacSettingsView: View {
                             Text(macL9(["正在启动本地 Nola Server…", "正在啟動本機 Nola Server…", "Starting local Nola Server…", "ローカル Nola Server を起動しています…", "로컬 Nola Server를 시작하는 중…", "Lokaler Nola Server wird gestartet…", "Iniciando Nola Server local…", "Démarrage du Nola Server local…", "Запуск локального Nola Server…"])).font(.caption).foregroundStyle(.secondary)
                         }
                     case .failed(let message):
-                        Text(message).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        Text(message).font(.caption).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
                     case .stopped:
                         Text(macL9(["启动本地 Nola Server（或连接远程主机）后即可配置和管理消息渠道。", "啟動本機 Nola Server（或連線遠端主機）後即可設定與管理訊息管道。", "Start the local Nola Server (or connect a remote host) to configure and manage messaging channels.", "ローカル Nola Server を起動（またはリモートホストへ接続）するとメッセージチャネルを設定できます。", "로컬 Nola Server를 시작하거나 원격 호스트에 연결하면 메시징 채널을 구성할 수 있습니다.", "Starten Sie den lokalen Nola Server (oder verbinden Sie einen Remote-Host), um Nachrichtenkanäle zu konfigurieren.", "Inicia el Nola Server local (o conecta un host remoto) para configurar y administrar los canales de mensajería.", "Démarrez le Nola Server local (ou connectez un hôte distant) pour configurer les canaux de messagerie.", "Запустите локальный Nola Server (или подключите удалённый хост), чтобы настроить каналы сообщений."])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -2560,16 +2575,7 @@ struct MacSettingsView: View {
                 Picker(macSettingsText("mac.settings.agent.default_execution_backend", "Default execution engine"),
                        selection: persistedBinding($defaultExecutionBackend) { MacAssistantPreferences.setDefaultExecutionBackend($0) }) {
                     Text(verbatim: "Nola").tag("nola")
-                    Text(verbatim: "Codex").tag("codex")
-                    Text(verbatim: "Claude Code").tag("claude_code")
-                    Text(verbatim: "Antigravity CLI").tag("antigravity")
-                    Text(verbatim: "OpenCode").tag("opencode")
-                    Text(verbatim: "DeepSeek Harness").tag("dsh")
-                    Text(verbatim: "Cursor Agent").tag("cursor_agent")
-                    Text(verbatim: "Kimi Code").tag("kimi_code")
-                    Text(verbatim: "Qwen Code").tag("qwen_code")
-                    Text(verbatim: "GitHub Copilot CLI").tag("copilot_cli")
-                    Text(verbatim: "Goose").tag("goose")
+                    ForEach(NolaExternalAgent.all) { Text(verbatim: $0.name).tag($0.id) }
                 }
                 Toggle(isOn: persistedBinding($externalAgentMcpBridgeEnabled) { MacAssistantPreferences.setExternalAgentMcpBridgeEnabled($0) }) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -3018,7 +3024,7 @@ private struct MacSettingsSidebarRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                category.image.renderingMode(.template).resizable().scaledToFit()
+                category.concept.image
                     .frame(width: 15, height: 15)
                     .foregroundStyle(isSelected ? MacDesignColor.brand : Color.secondary)
                     .frame(width: 28, height: 28)
@@ -3162,7 +3168,7 @@ struct MacRemoteWorkspaceBrowserSheet: View {
                         .buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(isLoading || isSwitching)
                 }
             }
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(MacDesignColor.danger) }
             if let recent = listing?.recentWorkspaces, !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(String(localized: "Recent Workspaces")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -3207,7 +3213,7 @@ struct MacRemoteWorkspaceBrowserSheet: View {
                 HStack(spacing: 6) {
                     Text(String(localized: "Default workspace:")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     Text(defaultDir).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
-                    if listing?.isScratchWorkspace == true { Text(String(localized: "Sandbox")).font(.caption2.weight(.semibold)).foregroundStyle(.orange) }
+                    if listing?.isScratchWorkspace == true { Text(String(localized: "Sandbox")).font(.caption2.weight(.semibold)).foregroundStyle(MacDesignColor.warning) }
                 }
             }
         }
@@ -3681,7 +3687,7 @@ private struct MacMessagingChannelsSettingsPage: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 5) {
                                         Text(ch.displayName).font(.callout.weight(.medium)).foregroundStyle(primaryText).lineLimit(1)
-                                        Circle().fill(ch.enabled ? Color.green : Color.secondary.opacity(0.45)).frame(width: 6, height: 6)
+                                        Circle().fill(ch.enabled ? MacDesignColor.success : Color.secondary.opacity(0.45)).frame(width: 6, height: 6)
                                     }
                                     Text("\(MacMessagingPlatformMeta.displayName(for: ch.kind)) · \(MacMessagingPlatformMeta.transport(for: ch.kind))")
                                         .font(.caption).foregroundStyle(secondaryText).lineLimit(1)
@@ -3727,7 +3733,7 @@ private struct MacMessagingChannelsSettingsPage: View {
                             .font(.callout).foregroundStyle(secondaryText)
                     }
                 case .failed(let message):
-                    Text(message).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    Text(message).font(.callout).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
                 case .stopped, .ready:
                     Text(macL9(["启动本地 Nola Server（或连接远程主机）后即可配置和管理消息渠道。", "啟動本機 Nola Server（或連線遠端主機）後即可設定與管理訊息管道。", "Start the local Nola Server (or connect a remote host) to configure and manage messaging channels.", "ローカル Nola Server を起動（またはリモートホストへ接続）するとメッセージチャネルを設定できます。", "로컬 Nola Server를 시작하거나 원격 호스트에 연결하면 메시징 채널을 구성할 수 있습니다.", "Starten Sie den lokalen Nola Server (oder verbinden Sie einen Remote-Host), um Nachrichtenkanäle zu konfigurieren.", "Inicia el Nola Server local (o conecta un host remoto) para configurar y administrar los canales de mensajería.", "Démarrez le Nola Server local (ou connectez un hôte distant) pour configurer les canaux de messagerie.", "Запустите локальный Nola Server (или подключите удалённый хост), чтобы настроить каналы сообщений."]))
                         .font(.callout).foregroundStyle(secondaryText).fixedSize(horizontal: false, vertical: true)
@@ -4465,9 +4471,9 @@ private struct MacMessagingChannelWizardSheet: View {
             let allDone = checkedPrepSteps.count == prepSteps.count
             HStack {
                 Text(String(format: macSettingsText("mac.im.wizard.step2.progress", "%lld / %lld completed"), Int64(checkedPrepSteps.count), Int64(prepSteps.count)))
-                    .font(.caption.weight(.semibold)).foregroundStyle(allDone ? Color.green : indigoAccent)
+                    .font(.caption.weight(.semibold)).foregroundStyle(allDone ? MacDesignColor.success : indigoAccent)
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background((allDone ? Color.green : indigoAccent).opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
+                    .background((allDone ? MacDesignColor.success : indigoAccent).opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
                 Spacer()
             }
             VStack(spacing: 10) {
@@ -4478,17 +4484,17 @@ private struct MacMessagingChannelWizardSheet: View {
                     } label: {
                         HStack(alignment: .center, spacing: 14) {
                             ZStack {
-                                Circle().fill(isDone ? Color.green : indigoAccent.opacity(colorScheme == .dark ? 0.22 : 0.12))
+                                Circle().fill(isDone ? MacDesignColor.success : indigoAccent.opacity(colorScheme == .dark ? 0.22 : 0.12))
                                 if isDone { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.white) }
                                 else { Text("\(idx + 1)").font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(indigoAccent) }
                             }.frame(width: 26, height: 26)
                             Text(stepText).font(.callout).foregroundStyle(isDone ? secondaryText : primaryText)
                                 .strikethrough(isDone, color: secondaryText.opacity(0.7)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: isDone ? "checkmark.circle.fill" : "circle").font(.system(size: 16, weight: .medium)).foregroundStyle(isDone ? Color.green : secondaryText.opacity(0.5))
+                            Image(systemName: isDone ? "checkmark.circle.fill" : "circle").font(.system(size: 16, weight: .medium)).foregroundStyle(isDone ? MacDesignColor.success : secondaryText.opacity(0.5))
                         }
                         .padding(14)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isDone ? Color.green.opacity(colorScheme == .dark ? 0.11 : 0.06) : cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(isDone ? Color.green.opacity(0.42) : cardBorder, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(isDone ? MacDesignColor.success.opacity(colorScheme == .dark ? 0.11 : 0.06) : cardSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(isDone ? MacDesignColor.success.opacity(0.42) : cardBorder, lineWidth: 1))
                     }.buttonStyle(.plain)
                 }
             }
@@ -4523,12 +4529,12 @@ private struct MacMessagingChannelWizardSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(cardBorder, lineWidth: 1))
             wizardDmPairingCard
             HStack(spacing: 10) {
-                Image(systemName: "lock.shield.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(.green)
+                Image(systemName: "lock.shield.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(MacDesignColor.success)
                 Text(macSettingsText("mac.im.wizard.vault_badge", "Encrypted in Nola Vault · Stored locally on your Mac, never uploaded to third-party servers.")).font(.callout).foregroundStyle(primaryText.opacity(0.88)).fixedSize(horizontal: false, vertical: true)
                 Spacer()
             }
-            .padding(14).background(Color.green.opacity(colorScheme == .dark ? 0.12 : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.green.opacity(0.30), lineWidth: 1))
+            .padding(14).background(MacDesignColor.success.opacity(colorScheme == .dark ? 0.12 : 0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(MacDesignColor.success.opacity(0.30), lineWidth: 1))
         }
     }
 
@@ -4572,9 +4578,9 @@ private struct MacMessagingChannelWizardSheet: View {
                     VStack(spacing: 6) {
                         HStack(spacing: 6) {
                             if qrLoading && !qrConfirmed { ProgressView().controlSize(.small) }
-                            else if qrConfirmed { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                            else if qrConfirmed { Image(systemName: "checkmark.circle.fill").foregroundStyle(MacDesignColor.success) }
                             Text(qrStatusText.isEmpty ? macSettingsText("mac.im.weixin.qr.prompt", "Scan with WeChat on your phone to bind.") : qrStatusText)
-                                .font(.callout.weight(.semibold)).foregroundStyle(qrConfirmed ? Color.green : primaryText)
+                                .font(.callout.weight(.semibold)).foregroundStyle(qrConfirmed ? MacDesignColor.success : primaryText)
                         }
                         if qrRemainingSeconds > 0 && qrLoading && !qrConfirmed {
                             Text(String(format: macSettingsText("mac.im.wizard.weixin.countdown", "Expires in %llds"), Int64(qrRemainingSeconds)))
@@ -4610,9 +4616,9 @@ private struct MacMessagingChannelWizardSheet: View {
         VStack(spacing: 20) {
             VStack(spacing: 12) {
                 ZStack {
-                    Circle().fill(Color.green.opacity(colorScheme == .dark ? 0.18 : 0.12)).frame(width: 72, height: 72)
-                    Circle().fill(Color.green.opacity(colorScheme == .dark ? 0.28 : 0.20)).frame(width: 54, height: 54)
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 34, weight: .semibold)).foregroundStyle(.green)
+                    Circle().fill(MacDesignColor.success.opacity(colorScheme == .dark ? 0.18 : 0.12)).frame(width: 72, height: 72)
+                    Circle().fill(MacDesignColor.success.opacity(colorScheme == .dark ? 0.28 : 0.20)).frame(width: 54, height: 54)
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 34, weight: .semibold)).foregroundStyle(MacDesignColor.success)
                 }
                 Text(macSettingsText("mac.im.wizard.step4.title", "Channel Connected!")).font(.title2.weight(.bold)).foregroundStyle(primaryText)
                 Text(String(format: macSettingsText("mac.im.wizard.step4.subtitle", "Your %@ channel is saved, encrypted, and ready to receive messages."), selectedPlatform.name))
@@ -4627,12 +4633,12 @@ private struct MacMessagingChannelWizardSheet: View {
                 }
                 Spacer()
                 HStack(spacing: 5) {
-                    Circle().fill(Color.green).frame(width: 7, height: 7)
-                    Text(macSettingsText("mac.im.wizard.step4.status_online", "Connected")).font(.caption.weight(.semibold)).foregroundStyle(.green)
-                }.padding(.horizontal, 10).padding(.vertical, 5).background(Color.green.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
+                    Circle().fill(MacDesignColor.success).frame(width: 7, height: 7)
+                    Text(macSettingsText("mac.im.wizard.step4.status_online", "Connected")).font(.caption.weight(.semibold)).foregroundStyle(MacDesignColor.success)
+                }.padding(.horizontal, 10).padding(.vertical, 5).background(MacDesignColor.success.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
             }
             .padding(16).background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.green.opacity(0.35), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(MacDesignColor.success.opacity(0.35), lineWidth: 1))
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 7) {
@@ -4691,7 +4697,7 @@ private struct MacMessagingChannelWizardSheet: View {
         HStack(spacing: 4) {
             Image(systemName: valid ? "checkmark.circle.fill" : "exclamationmark.circle.fill").font(.caption2)
             Text(valid ? macSettingsText("mac.im.wizard.validation.valid", "Format valid") : hint).font(.caption2.weight(.medium)).lineLimit(1)
-        }.foregroundStyle(valid ? Color.green : Color.orange)
+        }.foregroundStyle(valid ? MacDesignColor.success : MacDesignColor.warning)
     }
 
     private func selectPlatform(_ kind: String) {

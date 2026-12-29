@@ -112,8 +112,8 @@ extension ChatManager {
 
 extension ChatManager {
     /// Rewind the existing owner; the regular execution path rebuilds current authority.
-    func sendEditedMessage(_ request: AppleMessageEditSubmission) async throws -> UUID {
-        guard !isConversationExecution else { return try await container.chatManager.sendEditedMessage(request) }
+    func sendEditedMessage(_ request: AppleMessageEditSubmission, expectedModel: ModelInfo? = nil) async throws -> UUID {
+        guard !isConversationExecution else { return try await container.chatManager.sendEditedMessage(request, expectedModel: expectedModel) }
         let runtime = container.applicationRuntime
         let input = request.inPlacePreparation()
         guard let owner = UUID(uuidString: input.conversation_id),
@@ -124,6 +124,11 @@ extension ChatManager {
             return owner
         }
         guard execution.canBeginNewMessage, editedResendJobs[owner] == nil else { throw DeviceAgentCoordinatorError.alreadyRunning }
+        // Preparing an in-place resend can rewind history immediately. Check
+        // the same execution owner that will send, before changing history.
+        guard let model = execution.getCurrentModel() else { throw ChatManagerError.noModelSelected }
+        try expectedModel?.requireSameChatTarget(model)
+        try execution.validateEditedResend(model: model, owner: owner)
         let preserved = preservedAttachmentsForEditedMessage(
             conversationID: input.conversation_id,
             messageID: input.message_id,
@@ -163,7 +168,7 @@ extension ChatManager {
                     selectedExperts: input.selected_experts ?? prepared.experts.map {
                         .init(agentID: $0.agent_id, agentRevision: $0.agent_revision, participantID: $0.participant_id, contextConversationID: $0.context_conversation_id)
                     },
-                    expertMentions: input.expert_mentions
+                    expertMentions: input.expert_mentions, expectedModel: model
                 )
                 admit()
             } catch { execution.recordSubmissionFailure(error); admission.continuation.finish(throwing: error) }
@@ -177,6 +182,22 @@ extension ChatManager {
             return admitted
         }
         throw DeviceAgentCoordinatorError.missingTransition
+    }
+
+    private func validateEditedResend(model: ModelInfo, owner: UUID) throws {
+        let parameters = try generationParameters(for: model, conversationID: owner)
+        if model.isWebBackend {
+            let provider = (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
+            guard let host = model.pairedHostConnection, provider?.journalSourceHostID == host.hostID else {
+                throw IOSApplicationRuntimeError.rejected(String(localized: "chat.web_host.missing_config_notice"))
+            }
+            _ = try requireJournalClient(provider)
+            return
+        }
+        let runtime = container.applicationRuntime
+        try Self.validateLocalRunAdmission(runtime: runtime, conversationID: owner.uuidString)
+        try ModelParametersStore(applicationPort: runtime).parameterSnapshot(for: model.id).validateForSave(parameters)
+        _ = try IOSPreparedRunModel.prepare(model: model, parameters: parameters, using: runtime)
     }
 
     func preservedAttachmentsForEditedMessage(

@@ -47,9 +47,13 @@ fn project(row: &mut Value, connections: &HashMap<&str, ProfileIndex<'_>>) {
         let updated = row.i64_any(&["updated_at_ms"]).unwrap_or(0);
         let newer = conn.i64_any(&["updated_at_ms"]).unwrap_or(0) > updated
             || conn["catalog"].i64_any(&["observed_at_ms"]).unwrap_or(0) > updated;
+        if !catalog.entry.is_null() {
+            // Fill in what neither the user nor the catalog entry has set.
+            let filled = catalog.parameters(row["parameters_json"].as_str());
+            if row["parameters_json"] != filled { row["parameters_json"] = json!(filled); }
+        }
         if !catalog.entry.is_null() && (newer || (catalog.reasoning.is_some() && source["reasoning"].is_null())) {
             catalog.apply(source.as_object_mut().unwrap());
-            row["parameters_json"] = json!(catalog.parameters(row["parameters_json"].as_str()));
             changed = true;
         }
     }
@@ -67,11 +71,153 @@ pub(crate) fn get(store: &Store, id: &str) -> Outcome<Value> {
         Some(key) => store.get_module_record::<Value>("model_connection", key).storage_err()?,
         None => None,
     };
+    move_parameters_to_catalog(store)?;
+    Catalog::load(store)?.overlay(&mut row);
     project(&mut row, &connections(conn.as_slice()));
     Ok(row)
 }
 
+/// Limits and sampling of a connected model belong to its entry in the
+/// configured catalog. Web, Bots, native profiles and Core runs all read them
+/// there. A native row only holds what the catalog has no field for.
+const OWNED_PARAMETERS: [(&str, &str, u64); 6] = [
+    ("maxContextLength", "context_window", 512),
+    ("compactThresholdTokens", "compact_threshold_tokens", 1024),
+    ("maxOutputTokens", "max_output_tokens", 1),
+    ("temperature", "temperature", 0),
+    ("topP", "top_p", 0),
+    ("topK", "top_k", 1),
+];
+const PARAMETERS_MOVED: &str = "model_parameters_in_catalog";
+const WEB_PROFILES: &str = "web_model_profiles";
+
+/// The configured catalog as it is stored, without resolved credentials.
+struct Catalog(Option<Value>);
+
+impl Catalog {
+    fn read(tx: &StoreTx<'_>) -> Result<Self, StoreError> { Ok(Self(tx.get_kv(crate::config::KV_APPLIED_CONFIG)?)) }
+    fn load(store: &Store) -> Outcome<Self> { Ok(Self(store.get_kv(crate::config::KV_APPLIED_CONFIG).storage_err()?)) }
+
+    fn entry(&self, connection: &str, model: &str) -> Option<&Value> {
+        self.0.as_ref()?.pointer("/llm/connections")?.as_array()?.iter().find(|c| c["id"] == connection)?
+            ["models"].as_array()?.iter().find(|m| m["id"] == model)
+    }
+
+    fn entry_mut(&mut self, connection: &str, model: &str) -> Option<&mut serde_json::Map<String, Value>> {
+        self.0.as_mut()?.pointer_mut("/llm/connections")?.as_array_mut()?.iter_mut().find(|c| c["id"] == connection)?
+            ["models"].as_array_mut()?.iter_mut().find(|m| m["id"] == model)?.as_object_mut()
+    }
+
+    /// Show the catalog values in a native row.
+    fn overlay(&self, row: &mut Value) {
+        let src = source(row);
+        let Some(entry) = src.str_non_empty(&["connectionID"]).and_then(|c| self.entry(c, row.str_or(&["model_name"], ""))) else { return };
+        let Some(mut params) = native_parameters(row) else { return };
+        for (camel, snake, _) in OWNED_PARAMETERS {
+            params.remove(camel);
+            params.remove(snake);
+            if let Some(value) = entry.get(snake).filter(|v| !v.is_null()) { params.insert(camel.into(), value.clone()); }
+        }
+        set_native_parameters(row, params);
+    }
+
+    /// Move the owned values of an edited native row into the catalog.
+    fn absorb(&mut self, row: &mut Value) -> Option<String> {
+        let connection = source(row).str_non_empty(&["connectionID"])?.to_owned();
+        let model = row.str_or(&["model_name"], "").to_owned();
+        let mut params = native_parameters(row)?;
+        let entry = self.entry_mut(&connection, &model)?;
+        let mut changed = false;
+        for (camel, snake, min) in OWNED_PARAMETERS {
+            let given = params.remove(camel);
+            let next = given.or(params.remove(snake)).filter(|v| match min {
+                0 => v.is_number(),
+                _ => v.as_u64().is_some_and(|n| n >= min),
+            }).unwrap_or(Value::Null);
+            if entry.get(snake).unwrap_or(&Value::Null) == &next { continue; }
+            entry.insert(snake.into(), next);
+            changed = true;
+        }
+        set_native_parameters(row, params);
+        changed.then_some(connection)
+    }
+}
+
+fn native_parameters(row: &Value) -> Option<serde_json::Map<String, Value>> {
+    match serde_json::from_str(row.str_non_empty(&["parameters_json"]).unwrap_or("{}")) {
+        Ok(Value::Object(params)) => Some(params),
+        _ => None,
+    }
+}
+
+fn set_native_parameters(row: &mut Value, params: serde_json::Map<String, Value>) {
+    let params = Value::Object(params);
+    row["parameters_json"] = json!(params.to_string());
+    if row.get("parameters").is_some() { row["parameters"] = params; }
+}
+
+/// Native rows kept their own copy of these values before the catalog owned
+/// them. Keep what the user set there: only an endpoint saved from Web, or a
+/// row the user never filled in, already has its current value in the catalog.
+fn move_parameters_to_catalog(store: &Store) -> Outcome<()> {
+    if store.get_kv(PARAMETERS_MOVED).storage_err()?.is_some() { return Ok(()); }
+    store.with_write_tx(|tx| {
+        let mut catalog = Catalog::read(tx)?;
+        let web = tx.get_kv(WEB_PROFILES)?.unwrap_or(Value::Null);
+        let mut touched = HashSet::new();
+        for mut row in tx.list_module_records::<Value>("model")?.into_iter().filter(live) {
+            let connection = source(&row).str_or(&["connectionID"], "").to_owned();
+            let Some(entry) = catalog.entry(&connection, row.str_or(&["model_name"], "")).cloned() else { continue };
+            let from_web = web.as_array().is_some_and(|items| items.iter()
+                .any(|p| p["endpoint"]["id"] == connection && p.str_any(&["modelName", "model_name"]) == row["model_name"].as_str()));
+            let Some(mut params) = native_parameters(&row) else { continue };
+            for (camel, snake, _) in OWNED_PARAMETERS {
+                let current = entry.get(snake).filter(|v| !v.is_null());
+                if let Some(value) = current.filter(|_| from_web || !(params.contains_key(camel) || params.contains_key(snake))) {
+                    params.remove(snake);
+                    params.insert(camel.into(), value.clone());
+                }
+            }
+            set_native_parameters(&mut row, params);
+            touched.extend(catalog.absorb(&mut row));
+        }
+        if let (false, Some(config)) = (touched.is_empty(), &catalog.0) { tx.set_kv(crate::config::KV_APPLIED_CONFIG, config)?; }
+        tx.set_kv(PARAMETERS_MOVED, &json!(1))
+    }).storage_err()?;
+    crate::web_api::invalidate_read_caches(store.instance_id());
+    Ok(())
+}
+
+/// A native editor must notice that Web changed the values it is showing.
+pub(super) fn touch_profiles(tx: &StoreTx<'_>, connection: &str, models: &[String], ts: i64) -> Result<(), StoreError> {
+    if models.is_empty() { return Ok(()); }
+    for mut row in tx.list_module_records::<Value>("model")? {
+        if live(&row) && source(&row)["connectionID"] == connection && models.iter().any(|m| row["model_name"] == *m) {
+            write_changed(tx, &mut row, ts)?;
+        }
+    }
+    Ok(())
+}
+
+/// A connection saved from Web or a config file has no native rows until a
+/// native client configures it. The native picker would then miss models that
+/// Web already uses on the same Core, so take them over with the same operation.
+fn adopt_configured_connections(store: &Store) -> Outcome<()> {
+    let cfg = crate::config::load_active_config(store);
+    for conn in cfg.llm.connections.iter().filter(|c| !c.id.starts_with("local:") && !c.models.is_empty()) {
+        if store.get_kv(&format!("model_conn_selections:{}", conn.id)).storage_err()?.is_some()
+            || store.get_module_record::<Value>("model_connection", &conn.id).storage_err()?.is_some() { continue; }
+        // A concurrent edit wins; the next read takes over what it saved.
+        if let Err((code, message)) = configure(store, &json!({"connection_id":conn.id}), &Value::Null, false) {
+            eprintln!("[Nola] models of connection {} are not yet available to native clients: {code}: {message}", conn.id);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {
+    if !allow_web { adopt_configured_connections(store)?; }
+    move_parameters_to_catalog(store)?;
     let mut items = store.list_module_records::<Value>("model").storage_err()?;
     if allow_web && items.is_empty() {
         items = crate::web_api::build_model_profiles_response(store)["profiles"].as_array_mut()
@@ -80,7 +226,8 @@ pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {
         items.retain(live);
         let records = store.list_module_records::<Value>("model_connection").storage_err()?;
         let index = connections(&records);
-        for row in &mut items { project(row, &index); }
+        let catalog = Catalog::load(store)?;
+        for row in &mut items { catalog.overlay(row); project(row, &index); }
     }
     Ok(json!({"kind":"model","items":items,"profiles":items}))
 }
@@ -134,10 +281,41 @@ fn parameters(input: &Value, payload: &Value) -> Outcome<(Value, String)> {
 #[derive(Default)]
 struct Changes {
     writes: Vec<Value>,
+    deselected: Vec<Value>,
     removals: Vec<String>,
+    routes: HashMap<String, HashSet<String>>,
+}
+
+#[derive(PartialEq)]
+struct Owner {
+    connection: String,
+    model: String,
+    protocol: &'static str,
+    endpoint_enabled: bool,
+}
+
+fn linked_model(row: &Value) -> Option<Owner> {
+    if !live(row) || row["enabled"] == false { return None; }
+    let src = source(row);
+    if src["modelEnabled"] == false { return None; }
+    Some(Owner {
+        connection: src.str_non_empty(&["connectionID"])?.to_owned(),
+        model: row.str_non_empty(&["model_name"])?.to_owned(),
+        protocol: wire_protocol(src.str_or(&["wireProtocol"], "chat_completions")),
+        endpoint_enabled: src["endpointEnabled"] != false,
+    })
 }
 
 impl Changes {
+    fn track(&mut self, old: &Value, next: &Value) {
+        let before = linked_model(old);
+        let after = linked_model(next);
+        if before == after { return; }
+        for owner in before.into_iter().chain(after) {
+            self.routes.entry(owner.connection).or_default().insert(owner.model);
+        }
+    }
+
     fn replace(&mut self, tx: &StoreTx<'_>, payload: &Value, ts: i64) -> Outcome<Value> {
         let rows = payload["profiles"].as_array().ok_or_else(|| invalid("missing profiles"))?;
         let expected = payload["expected_revisions"].as_object().ok_or_else(|| invalid("missing expected_revisions"))?;
@@ -147,7 +325,9 @@ impl Changes {
             return Err(invalid("missing profile scope"));
         }
         let mut existing = HashMap::new();
-        for row in tx.list_module_records::<Value>("model").storage_err()? {
+        let catalog = Catalog::read(tx).storage_err()?;
+        for mut row in tx.list_module_records::<Value>("model").storage_err()? {
+            catalog.overlay(&mut row);
             let id = row.str_non_empty(&["id"]).ok_or_else(|| invalid("missing stored profile id"))?;
             if live(&row) && matches(&row) {
                 check_revision(id, &row, expected.get(id).unwrap_or(&Value::Null))?;
@@ -179,10 +359,14 @@ impl Changes {
             next["deleted_at_ms"] = Value::Null;
             next["created_at_ms"] = json!(if resurrecting { ts } else { pick_i64(&[&old, row], &["created_at_ms"]).unwrap_or(ts) });
             stamp(&mut next, id, revision(&old), ts)?;
+            self.track(&old, &next);
             self.writes.push(next.clone());
             saved.push(next);
         }
-        self.removals.extend(existing.into_iter().filter(|(_, row)| live(row) && matches(row)).map(|(id, _)| id));
+        for (id, row) in existing.into_iter().filter(|(_, row)| live(row) && matches(row)) {
+            self.track(&row, &Value::Null);
+            self.removals.push(id);
+        }
         Ok(json!({"ok":true,"count":saved.len(),"profiles":saved}))
     }
 
@@ -251,6 +435,7 @@ impl Changes {
                 }
             }
             stamp(&mut row, id, revision(&old), ts)?;
+            self.track(&old, &row);
             if upsert && row["selected"] == true {
                 for mut other in tx.list_module_records::<Value>("model").storage_err()? {
                     if !live(&other) || other["selected"] != true || other["id"] == *id { continue; }
@@ -258,7 +443,9 @@ impl Changes {
                     other["selected"] = json!(false);
                     let previous = revision(&other);
                     stamp(&mut other, &oid, previous, ts)?;
-                    self.writes.push(other);
+                    // Only the selection changed. The stored row omits the
+                    // catalog parameters and must not clear another account.
+                    self.deselected.push(other);
                 }
             }
             self.writes.push(row);
@@ -274,26 +461,128 @@ impl Changes {
 /// Validate ownership and revisions under the SQLite writer lock. No writes are
 /// issued on domain rejection, and a storage failure rolls the entire batch back.
 pub(crate) fn mutate(store: &Store, op: &str, payload: &Value, args: &Value) -> Outcome<Value> {
-    store.with_write_tx(|tx| {
+    move_parameters_to_catalog(store)?;
+    let result = store.with_write_tx(|tx| {
         let mut changes = Changes::default();
         let result = changes.prepare(tx, op, payload, args);
         if result.is_ok() {
-            let deleted = changes.writes.iter().filter(|row| !live(row)).filter_map(|row| row["id"].as_str());
+            let deleted = changes.writes.iter().filter(|row| {
+                let src = source(row);
+                !live(row) || (src["connectionID"].is_string()
+                    && (row["enabled"] == false || src["modelEnabled"] == false || src["endpointEnabled"] == false))
+            }).filter_map(|row| row["id"].as_str());
             let removed = changes.removals.iter().map(String::as_str).chain(deleted);
-            crate::product_settings::reset_removed_chat_default(tx, removed, now_ms())?;
+            reset_default(tx, removed, now_ms())?;
+            let mut catalog = Catalog::read(tx)?;
+            let mut touched = HashSet::new();
+            for row in changes.writes.iter_mut().filter(|row| live(row) && row["enabled"] != false) {
+                touched.extend(catalog.absorb(row));
+            }
             for id in changes.removals { tx.delete_module_record("model", &id)?; }
-            for row in changes.writes {
+            for row in changes.deselected.into_iter().chain(changes.writes) {
                 let id = row.str_non_empty(&["id"]).ok_or_else(|| StoreError::Other("missing profile id".into()))?;
                 tx.put_module_record("model", id, &row)?;
             }
+            if !changes.routes.is_empty() {
+                // Account for all surviving owners, including another protocol or
+                // a replacement profile created by this very batch.
+                let profiles = tx.list_module_records::<Value>("model")?;
+                let owners: Vec<_> = profiles.iter().filter_map(linked_model).collect();
+                for (id, names) in changes.routes {
+                    if catalog.reconcile(tx, &id, Some((&names, &owners)), now_ms())? { touched.insert(id); }
+                }
+            }
+            if let (false, Some(config)) = (touched.is_empty(), &catalog.0) { tx.set_kv(crate::config::KV_APPLIED_CONFIG, config)?; }
+            for connection in &touched { invalidate_web_drafts(tx, connection)?; }
         }
         Ok(result)
-    }).storage_err()?
+    }).storage_err()?;
+    if result.is_ok() { crate::web_api::invalidate_read_caches(store.instance_id()); }
+    result
 }
 
 fn model_key<'a>(raw: &'a str, id: &str, default: &str) -> (&'static str, &'a str) {
     let (proto, model) = super::remote::split_model_key(raw, id);
     (wire_protocol(proto.unwrap_or(default)), model)
+}
+
+impl Catalog {
+    // Endpoint toggles keep the picker membership. A profile edit changes only
+    // the named routes, never the other models of a shared connection.
+    fn reconcile(&mut self, tx: &StoreTx<'_>, id: &str, edit: Option<(&HashSet<String>, &[Owner])>, ts: i64)
+        -> Result<bool, StoreError>
+    {
+        let Some(llm) = self.0.as_mut().and_then(|cfg| cfg.get_mut("llm")) else { return Ok(false) };
+        let Some(route) = llm["connections"].as_array_mut().and_then(|rows| rows.iter_mut().find(|c| c["id"] == id))
+            else { return Ok(false) };
+        let protocol = wire_protocol(route.str_or(&["protocol"], "chat_completions"));
+        let Some(models) = route["models"].as_array_mut() else { return Ok(false) };
+        let mut conn = tx.get_module_record::<Value>("model_connection", id)?;
+        let online = conn.as_ref().is_none_or(|c| c["enabled"] != false);
+        let key = format!("model_conn_selections:{id}");
+        let mut selection = tx.get_kv(&key)?.unwrap_or_else(|| json!({"connection_id":id}));
+        let inactive = selection["inactive_models"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        let mut keys: Vec<_> = selection["enabled"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).map(str::to_owned).collect();
+        if let Some((names, owners)) = edit {
+            let catalog: HashSet<_> = models.iter().chain(&inactive).filter_map(|m| m["id"].as_str()).collect();
+            let mut remaining: std::collections::BTreeSet<_> = owners.iter()
+                .filter(|o| o.connection == id && names.contains(&o.model) && catalog.contains(o.model.as_str())
+                    && (!online || o.endpoint_enabled))
+                .map(|o| format!("{}:{}", o.protocol, o.model)).collect();
+            let count = keys.len();
+            keys.retain(|k| {
+                let (p, name) = model_key(k, id, protocol);
+                !names.contains(name) || remaining.remove(&format!("{p}:{name}"))
+            });
+            if keys.len() == count && remaining.is_empty() { return Ok(false); }
+            keys.extend(remaining);
+        } else if !online {
+            // A connection saved directly from config can have no picker rows.
+            let known: HashSet<_> = keys.iter().map(|k| model_key(k, id, protocol).1.to_owned()).collect();
+            for name in models.iter().filter_map(|m| m["id"].as_str()) {
+                if !known.contains(name) { keys.push(format!("{protocol}:{name}")); }
+            }
+        }
+        let enabled: HashSet<_> = keys.iter().map(|k| model_key(k, id, protocol).1).collect();
+        let applies = |name: &str| edit.is_none_or(|(names, _)| names.contains(name));
+        let available = |name: &str| online && enabled.contains(name);
+        let inactive = partition_models(models, inactive, |m| m.str_or(&["id"], ""),
+            |name, active| if applies(name) { available(name) } else { active });
+        let default = &mut llm["default_model"];
+        if default["connection"] == id && default["model"].as_str().is_some_and(|n| applies(n) && !available(n)) {
+            *default = Value::Null;
+        }
+        if selection["selected_model_id"].as_str().is_some_and(|s| !online ||
+            !keys.iter().any(|k| model_key(k, id, protocol) == model_key(s, id, protocol))) {
+            selection["selected_model_id"] = Value::Null;
+        }
+        let mut rev = revision(conn.as_ref().unwrap_or(&selection));
+        if edit.is_some() {
+            rev = rev.checked_add(1).ok_or_else(|| StoreError::Other("connection revision exhausted".into()))?;
+            if let Some(row) = &mut conn {
+                row["revision"] = json!(rev);
+                row["updated_at_ms"] = json!(ts);
+                tx.put_module_record("model_connection", id, row)?;
+            }
+        }
+        selection["enabled"] = json!(keys);
+        selection["inactive_models"] = json!(inactive);
+        selection["revision"] = json!(rev);
+        selection["updated_at_ms"] = json!(ts);
+        tx.set_kv(&key, &selection)?;
+        Ok(true)
+    }
+}
+
+pub(super) fn set_endpoint_availability(tx: &StoreTx<'_>, conn: &Value, ts: i64) -> Result<(), StoreError> {
+    let id = conn.str_or(&["id"], "");
+    let mut catalog = Catalog::read(tx)?;
+    if catalog.reconcile(tx, id, None, ts)? {
+        if let Some(cfg) = catalog.0 { tx.set_kv(crate::config::KV_APPLIED_CONFIG, &cfg)?; }
+        invalidate_web_drafts(tx, id)?;
+    }
+    Ok(())
 }
 
 fn write_changed(tx: &StoreTx<'_>, row: &mut Value, ts: i64) -> Result<(), StoreError> {
@@ -313,6 +602,11 @@ pub(super) fn remove_connection(tx: &StoreTx<'_>, id: &str, ts: i64) -> Result<u
     disable_profiles(tx, profiles, ts)
 }
 
+fn reset_default<'a>(tx: &StoreTx<'_>, ids: impl Iterator<Item = &'a str>, ts: i64) -> Result<(), StoreError> {
+    let ids: Vec<_> = ids.flat_map(|id| [id.to_owned(), format!("configured:{id}")]).collect();
+    crate::product_settings::reset_removed_chat_default(tx, ids.iter().map(String::as_str), ts)
+}
+
 fn disable_profiles(tx: &StoreTx<'_>, profiles: impl Iterator<Item = Value>, ts: i64) -> Result<usize, StoreError> {
     let mut removed = Vec::new();
     for mut row in profiles {
@@ -322,7 +616,7 @@ fn disable_profiles(tx: &StoreTx<'_>, profiles: impl Iterator<Item = Value>, ts:
         write_changed(tx, &mut row, ts)?;
         removed.push(row["id"].take());
     }
-    crate::product_settings::reset_removed_chat_default(tx, removed.iter().filter_map(Value::as_str), ts)?;
+    reset_default(tx, removed.iter().filter_map(Value::as_str), ts)?;
     Ok(removed.len())
 }
 
@@ -341,18 +635,28 @@ pub(crate) fn synchronize(
     let mut existing = HashMap::new();
     let mut occupied = HashSet::new();
     let mut keys = Vec::new();
+    let mut offline = Vec::new();
     for row in tx.list_module_records::<Value>("model")? {
         if let Some(pid) = row["id"].as_str() { occupied.insert(pid.to_owned()); }
         let src = source(&row);
         if src["connectionID"] != id { continue; }
+        if conn["enabled"] == false && live(&row) { offline.push(row["id"].clone()); }
         let protocol = wire_protocol(src.str_or(&["wireProtocol"], default));
         let key = src.str_non_empty(&["catalogKey"]).map(str::to_owned)
             .unwrap_or_else(|| format!("{protocol}:{}", row.str_or(&["model_name"], "")));
-        if enabled.is_none() && live(&row) && row["enabled"] == true {
+        if enabled.is_none() && live(&row) && row["enabled"] == true && src["modelEnabled"] != false {
             keys.push((src["modelOrder"].as_u64().unwrap_or(u64::MAX), key.clone()));
+        }
+        // Prefer a live alias to a tombstone. When rebuilding, reuse the
+        // canonical profile id even if a deleted alias sorts after it.
+        if let Some(other) = existing.get(&key) {
+            let canonical = format!("conn:{id}:{key}");
+            let rank = |r: &Value| (live(r), r["enabled"] == true, r["id"] == canonical);
+            if rank(other) > rank(&row) { continue; }
         }
         existing.insert(key, row);
     }
+    reset_default(tx, offline.iter().filter_map(Value::as_str), ts)?;
     keys.sort_by_key(|(order, _)| *order);
     let active: Vec<_> = keys.into_iter().map(|(_, key)| key).collect();
     let selected = selected.map(|s| model_key(s, id, default));
@@ -423,33 +727,38 @@ pub(crate) fn refresh(store: &Store, conn: &Value, ts: i64) -> Outcome<()> {
 pub(super) fn partition_route_models(
     route: &mut crate::config::ConnectionConfig,
     previous: Option<&Value>,
-    names: &HashSet<&str>,
+    enabled: impl Fn(&str, bool) -> bool,
 ) -> Outcome<Vec<crate::config::ModelEntry>> {
+    let inactive = previous.and_then(|v| v["inactive_models"].as_array()).into_iter().flatten()
+        .map(|row| serde_json::from_value(row.clone()).storage_err()).collect::<Outcome<_>>()?;
+    Ok(partition_models(&mut route.models, inactive, |m| &m.id, enabled))
+}
+
+// Native profile edits move the stored JSON intact, without loading credentials.
+fn partition_models<T>(
+    active: &mut Vec<T>, previous: Vec<T>, id: impl Fn(&T) -> &str, enabled: impl Fn(&str, bool) -> bool,
+) -> Vec<T> {
+    let count = active.len();
     let mut inactive = Vec::new();
-    let mut models = std::mem::take(&mut route.models);
-    if let Some(rows) = previous.and_then(|v| v["inactive_models"].as_array()) {
-        for row in rows {
-            models.push(serde_json::from_value(row.clone()).storage_err()?);
-        }
-    }
     let mut seen = HashSet::new();
-    for model in models {
-        if !seen.insert(model.id.clone()) { continue; }
-        if names.contains(model.id.as_str()) { route.models.push(model); }
+    for (index, model) in std::mem::take(active).into_iter().chain(previous).enumerate() {
+        let name = id(&model);
+        if !seen.insert(name.to_owned()) { continue; }
+        if enabled(name, index < count) { active.push(model); }
         else { inactive.push(model); }
     }
-    Ok(inactive)
+    inactive
 }
 
 pub(super) fn invalidate_web_drafts(tx: &StoreTx<'_>, id: &str) -> Result<(), StoreError> {
     // Invalidate any Web draft opened before this native selection.
-    if let Some(Value::Array(mut rows)) = tx.get_kv("web_model_profiles")? {
+    if let Some(Value::Array(mut rows)) = tx.get_kv(WEB_PROFILES)? {
         let mut changed = false;
         for p in rows.iter_mut().filter(|p| p["endpoint"]["id"] == id) {
             p["revision"] = json!(revision(p).saturating_add(1));
             changed = true;
         }
-        if changed { tx.set_kv("web_model_profiles", &Value::Array(rows))?; }
+        if changed { tx.set_kv(WEB_PROFILES, &Value::Array(rows))?; }
     }
     Ok(())
 }
@@ -480,9 +789,10 @@ pub(crate) fn configure(store: &Store, payload: &Value, args: &Value, auto_selec
     let find = |s: &str| enabled.iter().find(|k| model_key(k,id,default) == model_key(s,id,default));
     if requested.is_some_and(|s| find(s).is_none()) { return Err(invalid("selected model is not enabled")); }
     let mut inactive = Vec::new();
+    let online = conn["enabled"] != false;
     let configured = if let Some(route) = cfg.llm.connections.iter_mut().find(|c| c.id == id) {
         let names: HashSet<_> = enabled.iter().map(|s| model_key(s, id, default).1).collect();
-        inactive = partition_route_models(route, previous.as_ref(), &names)?;
+        inactive = partition_route_models(route, previous.as_ref(), |name, _| names.contains(name))?;
         let mut seen: HashSet<_> = route.models.iter().map(|m| m.id.clone()).collect();
         for raw in &enabled {
             let model = model_key(raw, id, default).1;
@@ -491,10 +801,12 @@ pub(crate) fn configure(store: &Store, payload: &Value, args: &Value, auto_selec
             }
         }
         let current = &mut cfg.llm.default_model;
-        if current.as_ref().is_some_and(|d| d.connection == id && !names.contains(d.model.as_str())) {
+        if current.as_ref().is_some_and(|d| d.connection == id && (!online || !names.contains(d.model.as_str()))) {
             *current = None;
         }
-        if let Some(model) = requested.or_else(|| (auto_select && current.is_none() && enabled.len() == 1)
+        if !online {
+            inactive.append(&mut route.models);
+        } else if let Some(model) = requested.or_else(|| (auto_select && current.is_none() && enabled.len() == 1)
             .then(|| enabled[0].as_str())) {
             *current = Some(crate::config::DefaultModelSelection {
                 connection: id.into(), model: model_key(model, id, default).1.into(),

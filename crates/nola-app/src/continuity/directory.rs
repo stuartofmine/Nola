@@ -3,6 +3,7 @@
 //! directory is still used for normal chat, export and old paired clients.
 use super::*;
 use crate::bot_conversation::BotIdentity;
+use nola_types::presentation::ConversationShelf;
 use crate::web_api;
 use std::collections::HashMap;
 
@@ -53,12 +54,13 @@ pub(crate) fn handoff_directory(store: &Store, query: &Value) -> Result<Value, E
                     .flatten()
                     .flatten()
                 });
+                let shelf = ConversationShelf::read(&row.meta, row.last_user_message_at_ms, s.created_at_ms);
                 let mut entry = json!({
                     "conversationId": s.id, "id": s.id, "title": title,
                     "created_at_ms": s.created_at_ms, "updated_at_ms": s.updated_at_ms,
                     "workspace_display_name": web_api::workspace_display_name(&s.workspace_root),
                     "botName": bot.name, "bot_name": bot.name,
-                    "isPinned": row.pinned, "isArchived": row.archived,
+                    "isPinned": shelf.pinned, "isArchived": shelf.archived, "idleSinceMs": shelf.idle_since_ms,
                 });
                 if end > 0 {
                     entry["handoff"] = json!({"active": true, "expires_at_ms": end});

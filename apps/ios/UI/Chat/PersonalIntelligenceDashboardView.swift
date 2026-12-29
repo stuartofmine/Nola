@@ -76,7 +76,7 @@ struct PersonalIntelligenceDashboardView: View {
         NolaPage {
             if let loadError {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(loadError).foregroundStyle(.red).accessibilityIdentifier("intelligence.loadError")
+                    Text(loadError).foregroundStyle(DesignTokens.dangerColor).accessibilityIdentifier("intelligence.loadError")
                     Button("common.retry") { reload() }
                 }
             }
@@ -110,7 +110,7 @@ struct PersonalIntelligenceDashboardView: View {
             Spacer(minLength: 0)
             Button(action: reload) {
                 Image(systemName: "arrow.clockwise").font(.system(size: 15, weight: .semibold)).frame(width: 38, height: 38)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
             }
             .buttonStyle(NolaPressableStyle()).accessibilityLabel(text("common.refresh", "Refresh"))
         }
@@ -162,7 +162,7 @@ struct PersonalIntelligenceDashboardView: View {
                 }
             }
             .padding(16)
-            .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
+            .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), showShadow: true)
         }
         .buttonStyle(NolaPressableStyle()).accessibilityIdentifier("intelligence.capabilities.open")
     }
@@ -174,7 +174,7 @@ struct PersonalIntelligenceDashboardView: View {
                 .foregroundStyle(.primary)
         }
         .frame(width: 44, height: 44)
-        .hubGlass(in: RoundedRectangle(cornerRadius: 13, style: .continuous), showShadow: false)
+        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous), showShadow: false)
     }
 
     private var capabilityGatewayCopy: some View {
@@ -322,7 +322,7 @@ struct PersonalIntelligenceDashboardView: View {
         Button(role: .destructive) { showClearConfirmation = true } label: {
             Text(text("personal.intelligence.clear.action", "Clear personal intelligence")).font(.footnote.weight(.medium)).frame(maxWidth: .infinity).padding(.vertical, 10)
         }
-        .buttonStyle(NolaActionButtonStyle()).foregroundStyle(.red).disabled(snapshot.isEmpty).opacity(snapshot.isEmpty ? 0.35 : 0.8)
+        .buttonStyle(NolaActionButtonStyle()).foregroundStyle(DesignTokens.dangerColor).disabled(snapshot.isEmpty).opacity(snapshot.isEmpty ? 0.35 : 0.8)
     }
 
     private func sectionHeader(_ title: String, subtitle: String) -> some View {
@@ -727,7 +727,7 @@ struct PersonalCapabilitiesLibraryView: View {
         }
         if libraryReadFailed {
             VStack(alignment: .leading, spacing: 8) {
-                Text(piText("personal.capabilities.load_failed", "Could not load capabilities. Previous results are retained; reload before editing.")).foregroundStyle(.red)
+                Text(piText("personal.capabilities.load_failed", "Could not load capabilities. Previous results are retained; reload before editing.")).foregroundStyle(DesignTokens.dangerColor)
                 Button { reload() } label: { Text(piText("personal.capabilities.retry", "Retry")).font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle()) }
                     .accessibilityIdentifier("intelligence.capabilities.retry")
             }
@@ -785,6 +785,7 @@ struct PersonalCapabilitiesLibraryView: View {
         case .skills:
             let entries = profile.uploadedSkills.filter { item in
                 search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
+                    || profile.skillTitle(item).localizedCaseInsensitiveContains(search)
                     || profile.skillSummary(item).localizedCaseInsensitiveContains(search)
                     || item.content.localizedCaseInsensitiveContains(search)
             }
@@ -797,9 +798,10 @@ struct PersonalCapabilitiesLibraryView: View {
             if !entries.isEmpty {
                 LazyVGrid(columns: columns, spacing: 4) {
                     ForEach(entries) { item in
+                        let title = profile.skillTitle(item)
                         let summary = profile.skillSummary(item)
                         PersonalCapabilityCard(
-                            title: item.name.isEmpty ? piText("personal.capabilities.untitled_skill", "Untitled Skill") : item.name,
+                            title: title.isEmpty ? piText("personal.capabilities.untitled_skill", "Untitled Skill") : title,
                             detail: summary.isEmpty ? skillPreview(item.content) : summary,
                             icon: "nola-file", enabled: item.enabled,
                             onToggle: { toggleSkill(item, enabled: $0) }, onEdit: { openSkill(item) },
@@ -1146,7 +1148,7 @@ struct PersonalCapabilityEditorView: View {
         NavigationStack {
             Form {
                 Group {
-                    if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red) } }
+                    if let errorMessage { Section { Text(errorMessage).foregroundStyle(DesignTokens.dangerColor) } }
                     Section {
                         if case .skill(_, let skill) = item { GitHubSkillSourceLink(reference: skill.packageReference) }
                         TextField(piText("personal.capabilities.name", "Name"), text: $name)
@@ -1175,7 +1177,7 @@ struct PersonalCapabilityEditorView: View {
                             TextField("https://example.com/mcp", text: $primary).focused($focusedField, equals: .primary)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("intelligence.capabilities.editor.endpoint")
                             if !primary.isEmpty && !endpointIsValid {
-                                Text(piText("personal.capabilities.invalid_endpoint", "Enter a valid HTTP or HTTPS endpoint.")).font(.subheadline).foregroundStyle(.red)
+                                Text(piText("personal.capabilities.invalid_endpoint", "Enter a valid HTTP or HTTPS endpoint.")).font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
                                     .accessibilityIdentifier("intelligence.capabilities.editor.invalidEndpoint")
                             }
                         }
@@ -1270,7 +1272,7 @@ private struct GitHubSkillInstallSheet: View {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
                             Label { Text(piText("personal.capabilities.github.no_host", "Connect a desktop Host to search and install skills from GitHub.")).font(.subheadline).foregroundStyle(.secondary) }
-                            icon: { Image(systemName: "desktopcomputer.trianglebadge.exclamationmark").foregroundStyle(.orange) }
+                            icon: { Image(systemName: "desktopcomputer.trianglebadge.exclamationmark").foregroundStyle(DesignTokens.warningColor) }
                             Button { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { onConnectHost() } } label: {
                                 Label(piText("harness.connect", "Connect a desktop Host"), systemImage: "plus.circle")
                                     .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).contentShape(Rectangle())
@@ -1280,15 +1282,15 @@ private struct GitHubSkillInstallSheet: View {
                 }
                 if let errorMessage, !errorMessage.isEmpty {
                     Section {
-                        Label { Text(errorMessage).font(.footnote).foregroundStyle(.red).textSelection(.enabled) }
-                        icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                        Label { Text(errorMessage).font(.footnote).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled) }
+                        icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.dangerColor) }
                         .accessibilityIdentifier("intelligence.capabilities.github.error")
                     }
                 }
                 if let successMessage, !successMessage.isEmpty {
                     Section {
-                        Label { Text(successMessage).font(.footnote).foregroundStyle(.green) }
-                        icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                        Label { Text(successMessage).font(.footnote).foregroundStyle(DesignTokens.successColor) }
+                        icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.successColor) }
                         .accessibilityIdentifier("intelligence.capabilities.github.success")
                     }
                 }

@@ -324,8 +324,10 @@ pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_l
         let vault_path = crate::config::default_vault_path(&db_path);
         crate::config::bind_store_vault_path(&store, &vault_path)
             .map_err(|e| format!("failed to bind store vault path: {e}"))?;
+        if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] conversation models were not converted yet: {e}"); }
         crate::orchestrator::recover_interrupted_runs(&store);
         if let Err(e) = crate::daemon::recover_embedded_turns(&store) { eprintln!("Embedded turn recovery deferred: {e}"); }
+        crate::continuity::finish_interrupted_turns(&store);
         let ws = db_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         let runtime_home = db_path.parent().map(|p| p.join("Runtime/Home")).filter(|p| p.is_dir())
             .or_else(|| std::env::var_os("NOLA_HOME").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()));
@@ -2054,6 +2056,35 @@ ffi_json_fn!(nola_core_web_tool_execute_json, |req| {
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_estimate_json_tokens(json_ptr: *const u8, json_len: usize) -> usize {
     ffi_catch_usize(|| unsafe { parse_json_slice(json_ptr, json_len) }.map_or(0, |v| estimate_continuation_item_tokens(&v)))
+}
+
+/// The Markdown a client gives to its parser. `live` is true while the reply is arriving.
+/// Null means the text can be used as it is. Free the result with `nola_core_free_c_string`.
+/// # Safety
+/// `text` must point to `len` readable bytes, or be null.
+#[no_mangle]
+pub unsafe extern "C" fn nola_core_markdown(text: *const u8, len: usize, live: bool) -> *mut c_char {
+    use nola_types::markdown::{live_markdown, readable_emphasis};
+    if text.is_null() { return std::ptr::null_mut(); }
+    std::panic::catch_unwind(|| {
+        let source = std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, len) }).ok()?;
+        let shown = if live { live_markdown(source) } else { source.to_owned() };
+        let readable = readable_emphasis(&shown);
+        if readable == source { return None; }
+        CString::new(readable.into_owned()).ok().map(CString::into_raw)
+    }).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
+/// How many bytes of the waiting reply text to show in this frame. See `nola_types::reveal`.
+/// # Safety
+/// `waiting` must point to `len` readable bytes and `carry` to a double. Both may be null.
+#[no_mangle]
+pub unsafe extern "C" fn nola_core_reveal_step(waiting: *const u8, len: usize, elapsed: f64, quiet: f64, carry: *mut f64) -> usize {
+    if waiting.is_null() || carry.is_null() { return len; }
+    ffi_catch_usize(|| {
+        let Ok(text) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(waiting, len) }) else { return len };
+        nola_types::reveal::reveal_step(text, elapsed, quiet, unsafe { &mut *carry })
+    })
 }
 
 pub struct NolaCoreAgentTurn { inner: crate::core_agent_turn::CoreAgentTurnPump }

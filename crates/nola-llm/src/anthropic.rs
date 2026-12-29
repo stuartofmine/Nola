@@ -694,7 +694,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     "data": buf
                 })),
                 "tool_use" if allow_tools && !name.is_empty() => {
-                    let parsed = parse_tool_arguments(&buf)?;
+                    let parsed = parse_tool_arguments(&buf);
                     cont_blocks.push(json!({
                         "type": "tool_use",
                         "id": id_or_sig,

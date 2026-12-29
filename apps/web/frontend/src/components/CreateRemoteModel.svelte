@@ -390,14 +390,14 @@
     </form>
 </dialog>
 <style>
-    dialog { overflow: hidden; border-radius: var(--panel-radius); padding: 0; }
+    dialog { overflow: hidden; padding: 0; }
     dialog form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 36px); }
     header, .actions, form > .validation-hint { flex: none; padding-inline: 20px; }
     header {
         display: flex; align-items: center; justify-content: space-between; gap: 12px;
         padding-block: 7px; border-bottom: 1px solid var(--row-divider);
     }
-    header h2 { margin: 0; font-size: 1rem; line-height: 1.4; }
+    header h2 { margin: 0; }
     .close { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; margin-inline-end: -8px; border-color: transparent; background: transparent; box-shadow: none; }
     .close:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); }
     .actions { padding-block: 12px; border-top: 1px solid var(--row-divider); }
@@ -419,9 +419,9 @@
     .secret-input-row { display: flex; align-items: center; gap: 8px }
     .secret-input-row input { flex: 1; min-width: 0 }
     .toggle-secret-btn { flex: none; white-space: nowrap }
-    .validation-hint { margin: 0; color: var(--warning); font-size: 12.5px; overflow-wrap: anywhere }
+    .validation-hint { margin: 0; color: var(--warning); font-size: var(--text-detail); overflow-wrap: anywhere }
     .secret-field { display: grid; gap: 6px; min-width: 0 }
-    .secret-field p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45 }
+    .secret-field p { margin: 0; color: var(--muted); font-size: var(--text-caption); line-height: 1.45 }
     .secret-field p.key-notice { color: var(--warning) }
     .secret-field p.key-guide, .secret-field p.key-notice { font-size: .875rem }
     .secret-field p.key-guide { color: var(--content) }
@@ -444,7 +444,7 @@
     .suggested-models { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
     .discovered-box { display: grid; grid-template-columns: minmax(0, 1fr); scroll-margin-block: 5px; gap: 8px; padding: 10px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--panel); max-height: 220px; overflow: auto }
     .presets-label { flex-basis: 100%; font-size: .875rem; font-weight: 600; color: var(--content) }
-    .preset-chip { min-height: 34px; padding: 4px 10px; font-size: 12.5px; border-radius: 999px; background: var(--choice-bg); border-color: var(--choice-border); overflow-wrap: anywhere; max-width: 100% }
+    .preset-chip { min-height: 34px; padding: 4px 10px; font-size: var(--text-detail); border-radius: 999px; background: var(--choice-bg); border-color: var(--choice-border); overflow-wrap: anywhere; max-width: 100% }
     .preset-chip[aria-pressed='true'] { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn,var(--on-primary)); font-weight: 600 }
     .preset-chip[aria-pressed='true']:hover:not(:disabled),.preset-chip[aria-pressed='true']:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn,var(--on-primary)) }
     .advanced-fields { display: grid; gap: 12px; padding-top: 10px }

@@ -23,6 +23,51 @@ nola_xcode_indexing_only() {
     esac
 }
 
+# Install a Cargo archive without rewriting unchanged output or exposing a
+# half-written file to the linker. Only Android's read-only dev linker inputs
+# may share Cargo's inode. Other builds get an independent copy.
+nola_install_rust_archive() (
+    nola_src=$1
+    nola_dst=$2
+    [ "$nola_src" -ef "$nola_dst" ] && exit 0
+    if [ "${3:-}" = link ] && ln -f "$nola_src" "$nola_dst" 2>/dev/null; then
+        exit 0
+    fi
+    if [ -f "$nola_dst" ] && cmp -s "$nola_src" "$nola_dst"; then
+        exit 0
+    fi
+    nola_tmp=$(mktemp "$nola_dst.XXXXXX") || exit 1
+    trap 'rm -f "$nola_tmp"' EXIT
+    # Use copy-on-write on APFS if available.
+    cp -c "$nola_src" "$nola_tmp" 2>/dev/null || cp "$nola_src" "$nola_tmp" || exit 1
+    chmod 644 "$nola_tmp" && mv -f "$nola_tmp" "$nola_dst"
+)
+
+# Cargo's artifact dep-info tracks the active target's Rust modules and
+# include_str!/include_bytes! files, including those outside crates/. Retain
+# Cargo's path escaping and merge all slices into one Xcode dependency rule.
+nola_write_apple_rust_dependencies() (
+    [ -n "${NOLA_DEPENDENCY_FILE:-}" ] || exit 0
+    nola_root=$1
+    nola_product=$2
+    shift 2
+    mkdir -p "$(dirname "$NOLA_DEPENDENCY_FILE")" || exit 1
+    {
+        printf '%s:' "$(printf '%s' "$nola_product" | sed 's/[\\ #]/\\&/g')"
+        for nola_info in "$@"; do
+            IFS= read -r nola_rule < "$nola_info" || exit 1
+            case "$nola_rule" in
+                *": "*) printf ' %s' "${nola_rule#*: }" | sed 's/#/\\#/g' ;;
+                *) printf 'error: invalid Cargo dependency file: %s\n' "$nola_info" >&2; exit 1 ;;
+            esac
+        done
+        # Cargo does not include package manifests in its .d files.
+        printf '%s\n' "$nola_root"/crates/*/Cargo.toml "$nola_root/vendor/tiny_http/Cargo.toml" | \
+            sed 's/[\\ #]/\\&/g' | awk '{ printf " %s", $0 }'
+        printf '\n'
+    } > "$NOLA_DEPENDENCY_FILE"
+)
+
 nola_rust_command_path() (
     nola_command=$(command -v "$1" 2>/dev/null) || exit 127
     [ -f "$nola_command" ] && [ -x "$nola_command" ] || exit 127
@@ -120,9 +165,13 @@ nola_rust_build_cache_init() {
         printf '%s\n' 'Nola Rust cache: direct Cargo (preserving explicit Rust compiler wrapper).' >&2
         return 0
     fi
-    # staticlib is cacheable by sccache, but not by mbx. This hint only
-    # changes auto selection for the native archive build entry points.
-    if [ "$NOLA_RUST_CACHE_MODE" = sccache ] || { [ "$NOLA_RUST_CACHE_MODE" = auto ] && [ "${2:-}" = staticlib ]; }; then
+    # mbx disables Cargo incremental by default. In dev keep nola-app's
+    # per-package cache and let sccache handle the other crates if available.
+    case "$NOLA_RUST_CACHE_MODE:${2:-}:${NOLA_MBX_BIN+x}" in
+        sccache:*|auto:dev:|auto:staticlib:*) nola_prefer_sccache=yes ;;
+        *) nola_prefer_sccache=no ;;
+    esac
+    if [ "$nola_prefer_sccache" = yes ]; then
         if [ "${NOLA_SCCACHE_BIN+x}" = x ]; then
             NOLA_RUST_CACHE_SCCACHE=$(nola_rust_command_path "$NOLA_SCCACHE_BIN") || NOLA_RUST_CACHE_SCCACHE=
         else
@@ -138,11 +187,15 @@ nola_rust_build_cache_init() {
         fi
         if [ -n "$NOLA_RUST_CACHE_SCCACHE" ]; then
             NOLA_RUST_CACHE_BACKEND=sccache
-            printf 'Nola Rust cache: sccache selected (%s); static archives use a compiler wrapper, without mbx stacking.\n' "$NOLA_RUST_CACHE_SCCACHE" >&2
+            printf 'Nola Rust cache: sccache selected (%s).\n' "$NOLA_RUST_CACHE_SCCACHE" >&2
             return 0
         elif [ "$NOLA_RUST_CACHE_MODE" = sccache ]; then
             printf '%s\n' 'error: required sccache is unavailable; install it or set NOLA_SCCACHE_BIN.' >&2
             return 127
+        fi
+        if [ "${2:-}" = dev ]; then
+            printf '%s\n' 'Nola Rust cache: direct Cargo for incremental development builds.' >&2
+            return 0
         fi
     fi
     if [ "${NOLA_MBX_BIN+x}" = x ]; then
@@ -189,12 +242,13 @@ nola_rust_cache_wraps_command() (
     case "$nola_subcommand" in
         build|check|test|run|bench|clippy|rustc|rustdoc|doc|fix) exit 0 ;;
         ndk)
-            # cargo-ndk performs the cross-build; inspection still uses Cargo.
+            # cargo ndk -t <abi> --platform <api> -- <cargo subcommand>
+            # The first separator belongs to cargo-ndk, not to rustc.
             for nola_argument in "$@"; do
                 case "$nola_argument" in
-                    --) break ;;
+                    --) continue ;;
                     build|check|test|clippy|rustc) exit 0 ;;
-                    metadata) exit 1 ;;
+                    metadata|-h|--help|-V|--version) exit 1 ;;
                 esac
             done
             ;;

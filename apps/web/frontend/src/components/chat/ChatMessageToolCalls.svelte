@@ -123,10 +123,10 @@
 <style>
     .tool-inline-preview.command { font-family: var(--font-code, monospace); }
 
-    .tool-compaction-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--surface-subtle); font-size: 12px; color: var(--muted); }
+    .tool-compaction-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--surface-subtle); font-size: var(--text-caption); color: var(--muted); }
     .tool-compaction-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; font-weight: 550; color: var(--content); white-space: nowrap; }
     .tool-compaction-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--info); opacity: 0.85; }
-    .tool-compaction-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
+    .tool-compaction-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-caption); }
     .tool-calls { display: flex; flex-direction: column; gap: 0; padding-block: 2px 6px; }
     .tool-card { --tool-inset: 2px; --tool-end: 5px; --tool-icon: 17px; --tool-gap: 8px; --tool-body-inset: 8px; --tool-after: 6px; --state-color: var(--content); position: relative; min-width: 0; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
     .tool-card[data-status='failed'] { --state-color: var(--danger); } .tool-card[data-status='completed'] { --state-color: var(--success); } .tool-card[data-status='running'] { --state-color: var(--info); }
@@ -139,18 +139,18 @@
     .tool-card summary::-webkit-details-marker { display: none; } .tool-card summary:hover { background: var(--surface-subtle); }
     .tool-detail-section { margin-block: 0 var(--tool-after); margin-inline: calc(var(--tool-inset) + var(--tool-icon) + var(--tool-gap)) var(--tool-end); min-width: 0; background: var(--surface-subtle); border-radius: 10px; padding: 0 12px var(--tool-body-inset); }
     .tool-detail-head { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--hairline); }
-    .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; }
+    .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-detail); }
     .tool-detail-head button { cursor: pointer; box-shadow: none; color: var(--content); } .tool-detail-head button:hover, .tool-switch[aria-pressed='true'], .tool-detail-label { color: var(--content); }
     .tool-switch[aria-pressed='true'] { font-weight: 600; box-shadow: inset 0 -2px currentColor; }
-    .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 var(--font-code, monospace); color: var(--content); max-block-size: var(--reply-detail-limit); overflow-y: auto; tab-size: 2; }
+    .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-detail)/1.6 var(--font-code, monospace); color: var(--content); max-block-size: var(--reply-detail-limit); overflow-y: auto; tab-size: 2; }
     .direct .tool-detail-section { margin-inline: 0; }
     .tool-detail-head .tool-switch { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tool-detail-head .tool-detail-label { font-weight: 600; }
-    .command-note { margin: 6px 0 0; font-size: 13px; color: var(--content); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .command-note { margin: 6px 0 0; font-size: var(--text-detail); color: var(--content); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
     .tool-card[data-status='failed'] .tool-summary { color: color-mix(in srgb, var(--danger) 72%, var(--content)); }
     .tool-name { max-width: 38%; font-weight: 550; color: var(--content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .tool-inline-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.35; color: var(--content); }
-    .tool-duration, .tool-status { font-size: 13px; font-variant-numeric: tabular-nums; flex: none; }
+    .tool-inline-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-detail); line-height: 1.35; color: var(--content); }
+    .tool-duration, .tool-status { font-size: var(--text-detail); font-variant-numeric: tabular-nums; flex: none; }
     .tool-duration, .tool-name + .tool-status { margin-inline-start: auto; } .tool-status { color: var(--state-color); font-weight: 500; }
     .tool-detail-section { animation: reveal-detail 140ms ease-out; }
     @keyframes reveal-detail { from { opacity: 0; } }

@@ -484,16 +484,27 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return try setDataSourceDefaultEnabled(id: validated.id, expectedRevision: validated.revision, enabled: submission.enabled, updatedAtMs: now)
     }
 
-    /// Core owns strict version/tag validation; no client-side legacy fallback.
-    func validateDefaultChatModel(valueJSON: String) throws {
+    /// Only public profile IDs cross the resolver boundary, in catalog order.
+    func resolveChatModel(defaultValueJSON: String?, candidates: [String]) throws -> (profileID: String, automatic: Bool)? {
         struct Resolve: Encodable {
-            let type = "resolve_chat_model"; let intent = ["kind": "inherit"]; let defaultValueJSON: String; let candidates: [String] = []
-            enum CodingKeys: String, CodingKey { case type, intent, candidates; case defaultValueJSON = "default_value_json" }
+            let type = "resolve_chat_model"
+            let intent = ["kind": "inherit"]
+            let default_value_json: String?
+            let candidates: [[String: String]]
         }
-        struct Resolution: Decodable { let kind: String }
-        let result: Resolution = try executeQuery(Resolve(defaultValueJSON: valueJSON))
-        guard result.kind != "invalid_configuration" else {
-            throw IOSApplicationRuntimeError.rejected("Invalid default chat model configuration.")
+        struct Resolution: Decodable { let kind: String; let profile_id: String?; let origin: String? }
+        let result: Resolution = try executeQuery(Resolve(default_value_json: defaultValueJSON,
+                                                          candidates: candidates.map { ["profile_id": $0] }))
+        switch result.kind {
+        case "resolved":
+            guard let id = result.profile_id, result.origin == "default" || result.origin == "automatic" else {
+                throw IOSApplicationRuntimeError.invalidResponse
+            }
+            return (id, result.origin == "automatic")
+        case "no_automatic_candidate": return nil
+        case "unavailable", "invalid_configuration":
+            throw IOSApplicationRuntimeError.rejected(String(localized: "chat.model.unavailable_notice"))
+        default: throw IOSApplicationRuntimeError.invalidResponse
         }
     }
 
@@ -568,6 +579,8 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             default: throw IOSApplicationRuntimeError.outcomePending(requestID)
             }
         }
+        // An unclear outcome may still have written, so report every submission.
+        defer { NotificationCenter.default.post(name: AppleCoreChanges.didWrite, object: nil) }
         // Like a connection invitation, an ephemeral question must never
         // enter the replay journal or hold up an active chat's interactions.
         // This instance owns a stable handle for the duration of the call.
@@ -1023,13 +1036,8 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func recallProfileMemories(query: String, limit: Int) throws -> [IOSCanonicalMemoryRecord] {
-        let nowISO = AppleJSONCodec.iso8601String()
-        let namespaces = [IOSCanonicalMemoryNamespace(kind: "personal", name: nil)] +
-            [ChatMemoryNamespace.longTerm, .userPreferences].map { IOSCanonicalMemoryNamespace(kind: "custom", name: $0.rawValue) }
-        return try namespaces.flatMap { namespace -> [IOSCanonicalMemoryRecord] in
-            let input = AppleDynamicRPCCommand(["binding": AppleDynamicRPCCommand(["profile_id": "local"]), "namespace": namespace, "scope": "global", "query": query, "now_iso": nowISO, "limit": limit])
-            return try executeList(AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: input)), wrapperKeys: ["memories", "items", "records"])
-        }
+        try executeList(AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: AppleDynamicRPCCommand(["query": query, "limit": limit]))),
+                        wrapperKeys: ["memories", "items", "records"])
     }
 
     func upsertMemory(_ input: IOSCanonicalMemoryCandidate) throws -> IOSCanonicalMemoryRecord {
@@ -1051,8 +1059,22 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func listAutomationDefinitions() throws -> [IOSCanonicalAutomationDefinition] {
-        try executeList(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
-                        wrapperKeys: ["automations", "definitions", "items", "records"])
+        let rows: [AutomationRow] = try executeList(
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
+            wrapperKeys: ["automations", "definitions", "items", "records"]
+        )
+        return rows.compactMap(\.definition)
+    }
+
+    // A restored library can hold automations of other clients, which have no iOS execution spec.
+    private struct AutomationRow: Decodable {
+        let definition: IOSCanonicalAutomationDefinition?
+        private enum CodingKeys: String, CodingKey { case executionSpec = "execution_spec" }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            definition = fields.contains(.executionSpec) ? try IOSCanonicalAutomationDefinition(from: decoder) : nil
+        }
     }
 
     @discardableResult
@@ -1177,6 +1199,13 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
             guard try visit(page), page.hasMore else { return }
         }
+    }
+
+    /// Core's one-line plain text for a conversation row.
+    func conversationPreview(id: String) throws -> String {
+        struct Reply: Decodable { let preview: String? }
+        let reply: Reply = try executeCommand(AppleDynamicRPCCommand(type: "conversation_preview", ["conversation_id": id]))
+        return reply.preview ?? ""
     }
 
     func listConversations() throws -> [IOSCanonicalConversationSummary] { try listConversationDirectory(commandType: "list_conversations") }
@@ -1520,11 +1549,7 @@ nonisolated extension ChatMemoryRecord {
 
 nonisolated extension IOSCanonicalMemoryRecord {
     var chatMemoryRecord: ChatMemoryRecord? {
-        let isLocalOwner = record.owner == .localProfile || (record.owner.kind == "local_profile" && record.owner.profileID == "default")
-        guard isLocalOwner, record.scope == "global",
-              record.namespace.kind == "custom" || record.namespace.kind == "user",
-              let namespaceName = record.namespace.name,
-              let namespace = ChatMemoryNamespace(rawValue: namespaceName) else { return nil }
+        guard let namespace = profileSection.flatMap(ChatMemoryNamespace.init(rawValue:)) else { return nil }
         return ChatMemoryRecord(
             id: record.id, owner: record.owner, namespace: namespace,
             kind: record.kind == "reference" ? .semantic : .procedural,
@@ -1612,8 +1637,11 @@ extension IOSCanonicalDataSource {
         guard case .string(let metadataJSON)? = configuration.parameters["metadataJSON"],
               let data = metadataJSON.data(using: .utf8),
               let metadata = try? AppleJSONCodec.iso8601Decoder.decode(IOSURLDataSourceMetadata.self, from: data),
-              metadata.owner == "ios.url_fetcher" else { return nil }
+              metadata.owner == "ios.url_fetcher", metadata.source.id == UUID(uuidString: id) else { return nil }
         var source = metadata.source
+        // Other clients can edit the canonical record without rewriting iOS metadata.
+        source.name = name
+        source.accessPolicy = URLDataSourceAccessPolicy(rawValue: accessPolicy) ?? .blocked
         source.enabled = defaultEnabled; source.canonicalRevision = revision
         source.isRefreshing = readState.status == .pending
         source.lastFetchDate = lastSuccessfulReadAtMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) }

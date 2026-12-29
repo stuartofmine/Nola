@@ -1435,6 +1435,22 @@ impl ConversationRuntime {
         self.lock_convs().values().filter(|e| e.is_active()).count()
     }
 
+    /// Identity of everything the activity surfaces show that lives only in this
+    /// process: active turns, their phases and pending interactions. Derived on
+    /// read, so no mutation path can forget to publish it.
+    pub fn activity_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for pending in self.interactions.all_pending() {
+            pending.request_id().hash(&mut hasher);
+        }
+        for id in self.active_conversation_ids() {
+            id.hash(&mut hasher);
+            std::mem::discriminant(&self.phase(&id)).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     pub fn cancel_flag_for(&self, conversation_id: &str) -> Option<Arc<AtomicBool>> {
         let map = self.lock_convs();
         let entry = map.get(conversation_id)?;

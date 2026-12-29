@@ -8,6 +8,10 @@ Application owns memory records, source snapshots and automation definitions. A 
 
 Recall filters on the record owner and current conversation binding. A data-source snapshot records origin and freshness. An automation occurrence binds its definition revision and execution instance. Preparation failure, admitted execution and an uncertain result have different recovery paths.
 
+Core decides where a memory appears in the user's profile: every record of `memory list` carries `profile_section` (`long_term`, `user_preferences` or empty). Writers use their own namespaces, so a client must not filter on them. Whatever is recalled globally has to be visible, editable and removable. An editor writes back untouched records unchanged.
+
+Agents and clients share automation definitions. Every item of `automation definition list` carries a resolved `view` with its frequency, time, time zone and one-shot instant. Android uses it to adopt definitions without an `execution_spec` and schedule them locally.
+
 ## Failure and verification
 
 Test owner isolation in recall, an expired or denied data source, duplicate triggers and interruption between claim and admission. Inspect the original invocation before issuing another external action.

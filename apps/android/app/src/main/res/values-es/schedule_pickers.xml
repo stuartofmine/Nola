@@ -3,9 +3,9 @@
     <string name="scheduled_saving">Guardando…</string>
     <string name="scheduled_save_failed">No se pudo guardar. Tu borrador se conserva; inténtalo de nuevo.</string>
     <string name="scheduled_save_partial">La tarea se guardó, pero falló la programación. Tu borrador se conserva; vuelve a intentarlo para aplicar el horario.</string>
-    <string name="scheduled_pick_date">Fecha: %1$s</string>
-    <string name="scheduled_pick_time">Hora: %1$s</string>
-    <string name="scheduled_pick_zone">Zona horaria: %1$s</string>
+    <string name="scheduled_pick_date">Fecha</string>
+    <string name="scheduled_pick_time">Hora</string>
+    <string name="scheduled_pick_zone">Zona horaria</string>
     <string name="scheduled_not_selected">Elegir…</string>
     <string name="scheduled_zone_wall_time">Al cambiar la zona horaria se mantienen la fecha y la hora mostradas. El instante real de ejecución cambia.</string>
     <string name="scheduled_recurring_dst">Se usa la hora local. Al cambiar el reloj, se omiten las horas que no existen y se programan dos veces las que se repiten.</string>
@@ -19,4 +19,5 @@
     <string name="scheduled_zone_selected">Seleccionada: %1$s</string>
     <string name="scheduled_zone_no_matches">No hay zonas horarias coincidentes.</string>
     <string name="scheduled_frequency_unsupported">Este editor no admite «%1$s». El horario existente no se ha modificado. Elige una frecuencia compatible para sustituirlo.</string>
+    <string name="scheduled_next_run">Próxima %1$s</string>
 </resources>

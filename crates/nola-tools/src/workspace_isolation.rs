@@ -396,7 +396,13 @@ fn acquire_cow_reflink(base_root: &Path, safe_id: &str) -> Result<IsolatedWorksp
             let entry = entry.map_err(|e| format!("failed to read directory entry: {e}"))?;
             let (name, src) = (entry.file_name(), entry.path());
             let dst = sandbox_dir.join(&name);
-            if name == ".nola" { clone_nola_meta_dir(&src, &dst)?; } else { cow_clone_entry(&src, &dst)?; }
+            // Other agents change these while the clone runs, and they only
+            // describe checkouts of the base workspace.
+            match name.to_str() {
+                Some(".nola") => clone_dir_without(&src, &dst, &["sandboxes", "worktrees"])?,
+                Some(".git") if src.is_dir() && !src.is_symlink() => clone_dir_without(&src, &dst, &["worktrees", "index.lock"])?,
+                _ => cow_clone_entry(&src, &dst)?,
+            }
         }
         Ok(())
     })();
@@ -411,17 +417,15 @@ fn acquire_cow_reflink(base_root: &Path, safe_id: &str) -> Result<IsolatedWorksp
     })
 }
 
-fn clone_nola_meta_dir(src_nola: &Path, dst_nola: &Path) -> Result<(), String> {
-    if !fs::symlink_metadata(src_nola).map_err(|e| format!("failed to stat '{}': {e}", src_nola.display()))?.file_type().is_dir() {
+fn clone_dir_without(src: &Path, dst: &Path, skipped: &[&str]) -> Result<(), String> {
+    if !fs::symlink_metadata(src).map_err(|e| format!("failed to stat '{}': {e}", src.display()))?.file_type().is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(dst_nola).map_err(|e| format!("failed to create '{}': {e}", dst_nola.display()))?;
-    for entry in fs::read_dir(src_nola).map_err(|e| format!("failed to read '{}': {e}", src_nola.display()))? {
-        let entry = entry.map_err(|e| format!("failed to read .nola entry: {e}"))?;
+    fs::create_dir_all(dst).map_err(|e| format!("failed to create '{}': {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("failed to read '{}': {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("failed to read directory entry: {e}"))?;
         let name = entry.file_name();
-        if name != "sandboxes" && name != "worktrees" {
-            cow_clone_entry(&entry.path(), &dst_nola.join(&name))?;
-        }
+        if skipped.iter().all(|skip| name != *skip) { cow_clone_entry(&entry.path(), &dst.join(&name))?; }
     }
     Ok(())
 }
@@ -475,15 +479,27 @@ fn cow_clone_entry(src: &Path, dst: &Path) -> Result<(), String> {
         return Ok(());
     }
     if ft.is_dir() {
+        let entries = match fs::read_dir(src) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            entries => entries.map_err(|e| format!("failed to read directory '{}': {e}", src.display()))?,
+        };
         fs::create_dir_all(dst).map_err(|e| format!("failed to create directory '{}': {e}", dst.display()))?;
-        for entry in fs::read_dir(src).map_err(|e| format!("failed to read directory '{}': {e}", src.display()))? {
+        for entry in entries {
             let entry = entry.map_err(|e| format!("failed to read directory entry: {e}"))?;
             cow_clone_entry(&entry.path(), &dst.join(entry.file_name()))?;
         }
         let _ = fs::set_permissions(dst, meta.permissions());
         return Ok(());
     }
-    if ft.is_file() { return cow_clone_file(src, dst); }
+    if ft.is_file() {
+        return cow_clone_file(src, dst).or_else(|error| {
+            // Lock and temporary files can disappear between listing and copying.
+            if matches!(fs::symlink_metadata(src), Err(e) if e.kind() == ErrorKind::NotFound) {
+                remove_path_if_exists(dst);
+                Ok(())
+            } else { Err(error) }
+        });
+    }
     Ok(())
 }
 

@@ -100,6 +100,21 @@ nonisolated struct MacExtensionItem: Identifiable, Hashable, Sendable {
         return String(id.dropFirst(prefix.count))
     }
 
+    static let coreSkillPrefix = "core-skill:"
+
+    /// A Skill built into Core. Core owns its text; the user can only switch it on or off.
+    var coreSkillID: String? {
+        id.hasPrefix(Self.coreSkillPrefix) ? String(id.dropFirst(Self.coreSkillPrefix.count)) : nil
+    }
+
+    var skillCategory: MacSkillFunctionalCategory? {
+        coreSkillID != nil ? .workspace : MacBuiltInSkillRegistry.skillID(forExtensionItemID: id)?.functionalCategory
+    }
+
+    var isRemovable: Bool {
+        coreSkillID == nil && (source == .builtIn || installedSkillID != nil || id.hasPrefix("managed-mcp:"))
+    }
+
     var isLocallyEditable: Bool {
         !id.hasPrefix("plugin:") && !id.hasPrefix("managed-mcp:plugin:") && (path != nil || installedSkillID != nil || id.hasPrefix("managed-mcp:")) && source != .connectedHost
     }
@@ -587,7 +602,7 @@ actor MacExtensionsService {
             let normalized = macExtensionStrippingLegacyDigest(server.id)
             if mcpEnabledByNormalizedID[normalized] == nil { mcpEnabledByNormalizedID[normalized] = server.enabled }
         }
-        var items = includeSkills ? try MacBuiltInSkillRegistry.extensionItems(store: store, skills: skills) : []
+        var items = includeSkills ? try MacBuiltInSkillRegistry.extensionItems(store: store, skills: skills) + MacBuiltInSkillRegistry.coreItems(skills) : []
         if let workspaceURL {
             if includeSkills {
                 items.append(contentsOf: scanSkills(root: workspaceURL, source: .workspace, limit: 120, isDedicatedSkillsDirectory: false, skillEnabledByID: skillEnabledByID))
@@ -668,6 +683,11 @@ actor MacExtensionsService {
         if let id = item.installedSkillID {
             guard let editor = try store.skillEditor(id), let url = editor.record.gitHubSourceURL else { throw MacExtensionsServiceError.contentUnavailable }
             return MacExtensionDocument(content: editor.record.instructionsText, url: url, format: .markdown, isEditable: true, canonicalRevision: editor.revision)
+        }
+        if let id = item.coreSkillID {
+            guard let editor = try store.skillEditor(id) else { throw MacExtensionsServiceError.contentUnavailable }
+            return MacExtensionDocument(content: editor.record.instructionsText, url: URL(fileURLWithPath: "/core-skill/\(id)/SKILL.md"),
+                                        format: .markdown, isEditable: false, canonicalRevision: editor.revision)
         }
         if item.source == .builtIn {
             guard let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id),

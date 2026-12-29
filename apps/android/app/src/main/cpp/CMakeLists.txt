@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(nola_core_jni LANGUAGES C CXX)
 
-set(NOLA_RUST_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/rust/${ANDROID_ABI}/libnola_core.a")
+set(NOLA_RUST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rust" CACHE PATH "Directory with one Rust archive per ABI")
+set(NOLA_RUST_ARCHIVE "${NOLA_RUST_DIR}/${ANDROID_ABI}/libnola_core.a")
 if(NOT EXISTS "${NOLA_RUST_ARCHIVE}")
     message(FATAL_ERROR "Missing Rust archive: ${NOLA_RUST_ARCHIVE}")
 endif()

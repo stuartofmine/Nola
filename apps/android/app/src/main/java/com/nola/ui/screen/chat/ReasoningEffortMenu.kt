@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +24,7 @@ import com.nola.R
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaDisclosureChevron
 import com.nola.ui.components.NolaRadius
+import com.nola.ui.theme.NolaIcons
 
 @Composable internal fun reasoningEffortLabel(value: String): String = when (value) {
     "automatic" -> stringResource(R.string.reasoning_effort_automatic)
@@ -81,7 +80,7 @@ import com.nola.ui.components.NolaRadius
             Text(stringResource(R.string.reasoning_effort_title), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium)
             for (effort in menuEfforts) {
                 DropdownMenuItem(text = { Text(reasoningEffortLabel(effort)) },
-                    trailingIcon = { if (effort == preference) Icon(Icons.Filled.Check, null) },
+                    trailingIcon = { if (effort == preference) Icon(NolaIcons.Check, null) },
                     onClick = { open = false; onSelect(effort) }, enabled = enabled,
                     modifier = Modifier.testTag("chat.reasoning.$effort"))
             }

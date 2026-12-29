@@ -9,10 +9,6 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,7 +29,9 @@ import com.nola.data.remote.api.HostWorkspaceDirectoryListing
 import com.nola.data.remote.dto.ExecutionBackendAvailability
 import com.nola.data.remote.dto.ExecutionBackendDto
 import com.nola.data.remote.dto.HostModelProfileDto
+import com.nola.domain.model.ExternalAgents
 import com.nola.ui.screen.chat.reasoningEffortLabel
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.flow.collectLatest
 
 internal val HostOnlineGreen: Color @Composable get() = NolaColors.success
@@ -85,14 +83,14 @@ internal fun HostWorkspaceAndModelsSheet(
 
     NolaModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().testTag("chat.host.workspace.sheet")) {
-            Surface(shape = RoundedCornerShape(999.dp), color = NolaColors.segmentTrack, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Surface(shape = RoundedCornerShape(NolaRadius.pill), color = NolaColors.segmentTrack, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                 Row(Modifier.fillMaxWidth().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(0 to R.string.host_workspace_pill_default, 1 to R.string.tab_models).forEach { (i, res) ->
                         val sel = selectedTab == i
                         Surface(
-                            shape = RoundedCornerShape(999.dp), color = if (sel) NolaColors.segmentSelected else Color.Transparent,
+                            shape = RoundedCornerShape(NolaRadius.pill), color = if (sel) NolaColors.segmentSelected else Color.Transparent,
                             border = if (sel) BorderStroke(1.dp, NolaColors.glassBorder) else null,
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(999.dp)).clickable { selectedTab = i }
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(NolaRadius.pill)).clickable { selectedTab = i }
                                 .testTag(if (i == 0) "host.sheet.tab.directory" else "host.sheet.tab.models"),
                         ) {
                             Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
@@ -116,7 +114,7 @@ internal fun HostWorkspaceAndModelsSheet(
                 val isReadOnlyOverview = onSelectWorkspace == null && onSelectModel == null && onChooseConversation == null
                 if (isReadOnlyOverview) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(NolaRadius.panel),
                         color = blueTint,
                         border = BorderStroke(1.dp, blueBorder.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth().testTag("host.sheet.readonly_banner"),
@@ -130,7 +128,7 @@ internal fun HostWorkspaceAndModelsSheet(
                     }
                 }
                 error?.takeIf { it.isNotBlank() }?.let { err ->
-                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.errorContainer, border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)), modifier = Modifier.fillMaxWidth().testTag("host.sheet.error")) {
+                    Surface(shape = RoundedCornerShape(NolaRadius.card), color = MaterialTheme.colorScheme.errorContainer, border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)), modifier = Modifier.fillMaxWidth().testTag("host.sheet.error")) {
                         Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                     }
                 }
@@ -178,7 +176,7 @@ private fun HostDirectoryTab(
     var customDraft by rememberSaveable { mutableStateOf(currentWorkspaceRoot.orEmpty()) }
     val activePath = currentWorkspaceRoot?.takeIf { it.isNotBlank() }
 
-    if (showCurrent) Surface(shape = RoundedCornerShape(20.dp), color = blueTint, border = BorderStroke(1.dp, blueBorder), modifier = Modifier.fillMaxWidth().testTag("host.sheet.active_workspace")) {
+    if (showCurrent) Surface(shape = RoundedCornerShape(NolaRadius.card), color = blueTint, border = BorderStroke(1.dp, blueBorder), modifier = Modifier.fillMaxWidth().testTag("host.sheet.active_workspace")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
             Text(
@@ -186,16 +184,16 @@ private fun HostDirectoryTab(
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f),
             )
-            if (activePath != null) Icon(Icons.Filled.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
+            if (activePath != null) Icon(NolaIcons.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
         }
     }
 
     if (onSelectWorkspace != null) {
-        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(NolaRadius.card), color = MaterialTheme.colorScheme.surfaceContainerLow, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth().clickable(enabled = !switching) { showCustomPath = !showCustomPath }.padding(horizontal = 14.dp, vertical = 12.dp).testTag("host.sheet.custom_path_toggle"),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Icon(NolaIcons.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                     Text(stringResource(R.string.host_workspace_custom_path), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 }
                 AnimatedVisibility(visible = showCustomPath) {
@@ -213,9 +211,9 @@ private fun HostDirectoryTab(
                             }
                         }
                     }
-                    OutlinedTextField(
+                    NolaTextField(
                         value = customDraft, onValueChange = { customDraft = it },
-                        singleLine = true, enabled = !switching, shape = RoundedCornerShape(14.dp),
+                        singleLine = true, enabled = !switching,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false),
                         placeholder = { Text(stringResource(R.string.host_workspace_custom_path_placeholder)) },
                         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
@@ -228,7 +226,7 @@ private fun HostDirectoryTab(
                                 enabled = !switching && customDraft.isNotBlank(),
                             ) {
                                 if (switching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.host_workspace_apply_path))
+                                else Icon(NolaIcons.Check, contentDescription = stringResource(R.string.host_workspace_apply_path))
                             }
                         },
                     )
@@ -254,7 +252,7 @@ private fun HostDirectoryTab(
         }
         if (showCurrent && dir.recentWorkspaces.isNotEmpty()) {
             SheetSectionLabel(R.string.host_workspace_recent)
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth()) {
+            Surface(shape = RoundedCornerShape(NolaRadius.card), color = MaterialTheme.colorScheme.surfaceContainerLow, border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.fillMaxWidth()) {
                 Column {
                     dir.recentWorkspaces.forEachIndexed { idx, recent ->
                         val isCur = recent == currentWorkspaceRoot
@@ -262,7 +260,7 @@ private fun HostDirectoryTab(
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = if (isCur) HostAccentBlue else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                             Text(hostWorkspaceCompactPath(recent, recent), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            if (isCur) Icon(Icons.Filled.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(16.dp))
+                            if (isCur) Icon(NolaIcons.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(16.dp))
                         }
                         if (idx != dir.recentWorkspaces.lastIndex) HorizontalDivider(color = NolaColors.hairlineBorder)
                     }
@@ -281,16 +279,16 @@ private fun HostDirectoryTab(
             }
         }
         dir.parent?.takeIf { it.isNotBlank() }?.let { parentPath ->
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !loading && !switching) { onBrowse(parentPath) }.padding(horizontal = 10.dp, vertical = 8.dp),
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.control)).clickable(enabled = !loading && !switching) { onBrowse(parentPath) }.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.ArrowUpward, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                Icon(NolaIcons.Arrow, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 Text(stringResource(R.string.host_workspace_parent), style = MaterialTheme.typography.bodyMedium)
             }
         }
         if (dir.entries.isEmpty()) Text(stringResource(R.string.host_workspace_empty), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
         else Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             dir.entries.forEach { entry ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !loading && !switching) { onBrowse(entry.path) }.padding(horizontal = 10.dp, vertical = 8.dp),
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.control)).clickable(enabled = !loading && !switching) { onBrowse(entry.path) }.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                     Text(entry.name.ifBlank { hostWorkspaceFolderLabel(entry.path, entry.path) }, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -301,6 +299,11 @@ private fun HostDirectoryTab(
     }
     if (onSelectWorkspace != null) Text(stringResource(R.string.host_workspace_scope_note), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
 }
+
+/** The color of an external agent, or the primary color for Nola itself. */
+@Composable
+internal fun externalAgentAccent(id: String): Color =
+    ExternalAgents.find(id)?.let { Color(if (NolaColors.isDark) it.dark else it.light) } ?: MaterialTheme.colorScheme.primary
 
 @Composable
 private fun HostModelsTab(
@@ -313,35 +316,21 @@ private fun HostModelsTab(
     onSelectReasoningEffort: ((String) -> Unit)?,
     onSelectModel: ((String?) -> Unit)?, onManageHostModels: (() -> Unit)?,
 ) {
-    val isDark = NolaColors.isDark
-    val primaryColor = MaterialTheme.colorScheme.primary
-    fun backendAccent(id: String): Color = when (id) {
-        "codex" -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-        "claude_code" -> if (isDark) Color(0xFFE88B68) else Color(0xFFC96442)
-        "antigravity" -> if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
-        "opencode" -> if (isDark) Color(0xFFA5B4FC) else Color(0xFF6366F1)
-        "dsh" -> if (isDark) Color(0xFF7C94FF) else Color(0xFF4D6BFE)
-        "cursor_agent" -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
-        "kimi_code" -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
-        "qwen_code" -> if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED)
-        "copilot_cli" -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
-        "goose" -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
-        else -> primaryColor
-    }
     val isExternal = currentExecutionBackend != "nola"
     val activeBackend = executionBackends.firstOrNull { it.id == currentExecutionBackend }
-    val runtimeAccent = backendAccent(currentExecutionBackend)
+    val isDark = NolaColors.isDark
+    val runtimeAccent = externalAgentAccent(currentExecutionBackend)
 
     if (executionBackends.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             executionBackends.forEach { backend ->
                 val selected = backend.id == currentExecutionBackend
                 val enabled = backend.availabilityState == ExecutionBackendAvailability.Available && onSelectBackend != null
-                val chipTone = backendAccent(backend.id)
+                val chipTone = externalAgentAccent(backend.id)
                 Surface(
                     onClick = { if (enabled) onSelectBackend?.invoke(backend.id) },
                     enabled = backend.availabilityState == ExecutionBackendAvailability.Available && onSelectBackend != null,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(NolaRadius.pill),
                     color = if (selected) chipTone.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     border = BorderStroke(1.dp, if (selected) chipTone.copy(alpha = 0.45f) else Color.Transparent),
                 ) {
@@ -358,7 +347,7 @@ private fun HostModelsTab(
     }
 
     if (isExternal) {
-        val backendModels = activeBackend?.models.orEmpty()
+        val backendModels = remember(activeBackend) { activeBackend?.modelChoices.orEmpty() }
         if (backendModels.isEmpty()) {
             Text(stringResource(R.string.host_overview_no_models), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
         } else {
@@ -369,7 +358,7 @@ private fun HostModelsTab(
                 else backendModels.filter { it.displayName.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true) }
             }
             if (backendModels.size > 8) {
-                OutlinedTextField(
+                NolaTextField(
                     value = externalQuery,
                     onValueChange = { externalQuery = it },
                     singleLine = true,
@@ -382,16 +371,16 @@ private fun HostModelsTab(
                     val isDefault = m.id == activeBackend?.defaultModelId
                     val isSelected = if (activeHostModelOverride.isNullOrBlank()) isDefault else activeHostModelOverride == m.id
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(NolaRadius.card),
                         color = if (isSelected) runtimeAccent.copy(alpha = if (isDark) 0.16f else 0.10f) else MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, if (isSelected) runtimeAccent.copy(alpha = 0.55f) else NolaColors.glassBorder),
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card))
                             .clickable(enabled = !modelSwitching && onSelectModel != null) { onSelectModel?.invoke(if (isDefault) null else m.id) },
                     ) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             m.contextWindow?.takeIf { it > 0 }?.let { ctx -> Text("${ctx / 1000}k", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            if (isSelected) Icon(Icons.Filled.Check, contentDescription = null, tint = runtimeAccent, modifier = Modifier.size(18.dp))
+                            if (isSelected) Icon(NolaIcons.Check, contentDescription = null, tint = runtimeAccent, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -408,7 +397,7 @@ private fun HostModelsTab(
                     val isSel = level.equals(activeEff, ignoreCase = true)
                     Surface(
                         onClick = { onSelectReasoningEffort(level) },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(NolaRadius.pill),
                         color = if (isSel) runtimeAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         border = BorderStroke(1.dp, if (isSel) runtimeAccent.copy(alpha = 0.45f) else Color.Transparent),
                     ) {
@@ -427,9 +416,9 @@ private fun HostModelsTab(
                 val isDefault = hostDefaultModelName != null && (label.equals(hostDefaultModelName, true) || profile.modelName.equals(hostDefaultModelName, true))
                 val isActive = if (activeHostModelOverride.isNullOrBlank()) isDefault else listOf(targetId, profile.modelName, profile.profileId, label).any { activeHostModelOverride.equals(it, true) }
                 Surface(
-                    shape = RoundedCornerShape(20.dp), color = if (isActive) blueTint else MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(NolaRadius.card), color = if (isActive) blueTint else MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, if (isActive) blueBorder else NolaColors.glassBorder),
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card))
                         .clickable(enabled = !modelSwitching && onSelectModel != null) { onSelectModel?.invoke(if (isDefault) null else targetId) }
                         .testTag("host.sheet.model.${profile.profileId.ifBlank { targetId }}"),
                 ) {
@@ -444,7 +433,7 @@ private fun HostModelsTab(
                             if (!sub.isNullOrBlank()) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (modelSwitching && isActive) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        else if (isActive) Icon(Icons.Filled.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
+                        else if (isActive) Icon(NolaIcons.Check, contentDescription = null, tint = HostAccentBlue, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -456,7 +445,7 @@ private fun HostModelsTab(
                     val isSel = level.equals(activeEff, ignoreCase = true)
                     Surface(
                         onClick = { onSelectReasoningEffort(level) },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(NolaRadius.pill),
                         color = if (isSel) blueTint else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         border = BorderStroke(1.dp, if (isSel) blueBorder else Color.Transparent),
                     ) {

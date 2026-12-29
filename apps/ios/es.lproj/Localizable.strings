@@ -72,6 +72,10 @@
 "datasource.calendars.subtitle" = "Eventos y reuniones";
 "datasource.contacts.subtitle" = "Cumpleaños y contactos importantes";
 "datasource.reminders.subtitle" = "Tareas pendientes";
+"model.parameters.changed_elsewhere" = "Estos ajustes cambiaron en otro lugar. Tus cambios siguen aquí. Copia lo que quieras conservar antes de volver a cargar.";
+"model.parameters.output_below_context" = "El límite de salida (%1$@) debe ser menor que la ventana de contexto (%2$@). Reduce el límite o amplía la ventana.";
+"model.parameters.responses_unsupported" = "Para usar Responses, borra la semilla y las secuencias de parada en los ajustes del modelo. Pon a 0 las penalizaciones de presencia y frecuencia.";
+"model.parameters.anthropic_unsupported" = "Para usar Anthropic, borra la semilla en los ajustes del modelo. Pon a 0 las penalizaciones de presencia y frecuencia.";
 "model.parameters.context" = "Longitud de contexto";
 "model.parameters.sampling" = "Parámetros de muestreo";
 "model.parameters.max_length" = "Longitud máxima";
@@ -770,7 +774,7 @@
 "chat.message.copy" = "Copiar mensaje";
 "chat.model.cloud" = "modelo de nube";
 "chat.model.local" = "modelo local";
-"chat.model.manage" = "Gestionar modelos y parámetros.";
+"chat.model.manage" = "Gestionar modelos";
 "chat.model.unconfigured" = "Modelo no configurado";
 "chat.model.web_backend" = "Host";
 "chat.more_settings.auto_compact_trigger" = "Gatillo autocompacto";
@@ -793,8 +797,8 @@
 "model.parameters.response_style" = "Estilo de respuesta";
 "model.parameters.response_style.hint" = "Solo el mensaje del estilo de respuesta seleccionado se inyecta en el mensaje del sistema. También puedes cambiar por conversación.";
 "model.parameters.seed.optional" = "Semilla (opcional)";
-"model.parameters.stop_sequences" = "Detener secuencias, una por línea";
-"model.parameters.stop_sequences.hint" = "Se utilizan como máximo 8 secuencias de paradas; Semilla vacía significa muestreo no determinista.";
+"model.parameters.stop_sequences" = "Secuencias de parada, una por línea";
+"model.parameters.stop_sequences.hint" = "Deja en blanco la semilla y las secuencias de parada si el modelo o el protocolo no las admiten.";
 "scheduled.runs.path.server" = "Servidor";
 "scheduled.runs.path.local" = "Local";
 "scheduled.run_detail.status.trigger" = "Desencadenar";
@@ -972,7 +976,7 @@
 "scheduled.actions.ai_only.empty.title" = "Aún no hay automatizaciones";
 "scheduled.actions.badge.paused" = "Pausado";
 "scheduled.actions.frequency.once" = "Una vez";
-"scheduled.actions.redesigned.title" = "Automatización y programación";
+"scheduled.actions.redesigned.title" = "Automatizaciones";
 "settings.data.export_complete" = "La exportación se preparó correctamente.";
 "url_sources.form.local_file_note" = "Los archivos y carpetas solo se leen en este dispositivo para el contexto del chat o acciones programadas locales.";
 "url_sources.form.pick_file" = "Seleccionar archivo local";
@@ -2008,19 +2012,8 @@
 "chat.checklist.checked" = "Marcado";
 "chat.checklist.unchecked" = "Sin marcar";
 
-"settings.navigation.summary" = "Tus hábitos, con menos interrupciones.";
 "settings.navigation.appearance" = "Apariencia";
-"settings.navigation.appearance.detail" = "Tema y animaciones del sistema";
 "settings.navigation.notifications" = "Notificaciones";
-"settings.navigation.notifications.detail" = "Recordatorios y respuestas pendientes";
-"settings.navigation.agent" = "Agente y conexiones";
-"settings.navigation.agent.detail" = "Gestionar Skills y MCP";
-"settings.navigation.memory" = "Datos y memoria";
-"settings.navigation.memory.detail" = "Memoria a largo plazo y sus fuentes";
-"settings.navigation.privacy" = "Privacidad y datos";
-"settings.navigation.privacy.detail" = "Almacenamiento local, exportación y eliminación";
-"settings.navigation.plans" = "Planes";
-"settings.navigation.plans.detail" = "Rutinas y próximas acciones";
 "settings.appearance.theme" = "Tema";
 "Delegated" = "Delegada";
 "Model request failed" = "La solicitud al modelo falló";
@@ -2057,7 +2050,7 @@
 "Model request recorded" = "Solicitud al modelo registrada";
 "Model request running" = "Solicitud al modelo en curso";
 "Model request waiting" = "Solicitud al modelo en espera";
-"Model route changed" = "Ruta del modelo cambiada";
+"Model route changed" = "El modelo o la cuenta han cambiado. Comprueba tu selección e inténtalo de nuevo.";
 "Request restarted" = "Solicitud reiniciada";
 "a2ui.history.version" = "Ver contenido";
 "activity.emptyResponse" = "No hay nada que requiera una respuesta ahora";
@@ -2181,7 +2174,6 @@
 "onboarding.guide.action.later" = "Omitir por ahora";
 
 "settings.navigation.general" = "General";
-"settings.navigation.general.detail" = "Apariencia, notificaciones y actualizaciones";
 
 // Generated UI recovery and presentation
 "a2ui.revalidate" = "Validar de nuevo";
@@ -3052,12 +3044,6 @@
 "chat.action.automationCount" = "Automatizaciones: %d";
 "chat.action.toolCount" = "Herramientas encontradas: %d";
 "chat.action.activatedCount" = "Activadas: %d";
-"skills.builtin.code-review" = "Revisa la seguridad, la corrección y la mantenibilidad del código.";
-"skills.builtin.debugging" = "Reproduce el error con un ejemplo mínimo e identifica la causa antes de corregirlo.";
-"skills.builtin.tdd" = "Sigue el ciclo de desarrollo guiado por pruebas de rojo, verde y refactorización.";
-"skills.builtin.deep-research" = "Investiga varias fuentes, sintetiza los resultados y verifica las citas.";
-"skills.builtin.writing-polish" = "Mejora la claridad, la concisión y el tono de documentos y mensajes.";
-"skills.builtin.meeting-summary" = "Extrae decisiones, responsables y tareas de notas y debates.";
 
 "chat.execution.stage.skill.active" = "Cargando habilidad…";
 "chat.execution.stage.skill.group" = "Habilidades";
@@ -3261,7 +3247,6 @@
 "scheduled.timeline.noUpcomingRun" = "Abre una automatización y comprueba que esté activa y tenga un horario.";
 "personal.capabilities.plugins.computer" = "Usa los complementos de tu ordenador en el chat";
 "personal.capabilities.mcp.empty" = "Aún no hay servidores MCP";
-"skills.builtin.nola-plugin-builder" = "Crea, configura, actualiza y comprueba paquetes de complementos de Nola.";
 "sources.file.missing" = "No se encontró «%@». Vuelve a seleccionar el archivo o la carpeta.";
 "sources.folder.unreadable" = "No se puede leer «%@». Vuelve a seleccionar la carpeta.";
 "sources.editor.name_hint" = "Por ejemplo, Informe semanal";

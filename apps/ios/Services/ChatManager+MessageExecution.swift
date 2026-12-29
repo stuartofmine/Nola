@@ -29,7 +29,8 @@ extension ChatManager {
         expertMentions: AppleExpertMentions? = nil,
         expertSelectionSourceEpoch: String? = nil,
         goalInstruction: AgentCoreJSONValue? = nil,
-        queuedMessageID: String? = nil, onConfirmedCompletion: (@MainActor () -> Void)? = nil
+        queuedMessageID: String? = nil, expectedModel: ModelInfo? = nil,
+        onConfirmedCompletion: (@MainActor () -> Void)? = nil
     ) async throws -> String {
         if !isConversationExecution {
             guard let conversationID = ensureCurrentConversation(),
@@ -45,7 +46,8 @@ extension ChatManager {
                 attachments: attachments, userMessageID: userMessageID, assistantMessageID: assistantMessageID,
                 responseStyle: responseStyle, inputOrigin: inputOrigin, selectedExperts: selectedExperts,
                 expertMentions: expertMentions, expertSelectionSourceEpoch: expertSelectionSourceEpoch,
-                goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, onConfirmedCompletion: onConfirmedCompletion
+                goalInstruction: goalInstruction, queuedMessageID: queuedMessageID, expectedModel: expectedModel,
+                onConfirmedCompletion: onConfirmedCompletion
             )
         }
         if !selectedExperts.isEmpty { try AppleMainExpertSelectionContext(selectedExperts: selectedExperts).validate() }
@@ -104,7 +106,9 @@ extension ChatManager {
         let submittedConfigurationRevision = submittedConversation.configurationRevision
         let submittedParentMessageID = submittedConversation.messages.last?.id
 
-        guard let model = getCurrentModel() else {
+        let currentModel = getCurrentModel()
+        try expectedModel?.requireSameChatTarget(currentModel)
+        guard let model = currentModel else {
             let error = ChatManagerError.noModelSelected
             processingState = .error(error.errorDescription ?? L10n.chatErrorUnknown)
             throw error
@@ -254,6 +258,7 @@ extension ChatManager {
                     contextComponents: (preparedCorePayload?.contextComponents ?? []) + (try mainExpertSelectionComponents(selectedExperts, expectedSourceEpoch: expertSelectionSourceEpoch, mentions: expertMentions)),
                     promptComposition: preparedPromptComposition, queuedUserAdmission: queuedUIInput?.admission,
                     goalInstruction: goalInstruction, queuedMessageID: queuedMessageID,
+                    expectedModel: expectedModel,
                     onConfirmedCompletion: onConfirmedCompletion
                 )
             }
@@ -265,9 +270,15 @@ extension ChatManager {
                 throw CancellationError()
             }
             let submittedConfiguration = try conversationForDispatch(owner, expectedRevision: submittedConfigurationRevision)
+            try expectedModel?.requireSameChatTarget(submittedConfiguration.selectedModelInfo)
             let initialPermission = try IOSConversationSettingsObject.initialHostPermission(submittedConversation, confirmed: submittedConfiguration)
             guard let journalProvider, let remoteStore = container.conversationStore as? any ConversationRemoteTurnStore else {
                 throw IOSApplicationRuntimeError.applicationUnavailable
+            }
+            if expectedModel != nil {
+                guard let host = model.pairedHostConnection, journalProvider.journalSourceHostID == host.hostID else {
+                    throw IOSChatModelChanged()
+                }
             }
             let existingRoomRequest = try roomRemoteReplayIdentity.flatMap { try remoteStore.remoteSubmissionIntent(conversationID: $0.conversation_id) }
             if existingRoomRequest == nil {
@@ -968,11 +979,14 @@ extension ChatManager {
         automationSpec: IOSAutomationExecutionSpec? = nil, recovering: IOSExactRunInvocation? = nil,
         queuedUserAdmission: IOSQueuedUserAdmission? = nil, freshResendTarget: String? = nil,
         goalInstruction: AgentCoreJSONValue? = nil, queuedMessageID: String? = nil,
+        expectedModel: ModelInfo? = nil,
         onConfirmedCompletion: (@MainActor () -> Void)? = nil
     ) async throws -> String {
         let permissionMode: IOSPermissionMode
         if let conversationId, automationSpec == nil {
-            permissionMode = try conversationForDispatch(conversationId, expectedRevision: expectedConfigurationRevision).permissionMode
+            let current = try conversationForDispatch(conversationId, expectedRevision: expectedConfigurationRevision)
+            try expectedModel?.requireSameChatTarget(current.selectedModelInfo)
+            permissionMode = current.permissionMode
         } else if conversationId == nil, let automationSpec, automationLease != nil,
                   automationSpec.permissionProfile == IOSPermissionMode.cautious.rawValue {
             permissionMode = .cautious

@@ -199,7 +199,7 @@ struct MacSiwcSignInView: View {
             content
             if let error = model.error {
                 Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 if model.flow?.phase == "committed" || (!model.running && model.error != nil) || model.flow?.phase == "cancelled" {

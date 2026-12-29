@@ -1,6 +1,9 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { onDestroy, untrack, type Snippet } from 'svelte';
     import { errorMessage } from '../lib/api';
+    import { localizedToolSummary } from '../lib/toolSummary';
+    import { basenameOf } from '../lib/chatHelpers';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { localizedKindLabel } from '../lib/inspectorLabels';
@@ -23,7 +26,7 @@
     let loading = $state(true);
     let error = $state('');
     let copiedId = $state<string | null>(null);
-    let disposed = false, loadToken = 0, loadedConversationId = '';
+    let disposed = false, loadToken = 0, loadedConversationId = '', settled = false;
     let controller: AbortController | null = null;
 
     interface ArtifactRow extends V2Artifact { rowKey: string; fromUser: boolean; duplicateIndex?: number }
@@ -83,9 +86,9 @@
                 const filePath = typeof args?.path === 'string' ? args.path : typeof args?.file_path === 'string' ? args.file_path : undefined;
                 const write = tc.name === 'write_file';
                 if (write && args?.dry_run === true) continue;
-                const content = write ? (typeof args?.content === 'string' ? args.content : undefined) : tc.summary;
+                const content = write ? (typeof args?.content === 'string' ? args.content : undefined) : localizedToolSummary(language, tc.name, tc.summary);
                 if (filePath || tc.summary.length > 240) {
-                    const title = filePath || localizedToolName(language, tc.name);
+                    const title = filePath ? basenameOf(filePath) : localizedToolName(language, tc.name);
                     append({
                         id: tc.callId, title, kind: filePath ? 'file' : 'output', path: filePath,
                         content, preview: content?.slice(0, 220), messageId: msg.id,
@@ -113,14 +116,14 @@
         controller = new AbortController();
         const { signal } = controller;
         const token = ++loadToken;
-        loading = true; error = '';
+        loading = !settled; error = '';
         try {
             const items = await listV2ConversationArtifacts(id, signal);
             if (!disposed && !signal.aborted && conversationId === id && loadToken === token) serverArtifacts = items;
         } catch (cause) {
             if (!disposed && !signal.aborted && conversationId === id && loadToken === token) error = errorMessage(cause);
         } finally {
-            if (!disposed && loadToken === token) loading = false;
+            if (!disposed && loadToken === token) { loading = false; settled = true; }
         }
     }
 
@@ -168,6 +171,7 @@
         const switched = id !== loadedConversationId;
         if (switched) {
             loadedConversationId = id;
+            settled = false;
             serverArtifacts = [];
             copiedId = null;
             error = '';
@@ -193,7 +197,7 @@
             <span class="art-badge">{localizedKindLabel($locale, art.kind)}</span>
             {#if art.path || art.content || art.preview || (!art.downloadUrl && !art.resource)}
                 <button type="button" class="art-copy-icon" class:copied={copiedId === art.rowKey} aria-label={t($locale, copiedId === art.rowKey ? 'chatInspector.copied' : 'chatInspector.copy')} title={t($locale, copiedId === art.rowKey ? 'chatInspector.copied' : 'chatInspector.copy')} onclick={() => void copyArtifact(art)}>
-                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedId === art.rowKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedId === art.rowKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                    <PrototypeIcon name={copiedId === art.rowKey ? 'check' : 'copy'} size={14} />
                 </button>
             {/if}
         </div>
@@ -265,18 +269,18 @@
     .art-group-head, .art-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .art-group-head h3 { margin-right: auto; }
     .art-index { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
-    .art-count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-    h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--content); overflow-wrap: anywhere; }
+    .art-count { font-size: var(--text-micro); color: var(--muted); font-variant-numeric: tabular-nums; }
+    h3 { margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--content); overflow-wrap: anywhere; }
     .art-list { list-style: none; margin: 0; padding: 0 12px; border: 1px solid var(--row-divider); border-radius: var(--panel-radius); background: var(--surface); }
-    .art-card { padding-block: 12px; font-size: 12px; }
+    .art-card { padding-block: 12px; font-size: var(--text-caption); }
     .art-card + .art-card { border-top: 1px solid var(--row-divider); }
-    .art-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; }
-    .art-badge { margin-inline-start: auto; flex: none; max-width: 38%; overflow-wrap: anywhere; padding: 2px 7px; border-radius: var(--field-radius); background: var(--row-selected); font-size: 11px; color: var(--muted); }
+    .art-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: var(--text-detail); }
+    .art-badge { margin-inline-start: auto; flex: none; max-width: 38%; overflow-wrap: anywhere; padding: 2px 7px; border-radius: var(--field-radius); background: var(--row-selected); font-size: var(--text-micro); color: var(--muted); }
     .art-copy-icon { display: inline-grid; place-items: center; flex: none; width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .art-copy-icon:hover, .art-copy-icon:focus-visible { color: var(--content); background: var(--composer-pill-hover-bg); }
     .art-copy-icon.copied { color: var(--success); }
     @media (pointer: coarse), (max-width: 760px) { .art-copy-icon { width: 44px; min-width: 44px; height: 44px; min-height: 44px; } }
-    .art-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--muted); }
+    .art-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: var(--text-micro); color: var(--muted); }
     .art-meta code { overflow-wrap: anywhere; }
     .art-thumb-btn { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
     .art-thumb {
@@ -289,13 +293,13 @@
             linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--content) 5%, transparent) 75%);
         background-size: 14px 14px; background-position: 0 0, 0 7px, 7px -7px, -7px 0;
     }
-    .art-preview { margin: 0; padding: 10px 12px; border-radius: var(--field-radius); background: var(--surface-subtle); font-family: var(--font-code); font-size: 12px; line-height: 1.48; max-height: 96px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--content); }
+    .art-preview { margin: 0; padding: 10px 12px; border-radius: var(--field-radius); background: var(--surface-subtle); font-family: var(--font-code); font-size: var(--text-caption); line-height: 1.48; max-height: 96px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--content); }
     .art-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .art-btn { display: inline-flex; justify-content: center; align-items: center; text-decoration: none;
         color: var(--content); background: var(--surface); border: 1px solid var(--glass-rim);
-        min-height: var(--control-hit-size); min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: 4px 12px; font-size: 12px; border-radius: 999px; }
+        min-height: var(--control-hit-size); min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: 4px 12px; font-size: var(--text-caption); border-radius: 999px; }
     .art-btn:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
     .art-open { font-weight: 550; background: var(--surface-subtle); }
-    .art-muted { margin: 0; font-size: 12px; color: var(--muted); }
-    .art-error { margin: 0; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); font-size: 12px; }
+    .art-muted { margin: 0; font-size: var(--text-caption); color: var(--muted); }
+    .art-error { margin: 0; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); font-size: var(--text-caption); }
 </style>

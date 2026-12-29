@@ -12,6 +12,10 @@ The canonical packages live in `apps/macos/Resources/NolaBuiltInSkills.bundle`. 
 
 All built-in packages are shipped with the application. Nola never downloads a Skill or its reference files at task time. "On demand" below refers only to context loading: the files are already local, but the agent reads only the selected workflow and references.
 
+### Names and summaries
+
+Translations have one owner, the package that ships the Skill. `NolaBuiltInSkills.bundle/localized.json` covers the Skills of the Mac app, which hands them to Core when it synchronizes the catalog. `crates/nola-modules/src/skills/builtin_summaries.json` covers the Skills built into Core. Core returns both as `localized` on each record, and every client shows that text. The saved name and summary stay in English for routing. Once the user rewrites the name or summary, Core drops the translations.
+
 ## Built-in research capabilities
 
 Eight research-oriented Skills and one internal shared-reference package are bundled alongside the other functional categories:

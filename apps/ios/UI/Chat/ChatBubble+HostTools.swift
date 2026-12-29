@@ -1246,15 +1246,15 @@ private struct ChatImagePreview: View {
                         .accessibilityIdentifier("chat.image.retry")
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75) }
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous).strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75) }
             } else {
                 HStack(spacing: 8) {
                     ProgressView().scaleEffect(0.75)
                     Text(NSLocalizedString("chat.image.loading", value: "Loading image…", comment: "")).font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 10)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
             }
         }
         .task(id: reloadToken) {
@@ -1324,7 +1324,7 @@ struct ChatImageLightboxSheet: View {
                     Label(toast, systemImage: saveToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.footnote.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(saveToastIsError ? Color.red.opacity(0.85) : Color.black.opacity(0.75), in: Capsule())
+                        .background(saveToastIsError ? DesignTokens.dangerColor.opacity(0.85) : Color.black.opacity(0.75), in: Capsule())
                         .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
                         .padding(.bottom, 28).transition(.opacity.combined(with: .move(edge: .bottom)))
                 }

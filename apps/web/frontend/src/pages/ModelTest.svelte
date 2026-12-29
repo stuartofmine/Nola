@@ -1,4 +1,6 @@
 <script lang="ts">
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import { onCoreChange } from '../lib/changes';
     import type { LocalTestModel } from '../lib/modelTest';
     import type { RemoteProfile } from '../lib/modelProfiles';
     import { navigateTabs, slideTabs } from '../lib/slideTabs';
@@ -94,18 +96,17 @@
         pageLocation.replace(url);
         void load();
     }
-    async function load() {
+    /** `quiet` keeps the last test result and its message. */
+    async function load(quiet = false) {
         catalogRequest?.abort();
         catalogRequest = new AbortController();
         const { signal } = catalogRequest;
-        loading = true;
-        catalogError = '';
-        error = '';
-        inventory = undefined;
+        if (!quiet) { loading = true; error = catalogError = ''; inventory = undefined; }
         try {
             if (target === 'cloud') {
                 const remote = await api<{ profiles?: RemoteProfile[] }>('/api/model-profiles', { signal });
                 if (signal.aborted) return;
+                catalogError = '';
                 profiles = remote.profiles ?? [];
                 if (availableRemoteProfiles.length) void refreshCapabilities();
                 if (!selectedRemoteId) selectedRemoteId = activeRemote?.id ?? '';
@@ -114,12 +115,14 @@
             }
             const local = await api<{ models?: LocalTestModel[] }>('/api/local-models', { signal });
             if (signal.aborted) return;
+            catalogError = '';
             localModels = local.models ?? [];
             if (!selectedLocalId) selectedLocalId = activeLocal?.id ?? '';
             if (installedLocalModels.length) target = 'local';
         } catch (cause) { if (!signal.aborted) catalogError = errorMessage(cause); }
         finally { if (!signal.aborted) loading = false; }
     }
+    onCoreChange(['models'], () => load(true), () => busy || startingLocal || loading);
     async function run() {
         if (!canRun) return;
         const model = target === 'local' ? activeLocal : activeRemote;
@@ -234,7 +237,7 @@
 <div class="model-test-page">
     <header class="page-header">
         <div class="header-title-group">
-            <a class="button back-btn" href={backHref} data-testid="model-test-back"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg><span>{t($locale, 'modelTest.back')}</span></a>
+            <a class="button back-btn" href={backHref} data-testid="model-test-back"><PrototypeIcon name="back" size={14} /><span>{t($locale, 'modelTest.back')}</span></a>
             <div><h1>{t($locale, 'modelTest.title')}</h1><p class="muted">{t($locale, 'modelTest.subtitle')}</p></div>
         </div>
         {#if !catalogError && !loading && (target === 'local' ? activeLocal : activeRemote)}
@@ -301,7 +304,7 @@
                 <div class="output-actions">
                     {#if busy}{@render runButton('compact-stop')}{/if}
                     <button type="button" class="output-icon-btn" class:copied={copiedOutput} aria-label={t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')} title={t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')} onclick={() => void copyOutput()} disabled={!output}>
-                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedOutput ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedOutput}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                        <PrototypeIcon name={copiedOutput ? 'check' : 'copy'} size={15} />
                     </button>
                     <button type="button" onclick={clear} disabled={busy || (!output && !error)}>{t($locale, 'modelTest.clear')}</button>
                 </div>
@@ -354,7 +357,7 @@
     .output > p.muted { margin: 0; color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
     .output > p.muted { padding: 20px 12px; text-align: center; }
     .local-status-row { display: flex; align-items: center; gap: 8px; }
-    .local-status-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
+    .local-status-badge { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); font-weight: 550; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
     .local-status-badge[data-running] { color: var(--content); border-color: color-mix(in srgb, var(--success, #22c55e) 40%, var(--border)); background: color-mix(in srgb, var(--success, #22c55e) 12%, transparent); }
     .local-status-badge .status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--muted); opacity: 0.65; }
     .local-status-badge[data-running] .status-dot { background: var(--success, #22c55e); opacity: 1; }
@@ -363,13 +366,13 @@
         border-radius: var(--field-radius); background: var(--row-selected); color: var(--content);
     }
     .setup-run-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .inline-run-btn { min-height: 38px; padding-inline: 18px; } .shortcut-hint { margin: 0; font-size: 12px; }
+    .inline-run-btn { min-height: 38px; padding-inline: 18px; } .shortcut-hint { margin: 0; font-size: var(--text-caption); }
     .metrics h3 { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; justify-content: space-between; margin: 0 0 10px; }
     .metrics h3 span { color: var(--muted); font-weight: 500; font-size: var(--text-panel); overflow-wrap: anywhere; }
     .metrics { padding-top: 12px; border-top: 1px solid var(--row-divider); }
-    .metrics p { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 13px; }
+    .metrics p { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: var(--text-detail); }
     .metrics strong { font-variant-numeric: tabular-nums; text-align: end; overflow-wrap: anywhere; }
-    .metrics .sub-metric { font-size: 12px; color: var(--muted); } .metrics progress { width: 100%; height: 6px; }
+    .metrics .sub-metric { font-size: var(--text-caption); color: var(--muted); } .metrics progress { width: 100%; height: 6px; }
     .output { display: flex; flex-direction: column; gap: 12px; align-items: stretch; } .output .rendered-output { min-width: 0; overflow-wrap: anywhere; }
     .output-header { display: flex; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--row-divider); align-items: center; justify-content: space-between; gap: 8px; }
     .output-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

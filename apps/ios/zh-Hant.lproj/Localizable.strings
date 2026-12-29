@@ -216,6 +216,10 @@
 "model.test.run" = "運行";
 "model.downloaded.status" = "%1$@ 已下載";
 "model.not_downloaded" = "未下載 - 請在模型管理中下載";
+"model.parameters.changed_elsewhere" = "設定已在別處變更。你輸入的內容還在，重新整理前請先複製要保留的部分。";
+"model.parameters.output_below_context" = "輸出上限（%1$@）必須小於上下文視窗（%2$@）。請降低輸出上限或增大上下文視窗。";
+"model.parameters.responses_unsupported" = "使用 Responses 時，請在模型設定中清空 Seed 和停止詞，並將存在懲罰和頻率懲罰設為 0。";
+"model.parameters.anthropic_unsupported" = "使用 Anthropic 時，請在模型設定中清空 Seed，並將存在懲罰和頻率懲罰設為 0。";
 "model.parameters.context" = "上下文視窗";
 "model.parameters.sampling" = "採樣";
 "model.parameters.max_length" = "最大長度";
@@ -759,7 +763,7 @@
 "model.parameters.response_style.hint" = "系統提示只會注入當前選擇的語言風格 prompt。新對話中也可臨時切換。";
 "model.parameters.seed.optional" = "Seed（可選）";
 "model.parameters.stop_sequences" = "停止詞，每行一個";
-"model.parameters.stop_sequences.hint" = "停止詞最多會取前 8 個；Seed 留空表示不固定隨機種子。";
+"model.parameters.stop_sequences.hint" = "僅在模型和通訊協定支援時填寫 Seed 或停止詞，否則請留空。";
 "scheduled.runs.path.server" = "服務器";
 "scheduled.runs.path.local" = "本地";
 "scheduled.run_detail.status.trigger" = "觸發方式";
@@ -935,7 +939,7 @@
 "scheduled.actions.ai_only.empty.title" = "暫無自動化";
 "scheduled.actions.badge.paused" = "已暫停";
 "scheduled.actions.frequency.once" = "一次";
-"scheduled.actions.redesigned.title" = "自動化與計劃";
+"scheduled.actions.redesigned.title" = "自動化中心";
 "settings.data.export_complete" = "導出文件已準備完成。";
 "url_sources.form.local_file_note" = "文件和文件夾只會在這台設備上讀取，用於聊天上下文或本地定時動作。";
 "url_sources.form.pick_file" = "選擇本地文件";
@@ -1796,7 +1800,7 @@
 "Response stopped" = "回應已停止";
 "Model request failed" = "模型請求失敗";
 "Request restarted" = "請求已重新開始";
-"Model route changed" = "模型呼叫路線已變更";
+"Model route changed" = "模型或帳號已變更。請確認目前的選擇後再試一次。";
 "Model request recorded" = "已記錄模型請求";
 "prompt.templates.error.missing" = "所選模板不可用，請選擇可用的模板。";
 "prompt.templates.error.denied" = "你沒有讀取此模板的權限。";
@@ -1902,19 +1906,8 @@
 "activity.conversation" = "對話";
 "chat.checklist.checked" = "已勾選";
 "chat.checklist.unchecked" = "未勾選";
-"settings.navigation.summary" = "你的習慣，而不是更多打擾。";
 "settings.navigation.appearance" = "外觀";
-"settings.navigation.appearance.detail" = "主題與系統動態效果";
 "settings.navigation.notifications" = "通知";
-"settings.navigation.notifications.detail" = "提醒與需要回應的事項";
-"settings.navigation.agent" = "Agent 與連接";
-"settings.navigation.agent.detail" = "管理 Skills 與 MCP";
-"settings.navigation.memory" = "數據與記憶";
-"settings.navigation.memory.detail" = "長期記憶與依據";
-"settings.navigation.privacy" = "隱私與數據";
-"settings.navigation.privacy.detail" = "本地存儲、導出與刪除";
-"settings.navigation.plans" = "計劃";
-"settings.navigation.plans.detail" = "例行安排與待執行動作";
 "settings.appearance.theme" = "主題";
 "Task conversation · Read only" = "任務對話 · 只讀";
 "Load earlier messages" = "載入更早的訊息";
@@ -1985,7 +1978,6 @@
 "chat.context.cannot_fit.recovery" = "當前模型的上下文窗口不足。請在模型菜單中選擇上下文窗口更大的模型後重試。原會話內容已保留。";
 "onboarding.guide.action.later" = "暫時略過";
 "settings.navigation.general" = "通用";
-"settings.navigation.general.detail" = "外觀、通知與軟件更新";
 "model.web_host.invalid_setup" = "請從電腦上的 Nola 複製配對連結或連線設定，再貼到這裡。";
 "model.web_host.paste_short" = "貼上";
 "model.web_host.paste_setup" = "貼上連結或設定";
@@ -2828,12 +2820,6 @@
 "chat.action.automationCount" = "共 %d 個自動化任務";
 "chat.action.toolCount" = "找到 %d 個工具";
 "chat.action.activatedCount" = "已啟用 %d 個";
-"skills.builtin.code-review" = "系統性檢查程式碼的安全性、正確性和可維護性。";
-"skills.builtin.debugging" = "用最小範例重現問題，找出根本原因後再修正。";
-"skills.builtin.tdd" = "依測試驅動開發流程，先寫失敗測試，再讓測試通過，最後重構。";
-"skills.builtin.deep-research" = "查閱多個來源，彙整研究結果並查核引用。";
-"skills.builtin.writing-polish" = "精簡文件和訊息，讓表達更清楚、語氣更恰當。";
-"skills.builtin.meeting-summary" = "從筆記和討論中整理決策、負責人與待辦事項。";
 
 "chat.execution.stage.skill.active" = "正在讀取技能…";
 "chat.execution.stage.skill.group" = "技能";
@@ -2989,7 +2975,7 @@
 "chat.image.share" = "分享";
 "chat.image.tap_to_zoom" = "以全螢幕檢視圖片";
 "chat.model.unavailable_notice" = "此對話的模型已無法使用。請選擇其他模型繼續，對話記錄已保留。";
-"Bots" = "機器人";
+"Bots" = "Bot";
 
 "verify.no_workers" = "還沒有連接協作裝置";
 
@@ -3037,7 +3023,6 @@
 "scheduled.timeline.noUpcomingRun" = "打開一項自動化，檢查是否已啟用並設定了執行時間。";
 "personal.capabilities.plugins.computer" = "在對話中使用電腦上的外掛";
 "personal.capabilities.mcp.empty" = "還沒加入 MCP 伺服器";
-"skills.builtin.nola-plugin-builder" = "建立、設定、更新並驗證 Nola 外掛套件。";
 "sources.file.missing" = "找不到「%@」。請重新選擇檔案或資料夾。";
 "sources.folder.unreadable" = "無法讀取「%@」。請重新選擇資料夾。";
 "sources.editor.name_hint" = "例如，專案週報";

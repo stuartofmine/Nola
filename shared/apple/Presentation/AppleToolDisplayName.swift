@@ -227,7 +227,7 @@ struct AppleToolPayload<Output: View, Input: View>: View {
                                 } label: {
                                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                         .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(copied ? Color.green : Color.secondary)
+                                        .foregroundStyle(copied ? Color("NolaSuccess") : Color.secondary)
                                         #if os(iOS)
                                         .frame(width: 36, height: 36)
                                         #else

@@ -27,7 +27,6 @@ struct AppleChatExpertPicker: View {
     #endif
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var query = ""
 
     private var visibleAgents: [AppleAgentRoomService.Agent] {
@@ -165,7 +164,7 @@ struct AppleChatExpertPicker: View {
 
     private func agentRow(_ agent: AppleAgentRoomService.Agent) -> some View {
         let isSelected = selection.contains(agent.id)
-        let tint = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
+        let tint = agent.identityColor
         return Button {
             #if os(macOS)
             if let selected { selected(agent); return }
@@ -177,17 +176,17 @@ struct AppleChatExpertPicker: View {
         } label: {
             HStack(spacing: 10) {
                 #if os(macOS)
-                AppleExpertAvatar(name: agent.name, size: 32, tint: tint)
+                AppleExpertAvatar(name: agent.displayName, size: 32, tint: tint)
                 #else
-                AppleExpertAvatar(name: agent.name, size: 32, tint: tint)
+                AppleExpertAvatar(name: agent.displayName, size: 32, tint: tint)
                 #endif
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(agent.name)
+                    Text(agent.displayName)
                         .font(.body.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if !agent.description.isEmpty {
-                        Text(agent.description)
+                        Text(agent.displayDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -214,7 +213,7 @@ struct AppleChatExpertPicker: View {
         #else
         .accessibilityIdentifier("experts.select." + agent.id)
         #endif
-        .accessibilityLabel(agent.name)
+        .accessibilityLabel(agent.displayName)
         .accessibilityValue(isSelected ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
     }
 

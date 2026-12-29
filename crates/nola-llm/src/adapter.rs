@@ -387,16 +387,27 @@ pub fn collect_request_media(req: &StructuredModelRequest) -> Vec<&MediaAttachme
     out
 }
 
-pub fn parse_tool_arguments(raw: &str) -> Result<Value, LlmError> {
+/// Holds what the model sent when the arguments of a call are not valid JSON.
+const UNREADABLE_ARGUMENTS: &str = "_unreadable_arguments";
+
+/// Unreadable arguments stay with their call, so the turn goes on and the model
+/// can send the call again.
+pub fn parse_tool_arguments(raw: &str) -> Value {
     let trimmed = raw.trim();
-    if trimmed.is_empty() { return Ok(Value::Object(serde_json::Map::new())); }
-    let val: Value = serde_json::from_str(trimmed)
-        .map_err(|e| LlmError::Wire(format!("malformed tool call JSON arguments: {e}")))?;
-    match val {
-        Value::Object(_) => Ok(val),
-        Value::Null => Ok(Value::Object(serde_json::Map::new())),
-        other => Ok(json!({ "input": other })),
+    if trimmed.is_empty() { return Value::Object(serde_json::Map::new()); }
+    match serde_json::from_str(trimmed) {
+        Ok(val @ Value::Object(_)) => val,
+        Ok(Value::Null) => Value::Object(serde_json::Map::new()),
+        Ok(other) => json!({ "input": other }),
+        Err(_) => json!({ UNREADABLE_ARGUMENTS: truncate_chars_with_ellipsis(trimmed, 2_000) }),
     }
+}
+
+/// Tells the model why a call was not run. `None` for readable arguments.
+pub fn unreadable_arguments_error(arguments: &Value) -> Option<String> {
+    let raw = arguments.get(UNREADABLE_ARGUMENTS)?.as_str()?;
+    let reason = serde_json::from_str::<Value>(raw).err().map(|e| format!(" ({e})")).unwrap_or_default();
+    Some(format!("The arguments were not valid JSON{reason}, so the tool did not run. Call it again with one complete JSON object. Escape quotes and line breaks inside strings."))
 }
 
 const TOOL_CALL_OPEN_TAG: &str = "<tool_call>";

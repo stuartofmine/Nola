@@ -291,7 +291,7 @@ protocol AppleHandoffActions: AnyObject {
     }
 
     private func refresh(_ attempt: UUID, history: Bool = false, clearWarning: Bool = false) async throws {
-        guard let owner = authorized(attempt) else { return }
+        guard authorized(attempt) != nil else { return }
         if readInFlight {
             pendingHistoryRead = pendingHistoryRead || history
             pendingClearWarning = pendingClearWarning || clearWarning

@@ -54,7 +54,7 @@ struct MacInspectorWorkingContextView: View {
     @State private var displayedMemoryDefault: Bool?
     @State private var displayedRetrievalDefault: Bool?
     @State private var access: MacConversationPermissions?
-    @State private var accessRequest: UUID?
+    @State private var accessRequest: (id: UUID, writing: Bool)?
     @State private var accessErrorMessage: String?
 
     private var allowsLocalFileActions: Bool {
@@ -212,6 +212,10 @@ struct MacInspectorWorkingContextView: View {
             guard !resourcesOnly else { return }
             await loadConversationAccess()
         }
+        .onCoreChange([.conversationState]) {
+            guard !resourcesOnly, let owner = model.selectedConversationID else { return }
+            Task { await requestAccess(owner, .read) }
+        }
     }
 
     @ViewBuilder
@@ -243,7 +247,7 @@ struct MacInspectorWorkingContextView: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.primary)
                         .underline()
-                        .disabled(accessRequest != nil)
+                        .disabled(accessRequest?.writing == true)
                         .accessibilityIdentifier("mac-inspector-access-reset")
                     }
                     .padding(.horizontal, 7)
@@ -262,7 +266,7 @@ struct MacInspectorWorkingContextView: View {
             if let accessErrorMessage {
                 Text(accessErrorMessage)
                     .font(.caption2)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(MacDesignColor.danger)
             }
 
             LazyVGrid(
@@ -288,7 +292,7 @@ struct MacInspectorWorkingContextView: View {
                     }
                     .toggleStyle(.checkbox)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .disabled(accessRequest != nil || current == nil || current?.inherited_blocked.contains(group.rawValue) == true)
+                    .disabled(accessRequest?.writing == true || current == nil || current?.inherited_blocked.contains(group.rawValue) == true)
                     .accessibilityIdentifier("mac-inspector-access-\(group.rawValue)")
                 }
             }
@@ -309,17 +313,20 @@ struct MacInspectorWorkingContextView: View {
     }
 
     private func requestAccess(_ owner: String, _ action: MacConversationPermissions.Action) async {
-        guard model.selectedConversationID == owner, accessRequest == nil else { return }
+        guard model.selectedConversationID == owner, accessRequest?.writing != true else { return }
+        // Background reads keep the current controls usable. A write supersedes a stale read.
         let request = UUID()
-        accessRequest = request
-        defer { if accessRequest == request { accessRequest = nil } }
+        let writing: Bool
+        if case .read = action { writing = false } else { writing = true }
+        accessRequest = (request, writing)
+        defer { if accessRequest?.id == request { accessRequest = nil } }
         do {
             let updated = try await model.conversationPermissions(owner, action)
-            guard accessRequest == request, model.selectedConversationID == owner else { return }
+            guard accessRequest?.id == request, model.selectedConversationID == owner else { return }
             access = updated
             accessErrorMessage = nil
         } catch {
-            guard accessRequest == request, model.selectedConversationID == owner else { return }
+            guard accessRequest?.id == request, model.selectedConversationID == owner else { return }
             accessErrorMessage = error.localizedDescription
         }
     }

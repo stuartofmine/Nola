@@ -5,14 +5,9 @@ import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -27,9 +22,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.nola.R
 import com.nola.core.AndroidAgentPermissionMode
+import com.nola.data.local.OnCoreChange
 import com.nola.ui.screen.chat.permissionModeDescription
 import com.nola.ui.screen.chat.permissionModeLabel
 import com.nola.ui.screen.chat.reasoningEffortLabel
+import com.nola.ui.theme.NolaIcons
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +45,8 @@ internal fun AndroidBotSettingsSheet(
     val session = rememberSaveable(botId) { UUID.randomUUID().toString() }
     LaunchedEffect(session) { editor.open(session, botId) }
     if (session != editor.session) return
+    OnCoreChange("models") { editor.loadModels() }
+    OnCoreChange("agents") { editor.refreshUnedited() }
     val botCopy = rememberBotEditorStrings()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -97,7 +96,7 @@ internal fun AndroidBotSettingsSheet(
         }
     }
 
-    NolaModalBottomSheet(onDismissRequest = ::requestDismiss, sheetState = sheet) {
+    NolaModalBottomSheet(onDismissRequest = ::requestDismiss, sheetState = sheet, grouped = true) {
         Column(
             Modifier.fillMaxSize().navigationBarsPadding().imePadding()
                 .padding(horizontal = 20.dp).testTag("bot.editor"),
@@ -105,7 +104,7 @@ internal fun AndroidBotSettingsSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = ::requestDismiss, enabled = !busy, modifier = Modifier.testTag("bot.close")) {
-                    Icon(Icons.Filled.Close, stringResource(R.string.common_close))
+                    Icon(NolaIcons.Close, stringResource(R.string.common_close))
                 }
                 Text(
                     if (botId == null) botCopy("newBot") else botCopy("settings"),
@@ -127,7 +126,7 @@ internal fun AndroidBotSettingsSheet(
                 editor.original == null -> TextButton(onClick = editor::load) { Text(stringResource(R.string.common_retry)) }
                 else -> Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(NolaSpacing.lg),
                 ) {
                     BotIdentityFields(editor.draft.fields, !busy, editor::edit) {
                         try {
@@ -136,17 +135,14 @@ internal fun AndroidBotSettingsSheet(
                             photoFailed = true
                         }
                     }
-                    HorizontalDivider()
                     BotCapabilitiesEditor(
                         editor.draft.fields.capabilities,
                         { editor.edit(editor.draft.fields.copy(capabilities = it)) },
                         editor::capabilities,
                     )
-                    HorizontalDivider()
                     BotModelSettings(editor, !busy)
                     if (botId != null) {
-                        HorizontalDivider()
-                        BotWorkspaceEditor(editor, activeDoc, !busy) { activeDoc = it }
+                            BotWorkspaceEditor(editor, activeDoc, !busy) { activeDoc = it }
                         TextButton(
                             onClick = { remove = true }, enabled = !busy,
                             modifier = Modifier.fillMaxWidth().testTag("bot.remove"),
@@ -195,90 +191,57 @@ private fun BotIdentityFields(fields: BotFields, enabled: Boolean, edit: (BotFie
             }
         }
     }
-    NolaAccentPicker(fields.color, enabled, "bot.color", label = { botCopy("color.$it") }) {
-        edit(fields.copy(color = it))
+    NolaIdentityColorPicker(NolaIdentityColor.fromCore(fields.color), enabled, "bot.color") {
+        edit(fields.copy(color = it.key))
     }
-    OutlinedTextField(
+    NolaTextField(
         fields.name, { edit(fields.copy(name = it)) }, label = { Text(botCopy("botName")) },
         enabled = enabled, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("bot.name"),
     )
-    OutlinedTextField(
+    NolaTextField(
         fields.description, { edit(fields.copy(description = it)) }, label = { Text(botCopy("botRole")) },
         supportingText = { Text(botCopy("roleHint")) }, enabled = enabled, minLines = 2, maxLines = 6,
         modifier = Modifier.fillMaxWidth().testTag("bot.role"),
     )
-    OutlinedTextField(
+    NolaTextField(
         fields.tags, { edit(fields.copy(tags = it)) }, label = { Text(botCopy("tags")) },
         enabled = enabled, singleLine = true, modifier = Modifier.fillMaxWidth(),
     )
-    Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled) { edit(fields.copy(enabled = !fields.enabled)) },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(botCopy("enabled"), Modifier.weight(1f))
-        NolaSwitch(checked = fields.enabled, onCheckedChange = null, enabled = enabled)
+    NolaGroup {
+        NolaToggleRow(botCopy("enabled"), fields.enabled, { edit(fields.copy(enabled = it)) }, enabled = enabled)
     }
 }
 
-@Composable
-private fun BotOptionMenu(title: String, selected: String, choices: List<Pair<String, String>>, enabled: Boolean, change: (String) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
-        OutlinedButton(
-            onClick = { expanded = true },
-            enabled = enabled,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(choices.firstOrNull { it.first == selected }?.second ?: selected, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            Icon(Icons.Filled.ExpandMore, null)
-        }
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-            for ((id, label) in choices) {
-                DropdownMenuItem(
-                    text = { Text(label) },
-                    trailingIcon = { if (id == selected) Icon(Icons.Filled.Check, null) },
-                    onClick = { expanded = false; change(id) },
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotModelSettings(editor: BotEditorViewModel, enabled: Boolean) {
     val fields = editor.draft.fields
     val botCopy = rememberBotEditorStrings()
-    Text(botCopy("modelReasoning"), style = MaterialTheme.typography.titleMedium)
-    BotOptionMenu(
-        botCopy("model"), fields.model, listOf("" to botCopy("followDefault")) + editor.modelChoices, enabled,
-    ) { editor.edit(fields.copy(model = it)) }
-    if (editor.catalogFailed) {
-        Text(stringResource(R.string.model_connections_failed), color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = editor::loadModels) { Text(stringResource(R.string.common_retry)) }
-    }
-    val efforts = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max").map { it to reasoningEffortLabel(it) }
-    BotOptionMenu(
-        botCopy("reasoningEffort"), fields.effort, listOf("" to botCopy("automatic")) + efforts, enabled,
-    ) { editor.edit(fields.copy(effort = it)) }
-    Text(botCopy("permissionProfile"), style = MaterialTheme.typography.titleMedium)
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        NolaChoiceFilterChip(
-            fields.permission.isBlank(), { editor.edit(fields.copy(permission = "")) },
-            { Text(botCopy("inherit")) }, enabled = enabled,
+    val missing = editor.modelChoices.isNotEmpty() && fields.model.isNotBlank() && editor.modelChoices.none { it.first == fields.model }
+    val permission = AndroidAgentPermissionMode.entries.firstOrNull { it.wireValue == fields.permission }
+    NolaGroup(botCopy("modelReasoning")) {
+        NolaChoiceRow(
+            botCopy("model"), fields.model,
+            listOf("" to botCopy("followDefault")) + editor.modelChoices + (if (missing) listOf(fields.model to fields.model) else emptyList()),
+            { editor.edit(fields.copy(model = it)) }, enabled = enabled,
         )
-        for (mode in AndroidAgentPermissionMode.entries) {
-            NolaChoiceFilterChip(
-                fields.permission == mode.wireValue, { editor.edit(fields.copy(permission = mode.wireValue)) },
-                { Text(stringResource(permissionModeLabel(mode))) }, enabled = enabled,
-            )
+        if (missing) Text(botCopy("missingModel"), Modifier.padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.sm),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        if (editor.catalogFailed) Row(Modifier.padding(start = NolaSpacing.lg), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.model_connections_failed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = editor::loadModels) { Text(stringResource(R.string.common_retry)) }
         }
-    }
-    AndroidAgentPermissionMode.entries.firstOrNull { it.wireValue == fields.permission }?.let {
-        Text(stringResource(permissionModeDescription(it)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        NolaGroupDivider()
+        NolaChoiceRow(
+            botCopy("reasoningEffort"), fields.effort,
+            listOf("" to botCopy("automatic")) + listOf("none", "minimal", "low", "medium", "high", "xhigh", "max").map { it to reasoningEffortLabel(it) },
+            { editor.edit(fields.copy(effort = it)) }, enabled = enabled,
+        )
+        NolaGroupDivider()
+        NolaChoiceRow(
+            botCopy("permissionProfile"), fields.permission,
+            listOf("" to botCopy("inherit")) + AndroidAgentPermissionMode.entries.map { it.wireValue to stringResource(permissionModeLabel(it)) },
+            { editor.edit(fields.copy(permission = it)) }, enabled = enabled, detail = permission?.let { stringResource(permissionModeDescription(it)) },
+        )
     }
 }
 
@@ -286,7 +249,7 @@ private fun BotModelSettings(editor: BotEditorViewModel, enabled: Boolean) {
 @Composable
 private fun BotWorkspaceEditor(editor: BotEditorViewModel, active: BotDocument, enabled: Boolean, select: (BotDocument) -> Unit) {
     val botCopy = rememberBotEditorStrings()
-    Text(botCopy("docs"), style = MaterialTheme.typography.titleMedium)
+    Text(botCopy("docs"), Modifier.padding(start = NolaSpacing.xs), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (doc in BotDocument.entries) {
             val changed = editor.draft.docs[doc] != editor.original?.docs?.get(doc)
@@ -298,7 +261,7 @@ private fun BotWorkspaceEditor(editor: BotEditorViewModel, active: BotDocument, 
         }
     }
     key(active) {
-        OutlinedTextField(
+        NolaTextField(
             editor.draft.docs.getValue(active), { editor.editDoc(active, it) },
             label = { Text(active.fileName) }, minLines = 5, maxLines = 10, enabled = enabled,
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
@@ -320,11 +283,11 @@ private fun BotDocumentReview(editor: BotEditorViewModel, conflict: BotDocConfli
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(botCopy("reviewConflict", "doc" to conflict.doc.fileName))
-                OutlinedTextField(
+                NolaTextField(
                     conflict.latest, {}, readOnly = true, maxLines = 6,
                     label = { Text(botCopy("latest")) }, modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                NolaTextField(
                     editor.draft.docs.getValue(conflict.doc), { editor.editDoc(conflict.doc, it) },
                     label = { Text(botCopy("unsaved")) }, minLines = 3, maxLines = 6,
                     modifier = Modifier.fillMaxWidth().testTag("bot.reviewDraft"),

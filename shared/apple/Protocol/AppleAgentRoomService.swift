@@ -236,16 +236,17 @@ nonisolated final class AppleAgentRoomService: Sendable {
         try command(["type": .string("deactivate"), "room_id": .string(room.room.id),
                      "participant_id": .string(participantID), "expected_revision": .signedInteger(room.revision), "at_ms": timestamp])
     }
-    func createAgent(id: String = UUID().uuidString.lowercased(), name: String, description: String, defaults: RoomJSON, directory: Directory) throws -> Directory {
+    func createAgent(id: String = UUID().uuidString.lowercased(), name: String, description: String, color: AppleIdentityColor = .blue, defaults: RoomJSON, directory: Directory) throws -> Directory {
         try command(["type": .string("configure_agent"), "input": .object([
-            "id": .string(id), "name": .string(name), "description": .string(description),
+            "id": .string(id), "name": .string(name), "description": .string(description), "color": .string(color.rawValue),
             "expected_directory_revision": directory.revision.map(RoomJSON.signedInteger) ?? .null,
             "expected_agent_revision": .null, "defaults": defaults, "availability": .string("active"), "updated_at_ms": timestamp,
         ])])
     }
-    func updateAgent(_ agent: Agent, name: String, description: String, availability: String, directory: Directory, defaults: RoomJSON? = nil) throws -> Directory {
+    func updateAgent(_ agent: Agent, name: String, description: String, color: AppleIdentityColor? = nil, availability: String, directory: Directory, defaults: RoomJSON? = nil) throws -> Directory {
         try command(["type": .string("configure_agent"), "input": .object([
             "id": .string(agent.id), "name": .string(name), "description": .string(description),
+            "color": .string((color ?? agent.identityColor).rawValue),
             "expected_directory_revision": directory.revision.map(RoomJSON.signedInteger) ?? .null,
             "expected_agent_revision": .signedInteger(agent.revision), "defaults": defaults ?? agent.defaults,
             "availability": .string(availability), "updated_at_ms": timestamp,
@@ -793,8 +794,9 @@ nonisolated enum IOSExpertInstructionProducer {
         let data = try AppleJSONCodec.encoder.encode(defaults)
         guard let values = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw IOSApplicationRuntimeError.invalidResponse }
         let key = IOSConversationGenerationOverride.modelKey(for: model)
-        if let overrides = values["modelOverrides"] as? [String: Any], overrides[key] != nil {
-            parameters = try ConversationParameterSnapshot.applyingOverrides(String(decoding: data, as: UTF8.self), modelKey: key, to: parameters)
+        if let raw = (values["modelOverrides"] as? [String: Any])?[key] {
+            guard let overrides = raw as? [String: Any] else { throw IOSApplicationRuntimeError.invalidResponse }
+            parameters = try ConversationParameterSnapshot.applyingOverrides(overrides, to: parameters)
         }
         if let limit = values["contextLimitOverride"] as? Int { parameters.maxContextLength = limit }
         parameters = try ConversationParameterSnapshot.applyingPresentation(presentation, to: parameters)

@@ -138,21 +138,21 @@
     .recall-panel { gap: 16px; }
     .search-section, .hit-list { gap: 8px; }
     .search-form, .doc-hit-card { gap: 6px; }
-    h3 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
-    .search-form input { width: 100%; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--content); font-size: 12px; }
-    .search-btn { min-height: 30px; padding: 4px 14px; font-size: 12px; border-radius: 999px; align-self: flex-start; }
+    h3 { margin: 0; font-size: var(--text-caption); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+    .search-form input { width: 100%; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--content); font-size: var(--text-caption); }
+    .search-btn { min-height: 30px; padding: 4px 14px; font-size: var(--text-caption); border-radius: 999px; align-self: flex-start; }
     .hit-list { list-style: none; margin: 0; padding: 0; }
-    .hit-card, .doc-hit-card { padding: 12px 14px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); font-size: 12px; }
+    .hit-card, .doc-hit-card { padding: 12px 14px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); font-size: var(--text-caption); }
     .hit-card { gap: 4px; width: 100%; color: var(--content); text-align: start; cursor: pointer; }
     .hit-card:hover { border-color: var(--primary); }
-    .hit-card small { font-size: 11px; color: var(--muted); }
+    .hit-card small { font-size: var(--text-micro); color: var(--muted); }
     .doc-hit-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .doc-hit-head strong { min-width: 0; overflow-wrap: anywhere; }
-    .doc-badge { flex: none; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--glass-rim); font-size: 10px; color: var(--muted); }
-    .doc-path { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
-    .hit-snippet { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .reader-btn { align-self: flex-start; min-height: 28px; padding: 3px 12px; font-size: 11px; border-radius: 999px; }
-    .search-muted { margin: 0; font-size: 12px; color: var(--muted); }
-    .search-error { margin: 0; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); font-size: 12px; }
+    .doc-badge { flex: none; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--glass-rim); font-size: var(--text-micro); color: var(--muted); }
+    .doc-path { font-size: var(--text-micro); color: var(--muted); overflow-wrap: anywhere; }
+    .hit-snippet { margin: 0; font-size: var(--text-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .reader-btn { align-self: flex-start; min-height: 28px; padding: 3px 12px; font-size: var(--text-micro); border-radius: 999px; }
+    .search-muted { margin: 0; font-size: var(--text-caption); color: var(--muted); }
+    .search-error { margin: 0; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); font-size: var(--text-caption); }
     @media (pointer: coarse), (max-width: 760px) { .search-btn, .reader-btn { min-height: 44px; } }
 </style>

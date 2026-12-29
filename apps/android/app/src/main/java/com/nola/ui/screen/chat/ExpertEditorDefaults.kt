@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.domain.model.ExternalAgents
 import kotlinx.serialization.json.*
 
 /** Complete configure_agent payload, preserving preferences the editor did not change.
  * An explicit default removes the selected ID; it never invents a None value. */
 internal fun expertExecutorBinding(backendID: String, model: com.nola.data.remote.dto.ExecutionBackendModelDto? = null): JsonObject =
     buildJsonObject {
-        put("backend", if (backendID == "open_code") "opencode" else backendID)
+        put("backend", ExternalAgents.find(backendID)?.id ?: backendID)
         model?.let {
             put("model", it.id)
             if (backendID == "codex") it.providerId?.let { provider -> put("model_provider", provider) }

@@ -1789,6 +1789,11 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         }
     }
 
+    @MainActor private var timelineModelChoices: ChatModelChoices {
+        ChatModelChoices(selectedModel: nil, modelCatalog: .init(profiles: []),
+                         hybridDeviceToolsEnabled: false, onConfigure: {}, onSelectModel: { _ in })
+    }
+
     @MainActor
     func testTimelineFirstPaintWithoutGesture() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -1817,8 +1822,9 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
                 window.backgroundColor = .systemBackground
                 let page = ChatMessageTimeline(conversationID: conversation, messages: history,
-                    activeAssistantMessageID: nil, retrievalInProgress: false, hasModels: true,
-                    selectedModel: nil, hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
+                    activeAssistantMessageID: nil, retrievalInProgress: false,
+                    modelChoices: timelineModelChoices, modelNotice: nil,
+                    hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
                     pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
                     onSuggestion: { _ in }, onPrimaryAction: {}, onHostPermissionDecision: { _, _ in },
                     readingPositions: positions, hasEarlierHistory: true, onLoadEarlier: {
@@ -1886,8 +1892,9 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 VStack(spacing: 0) {
                     ChatMessageTimeline(conversationID: conversation,
                         messages: history + [ChatMessage(id: reply, role: .assistant, content: answer)],
-                        activeAssistantMessageID: reply, retrievalInProgress: false, hasModels: true,
-                        selectedModel: nil, hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
+                        activeAssistantMessageID: reply, retrievalInProgress: false,
+                        modelChoices: timelineModelChoices, modelNotice: nil,
+                        hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
                         pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
                         onSuggestion: { _ in }, onPrimaryAction: {}, onHostPermissionDecision: { _, _ in })
                     ChatComposer(inputText: .constant(""), attachments: [], attachmentMessage: nil,

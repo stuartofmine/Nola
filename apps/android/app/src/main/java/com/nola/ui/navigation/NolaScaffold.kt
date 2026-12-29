@@ -25,7 +25,9 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import com.nola.R
+import com.nola.data.local.OnCoreChange
 import com.nola.ui.components.*
+import com.nola.ui.screen.scheduled.AutomationFollowViewModel
 import com.nola.ui.screen.activity.*
 import com.nola.ui.screen.chat.*
 import com.nola.ui.screen.home.*
@@ -33,6 +35,7 @@ import com.nola.ui.screen.intelligence.*
 import com.nola.ui.screen.models.ConnectionSection
 import com.nola.ui.screen.models.ModelsScreen
 import com.nola.ui.screen.settings.SettingsScreen
+import com.nola.ui.theme.NolaConcepts
 
 enum class NolaTab(val route: String, val labelRes: Int) {
     Chat("chat", R.string.tab_chat),
@@ -78,6 +81,11 @@ fun NolaScaffold(
     val pendingActivityCount = activityState.pendingCount
     LaunchedEffect(activityViewModel, welcomeSection) {
         if (welcomeSection == null) activityViewModel.resumeCurrent()
+    }
+    if (welcomeSection == null) {
+        val automations: AutomationFollowViewModel = hiltViewModel()
+        OnCoreChange("activity") { activityViewModel.follow() }
+        OnCoreChange("automations") { automations.follow() }
     }
     var chatDetailVisible by rememberSaveable { mutableStateOf(false) }
     var settingsDetailVisible by rememberSaveable { mutableStateOf(false) }
@@ -204,8 +212,8 @@ private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
                 ) {
                     Box(
-                        Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(NolaDialogTokens.primaryCtaContainerColor)
-                            .border(0.75.dp, NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(11.dp)),
+                        Modifier.size(34.dp).clip(RoundedCornerShape(NolaRadius.md)).background(NolaDialogTokens.primaryCtaContainerColor)
+                            .border(0.75.dp, NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(NolaRadius.md)),
                         contentAlignment = Alignment.Center,
                     ) { Text("n", color = NolaDialogTokens.primaryCtaContentColor, fontWeight = FontWeight.Bold) }
                     AnimatedVisibility(expanded, enter = fadeIn(tween(NolaMotion.base, easing = NolaMotion.emphasizedEasing)), exit = fadeOut(tween(NolaMotion.fast))) {
@@ -236,7 +244,7 @@ private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit
 private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Boolean, showBadgeDot: Boolean = false, onClick: () -> Unit) {
     val selectionBackground by animateColorAsState(if (selected) NolaColors.sideNavSelectionPill else Color.Transparent, tween(NolaMotion.fast), label = "sideNavigationBackground")
     val contentColor = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-    val pillShape = RoundedCornerShape(999.dp)
+    val pillShape = RoundedCornerShape(NolaRadius.pill)
     val interactionSource = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 3.dp).nolaTactilePress(interactionSource, pressedScale = 0.93f)
@@ -258,16 +266,17 @@ private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Bo
 
 @Composable
 private fun NolaTabIcon(tab: NolaTab, contentDescription: String?, tint: Color? = null, showBadgeDot: Boolean = false, modifier: Modifier = Modifier) {
-    val iconRes = when (tab) {
-        NolaTab.Chat -> R.drawable.nola_chat
-        NolaTab.Workbench, NolaTab.Information -> R.drawable.nola_folder
-        NolaTab.Intelligence -> R.drawable.nola_execution
-        NolaTab.Connections -> R.drawable.nola_link
-        NolaTab.Models -> R.drawable.nola_models
-        NolaTab.Settings -> R.drawable.nola_settings
+    val icon = when (tab) {
+        NolaTab.Chat -> NolaConcepts.Chats
+        NolaTab.Workbench -> NolaConcepts.Workspace
+        NolaTab.Information -> NolaConcepts.Sources
+        NolaTab.Intelligence -> NolaConcepts.Capabilities
+        NolaTab.Connections -> NolaConcepts.Connections
+        NolaTab.Models -> NolaConcepts.Models
+        NolaTab.Settings -> NolaConcepts.Settings
     }
     Box(contentAlignment = Alignment.Center) {
-        Icon(painterResource(iconRes), contentDescription, tint = tint ?: LocalContentColor.current, modifier = modifier)
+        Icon(icon, contentDescription, tint = tint ?: LocalContentColor.current, modifier = modifier)
         if (showBadgeDot) Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error).testTag("navigation.activity.badge"))
     }
 }

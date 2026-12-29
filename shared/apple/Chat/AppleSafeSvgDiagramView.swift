@@ -339,7 +339,7 @@ struct AppleSafeSvgDiagramView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68)))
+                    .foregroundStyle(copied ? Color("NolaSuccess") : (colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68)))
                     .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
                     #if os(macOS)
                     .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
@@ -409,7 +409,7 @@ struct AppleSafeSvgDiagramView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68)))
+                        .foregroundStyle(copied ? Color("NolaSuccess") : (colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68)))
                         .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
                         #if os(macOS)
                         .help(copied ? String(localized: "Copied") : String(localized: "Copy"))

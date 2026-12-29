@@ -306,7 +306,7 @@
     }
     @keyframes device-busy { to { transform: rotate(360deg); } }
     .badge-count {
-        font-size: 12px;
+        font-size: var(--text-caption);
         font-weight: 600;
         font-variant-numeric: tabular-nums;
     }
@@ -341,21 +341,21 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        font-size: 12.5px;
+        font-size: var(--text-detail);
     }
     .pop-link {
         border: 0;
         background: transparent;
         color: color-mix(in srgb, var(--info) 80%, var(--content));
         box-shadow: none;
-        font-size: 12px;
+        font-size: var(--text-caption);
         font-weight: 500;
         cursor: pointer;
         padding: 2px 4px;
     }
 
     .pop-section-title {
-        font-size: 11px;
+        font-size: var(--text-micro);
         font-weight: 600;
         color: var(--muted);
         text-transform: uppercase;
@@ -399,11 +399,11 @@
     .pop-os-icon.icon-invoked { color: var(--info); border-color: color-mix(in srgb, var(--info) 34%, transparent); }
 
     .pop-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    .pop-name { font-size: 12.5px; font-weight: 600; color: var(--content); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .pop-sub { overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+    .pop-name { font-size: var(--text-detail); font-weight: 600; color: var(--content); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pop-sub { overflow-wrap: anywhere; font-size: var(--text-micro); color: var(--muted); }
     .pop-active-cmd {
         font-family: var(--font-code, monospace);
-        font-size: 10.5px;
+        font-size: var(--text-micro);
         color: var(--content);
         opacity: 0.85;
         overflow: hidden;
@@ -418,7 +418,7 @@
         gap: 5px;
         padding: 2px 8px;
         border-radius: 999px;
-        font-size: 11px;
+        font-size: var(--text-micro);
         font-weight: 600;
         white-space: nowrap;
         flex: none;
@@ -437,7 +437,7 @@
         animation: nola-node-pulse 1.2s ease-in-out infinite;
     }
 
-    .pop-empty { margin: 0; font-size: 12px; color: var(--muted); }
+    .pop-empty { margin: 0; font-size: var(--text-caption); color: var(--muted); }
 
     @keyframes nola-node-pulse {
         0%, 100% { opacity: 1; transform: scale(1); }
@@ -451,10 +451,13 @@
 
     @media (max-width: 760px) {
         .nodes-trigger {
-            height: 34px;
+            height: 44px;
+            min-width: 44px;
             padding: 0 11px;
             gap: 7px;
         }
+        /* At rest this is one quiet toolbar icon. Sharing and running keep their tint. */
+        .nodes-trigger:not(.is-sharing, .is-invoked) { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
         .nodes-sheet-backdrop {
             display: block;
             position: fixed;
@@ -487,13 +490,13 @@
             background: var(--hairline);
             margin: 0 auto 2px;
         }
-        .pop-header { font-size: 15px; }
-        .pop-link { font-size: 13.5px; padding: 6px 4px; }
+        .pop-header { font-size: var(--text-section); }
+        .pop-link { font-size: var(--text-panel); padding: 6px 4px; }
         .pop-row { padding: 11px 12px; border-radius: 13px; }
         .pop-os-icon { width: 34px; height: 34px; border-radius: 10px; }
-        .pop-name { font-size: 14px; }
-        .pop-sub { overflow-wrap: anywhere; font-size: 12px; }
-        .pop-active-cmd { max-width: 210px; font-size: 11.5px; }
-        .pop-state-badge { padding: 4px 10px; font-size: 11.5px; }
+        .pop-name { font-size: var(--text-panel); }
+        .pop-sub { overflow-wrap: anywhere; font-size: var(--text-caption); }
+        .pop-active-cmd { max-width: 210px; font-size: var(--text-caption); }
+        .pop-state-badge { padding: 4px 10px; font-size: var(--text-caption); }
     }
 </style>

@@ -148,11 +148,11 @@ internal fun InlineExpertMention.matchesHistory(child: com.nola.data.repository.
 }
 
 /** Equal names and roles still need a visible distinction in the picker. */
-internal fun mentionDescriptions(agents: List<com.nola.data.repository.PersistentAgent>): Map<String, String> =
+internal fun mentionDescriptions(agents: List<com.nola.data.repository.PersistentAgent>, language: String): Map<String, String> =
     agents.groupBy { it.name to it.description }.values.flatMap { group ->
-        if (group.size == 1) listOf(group.first().let { it.id to it.description })
+        if (group.size == 1) listOf(group.first().let { it.id to it.shownDescription(language) })
         else {
             val length = (4..group.maxOf { it.id.length }).firstOrNull { size -> group.map { it.id.takeLast(size) }.distinct().size == group.size }
-            group.map { agent -> agent.id to listOf(agent.description, "#" + agent.id.takeLast(length ?: agent.id.length)).filter(String::isNotBlank).joinToString(" · ") }
+            group.map { agent -> agent.id to listOf(agent.shownDescription(language), "#" + agent.id.takeLast(length ?: agent.id.length)).filter(String::isNotBlank).joinToString(" · ") }
         }
     }.toMap()

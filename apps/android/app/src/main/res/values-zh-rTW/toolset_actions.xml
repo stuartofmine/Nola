@@ -2,14 +2,8 @@
 <resources>
     <string name="toolset_ui_edit">編輯</string>
     <string name="toolset_ui_duplicate">製作副本</string>
-    <string name="toolset_ui_advanced">進階設定</string>
     <string name="toolset_ui_search">搜尋工具</string>
     <string name="toolset_ui_excluded">排除工具</string>
-    <string name="toolset_ui_newexpert">建立專家</string>
-    <string name="toolset_ui_templates">內建專家</string>
-    <string name="toolset_ui_mine">我的專家</string>
-    <string name="toolset_ui_name">名稱</string>
-    <string name="toolset_ui_responsibility">職責</string>
     <string name="toolset_ui_sets">工具集</string>
     <string name="toolset_ui_default_set">預設工具</string>
     <string name="toolset_ui_inherit">使用預設工具</string>

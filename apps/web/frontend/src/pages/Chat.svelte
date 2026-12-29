@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount, tick, untrack } from 'svelte';
     import { fade, fly, slide } from 'svelte/transition';
     import { SvelteMap } from 'svelte/reactivity';
@@ -49,7 +50,7 @@
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
-    import { bundledSlashCommands, splitComposerCommand, commandFeedback, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, type SlashCommandItem } from '../lib/slashCommands';
+    import { bundledSlashCommands, splitComposerCommand, commandFeedback, currentCommandName, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, findSlashCommand, needsArgument, type SlashCommandItem } from '../lib/slashCommands';
     import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
     import { formatDisplayError, isEmptyAssistantMessage, settleInterruptedToolCalls, mergeCanonicalWithPartialAssistant, nextPastedTextFilename, processAttachmentFiles, shouldConvertPastedTextToFile } from '../lib/chatHelpers';
     import { pushToast } from '../lib/toast';
@@ -58,14 +59,15 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { composerHeightFor } from '../lib/composerSize';
     import { inspectorUsesOverlay, layoutDefaults, setWorkspaceWidth, visiblePanelWidths, workspaceWidths } from '../lib/workspaceLayout';
-    import { botAccentColor, botAvatarInitial, expertAccentPalette, expertBubbleColor, expertBubblePalette, observeExpertBubbleColors } from '../lib/expertBubbleColors';
+    import { avatarInitial } from '../lib/avatarInitial';
+    import { identitySolid } from '../lib/identityColors';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
         cancelV2Turn, compactV2Conversation, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
-        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, fetchV2ExpertCatalog, expertDisplay, type ExpertLabels, formatPermissionSummary,
+        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, expertDisplay, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
@@ -83,6 +85,11 @@
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
     import { INSPECTOR_REGIONS, type InspectorRegion } from '../lib/inspectorTabs';
+    import CommandPalette from '../components/CommandPalette.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
+    import { isShortcut, shortcutLabel, type PaletteCommand } from '../lib/commandPalette';
+    import { utilityDestinations, workspaceDestinations } from '../lib/workspaceDestinations';
+    import { settingsCategories, settingsCategoryIcons } from '../lib/settingsCategories';
     import DesktopPluginNavigation from '../components/DesktopPluginNavigation.svelte';
     import { desktopPluginPath, extractPluginPageId, localizedPluginPageTitle, openChatWithPromptEvent, type DesktopPluginPage, type OpenChatWithPromptDetail } from '../lib/desktopPluginPages';
     import PanelResizeHandle from '../components/PanelResizeHandle.svelte';
@@ -131,6 +138,57 @@
         }, 350);
     }
 
+    let palette = $state<CommandPalette>();
+    let runInChat = $state.raw<() => void>();
+    const inDesktopApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    const paletteCommands = $derived.by((): PaletteCommand[] => {
+        const conversation = t($locale, 'commandPalette.sectionActions'), view = t($locale, 'commandPalette.sectionView');
+        const go = t($locale, 'commandPalette.sectionDestinations'), settings = t($locale, 'shell.settings');
+        const inChat = (run: () => void) => () => { if (!isConversationTabActive) handleSelectContentTab(conversationTabKey); runInChat = run; };
+        return [
+            { id: 'new', section: conversation, label: t($locale, 'shell.conversations.new'), icon: 'edit', keywords: 'new',
+                shortcut: inDesktopApp ? shortcutLabel('N') : undefined, run: () => void createFromSidebar() },
+            ...(shielded ? [] : [{ id: 'write', section: conversation, label: t($locale, 'commandPalette.focusComposer'), icon: 'chat', keywords: 'message', run: inChat(() => void focusComposerEnd()) }] as const),
+            ...(active && !shielded ? [
+                { id: 'find', section: conversation, label: t($locale, 'chatPage.searchConversation'), icon: 'search', keywords: 'find', run: inChat(openTranscriptSearch) },
+                { id: 'side', section: conversation, label: t($locale, 'chatConversations.sideTitle'), icon: 'question', keywords: 'btw', run: inChat(() => openSideQuestion()) },
+            ] as const : []),
+            ...(viewportWidth > 760 ? [{ id: 'sidebar', section: view, label: t($locale, 'shell.toggleSidebar'), icon: 'sidebar', keywords: 'sidebar', shortcut: shortcutLabel('B'),
+                run: () => { sidebarOpen = !sidebarOpen; } }] as const : []),
+            ...(shielded ? [] : INSPECTOR_REGIONS.map(region => ({ id: region.id, section: view, label: t($locale, region.labelKey), icon: inspectorIcons[region.id], keywords: region.id,
+                run: inChat(() => toggleInspectorRegion(region.id)) }))),
+            { id: 'appearance', section: view, label: t($locale, 'shell.toggleAppearance'), icon: $darkAppearance ? 'sun' : 'moon', keywords: 'theme dark light', run: toggleAppearance },
+            // Settings are listed one by one below.
+            ...[...workspaceDestinations, utilityDestinations.connections].map(({ path, icon, labelKey }) => ({ id: path, section: go, label: t($locale, labelKey), icon, keywords: path, run: () => openManagementTab(path) })),
+            // Connections already have a page of their own above.
+            ...settingsCategories.filter(category => category !== 'connections').map(category => ({ id: `settings-${category}`, section: settings,
+                label: t($locale, `settings.category.${category}`), icon: settingsCategoryIcons[category], keywords: `settings ${category}`,
+                shortcut: category === 'general' ? shortcutLabel(',') : undefined, run: () => openManagementTab(`/settings?section=${category}`) })),
+        ];
+    });
+    function paletteChats(query: string): PaletteCommand[] {
+        return (conversationManager?.find(query, query ? 8 : 5) ?? []).map(({ conversation, title, preview }) => ({
+            id: `chat-${conversation.conversationId}`, section: t($locale, 'commandPalette.conversations'), label: title, detail: preview,
+            icon: conversation.botId ? conceptIcons.bots : conceptIcons.chats, run: () => {
+                if (!isConversationTabActive) handleSelectContentTab(conversationTabKey);
+                const opened = conversation.conversationId === active?.conversationId ? Promise.resolve() : openConversation(conversation);
+                void Promise.resolve(opened).then(() => { runInChat = () => void focusComposerEnd(); });
+            },
+        }));
+    }
+    /** Returns whether the key was one of ours. */
+    function runShortcut(event: KeyboardEvent): boolean {
+        if (isShortcut(event, 'k')) { if (!document.querySelector('dialog:modal:not(.command-palette)')) palette?.toggle(); }
+        else if (document.querySelector('dialog:modal')) return false;
+        else if (isShortcut(event, 'b') && viewportWidth > 760) sidebarOpen = !sidebarOpen;
+        else if (isShortcut(event, ',')) openManagementTab('/settings?section=general');
+        // Browsers keep this one for a new window.
+        else if (inDesktopApp && isShortcut(event, 'n')) void createFromSidebar();
+        else return false;
+        return true;
+    }
+
+    const inspectorIcons = { tasks: conceptIcons.tasks, artifacts: conceptIcons.artifacts, context: conceptIcons.context } as const satisfies Record<InspectorRegion, string>;
     function toggleInspectorRegion(region: InspectorRegion) {
         if (inspectorOpen && inspectorTab === region) closeInspector();
         else { inspectorTab = region; inspectorOpen = true; }
@@ -792,6 +850,7 @@
     let selectedExternalModelId = $state(initialExternalDefault?.modelId ?? '');
     let defaultPermissionProfile = $state<V2PermissionProfile | null>(null);
     let newChatPermissionTouched = $state(false);
+    let newChatRuntimeTouched = false;
     let permissionProfile = $state<V2PermissionProfile | null>(null);
     // Keep an unconfirmed edit attached to its owner, even when navigating away during a write.
     const permissionChanges = new SvelteMap<string, { profile: V2PermissionProfile; request?: Promise<V2ConversationRuntimeSnapshot> }>();
@@ -950,7 +1009,6 @@
 
     // @ Expert mention picker & Rooms
     let availableExperts = $state<V2Expert[]>([]);
-    let expertLabels = $state.raw<ExpertLabels>(new Map());
     let availableRooms = $state<V2AgentRoom[]>([]);
     let attachedRoom = $state<V2AgentRoom | null>(null);
     let hostId = $state('local');
@@ -965,7 +1023,6 @@
         !isLoopbackBrowserHost && Boolean(hostId && hostId !== 'local' && !hostId.startsWith('local:')),
     );
     let expertManagerOpen = $state(false);
-    let expertColorVersion = $state(0);
     let expertDirectoryRequest = $state.raw<AbortController>();
     let expertsLoaded = $state(false);
     let expertDirectoryFailed = $state(false);
@@ -1020,6 +1077,7 @@
         const set = availableToolsets.find(s => s.id === id);
         return set ? localizedChatToolset(set, 'name') : t($locale, 'customTools.unavailable');
     }));
+    const toolsetMissing = $derived(toolsetsLoaded && activeToolsetIds.some(id => !availableToolsets.some(s => s.id === id)));
     const toolsetSummary = $derived(selectedSetNames.join(' · ') || t($locale, 'customTools.defaultSet'));
     const accessSummary = $derived([accessLabel, toolsetSummary].join(' · '));
     const hasReadOnlySet = $derived(availableToolsets.some(s => s.read_only_only && activeToolsetIds.includes(s.id)));
@@ -1042,19 +1100,8 @@
     let workspaceSaving = $state(false);
 
     // Slash command autocomplete popup (Core-converged CLI-style commands)
-    const webCommandPaletteItem: SlashCommandItem = {
-        command: '/command',
-        usage: '/command',
-        descriptionKey: 'chatPage.slashCommands',
-        acceptsArgument: false,
-        allowMidRun: true,
-        requiresActiveConversation: false,
-        category: 'session',
-    };
     let hostCatalog = $state.raw<{locale: string; items: readonly SlashCommandItem[]} | null>(null);
-    const knownCommands = $derived([webCommandPaletteItem, ...(
-        hostCatalog?.locale === $locale ? hostCatalog.items : bundledSlashCommands($locale)
-    )]);
+    const knownCommands = $derived(hostCatalog?.locale === $locale ? hostCatalog.items : bundledSlashCommands($locale));
     const slashCatalog = $derived(knownCommands.filter(item =>
         (!(streaming || cancelling || sending) || item.allowMidRun) && (active || !item.requiresActiveConversation)));
     let slashCommandResult = $state<{ title: string; output: string } | null>(null);
@@ -1067,9 +1114,12 @@
     const filteredSlashCommands = $derived.by(() => {
         if (!slashPickerOpen) return [];
         const matches = filterSlashCommands(slashQuery, slashCatalog);
-        return slashQuery.trim() === '' ? matches.filter(item => item.command !== '/command') : matches;
+        // Text that is already there becomes the argument, so nothing gets lost.
+        return writtenText ? matches.filter(item => item.acceptsArgument) : matches;
     });
     const commandDraft = $derived(splitComposerCommand(draft));
+    /** The text in the composer, without a command in front of it. */
+    const writtenText = $derived((commandDraft?.argument ?? draft).trim());
     const queueHasExtras = $derived(importingFiles || attachments.length > 0 || selectedExperts.length > 0);
     const queueHint = $derived.by(() => {
         if (commandDraft?.name === '/now' && !commandDraft.argument)
@@ -1091,7 +1141,7 @@
         const controller = new AbortController();
         void fetchCoreSlashCommands(currentLocale, false, controller.signal).then(items => {
             if (!controller.signal.aborted) {
-                hostCatalog = { locale: currentLocale, items: items.filter(item => item.command !== '/command') };
+                hostCatalog = { locale: currentLocale, items };
             }
         }).catch(() => { if (!controller.signal.aborted) hostCatalog = null; });
         return () => controller.abort();
@@ -1204,7 +1254,7 @@
         return availableExperts.filter(exp => {
             if (exp.enabled === false || selectedIds.has(exp.id)) return false;
             if (!q) return true;
-            const display = expertDisplay(exp, expertLabels, $locale);
+            const display = expertDisplay(exp, $locale);
             return [exp.name, exp.id, exp.description, display.name, display.description].some(v => v?.toLowerCase().includes(q));
         });
     });
@@ -1267,6 +1317,13 @@
             }
             handoff.show(visible);
         });
+    });
+    // The chat takes no input until its owner is known, which is checked again
+    // each time it comes back into view.
+    $effect(() => {
+        const run = runInChat;
+        if (!run || !isConversationTabActive || handoff.checking) return;
+        untrack(() => { runInChat = undefined; if (!shielded) void tick().then(run); });
     });
     const activeTabTitle = $derived(displayConversationTitle(active?.title, t($locale, 'shell.conversations.new')));
     const ownerKey = $derived(active?.conversationId ?? 'workspace');
@@ -1811,6 +1868,8 @@
         }
         if (streaming) explicitLiveFollow = true;
         void scrollToBottom(true);
+        // The button goes away. A touch screen would open its keyboard here.
+        if (!window.matchMedia('(pointer: coarse)').matches) composerEl?.focus({ preventScroll: true });
     }
 
     /** Stop observing without accidentally cancelling the Host run. */
@@ -1917,9 +1976,8 @@
         const { signal } = expertDirectoryRequest;
         expertDirectoryFailed = false;
         try {
-            const dir = forceRefresh ? await fetchV2ExpertCatalog(signal) : await fetchV2AgentRoomsDirectory(signal);
+            const dir = await fetchV2AgentRoomsDirectory(signal);
             if (signal.aborted) return;
-            if ('labels' in dir && dir.labels instanceof Map) expertLabels = dir.labels;
             hostId = dir.hostId;
             availableExperts = dir.experts;
             availableRooms = dir.rooms;
@@ -1937,16 +1995,11 @@
         }
     }
 
-    function resolveExpertAccent(expertId?: string, expertName?: string, explicitColor?: string) {
-        void expertColorVersion;
-        const key = expertId || expertName || 'expert';
-        const color = expertBubbleColor(hostId, key, explicitColor);
-        return {
-            accent: expertAccentPalette[color],
-            light: expertBubblePalette[color][0],
-            dark: expertBubblePalette[color][1],
-        };
-    }
+    /** Core owns the colours, so a changed one also reaches the replies above. */
+    const expertColor = (id?: string, name?: string) =>
+        availableExperts.find(expert => id ? expert.id === id : expert.name === name)?.color;
+    const showsExperts = $derived(messages.some(msg => msg.expertId || msg.expertReplies?.length));
+    $effect(() => { if (showsExperts) untrack(() => void ensureExpertsLoaded()); });
 
     async function handlePlanDecision(action: 'approve' | 'reject' | 'clear') {
         if (!active || planBusy) return;
@@ -2393,16 +2446,18 @@
 
     function closeSlashPicker(restoreFocus = false) { slashPickerOpen = false; slashQuery = ''; slashHighlightIdx = 0; if (restoreFocus) composerEl?.focus(); }
 
+    async function writeSlashCommand(item: SlashCommandItem) {
+        draft = `${item.command} ${writtenText}`;
+        closeSlashPicker();
+        saveDraftForKey(currentDraftKey());
+        await focusComposerEnd();
+    }
+
     async function selectSlashCommand(item: SlashCommandItem) {
         if (shielded || (item.requiresActiveConversation && !active)) return;
+        if (writtenText || needsArgument(item) && item.command !== '/btw') { await writeSlashCommand(item); return; }
         if (item.command === '/btw') { openSideQuestion('', true); return; }
         closeSlashPicker();
-        if (item.acceptsArgument) {
-            draft = `${item.command} `;
-            saveDraftForKey(currentDraftKey());
-            await focusComposerEnd();
-            return;
-        }
         draft = item.command;
         saveDraftForKey(currentDraftKey());
         await send();
@@ -2463,7 +2518,7 @@
 
     function toggleAccess() {
         accessOpen = !accessOpen;
-        setsExpanded = false;
+        setsExpanded = toolsetMissing;
         if (accessOpen) {
             closeSlashPicker();
             void tick().then(() => accessPanel?.querySelector<HTMLElement>('select:enabled, summary')?.focus({ preventScroll: true }));
@@ -2487,8 +2542,11 @@
         } finally { if (serial === generation) toolsetSaving = false; }
     }
 
-    const toggleConversationToolset = (id: string) =>
-        void updateActiveToolsets(activeToolsetIds.includes(id) ? activeToolsetIds.filter(i => i !== id) : [...activeToolsetIds, id]);
+    // Choosing a set also drops one that was removed since; keeping it would leave the model without tools.
+    const toggleConversationToolset = (id: string) => {
+        const kept = activeToolsetIds.filter(i => i !== id && availableToolsets.some(set => set.id === i));
+        void updateActiveToolsets(activeToolsetIds.includes(id) ? kept : [...kept, id]);
+    };
 
     async function handlePermissionModeChange(nextMode: V2PermissionProfile) {
         if (permissionSaving || loading || hydratingControls || slashExecuting || (sending && !streaming)) return;
@@ -2548,7 +2606,7 @@
         const previous = { backend: selectedExecutionBackend, model: selectedExternalModelId, effort: reasoningEffort };
         if (backend !== selectedExecutionBackend) applyBackendPrefs(backend, true);
         if (model !== undefined) selectedExternalModelId = model;
-        if (!active) return;
+        if (!active) { newChatRuntimeTouched = true; return; }
         const id = active.conversationId, serial = generation;
         const selected = backend === 'nola' ? selectedModelId : selectedExternalModelId;
         const source = backend === 'nola' ? resolveModelSource(selected) : '';
@@ -2808,7 +2866,7 @@
         attachedRoom = conv ? availableRooms.find(r => r.sessionId === conv.conversationId) ?? null : null;
         runtimeSnapshot = null;
         conversationPlan = { enabled: false, status: 'idle', steps: [] };
-        newChatPermissionTouched = false;
+        newChatPermissionTouched = newChatRuntimeTouched = false;
         hasPerConversationReasoningOverride = false;
         restoreDraftForKey(currentDraftKey());
     }
@@ -2853,6 +2911,25 @@
         slashCommandResult = null;
         await openNewConversation(fresh);
         void conversationManager?.refresh();
+    }
+
+    /** Opens a conversation that Core just made from the current one. */
+    async function openCopiedConversation(conversationId: string, title = '') {
+        const nowIso = new Date().toISOString();
+        void conversationManager?.refresh();
+        await openConversation({
+            conversationId,
+            title,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            selectedModelSource: active?.selectedModelSource ?? '',
+            selectedModelId: active?.selectedModelId ?? '',
+            executionBackend: active?.executionBackend ?? 'nola',
+            workspaceRoot: active?.workspaceRoot,
+            isPinned: false,
+            revision: 1,
+            configurationRevision: 1,
+        }, false, false, true);
     }
 
     async function confirmDiscardDraftIfNeeded(hasUnsaved: boolean): Promise<boolean> {
@@ -3702,11 +3779,11 @@
             hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
         }
         if (name === '/model' && active) {
-            selectedModelId = control.model_override || fallbackModelId(modelChoices);
+            selectedModelId = control.model_override || '';
             active = {...active, selectedModelId, selectedModelSource: resolveModelSource(selectedModelId)};
         }
         if (name === '/plan') conversationPlan = { ...conversationPlan, enabled: control.plan_mode };
-        if (name === '/agent') selectedExperts = [...(control.draft_experts ?? [])];
+        if (name === '/experts') selectedExperts = [...(control.draft_experts ?? [])];
         if (name === '/compact') await reloadActiveConversation(id, serial);
     }
 
@@ -3714,9 +3791,10 @@
     // queued and edited turns already contain their final, literal text.
     async function submitCommand(command: { name: string; argument: string }) {
         if (shielded || slashExecuting || loading || importingFiles) return;
-        const { name, argument } = command;
+        const { argument } = command;
+        const item = findSlashCommand(command.name, knownCommands);
+        const name = currentCommandName(command.name);
         if (name === '/btw' && active) { openSideQuestion(argument, true); return; }
-        const item = knownCommands.find(entry => entry.command === name);
         const running = streaming || cancelling || sending;
         if (!item || (!item.acceptsArgument && argument)) {
             pushToast(commandFeedback($locale, 'invalid'), 'error');
@@ -3731,7 +3809,7 @@
             return;
         }
         closeSlashPicker();
-        if (name === '/command') {
+        if (name === '/help') {
             draft = '/';
             saveDraftForKey(currentDraftKey());
             slashQuery = '';
@@ -3766,10 +3844,10 @@
                 }
                 return;
             }
-            if (name === '/new' || name === '/clear') {
+            if (name === '/new') {
                 if (!await confirmDiscardDraftIfNeeded(!!(attachments.length || selectedExperts.length)) || !current()) return;
             }
-            if (!active && (name === '/goal' || name === '/plan' || (argument && (name === '/agent' || name === '/model')))) {
+            if (!active && (name === '/goal' || name === '/plan' || (argument && (name === '/experts' || name === '/permissions' || name === '/model')))) {
                 if (!await ensureActiveConversation(serial) || !current()) return;
             }
             const id = active?.conversationId;
@@ -3805,6 +3883,12 @@
             switch (res.action) {
                 case 'new_conversation':
                     await createAndOpenFreshConversation(serial, current);
+                    return;
+                case 'open_conversation':
+                    if (!res.argument) return;
+                    consume();
+                    await openCopiedConversation(res.argument);
+                    if (res.output) pushToast(res.output, 'success');
                     return;
                 case 'stop':
                     if (res.output) slashCommandResult = { title: res.title || name, output: res.output };
@@ -4038,13 +4122,8 @@
                 const target = candidate && !isDisabled(candidate) ? candidate : filteredSlashCommands.find(c => !isDisabled(c));
                 if (target) {
                     event.preventDefault();
-                    if (target.command === '/btw') { openSideQuestion('', true); return; }
-                    if (event.key === 'Tab') {
-                        closeSlashPicker();
-                        draft = `${target.command} `;
-                        saveDraftForKey(currentDraftKey());
-                        void focusComposerEnd();
-                    } else if (target.command === '/now' && commandDraft?.name === '/now') {
+                    if (event.key === 'Tab' && target.command !== '/btw') void writeSlashCommand(target);
+                    else if (target.command === '/now' && commandDraft?.name === '/now') {
                         if (cachedSendShortcut === 'mod_enter' && !(event.metaKey || event.ctrlKey)) closeSlashPicker();
                         else void send();
                     } else void selectSlashCommand(target);
@@ -4090,6 +4169,49 @@
         void ensureExpertsLoaded();
         void refreshHostIdentity();
     }
+
+    /**
+     * Bring the open conversation up to date with Core without reopening it.
+     * Another module may have changed its Bot, model, sources or permissions,
+     * and an automation or another client may have added a turn.
+     */
+    async function syncActiveConversation() {
+        const id = active?.conversationId, serial = generation;
+        if (!id) return;
+        const [conv, snap, page] = await Promise.all([
+            getV2Conversation(id), getV2ConversationRuntimeSnapshot(id), refreshMessages(id),
+        ]);
+        if (!isCurrentConversation(id, serial) || conversationHeld()) return;
+        active = conv;
+        applyRuntimeSnapshot(snap);
+        if (handoff.locked) return;
+        const backend = normalizeExecutionBackendId(conv.executionBackend);
+        selectedExecutionBackend = backend;
+        // Empty means automatic. Naming a model here would pin the conversation to it on the next send.
+        if (backend === 'nola') selectedModelId = snap.control.model_override || conv.selectedModelId || '';
+        else selectedExternalModelId = conv.selectedModelId || selectedExternalModelId;
+        reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+        hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
+        if (!toolsetSaving) activeToolsetIds = [...(snap.control.active_toolset_ids ?? [])];
+        if (page.eventSequence !== historySequence) applyCanonicalMessages(page.messages);
+        applyHistoryUsage(page);
+        if (isActiveConversationPhase(snap.phase)) {
+            if (snap.live_turn && !messages.some(m => m.streaming)) appendLiveTurn(snap.live_turn, conv);
+            void reconnectActiveTurn(id, serial);
+        }
+    }
+    const conversationHeld = () => streaming || sending || loading || hydratingControls || modelSaving
+        || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
+
+    onCoreChange(['conversations', 'agents'], () => conversationManager?.refresh());
+    onCoreChange(['models', 'settings'], () => Promise.all([refreshModelChoices(), refreshHostIdentity()]));
+    onCoreChange(['agents'], () => { if (expertsLoaded) return ensureExpertsLoaded(true); });
+    onCoreChange(['capabilities'], () => { if (toolsetsLoaded) return ensureToolsetsLoaded(true); });
+    onCoreChange(
+        ['conversation_state', 'conversations', 'activity', 'models', 'agents', 'permissions', 'data_sources', 'goals'],
+        syncActiveConversation,
+        () => !!active && conversationHeld(),
+    );
 
     onMount(() => {
         if (!pickerEntry) loadChatSources();
@@ -4157,7 +4279,12 @@
                     }
                 }
             }],
-            ['nola:preferences-changed', () => { cachedSendShortcut = readWebPreferences().sendShortcut; enabledExternalModelIds = readEnabledExternalModelIds(); if (!active) applyBackendPrefs(undefined, true); }],
+            ['nola:preferences-changed', () => {
+                cachedSendShortcut = readWebPreferences().sendShortcut;
+                enabledExternalModelIds = readEnabledExternalModelIds();
+                // A new chat follows the defaults until its engine is chosen by hand.
+                if (!active && !newChatRuntimeTouched) applyBackendPrefs(undefined, true);
+            }],
             [openChatWithPromptEvent, event => {
                 if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail !== 'object') return;
                 const detail = event.detail as OpenChatWithPromptDetail;
@@ -4173,7 +4300,6 @@
         };
         document.addEventListener('visibilitychange', updateHandoffVisibility);
         for (const [ev, fn] of listeners) window.addEventListener(ev, fn);
-        const stopColorObserver = observeExpertBubbleColors(() => { expertColorVersion++; });
 
         let disposed = false;
         const bootGeneration = generation;
@@ -4231,7 +4357,6 @@
             ++modelRequest;
             ++hostRequest;
             for (const [ev, fn] of listeners) window.removeEventListener(ev, fn);
-            stopColorObserver();
             for (const reader of legacyTurnReaders) reader.abort();
             legacyTurnReaders.clear();
             document.removeEventListener('visibilitychange', updateHandoffVisibility);
@@ -4275,13 +4400,16 @@
         if (expertPickerOpen && !expertPopupEl?.contains(target) && !expertToggleBtnEl?.contains(target) && !composerEl?.contains(target)) closeExpertPicker();
     }}
     onkeydown={event => {
-        if (event.defaultPrevented || shielded || pickingHandoff) return;
+        if (event.defaultPrevented || pickingHandoff) return;
+        if (runShortcut(event)) { event.preventDefault(); return; }
+        if (shielded) return;
         if (event.key === 'Escape') {
             if (accessOpen) { event.preventDefault(); accessOpen = false; accessButton?.focus(); }
             else if (slashPickerOpen) { event.preventDefault(); closeSlashPicker(true); }
             else if (expertPickerOpen) { event.preventDefault(); closeExpertPicker(true); }
             else if (transcriptSearchOpen) { event.preventDefault(); closeTranscriptSearch(); }
             else if (confirmEditIndex !== null) { event.preventDefault(); confirmEditIndex = null; }
+            else if (streaming && !cancelling && !event.isComposing && event.target === composerEl) { event.preventDefault(); void cancelActiveRun(); }
         } else if (
             (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home')
             && !event.metaKey && !event.ctrlKey && !event.altKey && isPinnedToBottom && lastScrollTop > 0
@@ -4294,6 +4422,7 @@
     }}
 />
 <svelte:head><title>{activeTabTitle} — Nola</title></svelte:head>
+<CommandPalette bind:this={palette} commands={paletteCommands} chats={paletteChats} />
 {#key handoff.locked}<ConfirmationDialog bind:this={confirmation} />{/key}
 {#if pickingHandoff}
     <ChatHandoffPicker hostName={hostDisplayName} ownedId={handoff.owned ? active?.conversationId : undefined}
@@ -4306,22 +4435,7 @@
             question={sideQuestion}
             onclose={() => { sideQuestion = null; }}
             onpromote={async (promotedId, title) => {
-                const nowIso = new Date().toISOString();
-                const promotedConv: ChatConversation = {
-                    conversationId: promotedId,
-                    title: title || '',
-                    createdAt: nowIso,
-                    updatedAt: nowIso,
-                    selectedModelSource: active?.selectedModelSource ?? '',
-                    selectedModelId: active?.selectedModelId ?? '',
-                    executionBackend: active?.executionBackend ?? 'nola',
-                    workspaceRoot: active?.workspaceRoot,
-                    isPinned: false,
-                    revision: 1,
-                    configurationRevision: 1,
-                };
-                void conversationManager?.refresh();
-                await openConversation(promotedConv, false, false, true);
+                await openCopiedConversation(promotedId, title);
             }}
         />
     {/key}
@@ -4336,11 +4450,10 @@
             await tick();
             if (!expertManagerOpen) expertToggleBtnEl?.focus({ preventScroll: true });
         }}
-        onupdated={(nextExperts, nextRooms, labels) => {
+        onupdated={(nextExperts, nextRooms) => {
             expertDirectoryRequest?.abort();
             expertDirectoryRequest = undefined;
             expertDirectoryFailed = false;
-            expertLabels = labels;
             availableExperts = nextExperts;
             availableRooms = nextRooms;
             expertsLoaded = true;
@@ -4352,9 +4465,7 @@
 {/if}
 
 {#snippet folderIcon(size = 14)}
-    <svg class="inline-icon-svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-    </svg>
+    <PrototypeIcon name="folder" size={size} />
 {/snippet}
 
 {#snippet latestButton()}
@@ -4390,9 +4501,10 @@
                         <path d="m8.5 12 2.5 2.5 4.5-5" />
                     {/if}
                 </svg>
-                <span class="permission-name">{accessLabel}{#if selectedExecutionBackend === 'nola'} ·{/if}</span>
+                <span class="permission-name">{accessLabel}</span>
                 {#if selectedExecutionBackend === 'nola'}
-                    <span class="set-name">{selectedSetNames[0] ?? toolsetSummary}</span>
+                    <span class="permission-extra" aria-hidden="true">·</span>
+                    <span class="set-name" class:missing={toolsetMissing}>{selectedSetNames[0] ?? toolsetSummary}</span>
                     {#if selectedSetNames.length > 1}<span class="permission-extra">+{selectedSetNames.length - 1}</span>{/if}
                 {/if}
             </button>
@@ -4419,6 +4531,7 @@
                                 {#if hasReadOnlySet}<small>{t($locale, 'customTools.readOnly')}</small>{/if}
                             </span>
                         </summary>
+                        {#if toolsetMissing}<p class="toolset-note missing" role="status">{t($locale, 'customTools.missingHint')}</p>{/if}
                         <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.length === 0}
                             aria-pressed={activeToolsetIds.length === 0} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
                             onclick={() => { void updateActiveToolsets([]); accessOpen = false; }}>
@@ -4515,9 +4628,10 @@
                     bind:this={conversationManager}
                     bind:writing={conversationWriting}
                     layout="sidebar"
+                    oncommands={() => palette?.toggle()}
                     onhandoff={canPickHandoff ? () => { pickingHandoff = true; } : undefined}
                     hostName={hostDisplayName}
-                    activePreview={shielded ? '' : activeSidebarPreview}
+                    activePreview={shielded ? '' : streaming ? t($locale, 'chatPage.working') : activeSidebarPreview}
                     activeLocked={shielded ? true : handoff.available ? false : undefined}
                     activeId={active?.conversationId ?? null}
                     highlightSelection={!managementContentSelected}
@@ -4556,7 +4670,7 @@
                 title={t($locale, 'settings.connections.tabTitle')} aria-label={t($locale, 'settings.connections.tabTitle')}
                 data-testid="sidebar-connections"
                 onclick={() => openManagementTab('/connections')}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>
+                <PrototypeIcon name={utilityDestinations.connections.icon} size={16} />
                 {#if sidebarOpen}<span>{t($locale, 'settings.connections.tabTitle')}</span>{/if}
             </button>
             <button type="button" class="sidebar-action sidebar-footer-item"
@@ -4625,10 +4739,7 @@
                                 onclick={() => { moreActions?.close(true); openManagementTab('/connections?section=remoteHost'); }}
                             >
                                 <span class="host-status-dot" aria-hidden="true"></span>
-                                <svg class="topbar-svg-icon host-monitor-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <rect x="2" y="3" width="20" height="14" rx="2" />
-                                    <path d="M8 21h8M12 17v4" />
-                                </svg>
+                                <PrototypeIcon name="host" size={14} />
                                 <span class="host-status-text">
                                     {hostDisplayName || t($locale, 'chatPage.localHost')} · {t($locale, 'chatPage.hostOnline')}
                                 </span>
@@ -4638,12 +4749,12 @@
                     {#if viewportWidth > 600}{@render secondaryActions()}{/if}
                     {#if active?.botId}
                         {@const topBotName = active.botName || 'Bot'}
-                        {@const topBotColor = botAccentColor(active.botAvatarColor)}
                         <button
                             type="button"
                             class="topbar-pill topbar-icon-pill"
                             data-testid="active-bot-pill"
                             title={t($locale, 'chatPage.editTopBot', { name: topBotName })}
+                            aria-label={t($locale, 'chatPage.editTopBot', { name: topBotName })}
                             onclick={() => openManagementTab('/bots')}
                         >
                             <span
@@ -4654,7 +4765,7 @@
                                 style:display="inline-flex"
                                 style:align-items="center"
                                 style:justify-content="center"
-                                style:background={active.botAvatarImage ? 'transparent' : topBotColor}
+                                style:background={active.botAvatarImage ? 'transparent' : identitySolid(active.botAvatarColor)}
                                 style:color="#fff"
                                 style:font-size="11px"
                                 style:font-weight="700"
@@ -4664,10 +4775,10 @@
                                 {#if active.botAvatarImage}
                                     <img src={active.botAvatarImage} alt="" style:width="100%" style:height="100%" style:object-fit="cover" style:display="block" />
                                 {:else}
-                                    {botAvatarInitial(topBotName)}
+                                    {avatarInitial(topBotName)}
                                 {/if}
                             </span>
-                            <span>{topBotName}</span>
+                            <span class="topbar-bot-name">{topBotName}</span>
                         </button>
                     {/if}
                     {#if active && !inspectorOpen && activeBackgroundTaskCount > 0}
@@ -4682,11 +4793,11 @@
                             <button type="button" class="topbar-icon-btn"
                                 data-testid="open-side-question" title={t($locale, 'chatConversations.sideTitle') + ' · /btw'}
                                 aria-label={t($locale, 'chatConversations.sideTitle')} onclick={() => openSideQuestion()}>
-                                <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18l-2 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H5Z"/><path d="M10 8a2 2 0 1 1 3 1.8c-.7.4-1 1-1 1.7M12 14h.01"/></svg>
+                                <PrototypeIcon name="question" size={16} />
                             </button>
                         {/if}
                         <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"} class:active={transcriptSearchOpen} data-testid="transcript-search-toggle" title={t($locale, 'chatPage.searchConversation')} aria-label={t($locale, 'chatPage.searchConversation')} aria-pressed={transcriptSearchOpen} onclick={() => { if (compact) moreActions?.close(); if (transcriptSearchOpen) closeTranscriptSearch(); else openTranscriptSearch(); }}>
-                            <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                            <PrototypeIcon name="search" size={compact ? 14 : 16} />
                             {#if compact}<span class="topbar-btn-label">{t($locale, 'chatPage.searchConversation')}</span>{/if}
                         </button>
                     {/snippet}
@@ -4717,8 +4828,8 @@
                                 {@const activeRegion = inspectorOpen && inspectorTab === region.id}
                                 {@const regionLabel = t($locale, region.labelKey)}
                                 <button type="button" id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined} class={compact ? "topbar-pill topbar-icon-pill" : "topbar-inspector-seg"} class:active={activeRegion} data-testid={`inspector-toggle-${region.id}`} title={regionLabel} aria-label={regionLabel} aria-pressed={activeRegion} onclick={() => { if (compact) moreActions?.close(); toggleInspectorRegion(region.id); }}>
-                                    <PrototypeIcon name={region.id === 'tasks' ? 'progress' : region.id === 'artifacts' ? 'artifacts' : 'overview'} size={14} />
-                                    {#if compact || inspectorOpen}
+                                    <PrototypeIcon name={inspectorIcons[region.id]} size={14} />
+                                    {#if compact || (inspectorOpen && !inspectorOverlay)}
                                         <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
                                     {/if}
                                 </button>
@@ -4732,7 +4843,7 @@
                                 {#if newChatInMenu}
                                     <button type="button" class="topbar-pill topbar-icon-pill" data-testid="new-chat-compact"
                                         onclick={() => { moreActions?.close(); startNewChat(); }}>
-                                        <PrototypeIcon name="plus" size={18} />
+                                        <PrototypeIcon name="plus" size={14} />
                                         <span class="topbar-btn-label">{t($locale, 'shell.conversations.new')}</span>
                                     </button>
                                 {/if}
@@ -4741,9 +4852,7 @@
                                 {#if active}
                                     <button type="button" class="topbar-pill topbar-icon-pill"
                                         onclick={() => { moreActions?.close(); void contentTitle?.beginRename(); }}>
-                                        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
-                                            <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" />
-                                        </svg>
+                                        <PrototypeIcon name="edit" size={14} />
                                         <span class="topbar-btn-label">{t($locale, 'chatConversations.rename')}</span>
                                     </button>
                                 {/if}
@@ -4801,7 +4910,7 @@
                             </span>
                             <button type="button" class="transcript-search-btn" disabled={!transcriptSearchMatches.length} title={t($locale, 'chatPage.searchPrev')} aria-label={t($locale, 'chatPage.searchPrev')} onclick={() => stepTranscriptSearch(-1)}>↑</button>
                             <button type="button" class="transcript-search-btn" disabled={!transcriptSearchMatches.length} title={t($locale, 'chatPage.searchNext')} aria-label={t($locale, 'chatPage.searchNext')} onclick={() => stepTranscriptSearch(1)}>↓</button>
-                            <button type="button" class="transcript-search-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={closeTranscriptSearch}>×</button>
+                            <button type="button" class="transcript-search-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={closeTranscriptSearch}><PrototypeIcon name="close" size={15} /></button>
                         </div>
                     {/if}
                     <div class="transcript-stage" inert={externalTerminalVisible}>
@@ -4845,7 +4954,7 @@
                                 {#each messages as msg, msgIndex (`${active?.conversationId}/${messageRenderKey(msg)}`)}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
-                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#if interactionLabel}
@@ -4943,7 +5052,7 @@
                                                 }}>
                                                 <PrototypeIcon name="copy" size={13} />
                                             </button>
-                                            <button type="button" class="slash-result-close" aria-label={t($locale, 'chatInspector.close')} onclick={() => (slashCommandResult = null)}>×</button>
+                                            <button type="button" class="slash-result-close" aria-label={t($locale, 'chatInspector.close')} onclick={() => (slashCommandResult = null)}><PrototypeIcon name="close" size={15} /></button>
                                         </div>
                                     </div>
                                     <pre class="slash-result-body">{slashCommandResult.output}</pre>
@@ -4959,12 +5068,12 @@
                                     <div class="slash-picker-list">
                                         {#each filteredSlashCommands as cmd, idx (cmd.command)}
                                             {@const disabled = cmd.requiresActiveConversation && !active}
-                                            {@const actionHint = cmd.command === '/btw'
+                                            {@const actionHint = cmd.command === '/btw' && !writtenText
                                                 ? t($locale, 'chatConversations.slashActionOpen')
-                                                : (cmd.acceptsArgument ? t($locale, 'chatConversations.slashActionTab') : t($locale, 'chatConversations.slashActionRun'))}
+                                                : (writtenText || needsArgument(cmd) ? t($locale, 'chatConversations.slashActionTab') : t($locale, 'chatConversations.slashActionRun'))}
                                             <button type="button" role="option" class="slash-option" class:highlighted={idx === slashHighlightIdx} aria-selected={idx === slashHighlightIdx} {disabled} onmouseenter={() => (slashHighlightIdx = idx)} onmousedown={e => e.preventDefault()} onclick={() => void selectSlashCommand(cmd)}>
-                                                <code class="slash-command-name">{cmd.usage || cmd.command}</code>
-                                                <span class="slash-command-desc">{cmd.description || (cmd.descriptionKey ? t($locale, cmd.descriptionKey) : '')}</span>
+                                                <code class="slash-command-name">{cmd.command}{#if cmd.acceptsArgument}<span class="slash-command-usage">{cmd.usage.slice(cmd.command.length)}</span>{/if}</code>
+                                                <span class="slash-command-desc">{cmd.description ?? ''}</span>
                                                 {#if idx === slashHighlightIdx}
                                                     <span class="slash-key-hint" aria-hidden="true">{actionHint}</span>
                                                 {/if}
@@ -4978,9 +5087,9 @@
                             {/if}
                             {#if expertPickerOpen}
                                 <ChatExpertPicker
-                                    experts={filteredExperts} labels={expertLabels} hasFilter={!!expertQuery.trim()}
+                                    experts={filteredExperts} hasFilter={!!expertQuery.trim()}
                                     loading={!!expertDirectoryRequest} failed={expertDirectoryFailed}
-                                    highlightIdx={expertHighlightIdx} resolveAccent={resolveExpertAccent}
+                                    highlightIdx={expertHighlightIdx}
                                     bind:popupEl={expertPopupEl} onselect={selectExpert}
                                     onrefresh={() => void ensureExpertsLoaded(true)}
                                     onmanage={() => { closeExpertPicker(); expertManagerOpen = true; }}
@@ -4993,7 +5102,7 @@
                                     <div class="attachment-chips composer-staged-chips">
                                         {#if importingFiles}<span role="status" class="attachment-chip">{t($locale, 'chatTextAttachment.reading')}</span>{/if}
                                         {#each selectedExperts as exp (exp.id)}
-                                            <span class="attachment-chip expert-chip">@{exp.name}<button type="button" class="chip-remove" aria-label={t($locale, 'chatInspector.clearExperts')} onclick={() => removeSelectedExpert(exp.id)}>×</button></span>
+                                            <span class="attachment-chip expert-chip">@{exp.name}<button type="button" class="chip-remove" aria-label={t($locale, 'chatInspector.clearExperts')} onclick={() => removeSelectedExpert(exp.id)}><PrototypeIcon name="close" size={11} /></button></span>
                                         {/each}
                                         {#each attachments as att, idx (stagedAttachmentKey(att))}
                                             <span class="attachment-chip" class:has-thumb={Boolean(att.dataUrl)}>
@@ -5001,7 +5110,7 @@
                                                     {#if att.dataUrl}<img class="attachment-thumb" src={att.dataUrl} alt={att.name} />{/if}
                                                     <span>{att.name}</span>
                                                 </button>
-                                                <button type="button" class="chip-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: att.name })} title={t($locale, 'chatTextAttachment.remove', { name: att.name })} onclick={() => removeAttachment(idx)}>×</button>
+                                                <button type="button" class="chip-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: att.name })} title={t($locale, 'chatTextAttachment.remove', { name: att.name })} onclick={() => removeAttachment(idx)}><PrototypeIcon name="close" size={11} /></button>
                                             </span>
                                         {/each}
                                     </div>
@@ -5020,14 +5129,14 @@
                                             <span class="composer-quote-label">{t($locale, 'chatPage.quotingReply')}</span>
                                             <span class="composer-quote-excerpt">{quotedMessage.excerpt.slice(0, 140)}</span>
                                         </div>
-                                        <button type="button" class="chip-remove" title={t($locale, 'chatPage.removeQuote')} aria-label={t($locale, 'chatPage.removeQuote')} onclick={clearQuotedMessage}>×</button>
+                                        <button type="button" class="chip-remove" title={t($locale, 'chatPage.removeQuote')} aria-label={t($locale, 'chatPage.removeQuote')} onclick={clearQuotedMessage}><PrototypeIcon name="close" size={11} /></button>
                                     </div>
                                 {/if}
-                                <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading || shielded} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
+                                <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading || shielded || handoff.checking} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
                                 <div class="composer-footer">
                                     <input bind:this={fileInputEl} type="file" multiple hidden onchange={handleFileSelect} />
                                     <button type="button" class="toolbar-btn composer-plus-btn" title={t($locale, 'chatInspector.attach')} aria-label={t($locale, 'chatInspector.attach')} disabled={draftToolsDisabled} onclick={() => fileInputEl?.click()}>
-                                        <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+                                        <PrototypeIcon name="plus" size={18} />
                                     </button>
                                     <button type="button" class="toolbar-btn composer-plus-btn composer-slash-btn" class:active={slashPickerOpen}
                                         data-testid="composer-slash-btn"
@@ -5068,15 +5177,15 @@
                                             {#if commandDraft}
                                                 {@const commandLabel = t($locale, commandDraft.name === '/now' ? 'chatPage.interruptAndSend' : 'chatPage.send')}
                                                 <button type="submit" class="primary composer-send-btn" title={commandLabel} aria-label={commandLabel} disabled={slashExecuting || queueBusy || hydratingControls || permissionBlocked || (commandDraft.name === '/now' && (!!queueHint || cancelling))}>
-                                                    <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                                                    <PrototypeIcon name="arrow" size={18} />
                                                 </button>
                                             {:else if draft.trim() && active}
                                                 <button type="button" class="primary composer-send-btn composer-queue-btn" title={t($locale, 'chatPage.queueSend')} aria-label={t($locale, 'chatPage.queueSend')} disabled={queueBusy || permissionBlocked || queueHasExtras} onclick={() => void send()}>
-                                                    <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                                                    <PrototypeIcon name="arrow" size={18} />
                                                 </button>
                                             {/if}
                                             {@const stopLabel = t($locale, cancellationNotice ?? 'chatPage.stop')}
-                                            <button type="button" class="composer-stop-btn" disabled={cancelling} title={stopLabel} aria-label={stopLabel} aria-busy={cancelling} onclick={() => void cancelActiveRun()}>
+                                            <button type="button" class="composer-stop-btn" disabled={cancelling} title={`${stopLabel} (Esc)`} aria-label={stopLabel} aria-keyshortcuts="Escape" aria-busy={cancelling} onclick={() => void cancelActiveRun()}>
                                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /></svg>
                                             </button>
                                         {:else}
@@ -5098,7 +5207,7 @@
                 </div>
 
                 {#if inspectorOpen}
-                    <div class="inspector-split-wrap" transition:fade={{ duration: 150 }}>
+                    <div class="inspector-split-wrap" class:overlay={inspectorOverlay} transition:fade={{ duration: 150 }}>
                         {#if !inspectorOverlay}
                             <PanelResizeHandle label={t($locale, 'shell.resizeInspector')} controls="conversation-inspector-panel" value={panelLayout.inspector} min={320} max={panelLayout.inspectorMax} defaultValue={layoutDefaults.inspector} reverse={true} onchange={next => setWorkspaceWidth('inspector', next)} />
                         {/if}
@@ -5137,9 +5246,7 @@
             {#if workspaceListing}
                 {#if workspaceListing.isScratchWorkspace}
                     <div class="workspace-sandbox-banner" role="note">
-                        <svg class="inline-icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" /><path d="M12 9v4M12 17h.01" />
-                        </svg>
+                        <PrototypeIcon name="warning" size={15} />
                         <span>{t($locale, 'chatWorkspace.sandboxWarning')}</span>
                     </div>
                 {/if}
@@ -5203,7 +5310,7 @@
     .chat-sidebar :global(:is(button:enabled, a[href], summary):not([aria-disabled="true"], [draggable="true"])) { cursor: pointer; }
     .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: var(--topbar-height, 52px); min-height: var(--topbar-height, 52px); margin: 0 -10px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--hairline); flex: none; }
     .sidebar-top .icon-btn { width: 30px; height: 30px; }
-    .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 18px; font-weight: 650; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
+    .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 1.125rem; font-weight: 650; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
     .sidebar-brand:hover { opacity: 0.84; }
     .chat-shell.sidebar-collapsed .sidebar-top { flex-direction: column; align-items: center; justify-content: flex-start; height: auto; min-height: 0; width: 100%; margin: 0; padding: 10px 0 10px; gap: 6px; }
     .sidebar-tools { display: flex; align-items: center; gap: 4px; }
@@ -5215,7 +5322,7 @@
     .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
     .chat-shell.sidebar-collapsed .sidebar-footer { margin-top: auto; width: 100%; align-items: center; }
     .chat-shell.sidebar-collapsed .sidebar-footer-item { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; justify-content: center; }
-    .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: 14px; font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+    .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: var(--text-panel); font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
     .sidebar-footer-item :global(svg) { color: var(--content); transition: color 140ms ease; }
     .sidebar-footer-item.active :global(svg), .sidebar-footer-item.active:hover:not(:disabled) :global(svg) { color: var(--accent, var(--primary)); }
     .sidebar-footer-item:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: transparent; color: var(--content); }
@@ -5228,16 +5335,16 @@
     .workspace-topbar { position: relative; z-index: 15; display: flex; align-items: center; min-height: var(--topbar-height, 54px); height: var(--topbar-height, 54px); padding: 0 16px; border-bottom: 1px solid var(--hairline); background: var(--canvas); gap: 8px; flex: none; overflow: visible; }
     .workspace-topbar .icon-btn { background: var(--glass-bg); border: 1px solid var(--glass-rim); box-shadow: var(--surface-shadow); color: var(--content); transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; padding-block: 4px; margin-block: -4px; }
-    .topbar-pill, .toolbar-btn, .toolbar-select { width: auto; height: 30px; min-height: 30px; min-width: 0; padding: 0 11px; border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content); font-size: 12px; font-weight: 500; cursor: pointer; transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
+    .topbar-pill, .toolbar-btn, .toolbar-select { width: auto; height: 30px; min-height: 30px; min-width: 0; padding: 0 11px; border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content); font-size: var(--text-caption); font-weight: 500; cursor: pointer; transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .topbar-pill { max-width: 220px; height: 32px; min-height: 32px; border-radius: 10px; border: 1px solid var(--hairline); background: transparent; }
     .toolbar-btn, .toolbar-select { max-width: 200px; border: 1px solid transparent; white-space: nowrap; flex: 0 0 auto; }
     .toolbar-btn { display: inline-flex; align-items: center; gap: 5px; line-height: 1.2; }
     .toolbar-select { line-height: normal; padding: 0 24px 0 11px; background-image: var(--select-chevron); background-repeat: no-repeat; background-position: right 8px center; background-size: 12px 12px; }
     .toolbar-btn:hover:not(:disabled), .toolbar-select:hover:not(:disabled) { background-color: var(--composer-pill-hover-bg); border-color: var(--glass-rim); color: var(--content); }
     .composer-context-bar { display: flex; align-items: center; flex-wrap: nowrap; min-height: 28px; min-width: 0; gap: 2px; flex: 0 1 auto; }
-    .composer-context-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; min-width: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--content); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
+    .composer-context-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; min-width: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--content); font-size: var(--text-detail); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .composer-context-pill svg { flex: none; }
-    .context-at { font-size: 16px; line-height: 1; }
+    .context-at { font-size: 1rem; line-height: 1; }
     .composer-context-pill:not(.workspace-pill-btn) { flex: none; }
     .composer-context-pill:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
     .permission-control:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: var(--border); }
@@ -5245,13 +5352,15 @@
     .permission-control.active { background: var(--sidebar-active-bg); border-color: var(--border); }
 
     .access-mode,
-    .toolset-popover summary { padding: 10px; font-size: 13px; color: var(--content); }
+    .toolset-popover summary { padding: 10px; font-size: var(--text-detail); color: var(--content); }
     .access-mode { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .access-mode select { max-width: 60%; }
     .access-mode + details { border-top: 1px solid var(--hairline); }
     .toolset-popover summary { cursor: pointer; }
-    .toolset-popover summary small { display: block; margin: 4px 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
-    .toolset-note { padding: 4px 10px; font-size: 12px; color: var(--muted); }
+    .toolset-popover summary small { display: block; margin-top: 4px; font-size: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
+    .toolset-note { padding: 4px 10px; font-size: var(--text-caption); color: var(--muted); }
+    p.toolset-note { margin: 0 0 4px; line-height: 1.5; }
+    .toolset-note.missing, .permission-control .set-name.missing { color: var(--warning); }
     .composer-permission-anchor { position: relative; display: inline-flex; align-items: center; flex: none; }
 
     /* Shared floating popover surface */
@@ -5261,13 +5370,13 @@
     .slash-picker-popup { left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30; background: var(--dialog-bg, var(--surface)); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); animation: slashPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: bottom center; }
     @keyframes slashPopIn { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
     .slash-picker-header { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--hairline); }
-    .slash-header-badge { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-family: var(--font-code); font-size: 11px; font-weight: 700; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 14%, transparent); }
-    .slash-header-title { font-size: 12px; font-weight: 600; color: var(--content); }
-    .slash-header-count { margin-inline-start: auto; font-size: 11px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: var(--surface-subtle, var(--control-bg)); }
+    .slash-header-badge { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-family: var(--font-code); font-size: var(--text-micro); font-weight: 700; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 14%, transparent); }
+    .slash-header-title { font-size: var(--text-caption); font-weight: 600; color: var(--content); }
+    .slash-header-count { margin-inline-start: auto; font-size: var(--text-micro); font-weight: 550; font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: var(--surface-subtle, var(--control-bg)); }
     .slash-picker-list { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: min(296px, 42dvh); }
-    .slash-picker-footer { padding: 7px 12px; border-top: 1px solid var(--hairline); font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--surface-subtle, var(--control-bg)) 55%, transparent); }
-    .slash-key-hint { margin-inline-start: auto; flex: none; padding: 2px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 550; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 12%, transparent); }
-    .composer-slash-btn { font-family: var(--font-code); font-size: 14px; font-weight: 650; transition: background-color 140ms ease, color 140ms ease, transform 120ms ease; }
+    .slash-picker-footer { padding: 7px 12px; border-top: 1px solid var(--hairline); font-size: var(--text-micro); color: var(--muted); background: color-mix(in srgb, var(--surface-subtle, var(--control-bg)) 55%, transparent); }
+    .slash-key-hint { margin-inline-start: auto; flex: none; padding: 2px 7px; border-radius: 6px; font-size: var(--text-micro); font-weight: 550; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 12%, transparent); }
+    .composer-slash-btn { font-family: var(--font-code); font-size: var(--text-panel); font-weight: 650; transition: background-color 140ms ease, color 140ms ease, transform 120ms ease; }
     .composer-slash-btn.active { color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 16%, transparent); }
     .slash-result-card { margin-bottom: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-float); display: flex; flex-direction: column; gap: 8px; animation: slashPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: bottom center; }
     .slash-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--hairline); font-size: 0.8125rem; color: var(--muted); }
@@ -5283,12 +5392,12 @@
     .toolset-popover-item.selected { background: var(--accent-subtle); border-color: var(--glass-rim); }
     .toolset-popover-item.selected .toolset-popover-title::before { content: "✓ "; }
     .toolset-popover-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-    .toolset-popover-title { font-size: 12.5px; font-weight: 600; color: var(--content); }
-    .toolset-popover-badge { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 35%, transparent); }
-    .toolset-popover-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
-    .toolset-popover-empty { padding: 10px; font-size: 12px; color: var(--muted); }
+    .toolset-popover-title { font-size: var(--text-detail); font-weight: 600; color: var(--content); }
+    .toolset-popover-badge { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 35%, transparent); }
+    .toolset-popover-desc { font-size: var(--text-caption); color: var(--muted); line-height: 1.35; }
+    .toolset-popover-empty { padding: 10px; font-size: var(--text-caption); color: var(--muted); }
     .toolset-popover-foot { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--glass-rim); }
-    .toolset-popover-manage { width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12px; text-align: left; cursor: pointer; }
+    .toolset-popover-manage { width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: var(--text-caption); text-align: left; cursor: pointer; }
     .toolset-popover-manage:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
 
     .composer-footer-spacer { flex: 1 1 auto; min-width: 6px; position: relative; display: grid; place-items: center; }
@@ -5302,7 +5411,6 @@
     .composer-plus-btn:not(:disabled):active,
     .composer-send-btn:not(:disabled):active,
     .composer-stop-btn:not(:disabled):active { transform: scale(0.94); }
-    .inline-icon-svg { flex-shrink: 0; display: block; }
 
     /* Shared single-line truncation */
     .workspace-pill-label,
@@ -5326,11 +5434,12 @@
     .topbar-svg-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
     .composer-icon-svg { width: 16px; height: 16px; stroke-width: 2.2; }
     .topbar-svg-icon { width: 16px; height: 16px; flex-shrink: 0; stroke-width: 1.5; }
+    .topbar-bot-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .topbar-icon-pill { display: inline-flex; align-items: center; gap: 6px; }
     .topbar-pill:hover:not(:disabled) { border-color: var(--border); background: var(--sidebar-hover-bg); }
     .bg-tasks-pill { gap: 6px; padding-inline: 10px; font-variant-numeric: tabular-nums; color: var(--content); background: var(--surface-elevated); border-color: var(--border); }
     .bg-tasks-dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; opacity: 0.85; animation: bgTasksPulse 1.8s ease-in-out infinite; }
-    .bg-tasks-count { font-size: 12px; font-weight: 600; line-height: 1; }
+    .bg-tasks-count { font-size: var(--text-caption); font-weight: 600; line-height: 1; }
     @keyframes bgTasksPulse { 0%, 100% { opacity: 0.35; transform: scale(0.88); } 50% { opacity: 1; transform: scale(1.08); } }
 
     /* Main stage flex containers */
@@ -5343,13 +5452,13 @@
     .chat-stage { position: relative; isolation: isolate; }
     .chat-stage-columns.protected { filter: blur(16px); user-select: none; pointer-events: none; opacity: .48; overflow: hidden; }
     .handoff-mask { position: absolute; inset: 0; z-index: 5; display: grid; align-items: center; justify-items: center; padding: 20px; overflow-y: auto; background: color-mix(in srgb, var(--canvas) 48%, transparent); }
-    .handoff-note { text-align: center; width: min(100%, 380px); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+    .handoff-note { text-align: center; width: min(100%, 380px); font-size: var(--text-section); line-height: 1.55; overflow-wrap: anywhere; }
     .handoff-note > span { display: block; margin-bottom: 8px; }
-    .handoff-note strong { font-size: 19px; }
+    .handoff-note strong { font-size: 1.1875rem; }
     .handoff-note p { margin: 8px 0 18px; }
     .handoff-note button { min-height: 42px; }
     .topbar-lock { margin-inline: 6px; }
-    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: 13px; font-weight: 550; }
+    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--composer-pill-bg); border-radius: 99px; border: 0; font-size: var(--text-detail); font-weight: 550; }
     .handoff-action.owned { background: var(--content); color: var(--canvas); }
     @media (max-width: 480px) {
         .handoff-action { min-height: 44px; min-width: 44px; justify-content: center; padding-inline: 10px; gap: 0; }
@@ -5359,9 +5468,11 @@
     .handoff-mask[aria-busy=true] .handoff-note { animation-delay: var(--motion-fast); animation-fill-mode: backwards; }
     @keyframes reveal-handoff { from { transform: translateY(6px); opacity: 0; } }
     .chat-stage-columns { flex: 1; min-height: 0; display: flex; flex-direction: row; }
+    /* Fading creates a stacking context. Without its own level the composer shows through the drawer. */
+    .inspector-split-wrap.overlay { position: relative; z-index: 50; }
     .chat-conversation-column { --transcript-width: 960px; --transcript-inset: 28px; min-width: 0; position: relative; }
     .transcript-stage { position: relative; }
-    .transcript { --reply-detail-limit: max(3lh, 100cqh * var(--reply-detail-fraction)); overflow-y: auto; overflow-anchor: none; padding: 24px var(--transcript-inset) 32px; contain: layout style; container-type: size; }
+    .transcript { --reply-detail-limit: max(3lh, 100cqh * var(--reply-detail-fraction)); overflow-y: auto; scrollbar-gutter: stable both-edges; overflow-anchor: none; padding: 24px var(--transcript-inset) 32px; contain: layout style; container-type: size; }
     .scroll-anchor-bar { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 10; display: flex; justify-content: flex-end; padding: 0 18px; pointer-events: none; }
     .scroll-latest-btn {
         pointer-events: auto;
@@ -5385,7 +5496,7 @@
     .messages-list > .toolbar-btn { align-self: center; }
     .messages-list { width: 100%; max-width: var(--transcript-width); margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
     .attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12px; }
+    .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: var(--text-caption); }
     .attachment-chip.has-thumb { border-radius: 10px; padding: 4px 8px 4px 4px; }
     .chip-preview-btn { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; min-width: 0; min-height: 0; }
     .attachment-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; }
@@ -5411,7 +5522,7 @@
     .composer-box { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 14px 12px 10px; border: 1px solid var(--composer-border); border-radius: 20px; background: var(--composer-bg); box-shadow: var(--composer-shadow); transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring), background-color var(--motion-fast) ease; }
     .composer-box.drag-over { border-color: var(--info); background: color-mix(in srgb, var(--info) 8%, var(--composer-bg)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 24%, transparent); }
     .composer-box:focus-within { border-color: var(--composer-focus-border); box-shadow: var(--composer-focus-shadow); }
-    #chat-composer { width: 100%; min-width: 0; min-height: 34px; max-height: 152px; field-sizing: content; padding: 2px 4px 0; border-radius: 0; resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-family: var(--font-reading, var(--font-interface)); font-size: 16px; line-height: 1.5; }
+    #chat-composer { width: 100%; min-width: 0; min-height: 34px; max-height: 152px; field-sizing: content; padding: 2px 4px 0; border-radius: 0; resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-family: var(--font-reading, var(--font-interface)); font-size: max(16px, 1rem); line-height: 1.5; }
     #chat-composer::placeholder { color: var(--ink-muted); }
     #chat-composer:focus, #chat-composer:hover { border: none; outline: none; box-shadow: none; }
     .composer-actions { flex: none; display: flex; align-items: center; gap: 6px; }
@@ -5424,11 +5535,11 @@
     .composer-send-btn:disabled { background: var(--composer-pill-bg); border-color: transparent; color: var(--muted); opacity: 0.72; box-shadow: none; }
     .composer-stop-btn:not(:disabled):hover { background: var(--danger-solid-hover); border-color: var(--danger-solid-hover); color: var(--on-danger-solid); }
     .composer-stop-btn:not(:disabled):active { background: color-mix(in srgb, var(--danger-solid-hover) 88%, #000000); border-color: var(--danger-solid-hover); color: var(--on-danger-solid); }
-    .notice.queue-hint { font-size: 14px; line-height: 1.45; color: var(--content); }
-    .notice { margin: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); font-size: 13px; }
+    .notice.queue-hint { font-size: var(--text-panel); line-height: 1.45; color: var(--content); }
+    .notice { margin: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); font-size: var(--text-detail); }
     .conversation-recovery { display: grid; gap: 16px; margin: auto; text-align: center; color: var(--content); }
     .conversation-recovery > div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
-    .settings-recovery { display: flex; align-items: center; gap: 12px; padding: 3px 8px; font-size: 14px; line-height: 1.45; color: var(--content); }
+    .settings-recovery { display: flex; align-items: center; gap: 12px; padding: 3px 8px; font-size: var(--text-panel); line-height: 1.45; color: var(--content); }
     .settings-recovery span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .settings-recovery button, .conversation-recovery button { flex: none; min-height: 34px; }
     @media (pointer: coarse), (max-width: 760px) { .settings-recovery button, .conversation-recovery button { min-height: 44px; } }
@@ -5460,14 +5571,14 @@
     }
     .workspace-picker-row:hover { background: var(--hover); }
     .workspace-picker-hint { margin: 0; font-size: 0.78rem; }
-    .host-status-pill { max-width: 260px; gap: 6px; padding: 4px 12px; border-color: color-mix(in srgb, var(--success) 34%, transparent); background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); font-size: 12px; font-weight: 550; }
+    .host-status-pill { max-width: 260px; gap: 6px; padding: 4px 12px; border-color: color-mix(in srgb, var(--success) 34%, transparent); background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); font-size: var(--text-caption); font-weight: 550; }
     .host-status-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--success) 52%, transparent); background: color-mix(in srgb, var(--success) 20%, transparent); }
     .host-status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--success); flex: none; }
     .workspace-sandbox-banner { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-size: 0.84rem; line-height: 1.45; }
 
     .slash-option {
         display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 6px 10px; border: 1px solid transparent; border-radius: 10px;
-        background: transparent; color: var(--content); text-align: left; cursor: pointer; font: inherit; font-size: 13px;
+        background: transparent; color: var(--content); text-align: left; cursor: pointer; font: inherit; font-size: var(--text-detail);
         transition: background-color 120ms ease, border-color 120ms ease;
     }
     .slash-option:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
@@ -5477,7 +5588,8 @@
     }
     .slash-option:disabled { opacity: 0.5; cursor: not-allowed; }
     .slash-command-name { font-weight: 600; color: var(--content); flex: none; }
-    .slash-command-desc { color: var(--muted); font-size: 12.5px; }
+    .slash-command-usage { font-weight: 400; color: var(--muted); }
+    .slash-command-desc { color: var(--muted); font-size: var(--text-detail); }
 
     .topbar-icon-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; border-radius: 50%; border: 1px solid var(--hairline); background: transparent; color: var(--muted); transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
     .topbar-icon-btn:hover { background: var(--sidebar-hover-bg); color: var(--content); border-color: var(--border); }
@@ -5485,31 +5597,31 @@
     .topbar-inspector-segments { display: inline-flex; align-items: center; height: 36px; gap: 2px; padding: 2px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); box-shadow: var(--surface-shadow); box-sizing: border-box; }
     .topbar-inspector-seg {
         display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; min-height: 30px; min-width: 32px; padding: 0 8px; border: 1px solid transparent; border-radius: 999px;
-        background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+        background: transparent; color: var(--muted); font-size: var(--text-caption); font-weight: 500; cursor: pointer; white-space: nowrap;
         transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     }
     .topbar-inspector-seg:hover { background: var(--sidebar-hover-bg); color: var(--content); }
     .topbar-inspector-seg.active { background: var(--row-selected); border-color: var(--hairline); color: var(--content); font-weight: 600; }
 
     .transcript-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none; }
-    .transcript-search-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--canvas); color: var(--content); font-size: 12.5px; }
-    .transcript-search-count { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .transcript-search-btn { width: 26px; height: 26px; min-width: 26px; min-height: 26px; border: 1px solid var(--hairline); background: transparent; color: var(--content); font-size: 12px; }
+    .transcript-search-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--canvas); color: var(--content); font-size: var(--text-detail); }
+    .transcript-search-count { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .transcript-search-btn { width: 26px; height: 26px; min-width: 26px; min-height: 26px; border: 1px solid var(--hairline); background: transparent; color: var(--content); font-size: var(--text-caption); }
     .transcript-search-btn:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .transcript-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .messages-list { transition: opacity 160ms ease-out; }
     .messages-list.transcript-hydrating { opacity: 0; pointer-events: none; transition: none; }
-    .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: var(--glass-pill-shadow, none); margin: auto; }
+    .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: var(--glass-pill-shadow, none); margin: auto; }
     .transcript-opening-loader.checking { animation: show-model-check 120ms ease-out 220ms backwards; }
     @keyframes show-model-check { from { opacity: 0; } to { opacity: 1; } }
     .opening-loader-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent, var(--info)); animation: nola-opening-pulse 1.1s ease-in-out infinite; }
     @keyframes nola-opening-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }
 
-    .composer-quote-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--surface-subtle, var(--canvas)); border: 1px solid var(--hairline); font-size: 12px; }
+    .composer-quote-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--surface-subtle, var(--canvas)); border: 1px solid var(--hairline); font-size: var(--text-caption); }
     .composer-quote-accent { width: 3px; align-self: stretch; border-radius: 999px; background: var(--accent, var(--info)); flex: none; }
     .composer-quote-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
-    .composer-quote-label { font-size: 11px; font-weight: 600; color: var(--muted); }
-    .composer-quote-excerpt { color: var(--content); font-size: 13px; }
+    .composer-quote-label { font-size: var(--text-micro); font-weight: 600; color: var(--muted); }
+    .composer-quote-excerpt { color: var(--content); font-size: var(--text-detail); }
     .composer-quote-bar .chip-remove { display: grid; place-items: center; min-width: 32px; min-height: 32px; margin: -4px -6px -4px 0; border-radius: 50%; color: var(--content); }
     .composer-quote-bar .chip-remove:hover { background: var(--composer-pill-hover-bg); }
     @media (pointer: coarse), (max-width: 760px) {
@@ -5518,7 +5630,7 @@
     .composer-effort-pill {
         width: auto; height: 28px; min-height: 28px; max-width: 156px; padding: 0 24px 0 11px; background-position: right 8px center;
         border: 1px solid var(--hairline); border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content);
-        font-size: 12px; font-weight: 500; cursor: pointer; flex: none; text-overflow: ellipsis; box-sizing: border-box;
+        font-size: var(--text-caption); font-weight: 500; cursor: pointer; flex: none; text-overflow: ellipsis; box-sizing: border-box;
     }
     .composer-effort-pill:hover:not(:disabled) { background-color: var(--composer-pill-hover-bg); }
 
@@ -5532,7 +5644,7 @@
     }
     @container (max-width: 545px) {
         .composer-context-bar .expert-label { display: none; }
-        .composer-context-bar .context-at { font-size: 19px; }
+        .composer-context-bar .context-at { font-size: 1.1875rem; }
         .composer-context-bar .workspace-pill-btn { max-width: 35cqi; }
         .composer-context-bar .workspace-sandbox-tag { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
     }
@@ -5557,9 +5669,14 @@
         .workspace-topbar { padding: 4px 8px; gap: 4px; flex-wrap: nowrap; height: auto; min-height: 52px; }
         .topbar-actions { gap: 4px; flex-shrink: 0; overflow: visible; }
         .topbar-actions .topbar-icon-pill { flex: none; }
+        /* The transcript names the Bot; the toolbar keeps its avatar. */
+        .topbar-bot-name { display: none; }
         .topbar-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
         .workspace-topbar .icon-btn,
         .workspace-topbar .topbar-icon-pill { width: 40px; min-width: 40px; min-height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+        /* Plain symbols, as on the other phone pages. */
+        .workspace-topbar .icon-btn { background: transparent; border-color: transparent; box-shadow: none; }
+        .workspace-topbar .icon-btn:active { background: var(--composer-pill-hover-bg); }
         .workspace-topbar .host-status-pill { width: 44px; padding: 0; gap: 2px; }
         .chat-conversation-column { --transcript-inset: 18px; }
         .composer-wrap { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }

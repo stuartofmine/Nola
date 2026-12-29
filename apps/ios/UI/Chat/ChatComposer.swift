@@ -725,7 +725,7 @@ struct ChatComposer<AccessControl: View>: View {
                                     ChatAttachmentThumbnailView(id: attachment.id.uuidString, base64: base64, fallbackIcon: attachment.iconName)
                                 } else {
                                     Image(systemName: attachment.iconName).font(.caption.weight(.semibold)).foregroundColor(DesignTokens.primaryColor)
-                                        .frame(width: 24, height: 24).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .frame(width: 24, height: 24).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
                                 }
                                 Text(attachment.name).font(.caption.weight(.semibold)).foregroundStyle(.primary)
                                     .lineLimit(1).truncationMode(.middle).frame(maxWidth: 220, alignment: .leading)
@@ -743,8 +743,8 @@ struct ChatComposer<AccessControl: View>: View {
                         .accessibilityLabel(tr("chat.composer.remove_attachment", "Remove attachment", comment: "Accessibility label for removing an attachment chip"))
                     }
                     .padding(.leading, 10).padding(.trailing, 4)
-                    .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
+                    .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("chat.composer.attachment.\(attachment.id.uuidString)")
                 }
@@ -763,11 +763,11 @@ private struct ChatAttachmentThumbnailView: View {
         AppleInlineThumbnail(source: .init(kind: .attachment, id: id, encoded: base64)) { image in
             image.resizable().scaledToFill()
                 .frame(width: 26, height: 26)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5) }
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5) }
         } placeholder: {
             Image(systemName: fallbackIcon).font(.caption.weight(.semibold)).foregroundColor(DesignTokens.primaryColor)
-                .frame(width: 26, height: 26).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .frame(width: 26, height: 26).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
         }
     }
 }

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_edit_revision_changed">The form changed. Review your edits.</string>
-    <string name="ui_preview_unavailable">Unable to validate these edits. Try again.</string>
     <string name="ui_preview_failed">Edit validation failed.</string>
     <string name="ui_restore_failed">Unable to read the pending submission.</string>
     <string name="ui_receipt_owner_mismatch">The submission result belongs to another form. Check again.</string>
@@ -25,15 +24,10 @@
     <string name="appearance_dark">Dark</string>
     <string name="conversations_search_title">Search conversation titles</string>
     <string name="activity_title">Activity and results</string>
-    <string name="activity_local_scope">Execution records received on this device for conversations, agents and plans.</string>
-    <string name="activity_search_title">Search activity</string>
-    <string name="activity_search">Search</string>
     <string name="activity_all">All</string>
     <string name="activity_agent">Agent</string>
-    <string name="activity_plan">Plans</string>
     <string name="activity_needs_response">Needs response</string>
     <string name="activity_read_failed">Unable to load activity. Try again.</string>
-    <string name="activity_empty_filter">No matching activity.</string>
     <string name="activity_empty">No execution records yet.</string>
     <string name="activity_load_more">Load more</string>
     <string name="activity_open_source">Open source conversation</string>

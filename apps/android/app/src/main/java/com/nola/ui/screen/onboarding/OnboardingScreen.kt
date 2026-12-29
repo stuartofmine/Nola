@@ -18,11 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,7 +48,9 @@ import com.nola.ui.components.NolaIconBadge
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaSpacing
 import com.nola.ui.screen.models.ConnectionSection
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaContinuousShape
+import com.nola.ui.theme.NolaIcons
 
 @Composable
 fun OnboardingScreen(
@@ -147,9 +144,9 @@ internal fun OnboardingContent(
                                 ConnectionSection.entries.forEachIndexed { index, section ->
                                     if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     val (icon, detail) = when (section) {
-                                        ConnectionSection.Computer -> Icons.Filled.Computer to R.string.onboarding_cap_host_desc
-                                        ConnectionSection.Providers -> Icons.Filled.Cloud to R.string.onboarding_cap_cloud_desc
-                                        ConnectionSection.Local -> Icons.Filled.Memory to R.string.onboarding_cap_local_desc
+                                        ConnectionSection.Computer -> NolaConcepts.Computers to R.string.onboarding_cap_host_desc
+                                        ConnectionSection.Providers -> NolaIcons.Cloud to R.string.onboarding_cap_cloud_desc
+                                        ConnectionSection.Local -> NolaIcons.Chip to R.string.onboarding_cap_local_desc
                                     }
                                     OnboardingCapabilityRow(
                                         icon = icon,
@@ -214,7 +211,7 @@ private fun OnboardingCapabilityRow(
             )
         } else {
             Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+                NolaIcons.Chevron, contentDescription = null,
                 modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

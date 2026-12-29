@@ -216,6 +216,10 @@
 "model.test.run" = "실행";
 "model.downloaded.status" = "%1$@ 다운로드함";
 "model.not_downloaded" = "아직 다운로드하지 않았습니다. 모델 관리에서 다운로드하세요.";
+"model.parameters.changed_elsewhere" = "다른 곳에서 설정이 변경되었습니다. 입력한 내용은 그대로입니다. 새로고침하기 전에 필요한 내용을 복사하세요.";
+"model.parameters.output_below_context" = "출력 한도(%1$@)는 컨텍스트 창 크기(%2$@)보다 작아야 합니다. 출력 한도를 낮추거나 컨텍스트 창을 늘리세요.";
+"model.parameters.responses_unsupported" = "Responses를 사용하려면 모델 설정에서 시드와 중지 시퀀스를 비우고 존재 패널티와 빈도 패널티를 모두 0으로 설정하세요.";
+"model.parameters.anthropic_unsupported" = "Anthropic을 사용하려면 모델 설정에서 시드를 비우고 존재 패널티와 빈도 패널티를 모두 0으로 설정하세요.";
 "model.parameters.context" = "컨텍스트 창";
 "model.parameters.sampling" = "샘플링";
 "model.parameters.max_length" = "최대 길이";
@@ -751,7 +755,7 @@
 "chat.markdown.expand" = "확대 보기";
 "chat.message.copied" = "복사됨";
 "chat.message.copy" = "메시지 복사";
-"chat.model.manage" = "모델 및 매개변수 관리";
+"chat.model.manage" = "모델 관리";
 "chat.suggest.brainstorm" = "최근 데이터에서 의미 있는 변화를 살펴봐 줘";
 "chat.suggest.schedule" = "내 일정과 우선순위에 맞춰 오늘 계획을 세워 줘";
 "chat.suggest.translate" = "업로드한 파일을 분석해 사실과 시사점을 정리해 줘";
@@ -759,7 +763,7 @@
 "model.parameters.response_style.hint" = "선택한 응답 스타일의 프롬프트만 시스템 프롬프트에 추가합니다. 대화별로 변경할 수도 있습니다.";
 "model.parameters.seed.optional" = "시드(선택 사항)";
 "model.parameters.stop_sequences" = "중지 시퀀스(한 줄에 하나씩)";
-"model.parameters.stop_sequences.hint" = "중지 시퀀스는 최대 8개까지 사용합니다. 시드 값을 비우면 샘플링 결과가 달라질 수 있습니다.";
+"model.parameters.stop_sequences.hint" = "모델과 프로토콜이 모두 지원하는 경우에만 시드나 중지 시퀀스를 입력하세요.";
 "scheduled.runs.path.server" = "서버";
 "scheduled.runs.path.local" = "로컬";
 "scheduled.run_detail.status.trigger" = "트리거";
@@ -935,7 +939,7 @@
 "scheduled.actions.ai_only.empty.title" = "아직 자동화가 없습니다";
 "scheduled.actions.badge.paused" = "일시 정지됨";
 "scheduled.actions.frequency.once" = "한 번";
-"scheduled.actions.redesigned.title" = "자동화 및 예약";
+"scheduled.actions.redesigned.title" = "자동화";
 "settings.data.export_complete" = "내보내기 준비가 완료되었습니다.";
 "url_sources.form.local_file_note" = "파일과 폴더는 대화의 참고 자료나 로컬 예약 작업을 위해 이 기기에서만 읽습니다.";
 "url_sources.form.pick_file" = "로컬 파일 선택";
@@ -1796,7 +1800,7 @@
 "Response stopped" = "응답이 중지되었습니다";
 "Model request failed" = "모델 요청 실패";
 "Request restarted" = "요청이 다시 시작되었습니다";
-"Model route changed" = "모델 경로 변경됨";
+"Model route changed" = "모델 또는 계정이 변경되었습니다. 선택한 항목을 확인한 후 다시 시도하세요.";
 "Model request recorded" = "모델 요청 기록됨";
 "prompt.templates.error.missing" = "선택한 템플릿을 사용할 수 없습니다. 사용 가능한 템플릿을 선택하세요.";
 "prompt.templates.error.denied" = "이 템플릿을 읽을 권한이 없습니다.";
@@ -1902,19 +1906,8 @@
 "activity.conversation" = "대화";
 "chat.checklist.checked" = "완료됨";
 "chat.checklist.unchecked" = "확인하지 않음";
-"settings.navigation.summary" = "일상은 그대로, 방해는 더 적게";
 "settings.navigation.appearance" = "화면 모양";
-"settings.navigation.appearance.detail" = "테마 및 시스템 동작 효과";
 "settings.navigation.notifications" = "알림";
-"settings.navigation.notifications.detail" = "미리 알림과 응답이 필요한 항목";
-"settings.navigation.agent" = "에이전트 및 연결";
-"settings.navigation.agent.detail" = "스킬 및 MCP 관리";
-"settings.navigation.memory" = "데이터 및 메모리";
-"settings.navigation.memory.detail" = "장기 메모리 및 근거";
-"settings.navigation.privacy" = "개인정보 보호 및 데이터";
-"settings.navigation.privacy.detail" = "기기 저장소, 내보내기 및 삭제";
-"settings.navigation.plans" = "계획";
-"settings.navigation.plans.detail" = "루틴 및 예정된 작업";
 "settings.appearance.theme" = "테마";
 "Task conversation · Read only" = "작업 대화 · 읽기 전용";
 "Load earlier messages" = "이전 메시지 불러오기";
@@ -1985,7 +1978,6 @@
 "chat.context.cannot_fit.recovery" = "모델의 컨텍스트 창이 너무 작습니다. 더 큰 컨텍스트 창을 지원하는 모델을 선택한 뒤 다시 시도하세요. 대화는 유지됩니다.";
 "onboarding.guide.action.later" = "나중에";
 "settings.navigation.general" = "일반";
-"settings.navigation.general.detail" = "화면 모양, 알림 및 업데이트";
 "model.web_host.invalid_setup" = "컴퓨터의 Nola에서 페어링 링크나 연결 설정을 복사해 여기에 붙여넣으세요.";
 "model.web_host.paste_short" = "붙여넣기";
 "model.web_host.paste_setup" = "링크 또는 설정 붙여넣기";
@@ -2828,12 +2820,6 @@
 "chat.action.automationCount" = "자동화 %d개";
 "chat.action.toolCount" = "찾은 도구 %d개";
 "chat.action.activatedCount" = "활성화 %d개";
-"skills.builtin.code-review" = "코드의 보안, 정확성, 유지 관리 용이성을 검토합니다.";
-"skills.builtin.debugging" = "최소 예제로 버그를 재현하고 근본 원인을 찾아 수정합니다.";
-"skills.builtin.tdd" = "테스트 주도 개발 방식으로 실패하는 테스트 작성, 통과, 리팩터링을 반복합니다.";
-"skills.builtin.deep-research" = "여러 출처를 조사하고 결과를 종합해 인용을 검증합니다.";
-"skills.builtin.writing-polish" = "문서와 메시지를 명확하고 간결하게 다듬고 어조를 조정합니다.";
-"skills.builtin.meeting-summary" = "메모와 논의에서 결정 사항, 담당자, 할 일을 정리합니다.";
 
 "chat.execution.stage.skill.active" = "스킬 불러오는 중…";
 "chat.execution.stage.skill.group" = "스킬";
@@ -3037,7 +3023,6 @@
 "scheduled.timeline.noUpcomingRun" = "자동화를 열어 활성화 여부와 실행 일정이 설정되어 있는지 확인하세요.";
 "personal.capabilities.plugins.computer" = "채팅에서 컴퓨터의 플러그인 사용";
 "personal.capabilities.mcp.empty" = "아직 추가한 MCP 서버가 없어요";
-"skills.builtin.nola-plugin-builder" = "Nola 플러그인 패키지를 만들고 구성, 업데이트, 검증합니다.";
 "sources.file.missing" = "‘%@’을(를) 찾을 수 없습니다. 파일이나 폴더를 다시 선택하세요.";
 "sources.folder.unreadable" = "‘%@’을(를) 읽을 수 없습니다. 폴더를 다시 선택하세요.";
 "sources.editor.name_hint" = "예: 주간 보고서";

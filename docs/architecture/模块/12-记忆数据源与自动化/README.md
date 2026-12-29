@@ -15,6 +15,8 @@
 - Memory：Core 决定写入语义，Store 保存 provenance、scope、revision；Host 不私自维护长期记忆。
 - DataSource：Host connector 返回读取证据与 freshness；Application 提交 snapshot；缺权限/过期/空结果不同。
 - Automation：持久触发事实经相同 Application admission 创建 Run，复用授权/执行/回执链，不自建 agent loop。
+- 画像归类由 Core 决定：`memory list` 的每条记录带 `profile_section`（`long_term`、`user_preferences` 或空）。写入方各用自己的 namespace，客户端不得按 namespace 过滤；会被召回的全局记忆，用户必须能看到、修改和删除。编辑器保存时，未改动的记录原样写回。
+- 自动化定义由 Agent 与各端共用：`automation definition list` 每条附带解析后的 `view`（频率、时间、时区、一次性时间）。Android 据此接管没有 `execution_spec` 的定义并在本机排程。
 - 输入必须包含所属用户/会话/设备与来源；原始敏感数据只按明确策略保存，不自动进入全部会话。
 - 验证：关闭记忆、撤权、过期数据、重复调度、后台取消、断网重试，均使用同一 typed failure/等待契约。
 

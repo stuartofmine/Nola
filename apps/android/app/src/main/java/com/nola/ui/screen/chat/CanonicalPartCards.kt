@@ -15,8 +15,6 @@ import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -42,6 +40,7 @@ import com.nola.domain.model.HostAgentToolEvent
 import com.nola.domain.model.ReplyProgress
 import com.nola.domain.projection.*
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.io.*
@@ -361,7 +360,7 @@ private fun CanonicalActivityRow(
                 .minimumInteractiveComponentSize(),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(if (preview == null) hostToolIcon(facts.capabilityId) else Icons.Filled.Terminal,
+            Icon(if (preview == null) hostToolIcon(facts.capabilityId) else NolaIcons.Execution,
                 contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(preview ?: part.activityLabel(),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
@@ -456,7 +455,7 @@ internal fun CanonicalSourceCards(parts: List<ConversationProjectionV1.Part>, on
                     onClick = { openAnswerSource(context, AnswerSource(facts.identity, facts.sourceId, facts.title, facts.uri, facts.mimeType)) },
                     trailing = {
                         IconButton(onClick = { details = true }, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Filled.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            Icon(NolaIcons.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                         }
                     },
                 )
@@ -508,10 +507,10 @@ private fun ToolStatusVisualKind.tintColor(): Color = when (this) {
 @Composable
 private fun ToolStatusVisualIcon(visualKind: ToolStatusVisualKind) {
     val icon = when (visualKind) {
-        ToolStatusVisualKind.Running -> Icons.Filled.Schedule
-        ToolStatusVisualKind.Completed -> Icons.Filled.CheckCircle
-        ToolStatusVisualKind.Failed -> Icons.Filled.Error
-        ToolStatusVisualKind.Waiting -> Icons.Filled.Warning
+        ToolStatusVisualKind.Running -> NolaIcons.Clock
+        ToolStatusVisualKind.Completed -> NolaIcons.CheckCircle
+        ToolStatusVisualKind.Failed -> NolaIcons.Error
+        ToolStatusVisualKind.Waiting -> NolaIcons.Warning
         ToolStatusVisualKind.Neutral -> return
     }
     Icon(icon, contentDescription = null, modifier = Modifier.size(12.dp), tint = visualKind.tintColor())
@@ -532,7 +531,7 @@ internal fun ActivityStateBadge(state: ConversationProjectionV1.ActivityState) {
     val visualKind = resolveToolStatusVisualKind(state)
     val color = visualKind.tintColor()
     Row(
-        Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = 0.14f))
+        Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(NolaRadius.xs)).background(color.copy(alpha = 0.14f))
             .padding(horizontal = 7.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -834,11 +833,11 @@ internal fun NolaFullscreenImageLightbox(
                         val activeLoc = context.resources.configuration.locales[0] ?: Locale.getDefault()
                         Toast.makeText(context, nolaImageActionLabel(if (ok) "saved" else "save_failed", activeLoc), Toast.LENGTH_SHORT).show()
                     }
-                }) { if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Filled.Download, stringResource(R.string.common_save), tint = Color.White) }
+                }) { if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White) else Icon(NolaIcons.Download, stringResource(R.string.common_save), tint = Color.White) }
                 LightboxCircleButton(onClick = {
                     scope.launch { if (!shareImageViaFileProvider(context, bitmap, rawBytes, title, mimeType)) Toast.makeText(context, nolaImageActionLabel("share_failed", context.resources.configuration.locales[0] ?: Locale.getDefault()), Toast.LENGTH_SHORT).show() }
-                }) { Icon(Icons.Filled.Share, nolaImageActionLabel("share", LocalConfiguration.current.locales[0] ?: Locale.getDefault()), tint = Color.White) }
-                LightboxCircleButton(onClick = onDismiss) { Icon(Icons.Filled.Close, stringResource(R.string.common_close), tint = Color.White) }
+                }) { Icon(NolaIcons.Share, nolaImageActionLabel("share", LocalConfiguration.current.locales[0] ?: Locale.getDefault()), tint = Color.White) }
+                LightboxCircleButton(onClick = onDismiss) { Icon(NolaIcons.Close, stringResource(R.string.common_close), tint = Color.White) }
             }
         }
     }
@@ -914,7 +913,7 @@ private fun ArtifactCard(artifact: PartArtifact) {
         previewBitmap?.let { bitmap ->
             Image(
                 bitmap.asImageBitmap(), artifact.name,
-                Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { showLightbox = true },
+                Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(NolaRadius.sm)).clickable(role = Role.Button) { showLightbox = true },
                 contentScale = ContentScale.Fit,
             )
         }
@@ -931,8 +930,8 @@ private fun ArtifactCard(artifact: PartArtifact) {
 @Composable
 private fun PartCard(content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), RoundedCornerShape(NolaRadius.md))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(NolaRadius.md)).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) { content() }
 }
@@ -1041,9 +1040,9 @@ internal fun CompactLiveToolRow(
         } else {
             Icon(
                 imageVector = when {
-                    failed -> Icons.Filled.Warning
-                    cancelled -> Icons.Filled.Close
-                    else -> Icons.Filled.CheckCircle
+                    failed -> NolaIcons.Warning
+                    cancelled -> NolaIcons.Close
+                    else -> NolaIcons.CheckCircle
                 },
                 contentDescription = null,
                 tint = dotColor,

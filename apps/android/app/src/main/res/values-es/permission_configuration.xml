@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_permission_state_saving">Cambiando permisos…</string>
-    <string name="chat_permission_state_saved">Permisos guardados</string>
     <string name="chat_permission_state_pending">Guardados; esperando la tarea actual</string>
     <string name="chat_permission_state_checking">Comprobando los permisos de la tarea…</string>
-    <string name="chat_permission_state_active">Activos para la tarea actual</string>
     <string name="chat_permission_state_failed">Permiso sin confirmar. Vuelve a intentarlo o elige otro modo antes de enviar.</string>
     <string name="chat_context_estimated_request">Estimación de la próxima solicitud</string>
     <string name="chat_context_measured_request">Contexto medido de la solicitud</string>

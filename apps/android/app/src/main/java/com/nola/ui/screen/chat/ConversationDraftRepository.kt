@@ -42,7 +42,9 @@ internal class ConversationDraftRepository(
         private val dispatcher = disk.asCoroutineDispatcher()
     }
     @Serializable data class Configuration(val model: com.nola.domain.model.ModelInfo?, val parameters: com.nola.domain.model.ModelParameters,
-        val userConfigured: Boolean = true, val hostBinding: com.nola.domain.model.ExecutionHostBinding? = null)
+        val userConfigured: Boolean = true, val hostBinding: com.nola.domain.model.ExecutionHostBinding? = null,
+        /** Chosen for this draft. Null follows the default. */
+        val permissionMode: com.nola.core.AndroidAgentPermissionMode? = null)
     @Serializable data class Snapshot(val text: String = "", val attachments: List<AndroidChatAttachment> = emptyList(), val missingAttachments: Int = 0, val configuration: Configuration? = null, val mentions: List<InlineExpertMention> = emptyList(), @kotlinx.serialization.Transient val mirrorError: String? = null)
     data class SubmissionRevision(val owner: String, val revision: Long?)
     @Serializable private data class AttachmentRef(val id: String, val digest: String)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,9 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nola.R
 import com.nola.domain.model.ReplyAttribution
+import com.nola.ui.theme.NolaIcons
 
 internal object ReplyAttributionColors {
     val indigoLight = Color(0xFF4F46E5)
@@ -58,7 +57,7 @@ internal fun Modifier.nolaTintedGlassPill(
     tint: Color,
     isDark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
 ): Modifier {
-    val shape = remember { RoundedCornerShape(999.dp) }
+    val shape = remember { RoundedCornerShape(NolaRadius.pill) }
     val fill = remember(tint, isDark) {
         tint.copy(alpha = if (isDark) 0.16f else 0.09f)
     }
@@ -168,7 +167,7 @@ internal fun ReplyAttributionHeader(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = NolaIcons.Sparkle,
                         contentDescription = null,
                         tint = indigo,
                         modifier = Modifier.size(13.dp),
@@ -282,7 +281,7 @@ internal fun ReplyAttributionHeader(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = NolaIcons.Sparkle,
                         contentDescription = null,
                         tint = indigo,
                         modifier = Modifier.size(13.dp),
@@ -314,7 +313,7 @@ internal fun ReplyAttributionHeader(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Terminal,
+                            imageVector = NolaIcons.Execution,
                             contentDescription = null,
                             tint = teal,
                             modifier = Modifier.size(12.dp),
@@ -357,7 +356,7 @@ private fun AttributionRoleBadge(
     tint: Color,
     isDark: Boolean,
 ) {
-    val badgeShape = remember { RoundedCornerShape(999.dp) }
+    val badgeShape = remember { RoundedCornerShape(NolaRadius.pill) }
     val badgeFill = remember(tint, isDark) {
         tint.copy(alpha = if (isDark) 0.22f else 0.13f)
     }

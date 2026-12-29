@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.components
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,8 +14,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.nola.R
+import com.nola.ui.theme.NolaIcons
 
 @Composable
 internal fun NolaListSearch(
@@ -78,7 +80,7 @@ internal fun NolaListSearch(
             }
             if (value.isNotEmpty()) {
                 IconButton(onClick = onClear) {
-                    Icon(Icons.Filled.Close, stringResource(R.string.notifications_clear_search), Modifier.size(18.dp))
+                    Icon(NolaIcons.Close, stringResource(R.string.notifications_clear_search), Modifier.size(18.dp))
                 }
             } else Spacer(Modifier.width(12.dp))
         }
@@ -87,10 +89,37 @@ internal fun NolaListSearch(
 
 /** One indicator for the whole row. Equal columns stay equal where possible.
  * Short labels lend room to longer translations before any text wraps. */
+/** A filter below a tab strip: plain capsules, so two full strips never stack. */
+@Composable
+internal fun <T> NolaFilterBar(
+    items: List<T>, selected: T, title: @Composable (T) -> String, tag: (T) -> String,
+    modifier: Modifier = Modifier, count: (T) -> Int = { 0 }, onSelect: (T) -> Unit,
+) {
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        items.forEach { item ->
+            val chosen = item == selected
+            Box(
+                Modifier.testTag(tag(item)).heightIn(min = NolaSize.rowCompact)
+                    .selectable(chosen, interactionSource = null, indication = null, role = Role.Tab) { if (!chosen) onSelect(item) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier.clip(CircleShape).background(if (chosen) NolaColors.segmentTrack else Color.Transparent).padding(horizontal = 14.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title(item), style = MaterialTheme.typography.labelLarge,
+                        color = if (chosen) MaterialTheme.colorScheme.onSurface else NolaColors.inkMuted)
+                    if (count(item) > 0) Text(count(item).toString(), style = MaterialTheme.typography.labelSmall.tabular, color = NolaColors.warning)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun <T> NolaSlidingTabs(
     items: List<T>, selected: T, title: @Composable (T) -> String, tag: (T) -> String,
-    modifier: Modifier = Modifier, count: (T) -> Int = { 0 }, onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier, count: (T) -> Int = { 0 }, enabled: Boolean = true, onSelect: (T) -> Unit,
 ) {
     if (items.isEmpty()) return
     val labels = items.map { title(it) }
@@ -112,7 +141,7 @@ internal fun <T> NolaSlidingTabs(
         }
     }
     BoxWithConstraints(
-        modifier.fillMaxWidth().clip(CircleShape).background(NolaColors.segmentTrack).padding(3.dp),
+        modifier.fillMaxWidth().clip(CircleShape).background(NolaColors.segmentTrack).padding(horizontal = NolaSpacing.xs),
     ) {
         val weights = remember(constraints.maxWidth, natural, density) {
             val equal = constraints.maxWidth.toFloat() / items.size
@@ -141,8 +170,10 @@ internal fun <T> NolaSlidingTabs(
             Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup().drawBehind {
                 val width = size.width * fraction.value
                 val offset = size.width * start.value
-                val left = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - width - offset else offset, 0f)
-                val slot = Size(width, size.height)
+                // The indicator is inset, while each tab stays touchable over the full height.
+                val inset = NolaSpacing.xs.toPx()
+                val left = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - width - offset else offset, inset)
+                val slot = Size(width, size.height - inset * 2)
                 val radius = CornerRadius(slot.minDimension / 2)
                 drawRoundRect(fill, left, slot, radius)
                 drawRoundRect(rim, left, slot, radius, style = Stroke(0.5.dp.toPx()))
@@ -152,9 +183,9 @@ internal fun <T> NolaSlidingTabs(
                 val chosen = item == selected
                 Row(
                     Modifier.weight(weights[index]).fillMaxHeight().testTag(tag(item)).clip(CircleShape)
-                        .selectable(selected = chosen, role = Role.Tab) { if (!chosen) onSelect(item) }
+                        .selectable(selected = chosen, enabled = enabled, role = Role.Tab) { if (!chosen) onSelect(item) }
                         .heightIn(min = NolaSize.rowCompact)
-                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                        .padding(horizontal = 6.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 ) {

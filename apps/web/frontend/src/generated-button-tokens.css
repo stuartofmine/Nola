@@ -63,6 +63,30 @@
     --btn-choice-selected-border: #18181B;
     --btn-choice-fg: #111113;
     --btn-choice-selected-fg: #FFFFFF;
+    --identity-red-solid: #C63746;
+    --identity-orange-solid: #C05011;
+    --identity-yellow-solid: #946C08;
+    --identity-green-solid: #178255;
+    --identity-teal-solid: #0F8080;
+    --identity-blue-solid: #2563EB;
+    --identity-purple-solid: #7144C6;
+    --identity-pink-solid: #BD357D;
+    --identity-red: #C63746;
+    --identity-red-bubble: #F8F1F1;
+    --identity-orange: #C05011;
+    --identity-orange-bubble: #F8F4EF;
+    --identity-yellow: #946C08;
+    --identity-yellow-bubble: #F7F6ED;
+    --identity-green: #178255;
+    --identity-green-bubble: #F1F6F2;
+    --identity-teal: #0F8080;
+    --identity-teal-bubble: #EFF6F6;
+    --identity-blue: #2563EB;
+    --identity-blue-bubble: #F2F6F8;
+    --identity-purple: #7144C6;
+    --identity-purple-bubble: #F6F3F7;
+    --identity-pink: #BD357D;
+    --identity-pink-bubble: #F8F2F5;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -108,12 +132,28 @@
         --btn-ghost-pressed-fill: rgba(99, 102, 241, 0.22);
         --btn-ghost-fg: #E2E8F0;
         --btn-ghost-disabled-fg: rgba(226, 232, 240, 0.42);
-        --btn-choice-fill: #151D30;
-        --btn-choice-selected-fill: #2563EB;
-        --btn-choice-border: rgba(148, 179, 255, 0.18);
-        --btn-choice-selected-border: rgba(96, 165, 250, 0.65);
-        --btn-choice-fg: #CBD5E1;
-        --btn-choice-selected-fg: #FFFFFF;
+        --btn-choice-fill: #26262A;
+        --btn-choice-selected-fill: #F5F5F7;
+        --btn-choice-border: rgba(255, 255, 255, 0.11);
+        --btn-choice-selected-border: #F5F5F7;
+        --btn-choice-fg: #F5F5F7;
+        --btn-choice-selected-fg: #000000;
+        --identity-red: #F07B7B;
+        --identity-red-bubble: #1C1313;
+        --identity-orange: #F29E5B;
+        --identity-orange-bubble: #1C1712;
+        --identity-yellow: #E5C158;
+        --identity-yellow-bubble: #1A190F;
+        --identity-green: #5CC689;
+        --identity-green-bubble: #111A14;
+        --identity-teal: #52C0CC;
+        --identity-teal-bubble: #101A1B;
+        --identity-blue: #6AA8F0;
+        --identity-blue-bubble: #11171B;
+        --identity-purple: #B692E8;
+        --identity-purple-bubble: #18141C;
+        --identity-pink: #EC82B4;
+        --identity-pink-bubble: #1C1318;
     }
 }
 
@@ -159,10 +199,26 @@
     --btn-ghost-pressed-fill: rgba(99, 102, 241, 0.22);
     --btn-ghost-fg: #E2E8F0;
     --btn-ghost-disabled-fg: rgba(226, 232, 240, 0.42);
-    --btn-choice-fill: #151D30;
-    --btn-choice-selected-fill: #2563EB;
-    --btn-choice-border: rgba(148, 179, 255, 0.18);
-    --btn-choice-selected-border: rgba(96, 165, 250, 0.65);
-    --btn-choice-fg: #CBD5E1;
-    --btn-choice-selected-fg: #FFFFFF;
+    --btn-choice-fill: #26262A;
+    --btn-choice-selected-fill: #F5F5F7;
+    --btn-choice-border: rgba(255, 255, 255, 0.11);
+    --btn-choice-selected-border: #F5F5F7;
+    --btn-choice-fg: #F5F5F7;
+    --btn-choice-selected-fg: #000000;
+    --identity-red: #F07B7B;
+    --identity-red-bubble: #1C1313;
+    --identity-orange: #F29E5B;
+    --identity-orange-bubble: #1C1712;
+    --identity-yellow: #E5C158;
+    --identity-yellow-bubble: #1A190F;
+    --identity-green: #5CC689;
+    --identity-green-bubble: #111A14;
+    --identity-teal: #52C0CC;
+    --identity-teal-bubble: #101A1B;
+    --identity-blue: #6AA8F0;
+    --identity-blue-bubble: #11171B;
+    --identity-purple: #B692E8;
+    --identity-purple-bubble: #18141C;
+    --identity-pink: #EC82B4;
+    --identity-pink-bubble: #1C1318;
 }

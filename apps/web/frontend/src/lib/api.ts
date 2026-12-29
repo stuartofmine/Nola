@@ -365,7 +365,16 @@ export function formatUserError(cause: unknown, fallback = t(get(locale), 'shell
 async function fetchJson<T>(path: string, options: RequestInit): Promise<T> {
     const response = await apiResponse(path, options);
     if (response.status === 204) return {} as T;
-    const value = await response.json().catch(() => ({} as Record<string, unknown>));
+    let value: unknown;
+    try {
+        value = await response.json();
+    } catch (cause) {
+        // A body cut short by a cancelled or dropped request is a failed read.
+        // Treating it as `{}` would also put that empty answer in the GET cache.
+        if (options.signal?.aborted || isAbortError(cause)) throw cause;
+        if (response.ok && !(cause instanceof SyntaxError)) throw new HostTransportError();
+        value = {};
+    }
     if (!response.ok) throw apiErrorFromPayload(response.status, value);
     return value as T;
 }
@@ -482,6 +491,8 @@ export type LocalEngineApiClient = <T>(path: string, options?: RequestInit) => P
 export interface LlmModelConfig {
     default_model?: { connection?: string; model?: string } | null;
     default_image_model?: string | null;
+    /** Slots whose saved model is gone, decided by Core. */
+    missing_routing_slots?: string[];
     default_subagent_model?: string | null;
     defaultSubagentModel?: string | null;
     fast_model?: string | null;

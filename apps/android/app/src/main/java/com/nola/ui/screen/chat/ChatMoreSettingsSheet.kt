@@ -9,9 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,6 +26,8 @@ import com.nola.R
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.domain.model.*
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaConcepts
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.*
 
 private val RESPONSE_STYLE_KEYS = listOf("professional", "casual", "playful")
@@ -61,19 +60,10 @@ internal fun PermissionModeSelector(
     val haptics = rememberNolaHaptics()
     Text(stringResource(R.string.chat_permission_mode), style = MaterialTheme.typography.labelMedium)
     Spacer(Modifier.height(NolaSpacing.sm))
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        AndroidAgentPermissionMode.entries.forEachIndexed { index, mode ->
-            SegmentedButton(
-                enabled = enabled, selected = selected == mode,
-                onClick = { if (selected != mode) haptics.selection(); onSelected(mode) },
-                shape = SegmentedButtonDefaults.itemShape(index, AndroidAgentPermissionMode.entries.size),
-                colors = nolaSegmentedButtonColors(),
-                modifier = Modifier.weight(1f).testTag("permission-mode-${mode.wireValue}"),
-            ) {
-                Text(stringResource(permissionModeLabel(mode)), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
+    NolaSlidingTabs(
+        items = AndroidAgentPermissionMode.entries, selected = selected, enabled = enabled,
+        title = { stringResource(permissionModeLabel(it)) }, tag = { "permission-mode-${it.wireValue}" },
+    ) { haptics.selection(); onSelected(it) }
     Text(stringResource(permissionModeDescription(selected)), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = NolaSpacing.sm))
 }
@@ -201,7 +191,7 @@ fun ChatMoreSettingsScreen(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.chat_conversation_limits_hint), style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(NolaSpacing.xs))
-                    OutlinedTextField(
+                    NolaTextField(
                         value = outputLimitText, onValueChange = { outputLimitText = it },
                         label = { Text(stringResource(R.string.models_max_output)) },
                         placeholder = { Text(draftParameters.maxCompletionTokens.toString()) },
@@ -332,7 +322,7 @@ fun ChatMoreSettingsScreen(
                             shape = NolaDialogTokens.optionShape, colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Icon(Icons.Filled.Storage, null, Modifier.size(18.dp))
+                            Icon(NolaIcons.Data, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(NolaSpacing.sm))
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
                                 Text(stringResource(R.string.chat_open_context_settings), fontWeight = FontWeight.SemiBold)
@@ -384,16 +374,16 @@ fun ChatMoreSettingsScreen(
 
                         NolaSectionTitle(title = stringResource(R.string.chat_execution_context_section))
                         NolaCard {
-                            ToggleRow(stringResource(R.string.settings_agent_mode), localAgentMode) { localAgentMode = it; onAgentModeChange(it) }
+                            NolaToggleRow(stringResource(R.string.settings_agent_mode), localAgentMode, inset = 0.dp, onCheckedChange = { localAgentMode = it; onAgentModeChange(it) })
                             Spacer(Modifier.height(NolaSpacing.md))
                             PermissionModeSelector(localPermissionMode, onSelected = { mode ->
                                 launchRollbackSave(permissionSaving, { permissionSaving = it }, localPermissionMode, mode, { localPermissionMode = it }, onPermissionModeChange)
                             }, enabled = !permissionSaving)
                             if (isWebHostModel && pairedHostIdentity.isNotBlank()) {
                                 NolaDivider()
-                                ToggleRow(stringResource(R.string.chat_hybrid_device_tools), localHybridDeviceTools) {
+                                NolaToggleRow(stringResource(R.string.chat_hybrid_device_tools), localHybridDeviceTools, inset = 0.dp, onCheckedChange = {
                                     localHybridDeviceTools = it; onHybridDeviceToolsChange(it)
-                                }
+                                })
                                 Text(stringResource(R.string.chat_hybrid_device_tools_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (localHybridDeviceTools) {
                                     Spacer(Modifier.height(NolaSpacing.sm))
@@ -402,11 +392,11 @@ fun ChatMoreSettingsScreen(
                                         "location" to R.string.chat_hybrid_location, "calendar" to R.string.chat_hybrid_calendar,
                                     ).forEach { (capability, labelRes) ->
                                         val ids = if (capability == "files") listOf("files_read", "files_write") else listOf(capability)
-                                        ToggleRow(stringResource(labelRes), ids.all { it in localHybridCapabilities }) { selected ->
+                                        NolaToggleRow(stringResource(labelRes), ids.all { it in localHybridCapabilities }, inset = 0.dp, onCheckedChange = { selected ->
                                             val updated = localHybridCapabilities.toMutableSet()
                                             ids.forEach { id -> if (selected) updated += id else updated -= id; onHybridDeviceCapabilityChange(id, selected) }
                                             localHybridCapabilities = updated
-                                        }
+                                        })
                                     }
                                     Text(stringResource(R.string.chat_hybrid_capabilities_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -437,11 +427,11 @@ fun ChatMoreSettingsScreen(
                         Spacer(Modifier.height(NolaSpacing.sm))
                         NolaCard {
                             SettingsNavigationRow(
-                                Icons.Filled.GridView, stringResource(R.string.chat_open_skill_library),
+                                NolaConcepts.Capabilities, stringResource(R.string.chat_open_skill_library),
                                 stringResource(R.string.chat_global_libraries_summary, enabledSkillCount, enabledMcpCount, enabledDocumentCount),
                             ) { requestLeave(onOpenSkillLibrary) }
                             NolaDivider()
-                            SettingsNavigationRow(Icons.Filled.Storage, stringResource(R.string.personal_intelligence_title),
+                            SettingsNavigationRow(NolaConcepts.Memory, stringResource(R.string.personal_intelligence_title),
                                 stringResource(R.string.chat_personal_intelligence_manage_desc)) { showPersonalIntelligence = true }
                         }
                         Spacer(Modifier.height(NolaSpacing.xxl))
@@ -456,7 +446,7 @@ fun ChatMoreSettingsScreen(
 
 @Composable
 private fun SettingsNavigationRow(icon: ImageVector, title: String, detail: String, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0f)) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(NolaRadius.control), color = MaterialTheme.colorScheme.surface.copy(alpha = 0f)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)) {
                 Icon(icon, null, Modifier.padding(9.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
@@ -465,7 +455,7 @@ private fun SettingsNavigationRow(icon: ImageVector, title: String, detail: Stri
                 Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(NolaIcons.Chevron, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -518,18 +508,5 @@ fun StepperRow(label: String, value: String, incrementEnabled: Boolean = true, d
         }
         TextButton(onClick = onDecrement, enabled = decrementEnabled) { Text("−", style = MaterialTheme.typography.titleMedium) }
         TextButton(onClick = onIncrement, enabled = incrementEnabled) { Text("+", style = MaterialTheme.typography.titleMedium) }
-    }
-}
-
-@Composable
-fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .heightIn(min = 48.dp).padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        NolaSwitch(checked = checked, onCheckedChange = null)
     }
 }

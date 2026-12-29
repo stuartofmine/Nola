@@ -38,12 +38,14 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { desktopPluginsChanged } from '../lib/desktopPluginPages';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
+    import PageAction from './PageAction.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
@@ -187,9 +189,12 @@
         editor?.querySelector('input')?.focus();
     }
 
-    async function loadAll() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function loadAll(quiet = false) {
         loading = true;
-        error = '';
+        if (!quiet || readFailed) error = '';
+        readFailed = false;
         try {
             const [toolsRes, setsRes] = await Promise.all([
                 api<{ tools?: CustomToolDef[] }>('/api/tools/custom'),
@@ -206,11 +211,14 @@
             cachedToolsets = toolsets;
             cachedLoaded = true;
         } catch (cause) {
+            readFailed = true;
             error = errorMessage(cause);
         } finally {
             loading = false;
         }
     }
+
+    onCoreChange(['capabilities'], () => loadAll(true), () => loading || busy);
 
     function buildDriverPayload(): Record<string, unknown> {
         if (toolDraft.driverKind === 'http') {
@@ -392,13 +400,9 @@
                 <h2>{t($locale, 'customTools.toolsetsHeading')}</h2>
                 <p class="ct-sub">{t($locale, 'customTools.toolsetsSubtitle')}</p>
             </div>
-            <div class="ct-head-actions">
-                <button type="button" class="ct-btn" onclick={() => (showImportForm = !showImportForm)}>
-                    {t($locale, 'customTools.importJson')}
-                </button>
-                <button type="button" class="ct-btn primary" onclick={() => openToolset()} disabled={busy || showToolsetForm}>
-                    {t($locale, 'customTools.newToolset')}
-                </button>
+            <div class="page-actions">
+                <PageAction icon="download" label={t($locale, 'customTools.importJson')} onclick={() => (showImportForm = !showImportForm)} />
+                <PageAction primary label={t($locale, 'customTools.newToolset')} onclick={() => openToolset()} disabled={busy || showToolsetForm} />
             </div>
         </div>
 
@@ -523,9 +527,7 @@
                 <h2>{t($locale, 'customTools.customToolsHeading')}</h2>
                 <p class="ct-sub">{t($locale, 'customTools.customToolsSubtitle')}</p>
             </div>
-            <button type="button" class="ct-btn primary" disabled={busy} onclick={() => setToolForm(!showToolForm)}>
-                {t($locale, 'customTools.newCustomTool')}
-            </button>
+            <div class="page-actions"><PageAction primary label={t($locale, 'customTools.newCustomTool')} disabled={busy} onclick={() => setToolForm(!showToolForm)} /></div>
         </div>
 
         {#if showToolForm}
@@ -653,29 +655,29 @@
 <style>
     .ct-root { display: flex; flex-direction: column; gap: 24px; }
     .ct-section { display: flex; flex-direction: column; gap: 14px; }
-    .ct-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
-    .ct-head h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--content); }
-    .ct-sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
-    .ct-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .ct-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .ct-head > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+    .ct-head h2 { margin: 0; font-size: 1rem; font-weight: 600; color: var(--content); }
+    .ct-sub { margin: 4px 0 0; font-size: var(--text-detail); color: var(--muted); }
     .ct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; }
     .ct-card { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--panel-radius); background: var(--surface); }
     .ct-card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
-    .ct-card-top strong { font-size: 15px; }
+    .ct-card-top strong { font-size: var(--text-section); }
     .ct-section:first-of-type .ct-card-top { flex-direction: column; gap: 8px; }
-    .ct-code { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 11px; background: var(--panel); color: var(--muted); }
+    .ct-code { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: var(--text-micro); background: var(--panel); color: var(--muted); }
     .ct-badges { display: flex; gap: 6px; flex-wrap: wrap; }
-    .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--choice-bg); color: var(--muted); }
+    .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); background: var(--choice-bg); color: var(--muted); }
     .ct-badge.safe { color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); }
-    .ct-desc { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.5; }
-    .ct-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+    .ct-desc { margin: 0; font-size: var(--text-panel); color: var(--muted); line-height: 1.5; }
+    .ct-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--text-caption); color: var(--muted); }
     .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--row-divider); }
-    .ct-card-actions .ct-btn.small { border-radius: 9px; padding: 4px 9px; min-height: 32px; font-size: 12px; }
+    .ct-card-actions .ct-btn.small { padding: 4px 12px; min-height: 32px; font-size: var(--text-button); }
     .ct-card-actions .ct-btn.small:not(.danger) { background: var(--control-bg); }
     .ct-card-actions .ct-btn.small:not(.danger):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .ct-form { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--panel-radius); background: var(--surface); }
     .ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
-    .ct-form label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--content); }
-    .ct-form :is(input[type="text"], input[type="password"], select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
+    .ct-form label { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-panel); color: var(--content); }
+    .ct-form :is(input[type="text"], input[type="password"], select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: var(--text-panel); }
     .ct-form select { padding-inline-end: 32px; }
     .ct-form input[type="search"] { width: 100%; padding: 8px 12px; background: var(--input-bg); color: var(--content); border-radius: var(--field-radius); border: 1px solid var(--input-border); }
     .ct-form summary { display: flex; align-items: center; width: 100%; min-height: 44px; cursor: pointer; }
@@ -683,28 +685,28 @@
     .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
     .ct-check { flex-direction: row !important; align-items: center; gap: 8px !important; color: var(--content) !important; }
     .ct-chip-group { display: flex; flex-wrap: wrap; gap: 6px; }
-    .ct-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--choice-border); background: var(--choice-bg); color: var(--content); font-size: 12px; cursor: pointer; }
+    .ct-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--choice-border); background: var(--choice-bg); color: var(--content); font-size: var(--text-caption); cursor: pointer; }
     .ct-chip.selected { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-chip.selected:hover:not(:disabled), .ct-chip.selected:active:not(:disabled) { border-color: var(--primary-hover-border); background: var(--primary-hover-bg); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-    .ct-btn { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: 12.5px; cursor: pointer; }
+    .ct-btn { padding: 6px 14px; border-radius: var(--button-radius); border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: var(--text-detail); cursor: pointer; }
     .ct-btn.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     .ct-btn.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-btn.primary:disabled { color: var(--content-muted, var(--muted)); background: var(--control-bg); border-color: var(--border); box-shadow: none; cursor: not-allowed; }
-    .ct-btn.small { padding: 4px 10px; font-size: 11.5px; }
+    .ct-btn.small { padding: 4px 10px; font-size: var(--text-caption); }
     .ct-btn.danger { color: var(--danger-button-text, var(--danger)); border-color: var(--danger-border); background: var(--danger-bg); }
     .ct-btn.danger:hover:not(:disabled) { background: var(--danger-hover-bg, var(--danger-bg)); }
     .ct-test-box { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--glass-rim); }
-    .ct-test-box textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-family: monospace; font-size: 12px; }
-    .ct-pre { margin: 0; padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--glass-rim); font-size: 11.5px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+    .ct-test-box textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-family: monospace; font-size: var(--text-caption); }
+    .ct-pre { margin: 0; padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--glass-rim); font-size: var(--text-caption); max-height: 180px; overflow: auto; white-space: pre-wrap; }
     .ct-pre.err { border-color: var(--danger-border); color: var(--danger); }
-    .ct-alert { padding: 10px 14px; border-radius: 12px; font-size: 13px; border: 1px solid var(--glass-rim); }
+    .ct-alert { padding: 10px 14px; border-radius: 12px; font-size: var(--text-detail); border: 1px solid var(--glass-rim); }
     .ct-alert.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
     .ct-alert.ok { color: var(--success); }
-    .ct-empty { margin: 0; font-size: 13px; color: var(--muted); }
+    .ct-empty { margin: 0; font-size: var(--text-detail); color: var(--muted); }
     @media (pointer: coarse), (max-width: 760px) {
         .ct-form :is(input[type="text"], input[type="password"], select, textarea),
-        .ct-form input[type="search"], .ct-test-box textarea { font-size: 16px; }
+        .ct-form input[type="search"], .ct-test-box textarea { font-size: max(16px, 1rem); }
         .ct-form .ct-chip,
         .ct-card-actions .ct-btn.small,
         .ct-btn.small { min-height: 44px; }

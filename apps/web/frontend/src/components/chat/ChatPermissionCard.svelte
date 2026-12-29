@@ -201,9 +201,9 @@
         color: var(--danger);
     }
     .interaction-title {
-        font-size: 14px;
+        font-size: var(--text-panel);
         font-weight: 600;
-        line-height: 20px;
+        line-height: 1.25rem;
         color: var(--content);
         letter-spacing: -0.15px;
     }
@@ -212,7 +212,7 @@
         border-radius: 999px;
         background: color-mix(in srgb, var(--danger) 12%, transparent);
         border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
-        font-size: 11px;
+        font-size: var(--text-micro);
         font-weight: 600;
         color: var(--danger);
         white-space: nowrap;
@@ -222,7 +222,7 @@
         border-radius: 6px;
         background: var(--panel);
         border: 1px solid var(--border);
-        font-size: 11px;
+        font-size: var(--text-micro);
         color: var(--muted);
     }
     .queue-count-badge {
@@ -231,7 +231,7 @@
         border-radius: 6px;
         background: var(--panel);
         border: 1px solid var(--border);
-        font-size: 11px;
+        font-size: var(--text-micro);
         font-weight: 500;
         font-variant-numeric: tabular-nums;
         color: var(--muted);
@@ -271,19 +271,19 @@
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     .permission-note { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .permission-reason { margin: 0; color: var(--content); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+    .permission-reason { margin: 0; color: var(--content); font-size: var(--text-panel); line-height: 1.55; overflow-wrap: anywhere; }
     .permission-note,
     .permission-status {
         margin: 0;
-        font-size: 13px;
-        line-height: 19px;
+        font-size: var(--text-detail);
+        line-height: 1.1875rem;
     }
     .permission-raw-details {
         border: 1px solid var(--hairline);
         border-radius: 13px;
         padding: 6px 12px;
         background: var(--surface-subtle);
-        font-size: 13px;
+        font-size: var(--text-detail);
     }
     .permission-raw-details summary {
         width: 100%;
@@ -295,7 +295,7 @@
         gap: 8px;
         min-height: 28px;
         padding-block: 2px;
-        font-size: 13px;
+        font-size: var(--text-detail);
     }
     .permission-raw-details summary::-webkit-details-marker {
         display: none;

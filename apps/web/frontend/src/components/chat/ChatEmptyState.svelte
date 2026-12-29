@@ -56,9 +56,7 @@
                 class="primary"
                 onclick={onconfigureModel}
             >
-                <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
-                    <path d="M10 3v14M3 10h14"/>
-                </svg>
+                <PrototypeIcon name="plus" size={17} />
                 {t($locale, 'chatSession.configureModel')}
             </button>
             {#if onconnectComputer}
@@ -84,15 +82,9 @@
                                     <path d="M8.2 7.2L15.8 7.2M7.3 8.2L10.8 15.8M16.7 8.2L13.2 15.8" />
                                 </svg>
                             {:else if item.id === 'workspace'}
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="m14.5 5.5 4 4L9 19H5v-4l9.5-9.5Z" />
-                                    <path d="m12 8 4 4" />
-                                </svg>
+                                <PrototypeIcon name="edit" size={20} />
                             {:else}
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                                    <path d="M14 2v6h6M8 13h8M8 17h5" />
-                                </svg>
+                                <PrototypeIcon name="file" size={20} />
                             {/if}
                         </span>
                         <svg class="suggestion-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -218,7 +210,7 @@
         min-width: 0;
     }
     .suggestion-title {
-        font-size: 14.5px;
+        font-size: var(--text-section);
         font-weight: 600;
         letter-spacing: -0.01em;
         line-height: 1.35;
@@ -253,7 +245,7 @@
         background: var(--surface-subtle);
     }
     .suggestion-text {
-        font-size: 14px;
+        font-size: var(--text-panel);
         font-weight: 400;
         line-height: 1.5;
         color: var(--muted);

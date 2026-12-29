@@ -156,6 +156,10 @@
 /* MLX / 本地推理 */
 "model.downloaded.status" = "%1$@ 已下载";
 "model.not_downloaded" = "未下载 - 请在模型管理中下载";
+"model.parameters.changed_elsewhere" = "设置已在别处更改。你输入的内容还在，刷新前请先复制需要保留的部分。";
+"model.parameters.output_below_context" = "输出上限（%1$@）必须小于上下文窗口（%2$@）。请降低输出上限或增大上下文窗口。";
+"model.parameters.responses_unsupported" = "使用 Responses 时，请在模型设置中清空 Seed 和停止词，并将存在惩罚、频率惩罚设为 0。";
+"model.parameters.anthropic_unsupported" = "使用 Anthropic 时，请在模型设置中清空 Seed，并将存在惩罚、频率惩罚设为 0。";
 "model.parameters.context" = "上下文长度";
 "model.parameters.sampling" = "采样参数";
 "model.parameters.max_length" = "最大长度";
@@ -889,7 +893,7 @@
 "model.parameters.response_style.hint" = "系统提示只会注入当前选择的语言风格 prompt。新对话中也可临时切换。";
 "model.parameters.seed.optional" = "Seed（可选）";
 "model.parameters.stop_sequences" = "停止词，每行一个";
-"model.parameters.stop_sequences.hint" = "停止词最多会取前 8 个；Seed 留空表示不固定随机种子。";
+"model.parameters.stop_sequences.hint" = "仅当模型和协议支持时才填写 Seed 或停止词，否则请留空。";
 "scheduled.runs.path.server" = "服务器";
 "scheduled.runs.path.local" = "本地";
 "scheduled.run_detail.status.trigger" = "触发方式";
@@ -1067,7 +1071,7 @@
 "scheduled.actions.ai_only.empty.title" = "暂无自动化";
 "scheduled.actions.badge.paused" = "已暂停";
 "scheduled.actions.frequency.once" = "一次";
-"scheduled.actions.redesigned.title" = "自动化与计划";
+"scheduled.actions.redesigned.title" = "自动化中心";
 "settings.data.export_complete" = "导出文件已准备完成。";
 "url_sources.form.local_file_note" = "文件和文件夹只会在这台设备上读取，用于聊天上下文或本地定时动作。";
 "url_sources.form.pick_file" = "选择本地文件";
@@ -2050,7 +2054,7 @@
 "Response stopped" = "响应已停止";
 "Model request failed" = "模型请求失败";
 "Request restarted" = "请求已重新开始";
-"Model route changed" = "模型调用路线已变更";
+"Model route changed" = "模型或账户已更改。请确认当前选择后重试。";
 "Model request recorded" = "已记录模型请求";
 
 "prompt.templates.error.missing" = "所选模板不可用，请选择可用的模板。";
@@ -2204,19 +2208,8 @@
 "chat.checklist.checked" = "已勾选";
 "chat.checklist.unchecked" = "未勾选";
 
-"settings.navigation.summary" = "你的习惯，而不是更多打扰。";
 "settings.navigation.appearance" = "外观";
-"settings.navigation.appearance.detail" = "主题与系统动态效果";
 "settings.navigation.notifications" = "通知";
-"settings.navigation.notifications.detail" = "提醒与需要回应的事项";
-"settings.navigation.agent" = "Agent 与连接";
-"settings.navigation.agent.detail" = "管理 Skills 与 MCP";
-"settings.navigation.memory" = "数据与记忆";
-"settings.navigation.memory.detail" = "长期记忆与依据";
-"settings.navigation.privacy" = "隐私与数据";
-"settings.navigation.privacy.detail" = "本地存储、导出与删除";
-"settings.navigation.plans" = "计划";
-"settings.navigation.plans.detail" = "例行安排与待执行动作";
 "settings.appearance.theme" = "主题";
 "Task conversation · Read only" = "任务对话 · 只读";
 "Load earlier messages" = "加载更早消息";
@@ -2305,7 +2298,6 @@
 "onboarding.guide.action.later" = "暂时跳过";
 
 "settings.navigation.general" = "通用";
-"settings.navigation.general.detail" = "外观、通知与软件更新";
 
 "model.web_host.invalid_setup" = "请从电脑上的 Nola 复制配对链接或连接配置，再粘贴到这里。";
 
@@ -3112,10 +3104,10 @@
 "context.field.memory_record" = "记忆条目";
 "context.field.skill_named" = "技能：%@";
 "context.field.document_named" = "文档：%@";
-"context.suggestion.near_limit.title" = "上下文即将触顶";
-"context.suggestion.near_limit.detail" = "当前约 %d/%d tokens。建议先 compact，再继续长链路推理。";
-"context.suggestion.high_watermark.title" = "上下文已进入高水位";
-"context.suggestion.high_watermark.detail" = "当前约 %d/%d tokens。建议提前 compact，避免后续请求触发截断。";
+"context.suggestion.near_limit.title" = "上下文接近上限";
+"context.suggestion.near_limit.detail" = "已使用约 %d/%d 个 token。建议先压缩上下文，再继续对话。";
+"context.suggestion.high_watermark.title" = "上下文用量较高";
+"context.suggestion.high_watermark.detail" = "已使用约 %d/%d 个 token。提前压缩上下文可避免后续消息被截断。";
 "context.suggestion.active_messages.title" = "对话消息占用偏高";
 "context.suggestion.active_messages.detail" = "活跃消息占上下文约 %d%%（%d 条），可折叠较早轮次。";
 "context.suggestion.session_memory.title" = "会话记忆过长";
@@ -3133,7 +3125,7 @@
 "context.suggestion.archived_messages.title" = "历史消息已折叠";
 "context.suggestion.archived_messages.detail" = "已有 %d 条较早消息从模型上下文移除，但仍保留在本地历史。";
 "context.suggestion.healthy.title" = "当前上下文状态良好";
-"context.suggestion.healthy.detail" = "暂不需要 compact，可继续当前工作流。";
+"context.suggestion.healthy.detail" = "暂时无需压缩，可以继续对话。";
 "context.search.source.compact_snapshot" = "Compact 原始快照";
 "context.search.source.archived_message" = "已折叠消息";
 "llm.error.invalid_json_output" = "LLM 返回内容无法解码为预期 JSON（示例前缀：%@）";
@@ -3184,12 +3176,6 @@
 "chat.action.automationCount" = "共 %d 个自动化任务";
 "chat.action.toolCount" = "找到 %d 个工具";
 "chat.action.activatedCount" = "已启用 %d 个";
-"skills.builtin.code-review" = "系统检查代码的安全性、正确性和可维护性。";
-"skills.builtin.debugging" = "用最小示例复现问题，定位根因后再修复。";
-"skills.builtin.tdd" = "按测试驱动开发流程，先写失败测试，再让测试通过，最后重构。";
-"skills.builtin.deep-research" = "查阅多个来源，综合研究结论并核实引用。";
-"skills.builtin.writing-polish" = "精简文档和消息，让表达更清晰、语气更恰当。";
-"skills.builtin.meeting-summary" = "从笔记和讨论中提炼决策、负责人和待办事项。";
 
 "chat.execution.stage.skill.active" = "正在读取技能…";
 "chat.execution.stage.skill.group" = "技能";
@@ -3345,7 +3331,7 @@
 "chat.image.share" = "分享";
 "chat.image.tap_to_zoom" = "全屏查看图片";
 "chat.model.unavailable_notice" = "此会话的模型已不可用。请选择其他模型继续，历史消息已保留。";
-"Bots" = "机器人";
+"Bots" = "Bot";
 
 "verify.no_workers" = "还没有连接协作设备";
 
@@ -3393,7 +3379,6 @@
 "scheduled.timeline.noUpcomingRun" = "打开一项自动化，检查是否已启用并设置了运行时间。";
 "personal.capabilities.plugins.computer" = "在对话中使用电脑上的插件";
 "personal.capabilities.mcp.empty" = "还没有添加 MCP 服务器";
-"skills.builtin.nola-plugin-builder" = "创建、配置、更新并验证 Nola 插件包。";
 "sources.file.missing" = "找不到“%@”。请重新选择文件或文件夹。";
 "sources.folder.unreadable" = "无法读取“%@”。请重新选择文件夹。";
 "sources.editor.name_hint" = "例如，项目周报";

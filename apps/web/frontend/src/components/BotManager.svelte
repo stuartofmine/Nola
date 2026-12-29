@@ -1,12 +1,20 @@
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onDestroy, onMount, tick } from 'svelte';
     import { api as webApi, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { botAvatarInitial, expertAccentPalette, expertBubbleColor, expertBubbleColors } from '../lib/expertBubbleColors';
+    import { avatarInitial } from '../lib/avatarInitial';
+    import { identitySolid } from '../lib/identityColors';
+    import IdentityColorPicker from './IdentityColorPicker.svelte';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import { workspacePageApi, workspaceDialog, workspacePageLocation } from '../lib/workspacePageLocation';
+    import { getV2ExecutionBackendsUsage, listV2ModelChoices, type V2ExecutionBackendUsageItem, type V2ModelChoice } from '../lib/v2Chat';
+    import { slideTabs } from '../lib/slideTabs';
+    import SearchField from './SearchField.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
+    import PageAction from './PageAction.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import BotCapabilities, { type Capabilities } from './BotCapabilities.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -28,6 +36,8 @@
         workspace_path: string;
         execution_backend?: string | null;
         model_override?: string | null;
+        /** Core reports a chosen model that was removed or turned off. */
+        model_missing?: boolean;
         reasoning_effort?: string | null;
         permission_profile?: string | null;
         enabled: boolean;
@@ -63,6 +73,8 @@
     let conversationCount = $state(0);
     let activeTab = $state<ActiveTab>('overview');
     let creating = $state(false);
+    /** On a phone the list and one bot are separate steps; wider pages show both. */
+    let showingDetail = $state(false);
     let nameInput: HTMLInputElement | undefined = $state();
     const firstBot = $derived(!bots.length && !selectedBot && !creating);
     let loading = $state(true);
@@ -103,12 +115,31 @@
     let filterTag = $state('');
     let advancedOpen = $state(false);
 
+    // The model page, a local model or another client can change these at any time.
+    let modelChoices = $state<V2ModelChoice[]>([]);
+    let backends = $state<V2ExecutionBackendUsageItem[]>([]);
+    const backendOptions = $derived.by(() => {
+        const rows = backends.filter(item => item.id !== 'nola' && (item.available || item.id === formBackend))
+            .map(item => ({ id: item.id, label: item.display_name }));
+        return formBackend && !rows.some(item => item.id === formBackend) ? [{ id: formBackend, label: formBackend }, ...rows] : rows;
+    });
+    const modelOptions = $derived(formBackend
+        ? (backends.find(item => item.id === formBackend)?.models ?? []).map(item => ({ id: item.id, label: item.display_name || item.id }))
+        : modelChoices.map(item => ({ id: item.id, label: item.displayName })));
+    const modelMissing = $derived(selectedBot?.model_missing === true && !formBackend && formModel === selectedBot.model_override);
+    async function loadModelOptions() {
+        const [models, engines] = await Promise.allSettled([listV2ModelChoices(), getV2ExecutionBackendsUsage()]);
+        if (models.status === 'fulfilled') modelChoices = models.value;
+        if (engines.status === 'fulfilled') backends = engines.value;
+    }
+    onCoreChange(['models', 'capabilities'], loadModelOptions);
+
     const reasoningChoices = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
     const permissionChoices = ['workspace_auto', 'cautious', 'allow_all'] as const;
     const advancedSummary = $derived.by(() => {
         const parts: string[] = [];
-        if (formBackend) parts.push(formBackend);
-        if (formModel.trim()) parts.push(formModel.trim());
+        if (formBackend) parts.push(backendOptions.find(item => item.id === formBackend)?.label ?? formBackend);
+        if (formModel) parts.push(modelOptions.find(item => item.id === formModel)?.label ?? formModel);
         if (formReasoningEffort) parts.push(reasoningChoices.some(value => value === formReasoningEffort)
             ? t($locale, 'modelDisplay.effort.' + formReasoningEffort) : formReasoningEffort);
         if (formPermissionProfile) parts.push(t($locale, 'securityPolicy.mode.' + formPermissionProfile));
@@ -137,8 +168,6 @@
             return true;
         });
     });
-    const accentFor = (bot: Pick<BotRecord, 'id' | 'name' | 'avatar_color'>) =>
-        expertAccentPalette[expertBubbleColor('local', bot.id || bot.name || 'bot', bot.avatar_color ?? undefined)];
 
     const activeKey = $derived(activeTab === 'soul.md' ? 'soul_md' : activeTab === 'agents.md' ? 'agents_md' : activeTab === 'memory.md' ? 'memory_md' : null);
     const latest = $derived(activeKey ? conflicts[activeKey] : undefined);
@@ -177,7 +206,7 @@
         }
         formName = bot.name;
         formDescription = bot.description ?? '';
-        formColor = bot.avatar_color || expertBubbleColor('local', bot.id || bot.name);
+        formColor = bot.avatar_color ?? 'blue';
         formAvatarImage = bot.avatar_image ?? '';
         formWorkspace = bot.workspace_path ?? '';
         formBackend = bot.execution_backend ?? '';
@@ -212,7 +241,7 @@
         const bot = selectedBot;
         if (!bot && !creating) return false;
         return formName !== (bot?.name ?? '') || formDescription !== (bot?.description ?? '')
-            || formColor !== (bot ? bot.avatar_color || expertBubbleColor('local', bot.id || bot.name) : 'blue')
+            || formColor !== (bot?.avatar_color ?? 'blue')
             || formAvatarImage !== (bot?.avatar_image ?? '') || formWorkspace !== (bot?.workspace_path ?? '')
             || formBackend !== (bot?.execution_backend ?? '') || formModel !== (bot?.model_override ?? '')
             || formReasoningEffort !== (bot?.reasoning_effort ?? '')
@@ -246,31 +275,45 @@
         hydrateForm(null);
     }
 
-    async function loadBots() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    // A save retires reads that began before it.
+    let readVersion = 0;
+    const retired = (version: number, quiet: boolean) =>
+        quiet && (version !== readVersion || saving || selecting || creating || dirtyDocs || hasSettingsEdits());
+    async function loadBots(quiet = false) {
         if (saving || selecting) return;
-        loading = true;
-        error = '';
+        const version = ++readVersion;
+        if (!quiet) loading = true;
+        if (!quiet || readFailed) error = '';
+        readFailed = false;
         try {
             const res = await api<{ bots: BotRecord[] }>('/api/bots', { cache: 'no-store' });
+            if (retired(version, quiet)) return;
             bots = res.bots ?? [];
             if (creating || dirtyDocs || hasSettingsEdits()) return;
             const target = bots.find(bot => bot.id === selectedBot?.id) ?? bots[0];
-            if (target) await selectBot(target.id, true);
+            if (target) await selectBot(target.id, true, quiet);
             else clearEditor();
         } catch (cause) {
+            readFailed = true;
             error = errorMessage(cause);
         } finally {
-            loading = false;
+            if (!quiet) loading = false;
         }
     }
 
-    async function selectBot(botId: string, refresh = false) {
+    onCoreChange(['agents', 'models'], () => loadBots(true), () => loading || saving || selecting || creating || dirtyDocs || hasSettingsEdits());
+
+    async function selectBot(botId: string, refresh = false, quiet = false) {
+        if (!refresh && botId === selectedBot?.id) showingDetail = true;
         if (saving || (!refresh && (loading || botId === selectedBot?.id && !selecting))) return;
         if (!refresh && !(await canLeaveEditor())) return;
+        if (!refresh) showingDetail = true;
         const reqSeq = ++selectRequestSeq;
-        selecting = true;
-        error = '';
-        notice = '';
+        const version = readVersion;
+        if (!quiet) selecting = true;
+        if (!quiet) error = notice = '';
         try {
             const res = await api<{
                 bot: BotRecord;
@@ -278,7 +321,7 @@
                 conversation_count?: number;
                 recent_conversations?: BotRecentConversation[];
             }>(`/api/bots/${encodeURIComponent(botId)}`, { cache: 'no-store' });
-            if (reqSeq !== selectRequestSeq) return;
+            if (reqSeq !== selectRequestSeq || retired(version, quiet)) return;
             if (!refresh || botId !== selectedBot?.id) activeTab = 'overview';
             creating = false;
             selectedBot = res.bot;
@@ -299,7 +342,7 @@
     async function startCreate() {
         if (saving || loading || creating || !(await canLeaveEditor())) return;
         clearEditor();
-        creating = true;
+        creating = showingDetail = true;
         notice = '';
         error = '';
         await tick();
@@ -437,6 +480,17 @@
         }
     }
 
+    /** Edits stay in place behind the list; only an unsaved new bot is given up. */
+    async function backToList() {
+        if (creating) {
+            if (!(await canLeaveEditor())) return;
+            clearEditor();
+            creating = false;
+            void loadBots();
+        }
+        showingDetail = false;
+    }
+
     async function saveBot() {
         if (!hasSettingsEdits() || !formName.trim() || saving || selecting || loading || avatarLoading || cropSrc) return;
         if (selectedBot && dirtyDocs && formWorkspace.trim() && formWorkspace.trim() !== selectedBot.workspace_path) {
@@ -444,7 +498,7 @@
             return;
         }
         addTagFromInput();
-        saving = true;
+        saving = true; ++readVersion;
         error = '';
         notice = '';
         try {
@@ -490,7 +544,7 @@
 
     async function saveActiveDoc() {
         if (!selectedBot || !activeKey || latest !== undefined || saving || selecting || loading || !activeDocDirty) return;
-        saving = true;
+        saving = true; ++readVersion;
         error = '';
         notice = '';
         const docName = activeTab;
@@ -536,7 +590,7 @@
 
     async function startBotChat(bot: BotRecord) {
         if (saving || loading || selecting || avatarLoading || !bot.enabled || !(await canLeaveEditor())) return;
-        saving = true;
+        saving = true; ++readVersion;
         error = '';
         try {
             const res = await api<{ conversationId?: string; conversation_id?: string }>(
@@ -587,7 +641,7 @@
             });
             if (!ok) return;
         }
-        saving = true;
+        saving = true; ++readVersion;
         error = '';
         notice = '';
         try {
@@ -598,6 +652,7 @@
             notice = t($locale, 'botEditor.removedBotNotice', { name: bot.name });
             saving = false;
             if (bots[0]) await selectBot(bots[0].id);
+            showingDetail = false;
         } catch (cause) {
             error = errorMessage(cause);
         } finally {
@@ -608,24 +663,25 @@
     onDestroy(releaseCrop);
     onMount(() => {
         void loadBots();
+        void loadModelOptions();
     });
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
 <ConfirmationDialog bind:this={confirmation} />
 
-<div class="bot-mgr">
+<div class="bot-mgr" class:showing-detail={showingDetail}>
     <header class="bot-header" class:first-bot={firstBot}>
         <div class="bot-title-group">
             {#if firstBot}
-                <span class="bot-start-icon" aria-hidden="true"><PrototypeIcon name="person" size={24} /></span>
-                <h2>{t($locale, 'shell.nav.bots')}</h2>
+                <span class="bot-start-icon" aria-hidden="true"><PrototypeIcon name={conceptIcons.bots} size={24} /></span>
+                <h2>{t($locale, 'botEditor.title')}</h2>
                 <p class="bot-subtitle">{t($locale, 'botEditor.summary')}</p>
             {:else if pageLocation.key}
                 <span class="bot-muted">{t($locale, 'botEditor.botCount', { n: bots.length })}</span>
             {:else}
                 <div class="bot-title-line">
-                    <h2>{t($locale, 'shell.nav.bots')}</h2>
+                    <h2>{t($locale, 'botEditor.title')}</h2>
                     <span class="bot-count-badge">{bots.length}</span>
                 </div>
                 <p class="bot-subtitle">
@@ -633,36 +689,29 @@
                 </p>
             {/if}
         </div>
-        <div class="bot-header-actions">
+        <div class="page-actions">
             {#if firstBot && loading}
                 <span class="bot-muted" role="status">{t($locale, 'botEditor.loading')}</span>
             {:else if !creating}
-                <button type="button" class="primary compact-btn" onclick={startCreate} disabled={saving || loading}>
-                    <PrototypeIcon name="plus" size={15} />
-                    {t($locale, 'botEditor.newBot')}
-                </button>
-            {/if}
-            {#if !firstBot || error}
-                <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>
-                    {t($locale, 'rooms.refresh')}
-                </button>
+                <PageAction primary labelled={firstBot} label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving || loading} />
             {/if}
         </div>
     </header>
 
+    {#if showingDetail}
+        <button type="button" class="mobile-back bot-back" disabled={saving} onclick={backToList}><PrototypeIcon name="back" size={18} />{t($locale, 'botEditor.title')}</button>
+    {/if}
     {#if notice}<p class="bot-notice" role="status">{notice}</p>{/if}
-    {#if error}<p class="bot-error" role="alert">{error}</p>{/if}
+    {#if error}
+        <div class="bot-error" role="alert"><p>{error}</p>
+            <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>{t($locale, 'rooms.refresh')}</button>
+        </div>
+    {/if}
 
     <div class="bot-layout" hidden={firstBot} class:single={!bots.length}>
         <aside class="bot-sidebar" hidden={!bots.length}>
             {#if bots.length > 0}
-                <input
-                    type="search"
-                    class="bot-search"
-                    bind:value={searchQuery}
-                    placeholder={t($locale, 'botEditor.searchBots')}
-                    aria-label={t($locale, 'botEditor.searchBots')}
-                />
+                <SearchField bind:value={searchQuery} label={t($locale, 'botEditor.searchBots')} />
                 <div class="bot-filters">
                     <button
                         type="button"
@@ -698,17 +747,16 @@
             {:else}
                 <ul class="bot-list">
                     {#each visibleBots as bot (bot.id)}
-                        {@const accent = accentFor(bot)}
                         <li>
                             <button
                                 type="button"
                                 class="bot-item"
                                 aria-current={!creating && selectedBot?.id === bot.id}
-                                style:--bot-accent={accent}
+                                style:--bot-accent={identitySolid(bot.avatar_color)}
                                 disabled={loading || saving} onclick={() => void selectBot(bot.id)}
                             >
                                 <span class="bot-avatar" aria-hidden="true">
-                                    {#if bot.avatar_image}<img class="bot-avatar-img" src={bot.avatar_image} alt="" />{:else}{botAvatarInitial(bot.name)}{/if}
+                                    {#if bot.avatar_image}<img class="bot-avatar-img" src={bot.avatar_image} alt="" />{:else}{avatarInitial(bot.name)}{/if}
                                 </span>
                                 <span class="bot-item-copy">
                                     <span class="bot-item-title-row">
@@ -717,7 +765,8 @@
                                             <span class="bot-mobile-badge">{t($locale, 'botEditor.mobileFilter')}</span>
                                         {/if}
                                     </span>
-                                    <small>{bot.description || bot.workspace_path}</small>
+                                    {#if bot.model_missing}<small class="bot-model-missing">{t($locale, 'botEditor.missingModel')}</small>
+                                    {:else}<small>{bot.description || bot.workspace_path}</small>{/if}
                                     {#if bot.tags?.length}
                                         <span class="bot-item-tags">
                                             {#each bot.tags.slice(0, 3) as t (t)}
@@ -735,8 +784,7 @@
 
         <section class="bot-detail" aria-busy={selecting} inert={selecting || loading || Boolean(cropSrc)}>
             {#if creating || selectedBot}
-                {@const detailAccent = expertAccentPalette[expertBubbleColor('local', selectedBot?.id || formName || 'bot', formColor)]}
-                <div class="bot-detail-head" style:--bot-accent={detailAccent}>
+                <div class="bot-detail-head" style:--bot-accent={identitySolid(formColor)}>
                     <span class="bot-avatar lg" aria-hidden="true">
                         {#if formAvatarImage}<img class="bot-avatar-img" src={formAvatarImage} alt="" />{:else}{(formName.trim() || 'B').slice(0, 1).toUpperCase()}{/if}
                     </span>
@@ -766,7 +814,7 @@
                 </div>
 
                 {#if !creating && selectedBot}
-                    <div class="bot-tabs" role="tablist">
+                    <div class="tabs bot-tabs" use:slideTabs={activeTab} role="tablist">
                         <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'overview'} aria-selected={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
                             {t($locale, 'botEditor.overview')}
                         </button>
@@ -812,22 +860,10 @@
                                     </button>
                                 {/if}
                             </div>
-                            <div class="bot-swatches">
-                                {#each expertBubbleColors as color (color)}
-                                    <button
-                                        type="button"
-                                        class="bot-swatch"
-                                        class:selected={formColor === color}
-                                        style:--swatch={expertAccentPalette[color]}
-                                        aria-label={t($locale, 'botEditor.color.' + color)} disabled={saving}
-                                        aria-pressed={formColor === color}
-                                        onclick={() => (formColor = color)}
-                                    ></button>
-                                {/each}
-                            </div>
+                            <IdentityColorPicker bind:value={formColor} disabled={saving} />
                         </div>
                         <label class="bot-mobile-toggle-card">
-                            <input type="checkbox" bind:checked={formMobileAccessible} disabled={saving} />
+                            <input type="checkbox" role="switch" bind:checked={formMobileAccessible} disabled={saving} />
                             <span class="bot-mobile-toggle-copy">
                                 <strong>{t($locale, 'botEditor.allowMobileToggle')}</strong>
                                 <small>{t($locale, 'botEditor.allowMobileHint')}</small>
@@ -850,7 +886,7 @@
                                         {#each formTags as tag (tag)}
                                             <span class="bot-tag-pill">
                                                 #{tag}
-                                                <button type="button" class="bot-tag-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: tag })} onclick={() => removeTag(tag)}><svg aria-hidden="true" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg></button>
+                                                <button type="button" class="bot-tag-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: tag })} onclick={() => removeTag(tag)}><PrototypeIcon name="close" size={11} /></button>
                                             </span>
                                         {/each}
                                         <input
@@ -877,23 +913,25 @@
                                 <div class="bot-form-row">
                                     <label class="bot-field">
                                         <span>{t($locale, 'botEditor.executionEngine')}</span>
-                                        <select bind:value={formBackend} disabled={saving}>
+                                        <select bind:value={formBackend} disabled={saving} onchange={() => { formModel = formBackend === (selectedBot?.execution_backend ?? '') ? selectedBot?.model_override ?? '' : ''; }}>
                                             <option value="">Nola ({t($locale, 'remote.default_active')})</option>
-                                            <option value="codex">Codex</option>
-                                            <option value="claude_code">Claude Code</option>
-                                            <option value="antigravity">Antigravity CLI</option>
-                                            <option value="opencode">OpenCode</option>
-                                            <option value="dsh">DeepSeek Harness</option>
-                                            <option value="cursor_agent">Cursor Agent</option>
-                                            <option value="kimi_code">Kimi Code</option>
-                                            <option value="qwen_code">Qwen Code</option>
-                                            <option value="copilot_cli">GitHub Copilot CLI</option>
-                                            <option value="goose">Goose</option>
+                                            {#each backendOptions as backend (backend.id)}
+                                                <option value={backend.id}>{backend.label}</option>
+                                            {/each}
                                         </select>
                                     </label>
                                     <label class="bot-field">
-                                        <span>{t($locale, 'botEditor.modelOverride')}</span>
-                                        <input type="text" bind:value={formModel} placeholder={t($locale, 'botEditor.modelPlaceholder')} disabled={saving} />
+                                        <span>{t($locale, 'botEditor.model')}</span>
+                                        <select bind:value={formModel} disabled={saving} aria-describedby={modelMissing ? 'bot-model-missing' : undefined}>
+                                            <option value="">{t($locale, 'botEditor.inheritHostDefault')}</option>
+                                            {#if formModel && !modelOptions.some(item => item.id === formModel)}
+                                                <option value={formModel}>{formModel}</option>
+                                            {/if}
+                                            {#each modelOptions as item (item.id)}
+                                                <option value={item.id}>{item.label}</option>
+                                            {/each}
+                                        </select>
+                                        {#if modelMissing}<small id="bot-model-missing" class="bot-model-missing" role="status">{t($locale, 'botEditor.missingModel')}</small>{/if}
                                     </label>
                                 </div>
                                 <div class="bot-form-row">
@@ -917,7 +955,7 @@
                                     </label>
                                 </div>
                                 <label class="bot-enabled-row">
-                                    <input type="checkbox" bind:checked={formEnabled} disabled={saving} />
+                                    <input type="checkbox" role="switch" bind:checked={formEnabled} disabled={saving} />
                                     <span>{t($locale, 'botEditor.enabled')}</span>
                                 </label>
                             </div>
@@ -1075,15 +1113,13 @@
 {/if}
 
 <style>
-    .bot-mgr { box-sizing: border-box; padding: clamp(12px, 2vw, 24px); max-width: 1380px; margin-inline: auto; container: bots / inline-size; display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
+    .bot-mgr { box-sizing: border-box; padding: clamp(12px, 2vw, 24px); max-width: var(--page-width); margin-inline: auto; container: bots / inline-size; display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
     .bot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 4px; }
     .bot-title-group { display: grid; gap: 2px; }
     .bot-title-line { display: flex; align-items: center; gap: 8px; }
-    .bot-title-group h2 { margin: 0; font-size: var(--text-title, 18px); letter-spacing: -0.02em; }
-    .bot-subtitle { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
-    .bot-count-badge { font-size: 13px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .bot-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .bot-header-actions .primary { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+    .bot-title-group h2 { margin: 0; font-size: var(--text-title); letter-spacing: -0.02em; }
+    .bot-subtitle { margin: 3px 0 0; font-size: var(--text-detail); color: var(--muted); }
+    .bot-count-badge { font-size: var(--text-detail); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
     .bot-header.first-bot {
         align-self: center;
         width: min(100%, 520px);
@@ -1094,7 +1130,7 @@
     }
     .first-bot .bot-title-group { justify-items: center; gap: 8px; }
     .first-bot .bot-subtitle { margin: 0; text-wrap: pretty; color: var(--content); font-size: 1rem; }
-    .first-bot .bot-header-actions { justify-content: center; }
+    .first-bot .page-actions { justify-content: center; }
     .bot-start-icon {
         display: grid;
         place-items: center;
@@ -1107,11 +1143,13 @@
     .bot-layout.single { grid-template-columns: minmax(0, 1fr); max-width: 880px; width: 100%; margin-inline: auto; }
     .bot-layout[hidden], .bot-sidebar[hidden] { display: none; }
     .bot-advanced { border: 0; border-radius: var(--field-radius); background: var(--glass-track-bg); }
-    .bot-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; overflow-wrap: anywhere; }
-    .bot-advanced-meta { font-size: 11.5px; font-weight: 450; color: var(--muted); }
+    .bot-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; font-size: var(--text-panel); font-weight: 600; cursor: pointer; user-select: none; overflow-wrap: anywhere; }
+    .bot-advanced-meta { font-size: var(--text-caption); font-weight: 450; color: var(--muted); }
     .bot-advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; }
-    .bot-enabled-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--content); cursor: pointer; min-height: var(--control-hit-size); }
-    .bot-notice, .bot-error { margin: 0; padding: 10px 14px; border-radius: 12px; font-size: 12.5px; }
+    .bot-enabled-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; padding-inline: 0; font-size: var(--text-panel); color: var(--content); cursor: pointer; min-height: var(--control-hit-size); }
+    .bot-notice, .bot-error { margin: 0; padding: 10px 14px; border-radius: 12px; font-size: var(--text-detail); }
+    div.bot-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+    .bot-error > p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
     .bot-notice { background: var(--group-bg); color: var(--content); }
     .bot-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
     .bot-layout { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -1144,26 +1182,24 @@
         border-width: 0 1.75px 1.75px 0;
         transform: rotate(45deg);
     }
-    .bot-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 650; color: var(--bot-accent, var(--primary)); background: color-mix(in srgb, var(--bot-accent, var(--primary)) 14%, transparent); border: 1px solid color-mix(in srgb, var(--bot-accent, var(--primary)) 30%, transparent); overflow: hidden; }
-    .bot-avatar.lg { width: 42px; height: 42px; border-radius: 50%; font-size: 16px; }
+    .bot-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: var(--text-detail); font-weight: 650; color: #fff; background: var(--bot-accent, var(--primary)); overflow: hidden; }
+    .bot-avatar.lg { width: 42px; height: 42px; border-radius: 50%; font-size: 1rem; }
     .bot-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .bot-avatar-upload-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
     .bot-item-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    .bot-item-copy strong { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bot-item-copy small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bot-item-copy strong { font-size: var(--text-panel); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bot-item-copy small { font-size: var(--text-caption); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .bot-detail { display: flex; flex-direction: column; gap: 16px; padding: 18px; border-radius: var(--panel-radius); background: var(--surface); min-width: 0; }
     .bot-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
     .bot-detail-title { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 180px; }
-    .bot-detail-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 16px; }
-    .bot-ws-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bot-tabs { display: inline-flex; max-width: 100%; flex-wrap: wrap; align-self: flex-start; gap: 2px; padding: 3px; border-radius: var(--field-radius); background: var(--canvas); }
-    .bot-tab { padding: 5px 12px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none; }
-    .bot-tab.active, .bot-tab.active:hover:not(:disabled) { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
+    .bot-detail-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 1rem; }
+    .bot-ws-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-micro); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bot-tabs { align-self: flex-start; }
     .bot-form { display: flex; flex-direction: column; gap: 12px; }
     .bot-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-    .bot-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+    .bot-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: var(--text-panel); }
     .bot-field > span { font-weight: 550; color: var(--content); }
-    .bot-field :is(input, select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
+    .bot-field :is(input, select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: var(--text-panel); }
     .bot-field textarea {
         font-family: inherit;
         line-height: 1.5;
@@ -1173,62 +1209,46 @@
         resize: vertical;
     }
     .bot-field select { padding-inline-end: 32px; }
-    .bot-swatches { display: flex; flex-wrap: wrap; gap: 2px; }
-    .bot-swatches .bot-swatch {
-        display: grid; place-items: center; place-content: center; padding: 0; border: 0;
-        border-radius: 50%; width: 38px; height: 38px; min-height: 0; min-width: 0;
-        background: transparent; box-shadow: none;
-    }
-    .bot-swatch::before {
-        content: ''; grid-area: 1 / 1; width: 26px; height: 26px; border-radius: 50%; background: var(--swatch);
-    }
-    .bot-swatch:hover::before { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--muted); }
-    .bot-swatch.selected::before { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--content); }
-    .bot-swatch.selected::after {
-        content: ''; grid-area: 1 / 1; width: 5px; height: 10px; transform: translateY(-1px) rotate(45deg);
-        border: solid #fff; border-width: 0 2px 2px 0; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .4));
-    }
     .bot-form-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 6px; }
     .bot-doc-editor { display: flex; flex-direction: column; gap: 10px; }
     .bot-doc-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-    .bot-doc-hint { font-size: 14px; color: var(--content); line-height: 1.5; max-width: 65ch; }
+    .bot-doc-hint { font-size: var(--text-panel); color: var(--content); line-height: 1.5; max-width: 65ch; }
     .bot-doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .bot-dirty-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-weight: 600; }
-    .bot-md-area { width: 100%; min-height: 320px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; resize: vertical; box-sizing: border-box; }
+    .bot-dirty-pill { font-size: var(--text-micro); padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-weight: 600; }
+    .bot-md-area { width: 100%; min-height: 320px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-detail); line-height: 1.55; resize: vertical; box-sizing: border-box; }
     .bot-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 16px; text-align: center; }
-    .bot-search { width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-size: 14px; }
     .bot-detail-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .bot-scope-badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 550; color: var(--muted); background: var(--choice-bg); }
+    .bot-scope-badge { padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); font-weight: 550; color: var(--muted); background: var(--choice-bg); }
     .bot-scope-badge.mobile { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
-    .bot-meta-pill { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .bot-meta-pill { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
     .tab-dirty-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: var(--warning); margin-inline-start: 5px; vertical-align: middle; }
-    .bot-doc-stats { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .bot-doc-stats { font-size: var(--text-micro); color: var(--muted); font-variant-numeric: tabular-nums; }
     .bot-recent-chats { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--hairline); }
-    .bot-recent-chats h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); text-wrap: balance; }
+    .bot-recent-chats h4 { margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--muted); text-wrap: balance; }
     .bot-recent-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 6px; }
-    .bot-recent-item { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 0; box-shadow: none; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: 13px; text-align: start; overflow-wrap: anywhere; }
+    .bot-recent-item { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 0; box-shadow: none; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: var(--text-detail); text-align: start; overflow-wrap: anywhere; }
     .bot-recent-item:hover:not(:disabled) { background: var(--row-hover); }
     .bot-recent-arrow { color: var(--muted); }
     .bot-filters { display: flex; flex-wrap: wrap; gap: 5px; }
-    .bot-filter-pill { max-width: 100%; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: var(--choice-bg); box-shadow: none; color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .bot-filter-pill { max-width: 100%; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: var(--choice-bg); box-shadow: none; color: var(--content); font-size: var(--text-detail); overflow-wrap: anywhere; }
     .bot-filter-pill.active, .bot-filter-pill.active:hover:not(:disabled) { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
+    .bot-field .bot-model-missing, .bot-item-copy .bot-model-missing { color: var(--warning); }
     .bot-item-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-    .bot-mobile-badge { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); flex: none; }
+    .bot-mobile-badge { padding: 1px 6px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); flex: none; }
     .bot-item-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
-    .bot-tag-chip { max-width: 100%; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+    .bot-tag-chip { max-width: 100%; overflow-wrap: anywhere; font-size: var(--text-micro); color: var(--muted); }
     .bot-tags-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius-control, 10px); border: 1px solid var(--input-border); background: var(--input-bg); }
-    .bot-tag-pill { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .bot-tag-pill { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--content); font-size: var(--text-detail); overflow-wrap: anywhere; }
     .bot-tag-remove { display: inline-grid; place-items: center; width: 24px; height: 24px; min-width: 24px; min-height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); box-shadow: none; padding: 0; line-height: 1; }
     .bot-tag-remove:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .bot-tags-editor:focus-within { outline: 2px solid var(--info); outline-offset: 1px; }
     .bot-tag-input { border: 0 !important; background: transparent !important; padding: 2px 4px !important; flex: 1; min-width: 110px; outline: none; }
-    .bot-mobile-toggle-card { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); cursor: pointer; }
-    .bot-mobile-toggle-card input { margin-top: 2px; }
+    .bot-mobile-toggle-card { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); cursor: pointer; }
     .bot-mobile-toggle-copy { display: flex; flex-direction: column; gap: 2px; }
-    .bot-mobile-toggle-copy strong { font-size: 14px; font-weight: 550; color: var(--content); }
-    .bot-field small, .bot-mobile-toggle-copy small { font-size: 14px; color: var(--content); line-height: 1.5; text-wrap: pretty; }
-    .bot-muted { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
-    .compact-btn { min-height: 32px; padding: 5px 12px; font-size: 13px; border-radius: 8px; }
+    .bot-mobile-toggle-copy strong { font-size: var(--text-panel); font-weight: 550; color: var(--content); }
+    .bot-field small, .bot-mobile-toggle-copy small { font-size: var(--text-panel); color: var(--content); line-height: 1.5; text-wrap: pretty; }
+    .bot-muted { margin: 0; font-size: var(--text-detail); color: var(--muted); line-height: 1.5; }
+    .compact-btn { min-height: 32px; padding: 5px 12px; font-size: var(--text-button); border-radius: var(--button-radius); }
     .bot-crop-modal { width: min(340px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 18px; margin: auto; color: inherit; background: var(--surface); }
     .bot-crop-modal::backdrop { background: rgba(0, 0, 0, 0.55); }
     .bot-crop-dialog { width: min(100%, 340px); border-radius: 18px; border: 1px solid var(--glass-rim); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35); }
@@ -1240,28 +1260,41 @@
     .bot-crop-controls { display: flex; align-items: center; gap: 12px; }
     .bot-crop-preview { width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden; border: 1px solid var(--glass-rim); background: #0b0c10; display: flex; align-items: center; justify-content: center; }
     .bot-crop-preview img { flex: none; max-width: none; pointer-events: none; }
-    .bot-crop-slider { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+    .bot-crop-slider { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: var(--text-caption); color: var(--muted); }
     .bot-crop-slider input { width: 100%; }
     .bot-crop-actions { display: flex; justify-content: flex-end; gap: 8px; }
-    .bot-conflict { display: grid; min-width: 0; gap: 10px; font-size: 13px; }
+    .bot-conflict { display: grid; min-width: 0; gap: 10px; font-size: var(--text-detail); }
     .bot-conflict pre { max-height: 25vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 12px; background: var(--canvas); border-radius: 10px; }
+    .bot-back { display: none; }
     .bot-detail[aria-busy="true"] { cursor: progress; }
     @container bots (max-width: 760px) {
         .bot-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-        .bot-list { max-height: 26dvh; overflow-y: auto; overscroll-behavior: contain; }
+        .showing-detail .bot-sidebar, .bot-mgr:not(.showing-detail) .bot-detail { display: none; }
+        .bot-header:not(.first-bot) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
+        .bot-header:not(.first-bot) > .bot-title-group { display: contents; }
+        .bot-header:not(.first-bot) > .page-actions { grid-area: 1 / 2; margin-block: -5px; }
+        .bot-header:not(.first-bot) .bot-subtitle { grid-column: 1 / -1; }
+        .showing-detail .bot-header.bot-header { display: none; }
+        .bot-list { gap: 0; overflow: hidden; border-radius: var(--panel-radius); background: var(--group-bg); }
+        .bot-list li + li { border-top: 1px solid var(--row-divider); }
+        .bot-list .bot-item, .bot-list .bot-item[aria-current='true'] { border-radius: 0; background: transparent; }
+        .bot-list .bot-item:active { background: var(--row-selected); }
+        .bot-list .bot-item::after, .bot-list .bot-item[aria-current='true']::after {
+            content: ''; flex: none; width: 7px; height: 7px; margin-inline: auto 4px; border: solid var(--muted); border-width: 1.5px 1.5px 0 0;
+            background: none; -webkit-mask: none; mask: none; transform: rotate(45deg);
+        }
+        .bot-back { display: inline-flex; justify-self: start; align-self: flex-start; }
         .bot-detail { padding: 14px; gap: 12px; }
         .bot-detail-title { min-width: min(135px, 100%); }
-        .bot-tabs { width: 100%; gap: 2px; }
+        .bot-tabs { width: 100%; }
         .bot-tab { flex: 1 0 auto; padding-inline: 6px; }
-        .bot-doc-actions button, .bot-form-actions button, .bot-header-actions button, .bot-tab, .compact-btn, .bot-filter-pill { min-height: 44px; }
-        .bot-search, .bot-field :is(input, select, textarea), .bot-md-area { font-size: 16px; }
-        .bot-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); max-width: 390px; }
-        .bot-swatches .bot-swatch { width: 44px; height: 44px; justify-self: center; }
+        .bot-doc-actions button, .bot-form-actions button, .bot-tab, .compact-btn, .bot-filter-pill { min-height: 44px; }
+        .bot-field :is(input, select, textarea), .bot-md-area { font-size: max(16px, 1rem); }
         .bot-form-row { grid-template-columns: minmax(0, 1fr); }
     }
+    @media (max-width: 760px) { .bot-mgr { padding: 4px var(--mobile-gutter, 16px) 24px; } .bot-mgr.showing-detail { padding-top: calc(4px + env(safe-area-inset-top, 0px)); } .bot-subtitle { font-size: var(--text-section); line-height: 1.5; } }
     @container bots (max-width: 400px) {
         .bot-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .bot-tab { min-width: 0; overflow-wrap: anywhere; }
-        .bot-swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     }
 </style>

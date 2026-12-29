@@ -11,7 +11,7 @@ use nola_types::{CapabilityDomain, ModelTier, ToolExecutionResult, ToolSchema, T
 use serde_json::{json, Value};
 
 use super::{
-    parse_reasoning_effort_strict, ExternalAgentOrchestrator, MergePolicy, OrchestrationRun,
+    ExternalAgentOrchestrator, MergePolicy, OrchestrationRun,
     WorkItem, WorkItemSpec, WorkRoleKind, WorkspaceMode, KIND_ORCHESTRATION_RUN,
     KIND_ORCHESTRATION_WORK_ITEM,
 };
@@ -143,7 +143,7 @@ impl ToolHandler for DispatchExternalWorkTool {
                 None => None,
             };
             let reasoning_effort = match item.str_non_empty(&["reasoning_effort"]) {
-                Some(raw) => match parse_reasoning_effort_strict(raw) {
+                Some(raw) => match nola_engine::subagents::parse_reasoning_effort(raw) {
                     Ok(eff) => Some(eff),
                     Err(err) => {
                         return ToolExecutionResult::err_structured("invalid_arguments", &err, None);

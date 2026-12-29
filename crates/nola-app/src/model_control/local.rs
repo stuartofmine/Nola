@@ -437,6 +437,12 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
                         dp.insert(k.clone(), v.clone());
                     }
                 }
+                let launched = running.iter().find(|r| r["id"] == id.as_str())
+                    .and_then(|r| r["context_window"].as_u64());
+                obj.insert("runningContextTokens".into(), json!(launched));
+                obj.insert("restartRequired".into(), json!(launched.is_some_and(|window| {
+                    default_params["contextTokens"].as_u64().is_some_and(|saved| saved != window)
+                })));
                 obj.insert("parameters".into(), default_params);
                 if let Some(dl) = matched_download {
                     obj.insert("download".into(), dl.clone());

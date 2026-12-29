@@ -50,7 +50,7 @@ struct MacSiwcAccountManagementView: View {
                 }
             }
             if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
-            if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let error { Text(error).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true) }
             HStack(spacing: 8) {
                 Button(String(localized: "Manage Models", table: "ModelCenter")) { perform("models") }
                     .buttonStyle(.nolaProminent)

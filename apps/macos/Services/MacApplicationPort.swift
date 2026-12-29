@@ -416,29 +416,7 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
     typealias Surface = AppleConversationProjectionV1.Surface
 
     struct ContextUsage: Codable, Equatable, Sendable {
-        struct ContextBreakdown: Codable, Equatable, Hashable, Sendable {
-            let systemTokens, toolsTokens, memoryTokens, historyTokens, outputReservedTokens, remainingTokens, contextWindowTokens: UInt64
-            private enum CodingKeys: String, CodingKey {
-                case systemTokens = "system_tokens", toolsTokens = "tools_tokens", memoryTokens = "memory_tokens"
-                case historyTokens = "history_tokens", outputReservedTokens = "output_reserved_tokens"
-                case remainingTokens = "remaining_tokens", contextWindowTokens = "context_window_tokens"
-            }
-            init(systemTokens: UInt64 = 0, toolsTokens: UInt64 = 0, memoryTokens: UInt64 = 0, historyTokens: UInt64 = 0, outputReservedTokens: UInt64 = 0, remainingTokens: UInt64 = 0, contextWindowTokens: UInt64 = 0) {
-                self.systemTokens = systemTokens; self.toolsTokens = toolsTokens; self.memoryTokens = memoryTokens
-                self.historyTokens = historyTokens; self.outputReservedTokens = outputReservedTokens
-                self.remainingTokens = remainingTokens; self.contextWindowTokens = contextWindowTokens
-            }
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                systemTokens = try c.decodeIfPresent(UInt64.self, forKey: .systemTokens) ?? 0
-                toolsTokens = try c.decodeIfPresent(UInt64.self, forKey: .toolsTokens) ?? 0
-                memoryTokens = try c.decodeIfPresent(UInt64.self, forKey: .memoryTokens) ?? 0
-                historyTokens = try c.decodeIfPresent(UInt64.self, forKey: .historyTokens) ?? 0
-                outputReservedTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputReservedTokens) ?? 0
-                remainingTokens = try c.decodeIfPresent(UInt64.self, forKey: .remainingTokens) ?? 0
-                contextWindowTokens = try c.decodeIfPresent(UInt64.self, forKey: .contextWindowTokens) ?? 0
-            }
-        }
+        typealias ContextBreakdown = AppleConversationProjectionV1.ContextBreakdown
         var conversationCacheUsage: MacConversationCacheUsage? = nil
         var cacheUsage: MacPromptCacheUsage? = nil; var cacheHitRate: Double? = nil
         var contextBreakdown: ContextBreakdown? = nil
@@ -2308,7 +2286,16 @@ extension MacApplicationPort {
     }
 
     func botCapabilityCatalog(botID: String?) throws -> AppleBotCapabilityCatalog {
-        try executeRPC("bot_capability_catalog", ["bot_id": botID])
+        let catalog: AppleBotCapabilityCatalog = try executeRPC("bot_capability_catalog", ["bot_id": botID])
+        guard !catalog.skills.isEmpty, let skillsForDisplay = try? listSkills() else { return catalog }
+        let records = Dictionary(grouping: skillsForDisplay, by: { $0.coreBuiltInKey ?? $0.id })
+        let skills = catalog.skills.map { item in
+            // Discovery owns workspace overrides, availability and the Bot's saved identifier.
+            guard let record = records[item.id]?.first(where: { $0.displayName == item.name }) else { return item }
+            return AppleBotCapabilityCatalog.Item(id: item.id, name: record.displayTitle,
+                                                  available: item.available, summary: record.displaySummary)
+        }
+        return AppleBotCapabilityCatalog(mcp: catalog.mcp, data_sources: catalog.data_sources, skills: skills)
     }
 
     func botUpsert(
@@ -2382,6 +2369,8 @@ nonisolated struct MacBotRecord: Decodable, Identifiable, Equatable, Sendable {
     let workspace_path: String
     let execution_backend: String?
     let model_override: String?
+    /// Core: the chosen model was removed or turned off.
+    let model_missing: Bool?
     let reasoning_effort: String?
     let permission_profile: String?
     let enabled: Bool

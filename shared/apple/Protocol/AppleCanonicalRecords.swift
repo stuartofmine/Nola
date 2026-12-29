@@ -178,11 +178,14 @@ nonisolated struct AppleCanonicalMemoryRecord: Codable, Equatable, Sendable {
     let updatedAtMs: Int64
     let lastUsedAtMs: Int64?
     let deletedAtMs: Int64?
+    /// Where the profile page shows it, as decided by Core: `long_term`, `user_preferences` or nowhere.
+    let profileSection: String?
 
     var id: String { record.id }
 
     private enum CodingKeys: String, CodingKey {
         case record
+        case profileSection = "profile_section"
         case createdAtMs = "created_at_ms"
         case updatedAtMs = "updated_at_ms"
         case lastUsedAtMs = "last_used_at_ms"

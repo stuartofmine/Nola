@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.core.AndroidConversationDataTools
 import com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
+import com.nola.ui.theme.NolaIcons
 import kotlinx.serialization.json.*
 
 private enum class AccessMode(val title: Int) {
@@ -54,19 +53,21 @@ internal fun BotCapabilitiesEditor(value: JsonObject, change: (JsonObject) -> Un
     )
     val categories = listOf("mcp" to "MCP", "data_sources" to stringResource(R.string.bot_caps_sources),
         "skills" to stringResource(R.string.bot_caps_skills))
-    Column(Modifier.fillMaxWidth().animateContentSize()) {
-        Text(stringResource(R.string.bot_caps_title), style = MaterialTheme.typography.titleMedium)
-        categories.forEach { (kind, title) ->
-            key(kind) {
-                BotCapabilityRow(kind, title, open == kind, value, change, catalog, deviceLabels, failed,
-                    retry = { retry++ }, toggle = { open = if (open == kind) null else kind })
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
+        NolaGroup(stringResource(R.string.bot_caps_title), Modifier.animateContentSize()) {
+            categories.forEachIndexed { index, (kind, title) ->
+                if (index > 0) NolaGroupDivider()
+                key(kind) {
+                    BotCapabilityRow(kind, title, open == kind, value, change, catalog, deviceLabels, failed,
+                        retry = { retry++ }, toggle = { open = if (open == kind) null else kind })
+                }
             }
         }
-        Text(stringResource(R.string.bot_caps_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(stringResource(R.string.bot_caps_hint), Modifier.padding(horizontal = NolaSpacing.lg),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotCapabilityRow(
     kind: String, title: String, expanded: Boolean,
@@ -86,31 +87,37 @@ private fun BotCapabilityRow(
         change(JsonObject(value + (kind to (next?.let { JsonArray(it.map(::JsonPrimitive)) } ?: JsonNull))))
     }
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, label = "expand")
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
+    Row(Modifier.fillMaxWidth().heightIn(min = NolaSize.rowStandard).clickable {
         toggle()
-    }, verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+    }.padding(horizontal = NolaSpacing.lg), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Text(stringResource(mode.title) + if (mode == AccessMode.Custom) " · ${ids.orEmpty().size}" else "",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Icon(Icons.Default.ExpandMore, null, Modifier.rotate(rotation))
+        Icon(NolaIcons.ChevronDown, null, Modifier.padding(start = NolaSpacing.sm).size(14.dp).rotate(rotation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (!expanded) return
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AccessMode.entries.forEach { next ->
-            NolaChoiceFilterChip(
-                selected = mode == next, label = { Text(stringResource(next.title)) },
-                onClick = {
-                    if (mode == AccessMode.Custom) remembered = ids.orEmpty()
-                    custom = next == AccessMode.Custom
-                    update(when (next) {
-                        AccessMode.Global -> null
-                        AccessMode.Off -> emptyList()
-                        AccessMode.Custom -> remembered
-                    })
-                }
-            )
-        }
+    Column(Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.sm)) {
+        BotCapabilityChoices(kind, mode, ids, catalog, deviceLabels, failed, retry,
+            select = { next ->
+                if (mode == AccessMode.Custom) remembered = ids.orEmpty()
+                custom = next == AccessMode.Custom
+                update(when (next) {
+                    AccessMode.Global -> null
+                    AccessMode.Off -> emptyList()
+                    AccessMode.Custom -> remembered
+                })
+            },
+            pick = { custom = true; update(it) })
     }
+}
+
+@Composable
+private fun BotCapabilityChoices(
+    kind: String, mode: AccessMode, ids: List<String>?, catalog: JsonObject?,
+    deviceLabels: Map<String, String>, failed: Boolean, retry: () -> Unit,
+    select: (AccessMode) -> Unit, pick: (List<String>) -> Unit,
+) {
+    NolaSlidingTabs(AccessMode.entries.toList(), mode, { stringResource(it.title) }, { "bot.access.$kind.${it.name}" }, onSelect = select)
     if (mode != AccessMode.Custom) return
     val selected = ids.orEmpty().toSet()
     val rows = remember(catalog, kind, selected, deviceLabels) {
@@ -128,17 +135,16 @@ private fun BotCapabilityRow(
         else -> {
             var query by remember { mutableStateOf("") }
             if (rows.size > 5 || query.isNotEmpty()) {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                NolaTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                     placeholder = { Text(stringResource(R.string.bot_caps_search)) })
             }
             val visible = rows.filter { it.name.contains(query, true) || it.id.contains(query, true) }
-            if (visible.isEmpty()) Text(stringResource(R.string.bot_caps_empty))
+            if (visible.isEmpty()) Text(stringResource(R.string.bot_caps_empty), Modifier.padding(top = NolaSpacing.md), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
                 items(visible, key = { it.id }) { item ->
                     val checked = item.id in selected
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = checked || item.available) {
-                        custom = true
-                        update((if (checked) selected - item.id else selected + item.id).toList())
+                        pick((if (checked) selected - item.id else selected + item.id).toList())
                     }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked, null, enabled = checked || item.available, colors = nolaCheckboxColors())
                         Text(item.name, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -148,5 +154,5 @@ private fun BotCapabilityRow(
             }
         }
     }
-    if (selected.isEmpty()) Text(stringResource(R.string.bot_caps_none), style = MaterialTheme.typography.bodySmall)
+    if (selected.isEmpty()) Text(stringResource(R.string.bot_caps_none), Modifier.padding(top = NolaSpacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

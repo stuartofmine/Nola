@@ -5,6 +5,9 @@
 //! using safe, non-destructive read-only / validation-only actions so the host desktop is never
 //! disturbed.
 
+// Desktop control exists only on these hosts.
+#![cfg(any(target_os = "macos", windows))]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

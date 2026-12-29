@@ -78,7 +78,7 @@
         const nextText = text, prefix = visiblePrefix, active = streaming;
         untrack(() => {
             const next = reveal.update(nextText, prefix, active, performance.now());
-            if (next.settled !== view.settled || next.pieces.length !== view.pieces.length) {
+            if (next.settled !== view.settled || next.pieces.length !== view.pieces.length || next.pieces.at(-1) !== view.pieces.at(-1)) {
                 preserveSelection?.();
                 view = next;
             }

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.settings
 
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.annotation.StringRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,6 +26,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaConcepts
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,12 +63,12 @@ enum class AndroidToolDomainDecision(val wireValue: String, @StringRes val title
 }
 
 enum class AndroidToolCapabilityDomain(val wireKey: String, @StringRes val titleRes: Int, @StringRes val detailRes: Int, val icon: ImageVector) {
-    Files("files", R.string.permissions_domain_files, R.string.permissions_domain_files_detail, Icons.Filled.Description),
-    Shell("shell", R.string.permissions_domain_shell, R.string.permissions_domain_shell_detail, Icons.Filled.Terminal),
-    Network("network", R.string.permissions_domain_network, R.string.permissions_domain_network_detail, Icons.Filled.Public),
-    Mcp("mcp", R.string.permissions_domain_mcp, R.string.permissions_domain_mcp_detail, Icons.Filled.Extension),
-    BrowserDesktop("browser_desktop", R.string.permissions_domain_browser_desktop, R.string.permissions_domain_browser_desktop_detail, Icons.Filled.Computer),
-    ExternalAgents("external_agents", R.string.permissions_domain_external_agents, R.string.permissions_domain_external_agents_detail, Icons.Filled.Memory),
+    Files("files", R.string.permissions_domain_files, R.string.permissions_domain_files_detail, NolaIcons.File),
+    Shell("shell", R.string.permissions_domain_shell, R.string.permissions_domain_shell_detail, NolaIcons.Execution),
+    Network("network", R.string.permissions_domain_network, R.string.permissions_domain_network_detail, NolaIcons.Globe),
+    Mcp("mcp", R.string.permissions_domain_mcp, R.string.permissions_domain_mcp_detail, NolaConcepts.Mcp),
+    BrowserDesktop("browser_desktop", R.string.permissions_domain_browser_desktop, R.string.permissions_domain_browser_desktop_detail, NolaIcons.Host),
+    ExternalAgents("external_agents", R.string.permissions_domain_external_agents, R.string.permissions_domain_external_agents_detail, NolaIcons.Chip),
 }
 
 data class AndroidSecurityConnectionTrustEntry(
@@ -209,29 +214,20 @@ fun PermissionsAndDataSection(
     LaunchedEffect(Unit) { reload() }
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
-        NolaCard(plain = true) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Shield, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.settings_permissions_and_data), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(stringResource(R.string.permissions_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (isLoading && policy == null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else IconButton({ reload() }, Modifier.size(32.dp)) { Icon(Icons.Filled.Refresh, stringResource(R.string.common_retry), Modifier.size(18.dp)) }
+        NolaSlidingTabs(
+            items = permissionTabs.indices.toList(),
+            selected = selectedTab,
+            title = { stringResource(permissionTabs[it]) },
+            tag = { "permissions.tab.$it" },
+        ) { selectedTab = it }
+        if (isLoading && policy == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (!errorMessage.isNullOrBlank() || policy?.usingLocalFallback == true) Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(start = NolaSpacing.xs), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
+                if (policy?.usingLocalFallback == true) Text(stringResource(R.string.permissions_offline_fallback),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!errorMessage.isNullOrBlank()) Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
-            if (policy?.usingLocalFallback == true) {
-                Spacer(Modifier.height(6.dp))
-                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.permissions_offline_fallback), style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-            }
-            if (!errorMessage.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp)); Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-            Spacer(Modifier.height(10.dp))
-            PermissionsSegmentedTabs(selectedTab) { selectedTab = it }
+            TextButton({ reload() }) { Text(stringResource(R.string.common_retry)) }
         }
         val resolvedPolicy = policy
         if (resolvedPolicy == null || resolvedPolicy.usingLocalFallback) return@Column
@@ -263,32 +259,14 @@ fun PermissionsAndDataSection(
     }
 }
 
-@Composable
-private fun PermissionsSegmentedTabs(selectedIndex: Int, onSelect: (Int) -> Unit) {
-    val tabs = listOf(R.string.permissions_tab_data_boundary, R.string.permissions_tab_tool_permissions, R.string.permissions_tab_saved_rules)
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            tabs.forEachIndexed { index, titleRes ->
-                val selected = index == selectedIndex
-                Surface(
-                    shape = RoundedCornerShape(9.dp), color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                    shadowElevation = if (selected) 1.dp else 0.dp, modifier = Modifier.clip(RoundedCornerShape(9.dp)).clickable { onSelect(index) },
-                ) {
-                    Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                        Text(stringResource(titleRes), style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-    }
-}
+private val permissionTabs = listOf(R.string.permissions_tab_data_boundary, R.string.permissions_tab_tool_permissions, R.string.permissions_tab_saved_rules)
 
 @Composable
-private fun PolicyDivider(verticalPadding: Dp = 6.dp) =
-    HorizontalDivider(Modifier.padding(vertical = verticalPadding), color = NolaColors.hairlineBorder)
+private fun GroupNote(text: String) = Text(
+    text, Modifier.padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.md),
+    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DataBoundaryTab(
     policy: AndroidSecurityPolicyState,
@@ -298,47 +276,29 @@ private fun DataBoundaryTab(
     onSelectConnectionTier: (String, AndroidDataTrustTier) -> Unit,
     onToggleDataSourceCloud: (String, Boolean) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
-        NolaCard(plain = true) {
-            NolaSectionTitle(title = stringResource(R.string.permissions_section_pii_memory))
-            Text(stringResource(R.string.permissions_pii_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AndroidPiiRedactionMode.entries.forEach { mode ->
-                    NolaChoiceFilterChip(policy.piiRedactionMode == mode, { onSelectPiiMode(mode) }, { Text(stringResource(mode.titleRes), maxLines = 1) })
-                }
-            }
-            PolicyDivider(8.dp)
-            PolicySwitchRow(stringResource(R.string.permissions_memory_auto_recall), stringResource(R.string.permissions_memory_auto_recall_detail), policy.autoRecallMemoryDefault, onToggleAutoRecall)
-            PolicyDivider()
-            PolicySwitchRow(stringResource(R.string.permissions_retrieval_default), stringResource(R.string.permissions_retrieval_default_detail), policy.retrievalDefaultEnabled, onToggleRetrieval)
+    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.mxl)) {
+        NolaGroup(stringResource(R.string.permissions_section_pii_memory)) {
+            NolaChoiceRow(stringResource(R.string.permissions_pii_label), policy.piiRedactionMode,
+                AndroidPiiRedactionMode.entries.map { it to stringResource(it.titleRes) }, onSelectPiiMode)
+            NolaGroupDivider()
+            NolaToggleRow(stringResource(R.string.permissions_memory_auto_recall), policy.autoRecallMemoryDefault, onToggleAutoRecall, detail = stringResource(R.string.permissions_memory_auto_recall_detail))
+            NolaGroupDivider()
+            NolaToggleRow(stringResource(R.string.permissions_retrieval_default), policy.retrievalDefaultEnabled, onToggleRetrieval, detail = stringResource(R.string.permissions_retrieval_default_detail))
         }
-        if (policy.connections.isNotEmpty()) NolaCard(plain = true) {
-            NolaSectionTitle(title = stringResource(R.string.permissions_section_trust_tiers))
-            Text(stringResource(R.string.permissions_trust_tiers_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-            policy.connections.forEachIndexed { idx, entry ->
-                if (idx > 0) PolicyDivider(8.dp)
-                Column(Modifier.fillMaxWidth()) {
-                    Text(entry.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    if (entry.endpoint.isNotBlank()) Text(entry.endpoint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AndroidDataTrustTier.entries.forEach { tier ->
-                            NolaChoiceFilterChip(entry.trustTier == tier, { onSelectConnectionTier(entry.id, tier) }, { Text(stringResource(tier.titleRes), maxLines = 1) })
-                        }
-                    }
-                    Text(stringResource(entry.trustTier.detailRes), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        if (policy.connections.isNotEmpty()) NolaGroup(stringResource(R.string.permissions_section_trust_tiers)) {
+            GroupNote(stringResource(R.string.permissions_trust_tiers_desc))
+            policy.connections.forEach { entry ->
+                NolaGroupDivider()
+                NolaChoiceRow(entry.displayName, entry.trustTier, AndroidDataTrustTier.entries.map { it to stringResource(it.titleRes) },
+                    { onSelectConnectionTier(entry.id, it) }, detail = entry.endpoint)
             }
         }
-        NolaCard(plain = true) {
-            NolaSectionTitle(title = stringResource(R.string.permissions_section_data_sources))
-            if (policy.dataSources.isEmpty()) {
-                Text(stringResource(R.string.permissions_data_sources_empty), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else policy.dataSources.forEachIndexed { idx, src ->
-                if (idx > 0) PolicyDivider()
-                PolicySwitchRow(src.name, stringResource(if (src.allowCloudContext) R.string.permissions_data_source_allow_cloud else R.string.permissions_data_source_local_only),
-                    src.allowCloudContext) { onToggleDataSourceCloud(src.id, it) }
+        NolaGroup(stringResource(R.string.permissions_section_data_sources)) {
+            if (policy.dataSources.isEmpty()) GroupNote(stringResource(R.string.permissions_data_sources_empty))
+            policy.dataSources.forEachIndexed { idx, src ->
+                if (idx > 0) NolaGroupDivider()
+                NolaToggleRow(src.name, src.allowCloudContext, { onToggleDataSourceCloud(src.id, it) },
+                    detail = stringResource(if (src.allowCloudContext) R.string.permissions_data_source_allow_cloud else R.string.permissions_data_source_local_only))
             }
         }
     }
@@ -351,39 +311,20 @@ private fun ToolPermissionsTab(
     onToggleLocalDevTools: (Boolean) -> Unit,
     onSelectDomainDecision: (AndroidToolCapabilityDomain, AndroidToolDomainDecision) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
-        NolaCard(plain = true) {
-            NolaSectionTitle(title = stringResource(R.string.permissions_section_default_profile))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AndroidUnifiedPermissionProfile.entries.forEach { p ->
-                    NolaChoiceFilterChip(policy.defaultPermissionProfile == p, { onSelectProfile(p) }, { Text(stringResource(p.titleRes), maxLines = 1) })
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(stringResource(policy.defaultPermissionProfile.detailRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PolicyDivider(8.dp)
-            PolicySwitchRow(stringResource(R.string.permissions_local_dev_tools), stringResource(R.string.permissions_local_dev_tools_detail), policy.enableLocalDevTools, onToggleLocalDevTools)
+    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.mxl)) {
+        NolaGroup {
+            NolaChoiceRow(stringResource(R.string.permissions_section_default_profile), policy.defaultPermissionProfile,
+                AndroidUnifiedPermissionProfile.entries.map { it to stringResource(it.titleRes) }, onSelectProfile,
+                detail = stringResource(policy.defaultPermissionProfile.detailRes))
+            NolaGroupDivider()
+            NolaToggleRow(stringResource(R.string.permissions_local_dev_tools), policy.enableLocalDevTools, onToggleLocalDevTools, detail = stringResource(R.string.permissions_local_dev_tools_detail))
         }
-        NolaCard(plain = true) {
-            NolaSectionTitle(title = stringResource(R.string.permissions_section_domain_matrix))
+        NolaGroup(stringResource(R.string.permissions_section_domain_matrix)) {
             AndroidToolCapabilityDomain.entries.forEachIndexed { idx, domain ->
-                if (idx > 0) PolicyDivider(8.dp)
-                val current = policy.domainDecisions[domain] ?: AndroidToolDomainDecision.Ask
-                Column(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(domain.icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(domain.titleRes), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(stringResource(domain.detailRes), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AndroidToolDomainDecision.entries.forEach { dec ->
-                            NolaChoiceFilterChip(current == dec, { onSelectDomainDecision(domain, dec) }, { Text(stringResource(dec.titleRes), maxLines = 1) }, Modifier.weight(1f))
-                        }
-                    }
-                }
+                if (idx > 0) NolaGroupDivider(inset = 50.dp)
+                NolaChoiceRow(stringResource(domain.titleRes), policy.domainDecisions[domain] ?: AndroidToolDomainDecision.Ask,
+                    AndroidToolDomainDecision.entries.map { it to stringResource(it.titleRes) }, { onSelectDomainDecision(domain, it) },
+                    detail = stringResource(domain.detailRes), icon = domain.icon)
             }
         }
     }
@@ -394,61 +335,51 @@ private fun SavedRulesTab(
     policy: AndroidSecurityPolicyState, newBashPrefix: String, onNewBashPrefixChange: (String) -> Unit,
     onRevokeRule: (String) -> Unit, onClearAllRules: () -> Unit, onAddBashPrefix: () -> Unit, onRemoveBashPrefix: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
-        NolaCard(plain = true) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { NolaSectionTitle(title = stringResource(R.string.permissions_section_saved_rules)) }
-                if (policy.savedRules.isNotEmpty()) TextButton(onClearAllRules) { Text(stringResource(R.string.permissions_clear_all_rules), color = MaterialTheme.colorScheme.error) }
-            }
-            if (policy.savedRules.isEmpty()) {
-                Text(stringResource(R.string.permissions_saved_rules_empty), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else policy.savedRules.forEachIndexed { idx, rule ->
-                if (idx > 0) PolicyDivider()
-                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(rule.toolPattern, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), fontWeight = FontWeight.Medium)
-                        if (!rule.resourcePattern.isNullOrBlank()) {
-                            Text(rule.resourcePattern, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
+    val mono = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.mxl)) {
+        NolaGroup(stringResource(R.string.permissions_section_saved_rules)) {
+            if (policy.savedRules.isEmpty()) GroupNote(stringResource(R.string.permissions_saved_rules_empty))
+            policy.savedRules.forEachIndexed { idx, rule ->
+                if (idx > 0) NolaGroupDivider()
+                Row(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = NolaSpacing.sm)) {
+                        Text(rule.toolPattern, style = mono)
+                        if (!rule.resourcePattern.isNullOrBlank()) Text(rule.resourcePattern, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton({ onRevokeRule(rule.id) }) { Text(stringResource(R.string.permissions_revoke_rule), color = MaterialTheme.colorScheme.error) }
                 }
             }
-        }
-        NolaCard(plain = true) {
-            NolaSectionTitle(title = stringResource(R.string.permissions_section_bash_prefixes))
-            Text(stringResource(R.string.permissions_bash_prefixes_detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(newBashPrefix, onNewBashPrefixChange, Modifier.weight(1f),
-                    placeholder = { Text(stringResource(R.string.permissions_bash_prefixes_placeholder)) }, singleLine = true)
-                OutlinedButton(onAddBashPrefix, enabled = newBashPrefix.trim().isNotEmpty(), shape = RoundedCornerShape(NolaRadius.md)) {
-                    Icon(Icons.Filled.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.permissions_add))
-                }
+            if (policy.savedRules.isNotEmpty()) {
+                NolaGroupDivider()
+                SettingsActionRow(stringResource(R.string.permissions_clear_all_rules), NolaIcons.Trash, onClick = onClearAllRules)
             }
-            Spacer(Modifier.height(8.dp))
-            if (policy.bashPrefixes.isEmpty()) {
-                Text(stringResource(R.string.permissions_bash_prefixes_empty), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else policy.bashPrefixes.forEachIndexed { idx, prefix ->
-                if (idx > 0) PolicyDivider(4.dp)
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(prefix, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.weight(1f))
-                    IconButton({ onRemoveBashPrefix(prefix) }, Modifier.size(32.dp)) {
-                        Icon(Icons.Filled.Close, stringResource(R.string.permissions_remove), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+        }
+        NolaGroup(stringResource(R.string.permissions_section_bash_prefixes)) {
+            GroupNote(stringResource(R.string.permissions_bash_prefixes_detail))
+            policy.bashPrefixes.forEach { prefix ->
+                NolaGroupDivider()
+                Row(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                    Text(prefix, style = mono, modifier = Modifier.weight(1f))
+                    IconButton({ onRemoveBashPrefix(prefix) }) {
+                        Icon(NolaIcons.Close, stringResource(R.string.permissions_remove), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
+            NolaGroupDivider()
+            Row(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                BasicTextField(
+                    newBashPrefix, onNewBashPrefixChange, Modifier.weight(1f).heightIn(min = NolaSize.rowCompact), singleLine = true,
+                    textStyle = mono.copy(color = MaterialTheme.colorScheme.onSurface), cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { onAddBashPrefix() }),
+                ) { field ->
+                    Box(Modifier.heightIn(min = NolaSize.rowCompact), contentAlignment = Alignment.CenterStart) {
+                        if (newBashPrefix.isEmpty()) Text(stringResource(R.string.permissions_bash_prefixes_placeholder), style = mono, color = NolaColors.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        field()
+                    }
+                }
+                IconButton(onAddBashPrefix, enabled = newBashPrefix.isNotBlank()) { Icon(NolaIcons.Plus, stringResource(R.string.permissions_add), Modifier.size(20.dp)) }
+            }
         }
-    }
-}
-
-@Composable
-private fun PolicySwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        NolaSwitch(checked, onCheckedChange)
     }
 }

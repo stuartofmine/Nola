@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { fade, fly } from 'svelte/transition';
     import { locale, t } from '../lib/i18n';
     import { toasts, dismissToast } from '../lib/toast';
@@ -46,7 +47,7 @@
                 </svg>
             {/if}
             <span>{item.message}</span>
-            <button type="button" class="toast-close" aria-label={t($locale, 'shell.dismiss')} onclick={() => dismissToast(item.id)}>×</button>
+            <button type="button" class="toast-close" aria-label={t($locale, 'shell.dismiss')} onclick={() => dismissToast(item.id)}><PrototypeIcon name="close" size={13} /></button>
         </div>
     {/each}
 </div>
@@ -117,7 +118,7 @@
         border-radius: 999px;
         background: transparent;
         color: var(--muted);
-        font-size: 16px;
+        font-size: 1rem;
         line-height: 1;
         flex: none;
     }

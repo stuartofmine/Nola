@@ -18,6 +18,7 @@ nonisolated struct MacCanonicalSkillInput: Codable, Sendable {
     let enabled: Bool
     let createdAtMs: Int64
     let updatedAtMs: Int64
+    var localized: [String: [String: String]]? = nil
 }
 
 /// Typed Application use cases required to project and edit the built-in Skill catalog.

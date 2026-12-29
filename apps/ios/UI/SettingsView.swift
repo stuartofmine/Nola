@@ -54,27 +54,19 @@ struct SettingsView: View {
         var titleKey: String {
             switch self {
             case .bots: "Bots"
-            case .agents: "experts.manage"
+            case .agents: "chat.experts.title"
             case .agent: "personal.capabilities.title"
             default: "settings.navigation." + rawValue
             }
         }
-        var detailKey: String { titleKey + ".detail" }
-        var systemSymbol: String? {
+        var concept: NolaConcept {
             switch self {
-            case .bots: "cpu"
-            case .agent: "puzzlepiece.extension"
-            case .permissionsAndData: "shield"
-            case .about: "info.circle"
-            default: nil
-            }
-        }
-        var assetIcon: String {
-            switch self {
-            case .general, .about: "nola-settings"
-            case .bots, .agents: "nola-person"
-            case .agent: "nola-execution"
-            case .permissionsAndData: "nola-review"
+            case .general: .settings
+            case .bots: .bots
+            case .agents: .experts
+            case .agent: .capabilities
+            case .permissionsAndData: .permissions
+            case .about: .about
             }
         }
     }
@@ -100,7 +92,7 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
+                    .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), showShadow: true)
                 }
             }
         }
@@ -117,15 +109,11 @@ struct SettingsView: View {
 
     private func categoryLabel(_ category: Category) -> some View {
         HStack(spacing: 12) {
-            Group {
-                if let symbol = category.systemSymbol {
-                    Image(systemName: symbol).font(.system(size: 17, weight: .regular))
-                } else {
-                    Image(category.assetIcon).renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19)
-                }
-            }
-            .foregroundStyle(DesignTokens.contentColor)
-            .frame(width: 22, height: 22)
+            category.concept.image
+                .frame(width: 19, height: 19)
+                .foregroundStyle(DesignTokens.contentColor)
+                .frame(width: 22, height: 22)
+                .accessibilityHidden(true)
             Text(LocalizedStringKey(category.titleKey)).font(.body).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
             Image("nola-chevron").renderingMode(.template).resizable().scaledToFit().frame(width: 13, height: 13).foregroundStyle(.secondary)
         }
@@ -149,7 +137,7 @@ struct SettingsView: View {
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(DesignTokens.actionColor)
                                 .frame(width: 28, height: 28)
-                                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                             Text(NSLocalizedString("settings.language", value: "Language", comment: "Language row")).font(.body).foregroundStyle(DesignTokens.contentColor)
                             Spacer()
                             Text(Locale.current.localizedString(forLanguageCode: Locale.current.language.languageCode?.identifier ?? "") ?? Locale.current.identifier)
@@ -191,7 +179,7 @@ struct SettingsView: View {
                             Text(verbatim: "iOS \(UIDevice.current.systemVersion)").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Divider().padding(.leading, 34)
-                        aboutRow(icon: Image(systemName: "info.circle"), title: Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))) {
+                        aboutRow(icon: NolaConcept.about.image.frame(width: 19, height: 19), title: Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))) {
                             Text(appVersionLabel).font(.subheadline).foregroundStyle(.secondary)
                         }
                         Divider().padding(.leading, 34)
@@ -204,7 +192,7 @@ struct SettingsView: View {
                         Divider().padding(.leading, 34)
                         NavigationLink { LogViewerView() } label: {
                             aboutRow(
-                                icon: Image("nola-execution").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19),
+                                icon: NolaConcept.diagnostics.image.frame(width: 19, height: 19),
                                 title: Text(NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"))
                             ) {
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -216,7 +204,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.diagnostics.logs")
                     }
                     .padding(.horizontal, 14)
-                    .glassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous), strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.7, interactive: false)
+                    .glassSurface(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.7, interactive: false)
 
                     AppleSoftwareUpdateSection()
                     Spacer(minLength: 24)
@@ -578,7 +566,7 @@ private struct NolaSettingsCard<Content: View>: View {
     init(tint: Color? = nil, @ViewBuilder content: () -> Content) { self.tint = tint; self.content = content() }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous)
         return VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipShape(shape)
@@ -593,7 +581,7 @@ private struct NolaSettingsIconTile: View {
     var body: some View {
         Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
             .frame(width: 34, height: 34)
-            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
     }
 }
 
@@ -613,7 +601,7 @@ struct NolaSettingsLinkLabel: View {
         return layout {
             if isBusy {
                 ProgressView().controlSize(.small).frame(width: 34, height: 34)
-                    .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
                     .accessibilityLabel(title)
             } else {
                 NolaSettingsIconTile(icon: icon, tint: tint)
@@ -810,6 +798,8 @@ nonisolated struct IOSBotRecord: Decodable, Identifiable, Equatable, Sendable {
     let avatar_image: String?
     let workspace_path: String?
     let model_override: String?
+    /// Core: the chosen model was removed or turned off.
+    let model_missing: Bool?
     let reasoning_effort: String?
     let permission_profile: String?
     let enabled: Bool?
@@ -982,6 +972,7 @@ private struct IOSBotsSettingsView: View {
             }
         }
         .task { await loadBots() }
+        .onCoreChange([.agents, .models]) { Task { await loadBots() } }
         .refreshable { await loadBots() }
     }
 
@@ -1069,7 +1060,7 @@ private struct IOSBotsSettingsView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
+        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), showShadow: true)
     }
 
     private func loadBots() async {
@@ -1200,13 +1191,12 @@ struct IOSBotSettingsEditorSheet: View {
 
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
 
     private typealias DocTab = AppleBotWorkspaceDocs.Document
 
     @State private var name = ""
     @State private var description = ""
-    @State private var color: AppleExpertBubbleColor = .teal
+    @State private var color: AppleIdentityColor = .blue
     @State private var avatarImage: String?
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var pendingCropImage: UIImage?
@@ -1225,10 +1215,11 @@ struct IOSBotSettingsEditorSheet: View {
     @State private var discardConflict = false
     @State private var discardChanges = false
     @State private var availableModels: [ModelInfo] = []
+    @State private var savedModelMissing = false
     @State private var loadFailed = false
     @State private var loaded = false
     @State private var activeDocTab: DocTab = .soul
-    @State private var loading = false
+    @State private var editorRevision = 0
     @State private var saving = false
     @State private var confirmsDelete = false
     @State private var error: String?
@@ -1272,7 +1263,7 @@ struct IOSBotSettingsEditorSheet: View {
                     } description: {
                         Text(error ?? "")
                     } actions: {
-                        Button(String(localized: "Retry")) { Task { await loadEditor() } }
+                        Button(String(localized: "Retry")) { editorRevision &+= 1 }
                     }
                     .background(NolaPageBackground())
                 } else if !loaded {
@@ -1343,7 +1334,8 @@ struct IOSBotSettingsEditorSheet: View {
                     if !Task.isCancelled { self.error = error.localizedDescription }
                 }
             }
-            .task { if !loaded { await loadEditor() } }
+            .task(id: editorRevision) { await loadEditor() }
+            .onCoreChange([.models, .agents]) { editorRevision &+= 1 }
             .sheet(isPresented: Binding(
                 get: { conflict != nil }, set: { if !$0 { conflict = nil } }
             )) {
@@ -1388,7 +1380,7 @@ struct IOSBotSettingsEditorSheet: View {
                     .tint(.white)
                     .scaleEffect(1.2)
                     .padding(22)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md))
             }
         }
         if let img = pendingCropImage {
@@ -1404,29 +1396,6 @@ struct IOSBotSettingsEditorSheet: View {
         }
         .interactiveDismissDisabled(saving || loadingPhoto || pendingCropImage != nil || hasChanges)
         .animation(.easeInOut(duration: 0.18), value: pendingCropImage != nil)
-    }
-
-    private var colorButtons: some View {
-        ForEach(AppleExpertBubbleColor.allCases) { swatch in
-            let selected = color == swatch
-            Button { color = swatch } label: {
-                Circle()
-                    .fill(swatch.accent(colorScheme))
-                    .frame(width: 28, height: 28)
-                    .overlay {
-                        if selected {
-                            Image(systemName: "checkmark")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(NSLocalizedString(swatch.localizationKey, comment: "Bot color"))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-        }
     }
 
     private func fieldLabel(_ label: String) -> some View {
@@ -1495,13 +1464,8 @@ struct IOSBotSettingsEditorSheet: View {
         }
 
         Section(botCopy("accentColor")) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) { colorButtons }.fixedSize(horizontal: true, vertical: false)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
-                    colorButtons
-                }
-            }
-            .frame(maxWidth: .infinity)
+            AppleIdentityColorPicker(selection: $color, identifier: "bots.color.")
+                .frame(maxWidth: .infinity)
             .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
         }
 
@@ -1514,6 +1478,11 @@ struct IOSBotSettingsEditorSheet: View {
                 ForEach(availableModels) { model in
                     Text(model.name).tag(model.id)
                 }
+            }
+            if modelMissing {
+                Label(botCopy("missingModel"), systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.dangerColor)
             }
             Picker(botCopy("reasoningEffort"), selection: $reasoningEffort) {
                 let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -1565,42 +1534,64 @@ struct IOSBotSettingsEditorSheet: View {
     }
 
     private func loadEditor() async {
-        guard !loading else { return }
-        loading = true
-        loadFailed = false
-        error = nil
-        defer { loading = false }
-        let runtime = container.applicationRuntime
+        if !loaded {
+            loadFailed = false
+            error = nil
+        }
         do {
             if let botID {
-                let detail: IOSBotDetailEnvelope = try await runtime.executeQueryAsync(IOSBotGetCommand(bot_id: botID))
+                let detail: IOSBotDetailEnvelope = try await container.applicationRuntime.executeQueryAsync(IOSBotGetCommand(bot_id: botID))
                 guard !Task.isCancelled else { return }
-                settingsRevision = detail.bot.updated_at_ms
-                enabled = detail.bot.enabled ?? true
-                name = detail.bot.name
-                description = detail.bot.description
-                color = detail.bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
-                avatarImage = detail.bot.avatar_image
-                modelOverride = detail.bot.model_override ?? ""
-                reasoningEffort = detail.bot.reasoning_effort ?? ""
-                permissionProfile = detail.bot.permission_profile ?? ""
-                capabilities = detail.bot.capabilities ?? AppleBotCapabilities()
-                tagsText = (detail.bot.tags ?? []).joined(separator: ", ")
-                docs = detail.docs
-                originalDocs = detail.docs
+                // Recheck after the read. Edits made in flight keep their original
+                // revision so Core can still detect a conflict on save.
+                if !hasChanges, !saving, !loadingPhoto, pendingCropImage == nil, conflict == nil {
+                    apply(detail)
+                } else if detail.bot.model_override == originalSettings?.model_override {
+                    savedModelMissing = detail.bot.model_missing == true
+                }
+            } else if !loaded {
+                originalSettings = settings
             }
-            originalSettings = settings
             loaded = true
             // Keep identity and documents available when the model catalog is slow or unavailable.
-            let models = try await runtime.listModelProfilesAsync()
-                .compactMap(ModelSelectionManager.modelInfo(from:)).filter { !$0.isWebBackend }
-            guard !Task.isCancelled else { return }
-            availableModels = models
+            try await loadModels()
         } catch {
             if Task.isCancelled { return }
             self.error = error.localizedDescription
             loadFailed = !loaded
         }
+    }
+
+    private func apply(_ detail: IOSBotDetailEnvelope) {
+        let bot = detail.bot
+        settingsRevision = bot.updated_at_ms
+        enabled = bot.enabled ?? true
+        name = bot.name
+        description = bot.description
+        color = .init(core: bot.avatar_color)
+        avatarImage = bot.avatar_image
+        modelOverride = bot.model_override ?? ""
+        savedModelMissing = bot.model_missing == true
+        reasoningEffort = bot.reasoning_effort ?? ""
+        permissionProfile = bot.permission_profile ?? ""
+        capabilities = bot.capabilities ?? AppleBotCapabilities()
+        tagsText = (bot.tags ?? []).joined(separator: ", ")
+        docs = detail.docs
+        originalDocs = detail.docs
+        originalSettings = settings
+    }
+
+    private var modelMissing: Bool {
+        guard !modelOverride.isEmpty else { return false }
+        if modelOverride == originalSettings?.model_override { return savedModelMissing }
+        return !availableModels.contains { $0.id == modelOverride }
+    }
+
+    private func loadModels() async throws {
+        let models = try await container.applicationRuntime.listModelProfilesAsync()
+            .compactMap(ModelSelectionManager.modelInfo(from:)).filter { !$0.isWebBackend }
+        guard !Task.isCancelled else { return }
+        availableModels = models
     }
 
     private func resolveConflict(keepDraft: Bool) {

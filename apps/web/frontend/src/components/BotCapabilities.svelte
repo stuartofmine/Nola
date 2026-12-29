@@ -1,17 +1,21 @@
 <script lang="ts" module>
+    import { conceptIcons } from '../lib/conceptIcons';
+
     type Kind = 'mcp' | 'data_sources' | 'skills';
     export type Capabilities = Partial<Record<Kind, string[] | null>>;
     type Item = { id: string; name: string; available: boolean };
     type Mode = 'inherit' | 'custom' | 'off';
     const modes: Mode[] = ['inherit', 'custom', 'off'];
     const icons = {
-        mcp: 'M9 3v5m6-5v5M6 8h12v4a6 6 0 0 1-12 0ZM12 18v4',
-        data_sources: 'M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
-        skills: 'M3 19 15 7l3 3L6 22ZM12 10l3 3M6 3v6M3 6h6m10-4v4m-2-2h4m-2 12v5m-2.5-2.5h5',
-    };
+        mcp: conceptIcons.mcp,
+        data_sources: conceptIcons.sources,
+        skills: conceptIcons.capabilities,
+    } as const;
 </script>
 
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
+    import { onCoreChange } from '../lib/changes';
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { slide } from 'svelte/transition';
@@ -42,8 +46,9 @@
         query = '';
     }
 
-    async function load() {
-        if (busy || catalog) return;
+    onCoreChange(['capabilities', 'data_sources'], () => { if (catalog) return load(true); }, () => busy);
+    async function load(refresh = false) {
+        if (busy || (catalog && !refresh)) return;
         busy = true;
         failed = false;
         try {
@@ -72,10 +77,10 @@
             query = '';
             if (open) void load();
         }}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons[kind]} /></svg>
+            <PrototypeIcon name={icons[kind]} size={17} />
             <strong>{labels[kind]}</strong>
             <span>{labels[current]}{current === 'custom' ? ' · ' + selected.length : ''}</span>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            <span class="caret"><PrototypeIcon name="chevron" size={14} /></span>
         </button>
         {#if open === kind}
             <div in:slide={{ duration: 160 }}>
@@ -86,7 +91,7 @@
                 </div>
                 {#if current === 'custom'}
                     {#if failed}
-                        <button type="button" onclick={load}>{t($locale, 'chatInspector.bot_caps_retry')}</button>
+                        <button type="button" onclick={() => load()}>{t($locale, 'chatInspector.bot_caps_retry')}</button>
                     {:else if !catalog}
                         <progress></progress>
                     {:else}
@@ -128,17 +133,16 @@
         border: 0;
         border-radius: var(--field-radius);
     }
-    legend { float: inline-start; width: 100%; padding: 12px 0 4px; font-weight: 600; font-size: 14px; }
-    button { background: transparent; color: var(--content); border: 0; box-shadow: none; padding: 0; font-size: 14px; }
+    legend { float: inline-start; width: 100%; padding: 12px 0 4px; font-weight: 600; font-size: var(--text-panel); }
+    button { background: transparent; color: var(--content); border: 0; box-shadow: none; padding: 0; font-size: var(--text-panel); }
     .category, label { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; overflow-wrap: anywhere; text-align: start; }
     .category { clear: both; border-radius: 0; }
     .category:not(:first-of-type) { border-top: 1px solid var(--row-divider); }
     .category strong { font-weight: 550; }
-    svg { width: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-    svg:last-child { color: var(--muted); transition: transform var(--motion-fast); }
-    [aria-expanded=true] svg:last-child { transform: rotate(90deg); }
-    span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: 13px; }
-    p { color: var(--content); font-size: 13px; line-height: 1.5; margin: 8px 0 0; }
+    .category .caret { display: inline-flex; margin: 0; color: var(--muted); transition: transform var(--motion-fast); }
+    [aria-expanded=true] .caret { transform: rotate(90deg); }
+    span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: var(--text-detail); }
+    p { color: var(--content); font-size: var(--text-detail); line-height: 1.5; margin: 8px 0 0; }
     .modes {
         display: flex;
         padding: 3px;
@@ -147,7 +151,7 @@
         background: var(--canvas);
         margin: 2px 0 10px;
     }
-    .modes button { flex: 1; min-width: 0; min-height: 32px; padding: 4px; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+    .modes button { flex: 1; min-width: 0; min-height: 32px; padding: 4px; border-radius: var(--button-radius); font-size: var(--text-button); overflow-wrap: anywhere; }
     .modes button[aria-pressed=true], .modes button[aria-pressed=true]:hover:not(:disabled) {
         background: var(--glass-pill-bg);
         font-weight: 600;

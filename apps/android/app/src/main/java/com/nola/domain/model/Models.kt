@@ -49,7 +49,7 @@ data class Conversation(
     val promptResponseStyle: String? = null, val permissionMode: String? = null,
     val executionBackend: String = "nola", val workspaceRoot: String? = null, val lastUserMessageAt: Long? = null,
     val externalExecutionSessions: Map<String, String> = emptyMap(), val persistenceEnabled: Boolean = true,
-    val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(), @Transient val isPinned: Boolean = false,
+    val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(), @Transient val shelf: ConversationShelf = ConversationShelf(),
     val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
     val botModelOverride: String? = null, val botReasoningEffort: String? = null, val botEnabled: Boolean? = null,
 )
@@ -155,6 +155,8 @@ data class StructuredMemoryRecord(
     val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = createdAt, val retention: String = "permanent",
     val expiresAt: Long? = null, val supersedes: List<String> = emptyList(), val tags: List<String> = emptyList(),
     val contentHash: String? = null, val previousVersionId: String? = null,
+    /** Where the profile page shows it, as decided by Core: `long_term`, `user_preferences` or nowhere. */
+    val profileSection: String? = null,
 )
 
 @Serializable

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
+import com.nola.ui.components.NolaTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,10 +10,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +31,7 @@ import com.nola.ui.components.NolaChoiceFilterChip
 import com.nola.ui.components.nolaChoiceChipBorder
 import com.nola.ui.components.nolaChoiceChipColors
 import com.nola.ui.components.rememberWorkerPairingStrings
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -153,7 +152,7 @@ internal fun WorkerPairingContent(
             CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
         } else {
             IconButton(onClick = { revision++ }, enabled = !checking) {
-                Icon(Icons.Filled.Refresh, contentDescription = workerCopy("refresh"))
+                Icon(NolaIcons.Refresh, contentDescription = workerCopy("refresh"))
             }
         }
         TextButton(onClick = onDone, enabled = !busy, modifier = Modifier.testTag("worker.pair.done")) {
@@ -336,7 +335,7 @@ private fun WorkerOptions(
             ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
         }
         if (expanded || duplicate) {
-            OutlinedTextField(
+            NolaTextField(
                 value = draft.name, onValueChange = { update(draft.copy(name = it.take(128))) },
                 label = { Text(workerCopy("nodeIdLabel")) },
                 placeholder = { Text(defaultName) },
@@ -361,7 +360,7 @@ private fun WorkerInstructions(device: WorkerTarget, pending: WorkerInvitation?,
         else -> "pairGuideLinux"
     }
     Surface(
-        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.panel),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -407,16 +406,16 @@ private fun WorkerCode(pending: WorkerInvitation) {
             Text(pending.address, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleMedium)
         }
         IconButton(onClick = { clipboard.setText(AnnotatedString(pending.address)) }) {
-            Icon(Icons.Filled.ContentCopy, contentDescription = workerCopy("workerHost"), modifier = Modifier.size(18.dp))
+            Icon(NolaIcons.Copy, contentDescription = workerCopy("workerHost"), modifier = Modifier.size(18.dp))
         }
     }
     val addrLower = pending.address.lowercase()
     if (addrLower.contains("127.0.0.1") || addrLower.contains("localhost") || addrLower.contains("[::1]")) {
-        Text(workerCopy("localOnly"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        Text(com.nola.ui.components.rememberConnectionStrings("share.worker")("localOnly"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(workerCopy("codeLabel"), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-        Icon(Icons.Filled.Schedule, null, Modifier.size(16.dp))
+        Icon(NolaIcons.Clock, null, Modifier.size(16.dp))
         Spacer(Modifier.width(5.dp))
         Text(
             (seconds / 60).toString() + ":" + (seconds % 60).toString().padStart(2, '0'),
@@ -430,7 +429,7 @@ private fun WorkerCode(pending: WorkerInvitation) {
             style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
         )
         IconButton(onClick = { clipboard.setText(AnnotatedString(pending.code)) }) {
-            Icon(Icons.Filled.ContentCopy, contentDescription = workerCopy("codeLabel"), modifier = Modifier.size(18.dp))
+            Icon(NolaIcons.Copy, contentDescription = workerCopy("codeLabel"), modifier = Modifier.size(18.dp))
         }
     }
     PairingHint(workerCopy("tokenScopeNote"))
@@ -441,7 +440,7 @@ private fun WorkerCode(pending: WorkerInvitation) {
                 Text(linuxCmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
             }
             IconButton(onClick = { clipboard.setText(AnnotatedString(linuxCmd)) }) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy command", modifier = Modifier.size(18.dp))
+                Icon(NolaIcons.Copy, contentDescription = "Copy command", modifier = Modifier.size(18.dp))
             }
         }
     } else {

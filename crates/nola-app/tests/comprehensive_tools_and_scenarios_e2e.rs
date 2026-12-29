@@ -124,6 +124,7 @@ fn test_policy(profile: PermissionProfile) -> EffectivePolicy {
         network_allowed: true,
         rules: vec![],
         plan_mode: false,
+        read_only: false,
         domain_ask_patterns: vec![],
     }
 }
@@ -289,7 +290,7 @@ fn verify_registry_in_fresh_workspace(run: usize) {
     let store = Store::open_in_memory().unwrap();
     let caller: Arc<dyn ModelCaller> =
         Arc::new(ScriptedCaller::new(vec![step_final(None, "subagent ok"), step_final(None, "expert ok")]));
-    let (reg, _suite, planning, _subagents) = build_full_registry(&store, &ws, caller);
+    let (reg, suite, planning, _subagents) = build_full_registry(&store, &ws, caller);
     planning.set_user_input_callback(Some(Arc::new(|_q, opts| {
         opts.first().cloned().or_else(|| Some("confirmed".into()))
     })));
@@ -430,7 +431,8 @@ fn verify_registry_in_fresh_workspace(run: usize) {
     assert!(browser["running"].is_boolean());
     let computer = invoke_ok("computer", json!({"action":"status"})).payload.to_model_value();
     assert_eq!(computer["ok"], true);
-    assert!(computer["text"].as_str().is_some_and(|text| text.contains("Platform:")));
+    assert!(computer["text"].as_str().is_some_and(|text| text.contains("Platform:"))
+        || computer["details"]["desktop_control_supported"] == false, "{computer}");
 
     // Module tools.
     invoke_ok("codebase_index", json!({}));
@@ -445,6 +447,16 @@ fn verify_registry_in_fresh_workspace(run: usize) {
         "memory_save",
         json!({"title": "Codename", "content": "Project Helios uses Rust 2021.", "namespace": "project", "tags": ["arch"]}),
     );
+    // Bot notes need a Bot: an ordinary project must not get a memory.md, a Bot's conversation writes its own.
+    invoke_rejected("bot_memory_write", json!({"content": "nobody's note"}), "bot_required");
+    assert!(!ws.join("memory.md").exists());
+    let bot_home = dir.path().join("matrix-bot");
+    let bot = nola_app::daemon::dispatch_command(&store, &suite, "bot_upsert", &json!({"name": "Matrix", "workspace_path": bot_home})).unwrap();
+    assert_eq!(bot["bot"]["workspace_path"], json!(bot_home));
+    store.set_kv("conv_meta:sess-matrix", &json!({"bot_id": bot["bot"]["id"]})).unwrap();
+    invoke_ok("bot_memory_write", json!({"content": "matrix note"}));
+    assert!(std::fs::read_to_string(bot_home.join("memory.md")).unwrap().contains("matrix note"));
+    store.delete_kv("conv_meta:sess-matrix").unwrap();
     assert_eq!(invoke_ok("memory_search", json!({"query": "Helios"})).payload.to_model_value()["count"], 1);
     invoke_ok(
         "conversation_recall",

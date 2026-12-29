@@ -61,13 +61,13 @@ struct MacExpertChildHistoryView: View {
                 if reader.isLoading { ProgressView().controlSize(.small).padding() }
                 if let problem = reader.error {
                     HStack {
-                        Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        Text(problem).font(.caption).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                         Button("Retry") { Task { await reader.load(earlier: !reader.messages.isEmpty) } }
                             .buttonStyle(MacActionButtonStyle()).disabled(reader.isLoading)
                     }.padding()
                 }
             } else if error == nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-            if let error { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled).padding() }
+            if let error { Text(error).font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled).padding() }
             if presentation.remoteIdentity == nil && presentation.child.isCurrent && presentation.child.active {
                 Divider()
                 HStack {

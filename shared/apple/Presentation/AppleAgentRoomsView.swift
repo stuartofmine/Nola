@@ -21,7 +21,7 @@ nonisolated enum AppleExpertDirectoryFilter {
     static func filterAgents(_ agents: [ApplePersistentAgent<AppleCoreJSONValue>], query: String) -> [ApplePersistentAgent<AppleCoreJSONValue>] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return agents }
-        return agents.filter { $0.name.localizedCaseInsensitiveContains(needle) || $0.description.localizedCaseInsensitiveContains(needle) }
+        return agents.filter { $0.matches(needle) }
     }
 }
 
@@ -152,7 +152,7 @@ struct AppleExpertLiveIdentityBanner: View {
     let descriptionText: String
     let fallbackTitle: String
     let fallbackDescription: String
-    @Binding var bubbleColor: AppleExpertBubbleColor
+    @Binding var bubbleColor: AppleIdentityColor
     var showsColorPicker: Bool = false
     var colorPickerTitle: String = ""
     var showsCardChrome: Bool = true
@@ -161,20 +161,10 @@ struct AppleExpertLiveIdentityBanner: View {
     var body: some View {
         let titleText = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackTitle : name.trimmingCharacters(in: .whitespacesAndNewlines)
         let descText = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackDescription : descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        #if os(macOS)
-        let avatarRadius: CGFloat = 22
-        #else
-        let avatarRadius: CGFloat = 14
-        #endif
         VStack(alignment: .leading, spacing: 14) {
             let accent = bubbleColor.accent(colorScheme)
             let headerRow = HStack(alignment: .center, spacing: 12) {
-                Text(String(titleText.prefix(1)).uppercased())
-                    .font(.system(size: 18, weight: .semibold, design: .rounded))
-                    .foregroundStyle(accent)
-                    .frame(width: 44, height: 44)
-                    .background(accent.opacity(colorScheme == .dark ? 0.20 : 0.14), in: RoundedRectangle(cornerRadius: avatarRadius, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: avatarRadius, style: .continuous).strokeBorder(accent.opacity(colorScheme == .dark ? 0.42 : 0.28), lineWidth: 1))
+                AppleExpertAvatar(name: titleText, size: 44, tint: bubbleColor)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(titleText).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
                     Text(descText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -197,38 +187,60 @@ struct AppleExpertLiveIdentityBanner: View {
                     if !colorPickerTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Text(colorPickerTitle).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     }
-                    AppleBadgeFlowLayout(spacing: 4) {
-                        ForEach(AppleExpertBubbleColor.allCases) { swatch in
-                            let isSelected = bubbleColor == swatch
-                            let swatchAccent = swatch.accent(colorScheme)
-                            Button { bubbleColor = swatch } label: {
-                                Circle()
-                                    .fill(swatchAccent.opacity(colorScheme == .dark ? 0.85 : 0.88))
-                                    .frame(width: 24, height: 24)
-                                    .overlay(
-                                        Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.25 : 0.45), lineWidth: 0.75)
-                                    )
-                                    .padding(3)
-                                    .overlay(
-                                        Circle().stroke(isSelected ? swatchAccent : Color.clear, lineWidth: 2)
-                                    )
-                                    .overlay {
-                                        if isSelected {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(Color.white)
-                                        }
-                                    }
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))
-                            .accessibilityIdentifier("experts.color." + swatch.rawValue)
-                        }
-                    }
+                    AppleIdentityColorPicker(selection: $bubbleColor, identifier: "experts.color.")
                 }
             }
+        }
+    }
+}
+
+/// The colour of a Bot or an expert. A phone gives every colour a full touch target.
+struct AppleIdentityColorPicker: View {
+    @Binding var selection: AppleIdentityColor
+    let identifier: String
+    @Environment(\.colorScheme) private var colorScheme
+    #if os(iOS)
+    private let target: CGFloat = 44
+    private let circle: CGFloat = 28
+    #else
+    private let target: CGFloat = 30
+    private let circle: CGFloat = 20
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { swatches }.fixedSize(horizontal: true, vertical: false)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) { swatches }
+        }
+        #else
+        AppleBadgeFlowLayout(spacing: 2) { swatches }
+        #endif
+    }
+
+    private var swatches: some View {
+        ForEach(AppleIdentityColor.allCases) { swatch in
+            let isSelected = selection == swatch
+            Button { selection = swatch } label: {
+                Circle()
+                    .fill(swatch.solid)
+                    .frame(width: circle, height: circle)
+                    .overlay {
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: circle * 0.42, weight: .bold))
+                                .foregroundStyle(Color.white)
+                        }
+                    }
+                    .padding(3)
+                    .overlay(Circle().strokeBorder(isSelected ? swatch.accent(colorScheme) : Color.clear, lineWidth: 1.5))
+                    .frame(width: target, height: target)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityIdentifier(identifier + swatch.rawValue)
         }
     }
 }
@@ -401,7 +413,7 @@ struct AppleResumableExpertMessageCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(LocalizedStringKey("room.pending_expert_message")).font(.caption).foregroundStyle(.secondary)
             Text(previewText).font(.callout).lineLimit(3)
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(Color("NolaDanger")) }
             Button(LocalizedStringKey("room.resume_complete_experts"), action: onResume)
                 #if os(iOS)
                 .frame(minHeight: 44)
@@ -414,6 +426,7 @@ struct AppleResumableExpertMessageCard: View {
 /// Shared sender avatar + name column rendered beside expert replies on macOS and iOS.
 struct AppleExpertIdentityColumn: View {
     let name: String
+    let color: AppleIdentityColor
     let avatarSize: CGFloat
     let columnWidth: CGFloat
     let showsSender: Bool
@@ -422,7 +435,7 @@ struct AppleExpertIdentityColumn: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            AppleExpertAvatar(name: name, size: avatarSize)
+            AppleExpertAvatar(name: name, size: avatarSize, tint: color)
             AppleExpertName(name: name, alignment: .center)
                 .accessibilityIdentifier(nameIdentifier ?? "")
         }
@@ -481,8 +494,8 @@ nonisolated enum AppleExpertDraftHelpers {
         name: String,
         description: String,
         configuration: AppleExpertConfigurationDraft,
-        bubbleColor: AppleExpertBubbleColor,
-        savedBubbleColor: AppleExpertBubbleColor,
+        bubbleColor: AppleIdentityColor,
+        savedBubbleColor: AppleIdentityColor,
         original: ApplePersistentAgent<AppleCoreJSONValue>?,
         isEnabled: Bool? = nil,
         hasRemovedModelOverrides: Bool = false

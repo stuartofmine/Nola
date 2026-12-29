@@ -513,6 +513,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             public typealias UsageQuota = AppleExecutionBackendUsageQuota
             public typealias Model = AppleExecutionBackendModel
             public var models: [Model]? = nil
+            public let enabledModelIDs: [String]
+            /// Every model, with the ones enabled on the computer first.
+            public var modelChoices: [Model] {
+                let all = models ?? []
+                return all.filter { enabledModelIDs.contains($0.id) } + all.filter { !enabledModelIDs.contains($0.id) }
+            }
             public let id, display_name, availability: String
             public let available: Bool?
             public let policyDenied: Bool
@@ -522,7 +528,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             public let usageQuota: UsageQuota?
             private enum CodingKeys: String, CodingKey {
                 case models, id, display_name, availability, available, executable_path, version, diagnostic
-                case policyDenied = "policy_denied"
+                case policyDenied = "policy_denied", enabledModelIDs = "enabled_model_ids"
                 case installCommands = "install_commands", default_model_id, default_reasoning_effort, capabilities, usageQuota = "usage_quota"
             }
             public init(from decoder: Decoder) throws {
@@ -538,6 +544,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 installCommands = decodedInstall.isEmpty ? nil : decodedInstall
                 let decodedModels = AppleLossyDecoding.array(Model.self, from: c, forKey: .models)
                 models = decodedModels.isEmpty ? nil : decodedModels
+                enabledModelIDs = (try? c.decodeIfPresent([String].self, forKey: .enabledModelIDs)) ?? []
                 default_model_id = try? c.decodeIfPresent(String.self, forKey: .default_model_id)
                 default_reasoning_effort = try? c.decodeIfPresent(String.self, forKey: .default_reasoning_effort)
                 capabilities = (try? c.decodeIfPresent(Capabilities.self, forKey: .capabilities)) ?? Capabilities()
@@ -836,9 +843,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    public static func updateConversationWorkspace(baseURL: URL, token: String, conversationId: String, workspaceRoot: String, pinnedCertificateSHA256: String? = nil) async throws -> (workspaceRoot: String, isScratch: Bool) {
+    public static func updateConversationWorkspace(baseURL: URL, token: String, conversationId: String, workspaceRoot: String, expectedHostID: String? = nil, pinnedCertificateSHA256: String? = nil) async throws -> (workspaceRoot: String, isScratch: Bool) {
         try await withEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256) {
-            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: $0, conversationID: conversationId, workspaceRoot: workspaceRoot, requireResolvedNonEmpty: true, timeout: 30)
+            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: $0, conversationID: conversationId, workspaceRoot: workspaceRoot, expectedHostID: expectedHostID, requireResolvedNonEmpty: true, timeout: 30)
         }
     }
 
@@ -1772,8 +1779,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     nonisolated struct ConversationPin: Decodable, Sendable {
         let isPinned: Bool
+        var isArchived: Bool? = nil
+        var idleSinceMs: Int64? = nil
         let configurationRevision: Int64
         let conversation_id: String?
+
+        func shelf(for row: AppleConversationShelf) -> AppleConversationShelf {
+            .init(isPinned: isPinned, isArchived: isArchived ?? false, idleSinceMs: idleSinceMs ?? row.idleSinceMs)
+        }
     }
 
     func conversationPins(_ ids: [String], retry: Bool = false) async throws -> [String: ConversationPin] {
@@ -1799,15 +1812,17 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return pins
     }
 
-    func setConversationPin(_ id: String, pinned: Bool, expectedRevision: Int64) async throws {
+    func setConversationShelf(_ id: String, _ change: AppleConversationShelf.Change, expectedRevision: Int64) async throws {
         guard let host = config.expectedHostId, UUID(uuidString: id) != nil,
               expectedRevision > 0, expectedRevision < Int64.max else { throw IOSApplicationRuntimeError.invalidResponse }
-        let result: ConversationPin = try await pairedReadRequest(AgentCoreJSONValue.object([
+        var request: [String: AgentCoreJSONValue] = [
             "expected_host_id": .string(host), "operation": .string("patch"),
-            "conversation_id": .string(id), "isPinned": .bool(pinned),
-            "expected_revision": .signedInteger(expectedRevision)
-        ]), path: "chat/conversations/\(id)/configuration")
-        guard result.conversation_id == id, result.isPinned == pinned,
+            "conversation_id": .string(id), "expected_revision": .signedInteger(expectedRevision),
+        ]
+        for (field, on) in change.patch { request[field] = .bool(on) }
+        let result: ConversationPin = try await pairedReadRequest(AgentCoreJSONValue.object(request), path: "chat/conversations/\(id)/configuration")
+        let saved = switch change { case .pinned(let on): result.isPinned == on; case .archived(let on): result.isArchived == on }
+        guard result.conversation_id == id, saved,
               result.configurationRevision == expectedRevision + 1 else {
             throw IOSApplicationRuntimeError.invalidResponse
         }

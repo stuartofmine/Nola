@@ -56,6 +56,9 @@ struct IOSMainTabs: View {
             }
         }
         .environmentObject(container)
+        // All tabs and presented sheets share this catalog, including while
+        // the data sources page isn't mounted.
+        .onCoreChange([.dataSources]) { container.urlFetcher?.reloadCanonicalSources() }
         .tint(DesignTokens.actionColor)
         .toggleStyle(NolaSwitchToggleStyle())
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
@@ -206,12 +209,13 @@ enum NolaTab: String, Hashable, CaseIterable {
     }
 
     var icon: String {
-        switch self {
-        case .chat: return "nola-chat"
-        case .connections: return "nola-link"
-        case .workspace: return "nola-folder"
-        case .settings: return "nola-settings"
+        let concept: NolaConcept = switch self {
+        case .chat: .chats
+        case .connections: .connections
+        case .workspace: .workspace
+        case .settings: .settings
         }
+        return concept.asset
     }
 }
 

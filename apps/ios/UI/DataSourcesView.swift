@@ -228,6 +228,7 @@ struct DataSourcesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var showsAddSource = false
     @State private var isRefreshingSources = false
     @State private var refreshSourcesError: String? = nil
     @State private var showRefreshSourcesError = false
@@ -284,7 +285,7 @@ struct DataSourcesView: View {
 
                 DataSourcesCardSection(title: NSLocalizedString("data_sources.readable_sources.title", value: "Readable sources", comment: "Readable sources section title")) {
                     if let fetcher = container.urlFetcher {
-                        InlineURLSourcesList(fetcher: fetcher).environmentObject(container)
+                        InlineURLSourcesList(fetcher: fetcher, showingAdd: $showsAddSource).environmentObject(container)
                     } else {
                         NolaInlineEmptyState(
                             icon: "tray.full",
@@ -329,8 +330,19 @@ struct DataSourcesView: View {
                 .accessibilityLabel(L10n.homeRefresh)
                 .accessibilityIdentifier("data.center.refresh")
             }
+            if container.urlFetcher != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsAddSource = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel(NSLocalizedString("data_sources.inline.empty.action", value: "Add source", comment: "Data source add action"))
+                        .accessibilityIdentifier("data.center.add")
+                }
+            }
         }
         .onAppear { reloadPolicies() }
+        .onCoreChange([.dataSources]) {
+            reloadPolicies()
+            Task { await refreshDataSources(force: false, showErrors: false) }
+        }
         .task { await refreshDataSources(force: false, showErrors: false) }
         .onReceive(NotificationCenter.default.publisher(for: .nolaSystemDataSourcePolicyUpdated)) { _ in reloadPolicies() }
         .onChange(of: scenePhase) { _, newPhase in
@@ -429,7 +441,7 @@ struct DataSourceOverviewHero: View {
 
     @ViewBuilder
     private var overviewPills: some View {
-        OverviewPill(icon: "checkmark", label: NSLocalizedString("data_sources.runtime.metric.ready", value: "Ready", comment: "Ready source metric"), value: "\(store.readyCount)", tint: .green)
+        OverviewPill(icon: "checkmark", label: NSLocalizedString("data_sources.runtime.metric.ready", value: "Ready", comment: "Ready source metric"), value: "\(store.readyCount)", tint: DesignTokens.successColor)
         OverviewPill(
             icon: store.attentionCount > 0 ? "exclamationmark" : "checkmark.shield",
             label: NSLocalizedString("data_sources.runtime.metric.attention", value: "Attention", comment: "Attention source metric"),
@@ -513,7 +525,7 @@ struct EnhancedDataSourceRow: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(DesignTokens.contentColor)
                 .frame(width: 36, height: 36)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
 
             VStack(alignment: .leading, spacing: 5) {
                 ViewThatFits(in: .horizontal) {
@@ -570,7 +582,7 @@ private struct DataSourceAccessGuide: View {
                 LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], spacing: 8) {
                     accessPill(NSLocalizedString("data_source.policy.default_enabled", value: "Every conversation", comment: "Default enabled data source policy"), systemImage: "checkmark.circle.fill", tint: DesignTokens.primaryColor)
                     accessPill(NSLocalizedString("data_source.policy.conversation_opt_in", value: "Per conversation", comment: "Conversation opt-in data source policy"), systemImage: "bubble.left.and.bubble.right.fill", tint: .teal)
-                    accessPill(NSLocalizedString("data_source.policy.ask_when_relevant", value: "Ask when relevant", comment: "Ask when relevant data source policy"), systemImage: "questionmark.bubble.fill", tint: .orange)
+                    accessPill(NSLocalizedString("data_source.policy.ask_when_relevant", value: "Ask when relevant", comment: "Ask when relevant data source policy"), systemImage: "questionmark.bubble.fill", tint: DesignTokens.warningColor)
                     accessPill(NSLocalizedString("data_source.policy.blocked", value: "Blocked", comment: "Blocked data source policy"), systemImage: "nosign", tint: .secondary)
                 }
 
@@ -579,9 +591,9 @@ private struct DataSourceAccessGuide: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "lock.shield.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(DesignTokens.successColor)
                         .frame(width: 28, height: 28)
-                        .background(DesignTokens.successColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(DesignTokens.successColor.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L10n.homeDataSourceLocalStorageLabel).font(.subheadline.weight(.semibold))
                         Text(L10n.homeDataSourcePrivacyDescription).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -597,7 +609,7 @@ private struct DataSourceAccessGuide: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(DesignTokens.primaryColor)
                     .frame(width: 34, height: 34)
-                    .background(DesignTokens.primaryColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(DesignTokens.primaryColor.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(NSLocalizedString("data_source.policy.section", value: "Context access", comment: "Data source policy section title")).font(.subheadline.weight(.semibold))
                     Text(NSLocalizedString("data_source.policy.note", value: "Choose whether this source is used automatically, enabled per conversation, requested only when relevant, or blocked.", comment: "Data source policy explanation")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -623,8 +635,8 @@ private struct DataSourceAccessGuide: View {
 private struct InlineURLSourcesList: View {
     @EnvironmentObject var container: ServiceContainer
     @ObservedObject var fetcher: URLFetcherService
+    @Binding var showingAdd: Bool
     @State private var editingSource: URLDataSource? = nil
-    @State private var showingAdd = false
     @State private var saveConfirmation: String? = nil
     @State private var sourcePendingDeletion: URLDataSource? = nil
     @State private var deleteErrorMessage: String? = nil
@@ -671,7 +683,7 @@ private struct InlineURLSourcesList: View {
                                                 : NSLocalizedString("data_source.contract.needs_validation", value: "Needs validation", comment: "Unverified source contract"),
                                             systemImage: usable ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
                                         )
-                                        .foregroundColor(usable ? .green : .orange)
+                                        .foregroundColor(usable ? DesignTokens.successColor : DesignTokens.warningColor)
                                         .font(.caption2.weight(.medium))
                                         .fixedSize(horizontal: false, vertical: true)
                                         if usable { InlineDataSourceContractSummary(source: source) }
@@ -699,18 +711,6 @@ private struct InlineURLSourcesList: View {
 
                         if idx != sources.count - 1 { NolaDivider(leading: 12) }
                     }
-
-                    NolaDivider(leading: 12)
-
-                    Button { showingAdd = true } label: {
-                        Label(NSLocalizedString("data_sources.inline.empty.action", value: "Add source", comment: "Inline data source add action"), systemImage: "plus.circle.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(DesignTokens.primaryColor)
-                    .accessibilityIdentifier("data.center.add")
                 }
             }
         }
@@ -805,7 +805,7 @@ private struct DataSourceUsageTimeline: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(tint)
                         .frame(width: 28, height: 28)
-                        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(record.sourceTitle).font(.subheadline.weight(.semibold))
                         HStack(spacing: 5) {

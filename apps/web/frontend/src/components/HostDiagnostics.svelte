@@ -7,6 +7,7 @@
     import { locale, t } from '../lib/i18n';
     import { hostDiagnostics, hostDiagnosticReport, type HostDiagnostics } from '../lib/hostDiagnostics';
     import { resultTime } from '../lib/results';
+    import RefreshButton from './RefreshButton.svelte';
     let snapshot = $state<HostDiagnostics>();
     let loading = $state(false), failed = $state(false), logsError = $state(false);
     let copyNotice = $state('');
@@ -62,7 +63,7 @@
                 {:else}<span class="dot" aria-hidden="true"></span>{t($locale, 'diagnostics.reachable')}{/if}
             </p>
         {/if}
-        <button type="button" disabled={loading} onclick={refresh}>{t($locale, 'models.reload')}</button>
+        <RefreshButton {loading} {refresh} />
     </header>
     <p>{t($locale, 'diagnostics.scope')}</p>
     {#if snapshot}
@@ -94,4 +95,5 @@
     dt, dd { padding-block: 10px; border-block-end: 1px solid var(--row-divider); overflow-wrap: anywhere; }
     dt { color: var(--muted); padding-inline-end: 12px; }
     dd { margin: 0; font-variant-numeric: tabular-nums; user-select: text; }
+    @media (max-width: 520px) { dl { grid-template-columns: minmax(0, 1fr); } dt { padding-block-end: 0; border-block-end: 0; font-size: var(--text-detail); } dd { padding-block-start: 2px; } }
 </style>

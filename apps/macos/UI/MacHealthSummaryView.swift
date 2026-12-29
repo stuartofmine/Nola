@@ -197,7 +197,7 @@ struct MacHealthSummaryView: View {
         HStack(spacing: 12) {
             Image(systemName: "figure.strengthtraining.traditional")
                 .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(.green)
+                .foregroundStyle(MacDesignColor.success)
                 .frame(width: 42, height: 42)
                 .background(MacDesignColor.success.opacity(0.10), in: Circle())
             VStack(alignment: .leading, spacing: 3) {

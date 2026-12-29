@@ -275,7 +275,7 @@ struct MacConversationModelSettingsView: View {
                     .foregroundStyle(invalidNumericFields.contains("Seed") ? MacDesignColor.danger : Color.primary)
                     if invalidNumericFields.contains("Seed") {
                         Label(String(localized: "Enter a valid whole number."), systemImage: "exclamationmark.circle")
-                            .font(.caption).foregroundStyle(.red)
+                            .font(.caption).foregroundStyle(MacDesignColor.danger)
                     }
                 }
                 Toggle(String(localized: "Override stop sequences"), isOn: Binding(get: { draft.stopSequences != nil }, set: { draft.stopSequences = $0 ? inheritedParameters.stopSequences : nil }))
@@ -285,12 +285,12 @@ struct MacConversationModelSettingsView: View {
                 }
                 if let error = reasoningValidationError {
                     Text(error)
-                        .font(.caption).foregroundStyle(.red)
+                        .font(.caption).foregroundStyle(MacDesignColor.danger)
                 }
               }
               .scrollContentBackground(.hidden)
             }.frame(maxHeight: 500)
-            if let validationError { Text(validationError).foregroundStyle(.red).font(.caption) }
+            if let validationError { Text(validationError).foregroundStyle(MacDesignColor.danger).font(.caption) }
             HStack {
                 Button(String(localized: "Use model defaults")) {
                     draft = .init()
@@ -360,7 +360,7 @@ struct MacConversationModelSettingsView: View {
           }
           if invalidNumericFields.contains(title) {
               Label(String(format: String(localized: "Enter a number between %@ and %@."), range.lowerBound.formatted(), range.upperBound.formatted()), systemImage: "exclamationmark.circle")
-                  .font(.caption).foregroundStyle(.red)
+                  .font(.caption).foregroundStyle(MacDesignColor.danger)
           }
         }
     }
@@ -391,7 +391,7 @@ struct MacConversationModelSettingsView: View {
           }
           if invalidNumericFields.contains(title) {
               Label(String(format: String(localized: "Enter a whole number between %@ and %@."), range.lowerBound.formatted(), range.upperBound.formatted()), systemImage: "exclamationmark.circle")
-                  .font(.caption).foregroundStyle(.red)
+                  .font(.caption).foregroundStyle(MacDesignColor.danger)
           }
         }
     }

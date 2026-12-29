@@ -139,6 +139,15 @@ char *nola_core_classify_error_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_web_tool_execute_json(const uint8_t *json_ptr, size_t json_len);
 size_t nola_core_estimate_json_tokens(const uint8_t *json_ptr, size_t json_len);
 
+/* The Markdown a client gives to its parser. While `live`, syntax that has not formed is held back and
+ * open spans are closed. U+200B marks emphasis next to CJK punctuation and must be dropped from the
+ * rendered text. NULL means the text can be used as it is. */
+char *nola_core_markdown(const uint8_t *text, size_t len, bool live);
+
+/* Bytes of the waiting reply text to show in this frame. `elapsed` is the time since the last frame and
+ * `quiet` the time since text last arrived, in seconds. `carry` starts at 0 and belongs to one reply. */
+size_t nola_core_reveal_step(const uint8_t *waiting, size_t len, double elapsed, double quiet, double *carry);
+
 /* Core-owned remote LLM streaming transport (OpenAI Chat/Responses, Anthropic, Gemini) */
 uint32_t nola_core_llm_stream_abi_version(void);
 NolaCoreLlmStream *nola_core_llm_stream_start(

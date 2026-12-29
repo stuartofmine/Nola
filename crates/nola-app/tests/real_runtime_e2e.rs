@@ -21,12 +21,14 @@ mod worker_dialogue;
 mod tool_activity;
 #[path = "real_runtime_e2e/continuity.rs"]
 mod continuity;
+#[path = "real_runtime_e2e/shared_state.rs"]
+mod shared_state;
 #[path = "real_runtime_e2e/audit_20_round_invariants.rs"]
 mod audit_20_round_invariants;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.
-const OPENAI_MODEL: &str = "gpt-4.1-mini";
+const OPENAI_MODEL: &str = "gpt-6-luna";
 const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1";
 fn openai_e2e_config() -> nola_app::config::AppliedConfig {
     assert_eq!(std::env::var("NOLA_E2E_OPENAI").as_deref(), Ok("1"));
@@ -1730,6 +1732,9 @@ fn real_cli_tui_resume_prefers_non_empty_session_over_empty_shell_e2e() {
         .env("NOLA_DB_PATH", &db_path)
         .env("NOLA_PROJECT_ROOT", &ws_dir)
         .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+        // Resuming only reads history; the model just has to be configured.
+        .env("NOLA_LLM_ENDPOINT", "http://127.0.0.1:9/v1")
+        .env("NOLA_LLM_MODEL", "resume-model")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1766,9 +1771,8 @@ fn real_cli_tui_resume_prefers_non_empty_session_over_empty_shell_e2e() {
 /// Real-scenario E2E verifying the streamlined CLI entry point:
 /// - Direct prompts via positional args (`nola hweb`, `nola "hello"`), `--prompt`, or piped stdin
 ///   MUST be rejected (never silently firing an LLM call or creating a session).
-/// - Removed top-level shortcut subcommands (`mcp`, `skills`, `goal`, `room`, `wiki`, `resume`)
-///   MUST be rejected as unknown commands.
-/// - `nola --help` MUST stay minimal and must NOT advertise `[prompt]` or removed shortcuts.
+/// - `skills`, `goal` and `wiki` belong to the terminal interface and MUST be rejected here.
+/// - `nola --help` lists each command once, without `[prompt]`, those three or other names.
 #[test]
 fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -1784,16 +1788,14 @@ fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
         .expect("run nola --help");
     assert!(help_out.status.success());
     let help_text = String::from_utf8_lossy(&help_out.stdout);
-    // Match command names, so the supported MCP server and room manager
-    // cannot be confused with the removed "mcp" and "room list" shortcuts.
     let commands: Vec<_> = help_text.lines()
-        .filter_map(|line| line.trim().strip_prefix("nola ")?.split_whitespace().next())
+        .filter_map(|line| line.strip_prefix("  ")?.split_whitespace().next())
         .collect();
-    for required in ["web", "config", "mcp-serve", "room"] {
+    for required in ["web", "config", "mcp", "mcp-serve", "room"] {
         assert!(commands.contains(&required), "missing command {required}: {help_text}");
     }
     assert!(!help_text.contains("[prompt]") && !help_text.contains("nola room list"));
-    for forbidden in ["mcp", "skills", "goal", "wiki", "resume"] {
+    for forbidden in ["skills", "goal", "wiki", "resume", "ask", "history"] {
         assert!(
             !commands.contains(&forbidden),
             "streamlined nola --help must not advertise '{forbidden}'; got:\n{help_text}"
@@ -1805,12 +1807,9 @@ fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
         vec!["hweb"],
         vec!["你好"],
         vec!["--prompt", "hello"],
-        vec!["mcp", "list"],
         vec!["skills", "list"],
         vec!["goal", "list"],
-        vec!["room", "list"],
         vec!["wiki"],
-        vec!["resume"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_nola"))
             .args(&args)
@@ -2751,6 +2750,7 @@ fn real_custom_tools_all_4_drivers_toolsets_vault_and_export_import_e2e() {
     assert!(mixed.get("write_file").is_none());
     assert!(mixed.all_specs().iter().all(|s| s.read_only || s.schema.name == "tool_search"));
     apply_active_toolsets(&store, &mut mixed, &["deleted-set".into()]);
+    assert!(mixed.withheld.is_some_and(|why| why.contains("deleted or turned off")), "the model must be told why it has no tools");
     assert!(mixed.all_specs().is_empty());
 
     // Export strips secret presence and flags requires_secrets
@@ -5609,7 +5609,11 @@ fn real_core_slash_commands_e2e() {
     assert!(cmds.len() >= 25, "expected full CLI-style slash command catalog, got {}", cmds.len());
     assert!(cmds.iter().any(|c| c["name"] == "/status"));
     assert!(cmds.iter().any(|c| c["name"] == "/thinking"));
-    assert!(cmds.iter().any(|c| c["name"] == "/allow"));
+    // One entry for each command. Its other names come along with it.
+    let permissions = cmds.iter().find(|c| c["name"] == "/permissions").expect("/permissions");
+    assert_eq!(permissions["aliases"], json!(["/allow"]));
+    assert_eq!(permissions["arguments"], json!(["workspace_auto", "cautious", "allow_all"]));
+    assert!(!cmds.iter().any(|c| c["name"] == "/allow" || c["name"] == "/clear" || c["name"] == "/undo"));
     assert!(cmds.iter().any(|c| c["name"] == "/plan"));
 
     let conv_id = "conv-slash-e2e";
@@ -5643,6 +5647,7 @@ fn real_core_slash_commands_e2e() {
     .expect("/allow cautious");
     assert_eq!(allow["ok"], true);
     assert_eq!(allow["state_changed"], true);
+    assert_eq!(allow["command"], "/permissions");
 
     let plan_on = nola_app::daemon::dispatch_command(
         &store,
@@ -7002,14 +7007,23 @@ fn real_composer_capabilities_and_draft_receipts_e2e() {
     }
     for (command, expected) in [
         ("/rooms", "Workshop"), ("/goals", "Polish release"), ("/experts", "Writer"),
-        ("/history 2", "Event 5"), ("/status", "推理强度"), ("/help", "[补充说明]"),
+        ("/config", "推理强度"), ("/status", "推理强度"), ("/help", "[补充说明]"), ("/commands", "/permissions"),
         ("/tools skill_load", "skill_load"), ("/compact", "没有需要压缩"),
     ] {
         let message = output(owner, command);
         assert!(message.contains(expected), "{command}: {message}");
         assert!(!message.contains('`') && message.len() <= 17 * 1024);
     }
-    assert!(!output(owner, "/history 2").contains("Event 3"));
+    // A memory saved here is found here. A sensitive one stays out of the chat.
+    nola_modules::save_memory_v2(&store, nola_types::MemoryItem {
+        id: "pin".into(), namespace: "default".into(), title: "Door pin".into(), content: "INTERNAL_SETTING".into(),
+        tags: Vec::new(), created_at_ms: 1, updated_at_ms: 1,
+    }, nola_modules::MemoryMetadata { sensitivity: nola_modules::MemorySensitivity::Sensitive, ..Default::default() }).unwrap();
+    assert!(output(owner, "/memory save 发布流程 | 先回归再推送").contains("发布流程"));
+    assert!(output(owner, "/memory 回归").contains("先回归再推送"));
+    assert_eq!(execute(owner, "/memory save")["ok"], false);
+    assert!(output(owner, "/checkpoints before-release").contains("before-release"));
+    assert!(output(owner, "/checkpoint").contains("before-release"));
     assert!(!output(owner, "/experts").contains("Disabled"));
     assert_eq!(execute(owner, "/goal")["action"], "open_goal");
     assert_eq!(execute(owner, "/compact")["state_changed"], false);
@@ -7029,7 +7043,7 @@ fn real_composer_capabilities_and_draft_receipts_e2e() {
     assert!(res.bytes().unwrap().is_empty());
     assert!(output(owner, "/agent @Writer").contains("@Writer"));
     assert!(output(owner, "/agent").contains("@Writer"));
-    for invalid in ["/agent Twin", "/agent old", "/agent nobody", "/thinking wrong", "/history 51", "/allow typo"] {
+    for invalid in ["/agent Twin", "/agent old", "/agent nobody", "/thinking wrong", "/history", "/allow typo", "/plan approve"] {
         assert_eq!(execute(owner, invalid)["ok"], false, "{invalid}");
     }
     let current = reload();
@@ -10446,6 +10460,7 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
 
 #[test]
 fn real_heterogeneous_verify_runtime_e2e() {
+    let os = std::env::consts::OS; // A real worker only accepts the platform it runs on.
     use nola_engine::{
         audit_git_patch, normalize_rel_path, preflight_cross_platform_paths, CapabilityGrant,
         ClusterGateSnapshot, RoleProfile, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
@@ -10519,7 +10534,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert!(child_grant.check_write_rel_path("src/hello.txt").is_ok());
 
     let mut online_caps = BTreeSet::new();
-    online_caps.insert("macos:headless".into());
+    online_caps.insert(format!("{os}:headless"));
     let cluster = ClusterGateSnapshot {
         current_depth: 0,
         max_depth: 1,
@@ -10531,7 +10546,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
             subtask_id: "a".into(),
             mode: VerifyTaskMode::AgentLoop,
             access: VerifyAccessMode::ReadWrite,
-            target_os: "macos".into(),
+            target_os: os.into(),
             target_cap: "headless".into(),
             goal: "edit a".into(),
             touch_paths: vec!["src".into()],
@@ -10543,7 +10558,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
             subtask_id: "b".into(),
             mode: VerifyTaskMode::AgentLoop,
             access: VerifyAccessMode::ReadWrite,
-            target_os: "macos".into(),
+            target_os: os.into(),
             target_cap: "headless".into(),
             goal: "edit b".into(),
             touch_paths: vec!["SRC/hello.txt".into()],
@@ -10618,7 +10633,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .bearer_auth(host_token)
         .json(&json!({
             "node_id": "mac-worker-a",
-            "os": "macos",
+            "os": os,
             "allowed_caps": ["headless"]
         }))
         .send()
@@ -10633,7 +10648,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .bearer_auth(host_token)
         .json(&json!({
             "node_id": "mac-worker-b",
-            "os": "macos",
+            "os": os,
             "allowed_caps": ["headless"]
         }))
         .send()
@@ -10718,7 +10733,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
                 "subtask_id": "mac-smoke",
                 "mode": "deterministic_job",
                 "access": "read_only",
-                "target_os": "macos",
+                "target_os": os,
                 "target_cap": "headless",
                 "command": "cat src/hello.txt && env"
             }]
@@ -10753,7 +10768,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
             "--token",
             &worker_a_token,
             "--os",
-            "macos",
+            os,
             "--cap",
             "headless",
             "--work-dir",
@@ -10783,7 +10798,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(snap["jobs"][0]["status"], "completed");
     let log_bytes = client
         .get(format!(
-            "{host_url}/api/verify/runs/{run_id}/blobs/{job_id}/macos-0.log"
+            "{host_url}/api/verify/runs/{run_id}/blobs/{job_id}/{os}-0.log"
         ))
         .bearer_auth(host_token)
         .send()
@@ -10807,7 +10822,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         model_connection: None, model_id: None, created_at_ms: 1, updated_at_ms: 1,
     }).unwrap();
     let invoke = |args: Value| registry.execute("verify_work", &ctx, args);
-    let checks = |cmd: &str| json!([{"target_os":"macos","target_cap":"headless",
+    let checks = |cmd: &str| json!([{"target_os":os,"target_cap":"headless",
         "command":cmd,"hard_timeout_sec":1}]);
     assert!(invoke(json!({"action":"dispatch","checks":checks("")})).is_error);
     let dispatched = invoke(json!({"action":"dispatch","checks":checks("sleep 20 & wait")}));
@@ -10844,7 +10859,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     };
     let dispatch_model = || {
         let dispatched = invoke(json!({"action":"dispatch", "checks":[{
-            "target_os":"macos","target_cap":"headless","goal":"Choose the release label.",
+            "target_os":os,"target_cap":"headless","goal":"Choose the release label.",
             "touch_paths":["src/hello.txt"],"hard_timeout_sec":90
         }]}));
         assert!(!dispatched.is_error, "{dispatched:?}");
@@ -10959,7 +10974,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v1\n");
 
     // Exercise the chat tool's model budget against the host queue without calling a provider.
-    let review = json!([{"target_os":"macos","target_cap":"headless",
+    let review = json!([{"target_os":os,"target_cap":"headless",
         "goal":"Review the greeting", "touch_paths":["src/hello.txt"]}]);
     assert!(invoke(json!({"action":"dispatch","items":review.to_string()})).is_error);
     let queued = invoke(json!({"action":"dispatch","checks":review}));
@@ -10988,7 +11003,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
                 "subtask_id": "mac-fixer",
                 "mode": "agent_loop",
                 "access": "read_write",
-                "target_os": "macos",
+                "target_os": os,
                 "target_cap": "headless",
                 "touch_paths": ["src/hello.txt"]
             }]
@@ -11057,7 +11072,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(fs::read_to_string(sandbox.join("src/hello.txt")).unwrap(), "hello v2\n");
     assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v1\n");
     let verify = json!({"specs":[{"subtask_id":"mac-recheck","mode":"deterministic_job",
-        "access":"read_only","target_os":"macos","target_cap":"headless",
+        "access":"read_only","target_os":os,"target_cap":"headless",
         "command":"grep 'hello v2' src/hello.txt && ! touch src/forbidden"}]});
     let dispatch = |id: &str, spec: &Value| -> Value {
         client.post(format!("{host_url}/api/verify/runs/{id}/dispatch"))
@@ -14518,6 +14533,36 @@ echo '{{"type":"final","sessionId":"dsh-sess-1","reason":{{"kind":"completed"}},
     assert!(dsh_log_txt.contains("reasoningEffort: \"high\""), "dsh patch must include reasoningEffort: {dsh_log_txt}");
     assert!(dsh_log_txt.contains("@deepseek-ai/dsh-mcp-client") && dsh_log_txt.contains("mcp-serve"), "dsh patch must mount nola MCP bridge: {dsh_log_txt}");
 
+    // 4a. The model and effort chosen for an agent apply to every turn that names none.
+    let assistant = |patch: Value| -> Value {
+        http.patch(format!("{base}/api/settings/assistant")).header("Origin", &base).json(&patch).send().unwrap().json().unwrap()
+    };
+    let saved = assistant(json!({"external_agents": {"deepseek-harness": {"enabled_model_ids": ["deepseek-one", "deepseek-two", "deepseek-one"], "default_reasoning_effort": "low"}}}));
+    assert_eq!(saved["external_agents"]["dsh"], json!({
+        "enabled_model_ids": ["deepseek-one", "deepseek-two"], "default_model_id": "deepseek-one", "default_reasoning_effort": "low"
+    }), "the default must be one of the enabled models: {saved}");
+    let default_conv = create_conv("DSH default model E2E");
+    let default_sse = send_turn(&default_conv, json!({"content": "list tasks", "execution_backend": "dsh"}));
+    assert!(default_sse.contains("dsh-mcp-ok") && default_sse.contains("deepseek-one"), "the reply must name the default model: {default_sse}");
+    let default_log = std::fs::read_to_string(&dsh_log).expect("dsh log");
+    assert!(default_log.contains("model: \"deepseek-one\"") && default_log.contains("reasoningEffort: \"low\""),
+        "an unnamed turn must use the saved defaults: {default_log}");
+    set_profile("dsh", json!({"extra_args": []}));
+    // A refused change leaves everything as it was.
+    let refused = assistant(json!({"default_reasoning_effort": "high", "external_agents": {"unknown": {"default_model_id": "x"}}}));
+    assert_eq!(refused["error"], json!("invalid_argument"), "{refused}");
+    let current = || -> Value { http.get(format!("{base}/api/settings/assistant")).send().unwrap().json().unwrap() };
+    let unchanged = current();
+    assert_eq!(unchanged["default_reasoning_effort"], Value::Null, "{unchanged}");
+    assert_eq!(unchanged["external_agents"]["dsh"]["default_model_id"], json!("deepseek-one"), "launch settings must keep the model choices: {unchanged}");
+    // The Mac app writes the same choice from its own process.
+    let native = nola_store::Store::open(&db).unwrap();
+    let native_suite = nola_modules::ModulesSuite::new(native.clone(), ws.clone(), None);
+    nola_app::daemon::dispatch_command(&native, &native_suite, "put_product_setting", &json!({
+        "key": "assistant.default_execution_backend", "value_json": "{\"schemaVersion\":1,\"value\":\"dsh\"}"
+    })).unwrap();
+    assert_eq!(current()["default_execution_backend"], json!("dsh"));
+
     // 4b. Interactive PTY takeover for `dsh`: launches `--profile web --no-open`, delivers Vault secret via 0600 script without leaking it in preview.
     let takeover: Value = http
         .post(format!("{base}/api/chat/conversations/{dsh_conv}/external-terminal/takeover"))
@@ -15833,11 +15878,18 @@ fn real_round4_cli_and_capabilities_e2e() {
     }
 
     // 2. CLI_USAGE accurately documents real subcommands & parse_args handles --flag=value, --lang, unknown tui args.
-    let help_out = Command::new(bin).arg("--help").output().expect("nola --help");
-    assert!(help_out.status.success());
-    let help_text = String::from_utf8_lossy(&help_out.stdout);
-    assert!(help_text.contains("nola model [list | connections | discover | configure"), "CLI_USAGE must list real model subcommands");
-    assert!(help_text.contains("nola scheduler [list | tick | run]"), "CLI_USAGE must list real scheduler subcommands");
+    let help = |args: &[&str]| {
+        let out = Command::new(bin).env("NOLA_LANG", "en").args(args).output().expect("nola help");
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let overview = help(&["--help"]);
+    for line in overview.lines() { assert!(line.chars().count() <= 80, "help is too wide for a terminal: {line}"); }
+    for command in ["run", "sessions", "model", "scheduler", "worker", "version"] {
+        assert!(overview.lines().any(|line| line.trim_start().starts_with(&format!("{command} "))), "help must list {command}:\n{overview}");
+    }
+    assert!(help(&["model", "--help"]).contains("nola model [list | connections | discover | configure"), "help must list real model subcommands");
+    assert!(help(&["help", "scheduler"]).contains("nola scheduler [list | tick | run]"), "help must list real scheduler subcommands");
 
     let bad_tui = Command::new(bin)
         .args([format!("--db={}", db_path.display()), "tui".into(), "--definitely-invalid-flag".into()])

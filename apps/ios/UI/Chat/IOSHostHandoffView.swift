@@ -903,7 +903,7 @@ struct IOSHostHandoffView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(DesignTokens.dangerColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(DesignTokens.dangerColor.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                 .padding(.horizontal, 12)
                 .accessibilityIdentifier("chat.handoff.serverError")
             }

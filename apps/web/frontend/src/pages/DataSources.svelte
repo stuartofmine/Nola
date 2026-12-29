@@ -1,9 +1,10 @@
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import type { DataSource, SourceUsage } from '../lib/dataSources';
     import type { CoreProfileItem, MemoryRecord } from '../lib/memoryCenter';
     import type { ConversationKnowledge } from '../lib/chatKnowledge';
     import PluginOrigin from '../components/PluginOrigin.svelte';
-    import { onDestroy, onMount, tick } from 'svelte';
+    import { onDestroy, onMount, tick, type Snippet } from 'svelte';
     import MobileSections from '../components/MobileSections.svelte';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
@@ -17,6 +18,8 @@
     import { slideTabs } from '../lib/slideTabs';
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
+    import ActionDisclosure from '../components/ActionDisclosure.svelte';
+    import { menuOpener } from '../lib/dismissibleDisclosure';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
@@ -24,7 +27,10 @@
     import InformationKnowledge from '../components/InformationKnowledge.svelte';
     import MemoryCenter from '../components/MemoryCenter.svelte';
     import MemoryEditor from '../components/MemoryEditor.svelte';
+    import SearchField from '../components/SearchField.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import PageAction from '../components/PageAction.svelte';
     import RefreshButton from '../components/RefreshButton.svelte';
 
     const api = workspacePageApi(unscopedApi), ownDialog = workspaceDialog(), pageLocation = workspacePageLocation();
@@ -64,7 +70,7 @@
         };
         for (const item of memories) {
             const ts = Date.parse(item.updated_at || item.created_at);
-            consider({ tagKey: 'data_sources.hub.tag.memory', title: (item.summary || item.content).trim(), timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'memory' });
+            consider({ tagKey: 'data_sources.hub.tag.memory', title: (item.content || item.summary || '').trim(), timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'memory' });
         }
         for (const item of usage) {
             const ts = Date.parse(item.usedAt);
@@ -157,6 +163,7 @@
         if (item === 'usage') return 'data_sources.section.usage_hint';
         return `shell.informationRow.${item}.hint`;
     };
+    let memoryActions = $state.raw<Snippet>();
     const hasPageHeader = $derived(!hostedInWorkspace || viewportWidth <= 760);
 
     function selectTab(next: InformationTab, updateLocation = true, knowledgeId = '') {
@@ -298,6 +305,10 @@
     function handleWindowKeyDown(event: KeyboardEvent) {
         if (quickAddOpen && event.key === 'Escape') quickAddOpen = false;
     }
+    // Read again only what this page has already shown.
+    onCoreChange(['data_sources'], () => Promise.all([sourcesLoaded && loadSources(), usageLoaded && loadUsage()]), () => busy);
+    onCoreChange(['memory'], () => memoriesLoaded && loadMemories(), () => busy);
+    onCoreChange(['conversations', 'conversation_state', 'data_sources'], () => conversationsLoaded && loadConversations(), () => busy);
     onMount(() => {
         if (tab === 'overview' && viewportWidth <= 760) readSection('overview');
         else if (tab === 'knowledge') void loadConversations();
@@ -393,6 +404,7 @@
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, viewportWidth <= 760 && tab === 'overview' ? 'shell.mobileInformation' : 'data_sources.header.title')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#if addingMemory}<MemoryEditor onclose={() => { addingMemory = false; }} onrefresh={loadMemories} />{/if}
+{#snippet addSource()}<PageAction primary label={t($locale, 'data_sources.action.add')} disabled={busy || !sourcesLoaded} onclick={() => edit()} />{/snippet}
 {#snippet usageItems(records: SourceUsage[])}
     {#each records as record, index (`${record.id}:${index}`)}
         <article class="source"><div class="row between"><strong>{record.sourceTitle || record.sourceId}</strong><span>{t($locale, disclosureKey(record))}</span></div><p>{record.purpose}</p><p class="muted">{t($locale, 'data_sources.usage.consumer')}: {record.consumer} · {resultTime(record.usedAt, $locale)}</p>{#if record.conversationId}<a class="button" href={conversationHref(record.conversationId)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}</article>
@@ -401,16 +413,16 @@
         <InformationEmpty icon="clock" detail={t($locale, 'data_sources.usage.empty')} />{/if}
     {/each}
 {/snippet}
-{#if viewportWidth <= 760 && tab !== 'overview'}<div class="information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.mobileInformation')}</button></div>{/if}
+{#if viewportWidth <= 760 && tab !== 'overview'}<div class="mobile-back information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.mobileInformation')}</button></div>{/if}
 {#if hasPageHeader}
 <header class="page-header" class:mobile-root-heading={viewportWidth <= 760 && tab === 'overview'}>
     <div>
         <h1 tabindex="-1" bind:this={heading} id={viewportWidth <= 760 ? `data-tab-${tab}` : undefined}>{t($locale, tab !== 'overview' ? tabLabel(tab) : viewportWidth <= 760 ? 'shell.mobileWorkspace' : 'shell.information')}</h1>
         {#if tab !== 'knowledge' && !(viewportWidth <= 760 && tab === 'overview')}<p class="muted">{t($locale, tabHint(tab))}</p>{/if}
     </div>
-    <div class="actions page-actions">
-        {#if tab === 'sources'}
-            <button type="button" class="primary" disabled={busy || !sourcesLoaded} onclick={() => edit()}>{t($locale, 'data_sources.action.add')}</button>
+    <div class="page-actions">
+        {#if tab === 'sources'}{@render addSource()}
+        {:else if tab === 'memory'}{@render memoryActions?.()}
         {:else if viewportWidth <= 760 && tab === 'overview'}
             <div class="hub-quick-add" bind:this={quickAddWrap}>
                 <button type="button" class="hub-circle-btn" aria-label={t($locale, 'data_sources.hub.quick_add')} aria-expanded={quickAddOpen} aria-haspopup="menu" onclick={() => { quickAddOpen = !quickAddOpen; }}>
@@ -419,11 +431,11 @@
                 {#if quickAddOpen}
                     <div class="hub-quick-menu" role="menu">
                         <button type="button" role="menuitem" onclick={() => { quickAddOpen = false; addingMemory = true; }}>
-                            <PrototypeIcon name="person" size={16} />
+                            <PrototypeIcon name={conceptIcons.memory} size={16} />
                             <span>{t($locale, 'data_sources.hub.add_memory')}</span>
                         </button>
                         <button type="button" role="menuitem" disabled={busy} onclick={() => { quickAddOpen = false; void edit(); }}>
-                            <PrototypeIcon name="folder" size={16} />
+                            <PrototypeIcon name={conceptIcons.sources} size={16} />
                             <span>{t($locale, 'data_sources.action.add')}</span>
                         </button>
                     </div>
@@ -436,15 +448,7 @@
 {#if viewportWidth <= 760 && tab === 'overview' && !hostedInWorkspace}<MobileSections page="library" />{/if}
 <div class="content management-content" class:mobile-overview={viewportWidth <= 760 && tab === 'overview'} class:hosted-in-workspace={hostedInWorkspace && viewportWidth > 760}>
     {#if viewportWidth <= 760 && tab === 'overview'}
-        <div class="hub-search-pill">
-            <span class="hub-search-icon" aria-hidden="true"><PrototypeIcon name="search" size={16} /></span>
-            <input type="search" bind:value={hubQuery} maxlength="256" aria-label={t($locale, 'data_sources.hub.search_placeholder')} placeholder={t($locale, 'data_sources.hub.search_placeholder')} />
-            {#if trimmedHubQuery}
-                <button type="button" class="hub-search-clear" aria-label={t($locale, 'data_sources.hub.clear_search')} onclick={() => { hubQuery = ''; }}>
-                    <PrototypeIcon name="close" size={14} />
-                </button>
-            {/if}
-        </div>
+        <SearchField bind:value={hubQuery} maxlength={256} label={t($locale, 'data_sources.hub.search_placeholder')} />
         {#if failedSections.length}
             <div role="alert" class="hub-failure">
                 <span>{t($locale, 'data_sources.hub.load_failed', {
@@ -467,7 +471,7 @@
                                         <span class="hub-dot" class:is-ok={dot === 'ok'} class:is-warn={dot === 'warn'} aria-hidden="true"></span>
                                         <span class="hub-row-name">{source.name}</span>
                                         <span class="hub-row-meta" class:is-warn={dot === 'warn'}>{sourceStatusHint(source)}</span>
-                                        <span class="hub-chevron" aria-hidden="true">›</span>
+                                        <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                                     </a>
                                 {/each}
                             </div>
@@ -481,7 +485,7 @@
                                     <a class="hub-source-row" href="/data-sources?tab=memory" onclick={e => openInformation(e, 'memory')}>
                                         <span class="hub-tag">{t($locale, 'data_sources.hub.tag.memory')}</span>
                                         <span class="hub-row-name">{item.summary || item.content}</span>
-                                        <span class="hub-chevron" aria-hidden="true">›</span>
+                                        <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                                     </a>
                                 {/each}
                             </div>
@@ -495,7 +499,7 @@
                                     <a class="hub-source-row" href={sectionHref('knowledge', conv.conversationId)} onclick={e => openInformation(e, 'knowledge', conv.conversationId)}>
                                         <span class="hub-tag">{t($locale, 'data_sources.hub.tag.knowledge')}</span>
                                         <span class="hub-row-name">{conv.title || t($locale, 'chatConversations.untitled')}</span>
-                                        <span class="hub-chevron" aria-hidden="true">›</span>
+                                        <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                                     </a>
                                 {/each}
                             </div>
@@ -511,14 +515,14 @@
                 <section class="hub-glass-card hub-hero-card">
                     <a class="hub-hero-head" href="/data-sources?tab=sources" onclick={e => openInformation(e, 'sources')}>
                         <span class="hub-hero-title">
-                            <PrototypeIcon name="host" size={16} />
+                            <PrototypeIcon name={conceptIcons.sources} size={18} />
                             <strong>{t($locale, 'data_sources.hub.sources_title')}</strong>
                         </span>
                         <span class="hub-hero-count">
                             {#if sourcesLoaded && !sourcesError && sources.length}
                                 {t($locale, 'data_sources.hub.connected_count', { count: connectedCount })}
                             {/if}
-                            <span class="hub-chevron" aria-hidden="true">›</span>
+                            <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                         </span>
                     </a>
                     {#if sources.length > 0}
@@ -529,7 +533,7 @@
                                     <span class="hub-dot" class:is-ok={dot === 'ok'} class:is-warn={dot === 'warn'} aria-hidden="true"></span>
                                     <span class="hub-row-name">{source.name}</span>
                                     <span class="hub-row-meta" class:is-warn={dot === 'warn'}>{sourceStatusHint(source)}</span>
-                                    <span class="hub-chevron" aria-hidden="true">›</span>
+                                    <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                                 </a>
                             {/each}
                         </div>
@@ -544,22 +548,22 @@
                 <div class="hub-counters">
                     <a class="hub-glass-card hub-counter-card" href="/data-sources?tab=memory" onclick={e => openInformation(e, 'memory')}>
                         <span class="hub-counter-head">
-                            <PrototypeIcon name="person" size={16} />
+                            <PrototypeIcon name={conceptIcons.memory} size={18} />
                             <span>{t($locale, 'memoryCenter.title')}</span>
                         </span>
                         <span class="hub-counter-foot">
                             <strong class="hub-counter-num">{memoriesLoaded ? memories.length : '—'}</strong>
-                            <span class="hub-chevron" aria-hidden="true">›</span>
+                            <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                         </span>
                     </a>
                     <a class="hub-glass-card hub-counter-card" href="/data-sources?tab=knowledge" onclick={e => openInformation(e, 'knowledge')}>
                         <span class="hub-counter-head">
-                            <PrototypeIcon name="file" size={16} />
+                            <PrototypeIcon name={conceptIcons.knowledge} size={18} />
                             <span>{t($locale, 'chatKnowledge.knowledgePoints')}</span>
                         </span>
                         <span class="hub-counter-foot">
                             <strong class="hub-counter-num">{conversationsLoaded ? conversations.length : '—'}</strong>
-                            <span class="hub-chevron" aria-hidden="true">›</span>
+                            <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                         </span>
                     </a>
                 </div>
@@ -568,13 +572,13 @@
                     <section class="hub-recent-section">
                         <div class="hub-recent-head">
                             <h2>{t($locale, 'data_sources.hub.recent_title')}</h2>
-                            <a class="hub-recent-all" href="/data-sources?tab=usage" onclick={e => openInformation(e, 'usage')}>{t($locale, 'data_sources.hub.all')}<span class="hub-chevron" aria-hidden="true">›</span></a>
+                            <a class="hub-recent-all" href="/data-sources?tab=usage" onclick={e => openInformation(e, 'usage')}>{t($locale, 'data_sources.hub.all')}<span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span></a>
                         </div>
                         <a class="hub-glass-card hub-recent-row" href={sectionHref(latestHighlight.tab, latestHighlight.conversationId)} onclick={e => openInformation(e, latestHighlight.tab, latestHighlight.conversationId)}>
                             <span class="hub-tag">{t($locale, latestHighlight.tagKey)}</span>
                             <span class="hub-recent-title">{latestHighlight.title}</span>
                             {#if latestHighlight.timestampMs > 0}<span class="hub-recent-time">{compactRelativeTime(latestHighlight.timestampMs)}</span>{/if}
-                            <span class="hub-chevron" aria-hidden="true">›</span>
+                            <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                         </a>
                     </section>
                 {/if}
@@ -583,10 +587,10 @@
     {/if}
     {#if viewportWidth > 760}
     <div class="data-toolbar">
-        <div class="data-tabs" use:slideTabs={tab} role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
+        <div class="tabs data-tabs" use:slideTabs={tab} role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
             {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={e => tabKey(e, index)}>{t($locale, tabLabel(item))}</button>{/each}
         </div>
-        {#if hostedInWorkspace && tab === 'sources'}<div class="actions page-actions"><button type="button" class="primary" disabled={busy || !sourcesLoaded} onclick={() => edit()}>{t($locale, 'data_sources.action.add')}</button></div>{/if}
+        {#if !hasPageHeader}<div class="page-actions">{#if tab === 'sources'}{@render addSource()}{:else if tab === 'memory'}{@render memoryActions?.()}{/if}</div>{/if}
     </div>
     {/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby={viewportWidth > 760 ? 'data-tab-knowledge' : undefined} hidden={tab !== 'knowledge'}>
@@ -613,9 +617,20 @@
                         <div class="source-copy"><h2>{source.name}</h2><PluginOrigin id={source.id}/><p class="muted location">{source.location}</p></div>
                         <span class="source-state">{t($locale, `data_sources.state.${sourceState(source)}`)}</span>
                     </div>
-                    <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {sourceKindLabel(source.kind, $locale)}</p>
-                    {#if source.validationContract}<p class="muted">{source.validationContract.recordCount} {t($locale, 'data_sources.contract.records')} · {resultTime(source.validationContract.validatedAt, $locale)}</p>{/if}
-                    <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button><button type="button" disabled={busy} onclick={() => mutate('index', source)}>{t($locale, 'data_sources.action.index')}</button></div>
+                    <div class="source-foot">
+                        <p class="muted">{[
+                            Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy,
+                            sourceKindLabel(source.kind, $locale),
+                            ...(source.validationContract ? [`${source.validationContract.recordCount} ${t($locale, 'data_sources.contract.records')}`, resultTime(source.validationContract.validatedAt, $locale)] : []),
+                        ].join(' · ')}</p>
+                        <div class="actions">
+                            <button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button>
+                            <ActionDisclosure iconOnly label={`${t($locale, 'remote.more_actions')}: ${source.name}`}>
+                                <button type="button" disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate('test', source); }}>{t($locale, 'data_sources.action.test')}</button>
+                                <button type="button" disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate('index', source); }}>{t($locale, 'data_sources.action.index')}</button>
+                            </ActionDisclosure>
+                        </div>
+                    </div>
                 </article>
             {:else}
                 {#if !sourcesError}<InformationEmpty icon="folder" title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')} />{/if}
@@ -624,7 +639,7 @@
     </div>
     <div class="data-panel" id="data-panel-memory" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-memory" hidden={tab !== 'memory'}>
         {#if memoryVisited}
-            <MemoryCenter showHeading={!hasPageHeader} records={memories} coreProfileItems={profile} loading={memoriesLoading} loaded={memoriesLoaded}
+            <MemoryCenter place={actions => { memoryActions = actions; }} showHeading={!hasPageHeader} records={memories} coreProfileItems={profile} loading={memoriesLoading} loaded={memoriesLoaded}
                 readFailed={memoriesFailed} load={loadMemories} ondeleted={id => { memories = memories.filter(m => m.id !== id); }} />
         {/if}
     </div>
@@ -653,7 +668,7 @@
                 {#if draft.kind === 'imap'}
                     <div class="fields"><label>{t($locale, 'data_sources.form.imap_username')}<input type="email" bind:value={draft.imapUsername} required autocomplete="off" placeholder="you@gmail.com" /></label><label>{t($locale, 'data_sources.form.imap_mailbox')}<input bind:value={draft.imapMailbox} autocomplete="off" placeholder="INBOX" /></label></div>
                     <label>{t($locale, 'data_sources.form.imap_password')}<input type="password" bind:value={draft.imapPassword} autocomplete="new-password" placeholder={existing?.metadata?.hasSecret ? t($locale, 'data_sources.form.imap_password_saved') : 'xxxx xxxx xxxx xxxx'} required={!existing?.metadata?.hasSecret} /></label>
-                    <div class="imap-security-note" role="note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></svg><p>{t($locale, 'data_sources.form.imap_hint')}</p></div>
+                    <div class="imap-security-note" role="note"><PrototypeIcon name="shield" size={16} /><p>{t($locale, 'data_sources.form.imap_hint')}</p></div>
                 {:else}
                     <p class="source-guidance">
                         {#if localPath}{t($locale, 'data_sources.form.local_hint')}{/if}
@@ -685,11 +700,6 @@
     /* Navigation focuses the section title for screen readers. Only the
        controls on either side of it are interactive. */
     .page-header h1[tabindex="-1"]:focus { outline: none; box-shadow: none; }
-    .data-tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; justify-self: start; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 10px; }
-    .data-tabs button { flex: 0 1 auto; min-height: 30px; border: 1px solid transparent; border-radius: 8px; padding-inline: 14px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-base) ease, color var(--motion-fast) ease, box-shadow var(--motion-base) ease; }
-    .data-tabs button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-    .data-tabs button[aria-selected='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
-    .page-actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
     .data-panel.card { border-radius: var(--panel-radius); border: 0; padding: clamp(14px, 2vw, 22px); background: var(--surface); box-shadow: none; }
     .source { border-top: 1px solid var(--row-divider); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
@@ -701,27 +711,24 @@
     dialog form { --inset: clamp(16px, 4vw, 24px); max-height: calc(100dvh - 36px); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); gap: 0; }
     dialog form > h2 { padding: 16px var(--inset); border-bottom: 1px solid var(--hairline); margin: 0; }
     .source-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow: auto; overscroll-behavior: contain; padding: 18px var(--inset); overflow-wrap: anywhere; }
-    .source-guidance { color: var(--content); font-size: 14px; line-height: 1.5; }
+    .source-guidance { color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
     .source-footer { display: grid; gap: 10px; padding: 12px var(--inset); border-top: 1px solid var(--row-divider); }
     .source-footer .danger { margin-inline-end: auto; }
-    .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
-    p { margin: 0; } .source h2 { font-size: 16px; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
-    .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: 13px; }
-    .data-panel.card > .row.between h2 { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
-    .data-panel.card > .row.between :global(button) { min-height: 30px; padding: 4px 12px; font-size: 12.5px; font-weight: 500; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
-    @media (hover: hover) { .data-panel.card > .row.between :global(button:hover:not(:disabled)) { background: var(--btn-ghost-hover-fill); border-color: transparent; color: var(--content); } }
+    .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.45; }
+    p { margin: 0; } .source h2 { font-size: 1rem; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
+    .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: var(--text-detail); }
+    .data-panel.card > .row.between h2 { font-size: var(--text-section); font-weight: 600; letter-spacing: -0.01em; }
     .data-toolbar { padding-bottom: 4px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
-    .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: 14px; color: var(--content); font-weight: 500; }
+    .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: var(--text-panel); color: var(--content); font-weight: 500; }
     .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-    .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+    .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: var(--text-detail); font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .imap-preset-pill:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
     .imap-preset-pill.active { background: var(--accent-subtle); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-    .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: 14px; line-height: 1.5; }
-    .imap-security-note svg { flex: none; margin-top: 2px; color: var(--success); }
-    .information-back { padding: 4px 16px 0; } .information-back button { display: flex; gap: 8px; align-items: center; min-height: 44px; padding: 4px; background: transparent; border: 0; }
+    .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
+    .imap-security-note :global(svg) { margin-top: 2px; color: var(--success); }
     .info-hub-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; background: transparent; border: 0; border-radius: 0; overflow: visible; }
     .hub-quick-add { position: relative; }
-    .page-actions .hub-circle-btn {
+    .hub-circle-btn {
         display: inline-grid;
         place-items: center;
         width: 44px;
@@ -753,45 +760,9 @@
         border: 0;
         border-radius: var(--field-radius);
         background: transparent;
-        font-size: 14px;
+        font-size: var(--text-panel);
         text-align: start;
         overflow-wrap: anywhere;
-        box-shadow: none;
-    }
-    .hub-search-pill {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 44px;
-        padding-inline: 14px 4px;
-        border-radius: var(--field-radius);
-        background: var(--group-bg);
-    }
-    .hub-search-pill:focus-within { outline: 2px solid var(--info); outline-offset: 1px; }
-    .hub-search-icon { display: inline-flex; color: var(--muted); flex: none; }
-    .hub-search-pill input {
-        flex: 1;
-        min-width: 0;
-        min-height: 44px;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        color: var(--content);
-        font-size: 16px;
-    }
-    .hub-search-pill input:focus { outline: none; box-shadow: none; }
-    .hub-search-pill input::-webkit-search-cancel-button { display: none; }
-    .hub-search-clear {
-        display: inline-grid;
-        place-items: center;
-        flex: none;
-        width: 44px;
-        min-height: 44px;
-        padding: 0;
-        border: 0;
-        border-radius: 50%;
-        background: transparent;
-        color: var(--muted);
         box-shadow: none;
     }
     .hub-glass-card { background: var(--surface); border-radius: var(--panel-radius); min-width: 0; }
@@ -803,19 +774,19 @@
         gap: 8px;
         min-width: 0;
     }
-    .hub-hero-head { min-height: 44px; padding-block: 6px; flex-wrap: wrap; }
+    .hub-hero-head { min-height: 52px; padding: 6px 0; border: 0; border-radius: 0; flex-wrap: wrap; }
     .hub-hero-title, .hub-counter-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .hub-hero-title strong { font-size: 15px; font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
-    .hub-hero-count, .hub-recent-all { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+    .hub-hero-title strong { font-size: var(--text-section); font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
+    .hub-hero-count, .hub-recent-all { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-detail); color: var(--muted); }
     .hub-hero-count { font-variant-numeric: tabular-nums; margin-inline-start: auto; }
     .hub-hero-title :global(.prototype-icon), .hub-counter-head { color: var(--muted); }
     .hub-source-row, .hub-recent-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; }
     .hub-source-row { border-top: 1px solid var(--row-divider); }
-    .hub-source-row { padding-block: 8px; }
+    .hub-source-row { padding: 8px 0; border-inline: 0; border-bottom: 0; border-radius: 0; }
     .hub-source-list { min-width: 0; }
     .hub-source-add {
         width: 100%; justify-content: flex-start; padding-inline: 0; text-align: start; color: var(--content);
-        font-size: var(--text-body); font-weight: 500; white-space: normal; overflow-wrap: anywhere;
+        font-size: var(--text-section); font-weight: 500; white-space: normal; overflow-wrap: anywhere;
         border: 0; border-top: 1px solid var(--row-divider); border-radius: 0; background: transparent;
     }
     .hub-failure { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 12px 16px;
@@ -825,10 +796,10 @@
     .hub-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
     .hub-dot.is-ok { background: var(--success); }
     .hub-dot.is-warn { background: var(--warning); }
-    .hub-row-name, .hub-recent-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hub-row-meta, .hub-recent-time { max-width: 42%; font-size: 13px; color: var(--muted); text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .hub-row-name, .hub-recent-title { flex: 1; min-width: 0; font-size: var(--text-panel); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hub-row-meta, .hub-recent-time { max-width: 42%; font-size: var(--text-detail); color: var(--muted); text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .hub-row-meta.is-warn { color: var(--warning); font-weight: 550; }
-    .hub-chevron { flex: none; color: var(--muted); font-size: 16px; line-height: 1; }
+    .hub-chevron { display: inline-flex; flex: none; color: var(--ink-muted); }
     .hub-counters { display: flex; flex-wrap: wrap; gap: 12px; }
     .hub-counter-card {
         display: grid;
@@ -838,14 +809,14 @@
         gap: 14px;
         padding: 14px 16px;
     }
-    .hub-counter-head { font-size: 14px; font-weight: 550; }
+    .hub-counter-head { font-size: var(--text-panel); font-weight: 550; }
     .hub-counter-head span { min-width: 0; color: var(--content); overflow-wrap: anywhere; text-wrap: balance; }
-    .hub-counter-num { font-size: 28px; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .hub-counter-num { font-size: 1.75rem; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
     .hub-recent-section { display: grid; gap: 4px; }
-    .hub-recent-head h2, .hub-group-label { font-size: 14px; font-weight: 600; color: var(--content); margin: 0; }
+    .hub-recent-head h2, .hub-group-label { font-size: var(--text-panel); font-weight: 600; color: var(--content); margin: 0; }
     .hub-recent-all { min-height: 44px; }
     .hub-recent-row { padding: 8px 14px; }
-    .hub-tag { max-width: 35%; padding: 2px 7px; border-radius: 6px; font-size: 12px; font-weight: 550; background: var(--choice-bg); overflow-wrap: anywhere; }
+    .hub-tag { max-width: 35%; padding: 2px 7px; border-radius: 6px; font-size: var(--text-caption); font-weight: 550; background: var(--choice-bg); overflow-wrap: anywhere; }
     .hub-search-results { display: grid; gap: 12px; }
     .hub-group-label { padding-block: 10px; }
     .hub-search-empty { padding: 28px 16px; text-align: center; }
@@ -854,17 +825,22 @@
         .info-hub-nav a:hover, .hub-quick-menu button:hover:not(:disabled) { background: var(--row-hover); }
     }
     .source-heading { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: 15px; margin: 0; } .source-copy .location { font-size: 12px; overflow-wrap: anywhere; }
+    .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: var(--text-section); margin: 0; } .source-copy .location { font-size: var(--text-caption); overflow-wrap: anywhere; }
     .source-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--surface-subtle); display: grid; place-items: center; color: var(--muted); }
-    .source-state { font-size: 12px; font-weight: 550; color: var(--muted); }
-    .sources-panel .source { padding-block: 16px 6px; gap: 8px; } .sources-panel .source > p { font-size: 13px; }
-    .sources-panel .source .actions { gap: 6px; margin-top: 4px; flex-wrap: wrap; justify-content: flex-start; } .sources-panel .source .actions button { font-size: 13px; border-radius: 8px; }
-    @media (min-width: 761px) { .sources-panel .source > p { margin-inline-start: 44px; } .source-heading { align-items: flex-start; } .sources-panel .source .actions { margin-inline-start: 44px; } }
+    .source-state { font-size: var(--text-caption); font-weight: 550; color: var(--muted); }
+    .sources-panel .source { padding-block: 14px 6px; gap: 4px; }
+    .source-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; margin-inline-start: 44px; }
+    .source-foot p { min-width: 0; font-size: var(--text-detail); } .source-foot .actions { flex: none; flex-wrap: nowrap; gap: 4px; }
+    .source-foot .actions > button { font-size: var(--text-button); border-radius: var(--button-radius); }
     @media (max-width: 760px) {
         .data-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
         .data-tabs::-webkit-scrollbar { display: none; } .data-tabs button { flex: 0 0 auto; white-space: nowrap; }
         .content.mobile-overview { padding: 0 var(--mobile-gutter, 16px) 28px; gap: 14px; }
     }
+    @media (max-width: 480px) {
+        .source-foot { flex-wrap: wrap; } .source-foot p { flex: 1 1 100%; } .source-foot .actions { margin-inline-start: auto; }
+        .source-copy .location { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; word-break: break-all; overflow: hidden; }
+    }
     @media (max-width: 480px) { dialog dl { grid-template-columns: minmax(0, 1fr); gap: 4px 0; } dialog dl dd + dt { margin-top: 8px; } }
-    @media (pointer: coarse), (max-width: 760px) { .imap-preset-pill, .page-actions button, .data-panel.card > .row.between :global(button) { min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .imap-preset-pill { min-height: 44px; } }
 </style>

@@ -44,7 +44,17 @@ data class ConversationRoomAssociation(
 data class PersistentAgent(
     val id: String, val name: String, val revision: Long,
     val availability: String, val defaults: JsonObject, val description: String,
-)
+    /** Core's translations of a built-in expert's untouched texts, by field and language. */
+    val localized: Map<String, Map<String, String>>? = null,
+    /** Core always names one. Older hosts do not. */
+    val color: String? = null,
+) {
+    /** For display. Mentions and edits use [name], the saved handle. */
+    fun shownName(language: String): String = localized?.get("name")?.let { expertRoleText(it, language) }?.ifBlank { null } ?: name
+    fun shownDescription(language: String): String = localized?.get("description")?.let { expertRoleText(it, language) }?.ifBlank { null } ?: description
+    fun matches(query: String, language: String): Boolean =
+        listOf(name, description, shownName(language), shownDescription(language)).any { it.contains(query, ignoreCase = true) }
+}
 
 @Serializable
 data class AgentDirectory(val revision: Long?, val agents: List<PersistentAgent>)
@@ -159,11 +169,12 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
         })
     })
 
-    fun createAgent(name: String, defaults: JsonObject, directory: AgentDirectory, description: String, id: String = UUID.randomUUID().toString()): AgentDirectory = command(buildJsonObject {
+    fun createAgent(name: String, defaults: JsonObject, directory: AgentDirectory, description: String, id: String = UUID.randomUUID().toString(), color: String? = null): AgentDirectory = command(buildJsonObject {
         put("type", "configure_agent")
         put("input", buildJsonObject {
             put("id", id); put("name", name)
             put("description", description)
+            color?.let { put("color", it) }
             put("expected_directory_revision", directory.revision?.let(::JsonPrimitive) ?: JsonNull)
             put("expected_agent_revision", JsonNull); put("defaults", defaults)
             put("availability", "active"); put("updated_at_ms", System.currentTimeMillis())
@@ -173,6 +184,7 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
         put("type", "configure_agent")
         put("input", buildJsonObject {
             put("id", agent.id); put("name", name); put("description", description)
+            agent.color?.let { put("color", it) }
             put("expected_directory_revision", directory.revision?.let(::JsonPrimitive) ?: JsonNull)
             put("expected_agent_revision", agent.revision); put("defaults", agent.defaults)
             put("availability", agent.availability); put("updated_at_ms", System.currentTimeMillis())

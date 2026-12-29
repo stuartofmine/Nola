@@ -11,7 +11,7 @@ nonisolated struct MacRoomTranscriptRow: Identifiable {
     let message: MacChatMessage
     let context: String
     let name: String?
-    let agentID: String?
+    let color: String?
 }
 
 nonisolated enum MacExpertTranscriptProjector {
@@ -21,7 +21,7 @@ nonisolated enum MacExpertTranscriptProjector {
         peerExchanges: [AppleExpertPeerView] = []) -> [MacRoomTranscriptRow] {
         func ordinary(_ message: MacChatMessage) -> MacRoomTranscriptRow {
             .init(id: .ordinary(conversationID: conversationID, messageID: message.id),
-                message: message, context: conversationID, name: nil, agentID: nil)
+                message: message, context: conversationID, name: nil, color: nil)
         }
         guard !conversationID.isEmpty, let association,
               association.conversationID == conversationID,
@@ -68,7 +68,7 @@ nonisolated enum MacExpertTranscriptProjector {
             candidates.append(.init(parentID: parentID, peerIndex: peerIndex, receiptID: receipt.id,
                 row: .init(id: .expert(roomID: association.roomID, contextID: peer.contextConversationID,
                     messageID: canonicalAssistantID), message: message, context: peer.contextConversationID,
-                    name: peer.displayName, agentID: peer.agentID)))
+                    name: peer.displayName, color: peer.color)))
         }
         // Two conflicting receipts cannot assign one child to two parents.
         let childCounts = Dictionary(grouping: candidates, by: { $0.row.id }).mapValues(\.count)
@@ -113,7 +113,7 @@ nonisolated enum MacExpertTranscriptProjector {
                     message: message,
                     context: peer.contextConversationID,
                     name: resolvedName,
-                    agentID: peer.agentID
+                    color: peer.color
                 )
             ))
         }

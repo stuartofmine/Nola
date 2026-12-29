@@ -106,7 +106,7 @@ struct DataSourceDetailView: View {
                     DataSourceDetailCard(
                         title: L10n.dataSourceDetailSectionHealthOverview,
                         icon: "heart.text.square.fill",
-                        tint: .red
+                        tint: DesignTokens.dangerColor
                     ) {
                         HealthDashboardView(store: healthDashboard)
                     }
@@ -167,7 +167,7 @@ struct DataSourceDetailView: View {
                 DataSourceDetailCard(
                     title: NSLocalizedString("data_sources.runtime.detail.contributes_title", value: "What Nola can use", comment: "Data source contribution card title"),
                     icon: "text.viewfinder",
-                    tint: .blue
+                    tint: DesignTokens.infoColor
                 ) {
                     Text(sourceType.supportedEvents)
                         .font(.subheadline.weight(.medium))
@@ -181,7 +181,7 @@ struct DataSourceDetailView: View {
                     DataSourceDetailCard(
                         title: L10n.dataSourceDetailSectionError,
                         icon: "exclamationmark.triangle.fill",
-                        tint: .red
+                        tint: DesignTokens.dangerColor
                     ) {
                         Text(error)
                             .font(.callout)
@@ -366,7 +366,7 @@ private struct DataSourceDetailHero: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(sourceType.color)
                 .frame(width: 44, height: 44)
-                .background(sourceType.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                .background(sourceType.color.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(state.statusText).font(.headline)

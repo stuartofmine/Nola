@@ -1,3 +1,4 @@
+import { findExternalAgent } from './externalAgents';
 import { isRelayTransportActive } from './relayTransport';
 import { conversationResourceUrl, parseConversationResource, MAX_PDF_BYTES } from './chatResources';
 import { get } from 'svelte/store';
@@ -286,16 +287,16 @@ export function parseV2TokenUsage(raw: unknown): V2TokenUsage | null {
 
 export interface V2UiActionPayload { actionId: string; surfaceId: string; dataModel: Obj; summary: string; }
 export interface V2Expert {
-    revision?: number; defaults?: Obj; id: string; name: string; description?: string; role?: string;
-    systemPrompt?: string; modelOverride?: string; allowedTools?: string[]; subagentCallable?: boolean;
+    revision?: number; defaults?: Obj; localized?: Obj; id: string; name: string; description?: string; role?: string;
+    systemPrompt?: string; modelOverride?: string; /** Core: the chosen model is gone. */ modelMissing?: boolean; allowedTools?: string[]; subagentCallable?: boolean;
     color?: string; enabled?: boolean; executionBackend?: string; defaultWorkspaceMode?: 'inherit' | 'worktree'; defaultVerifyCmd?: string;
 }
 export interface V2AgentRoom { id: string; name: string; workspaceRoot?: string; participantExpertIds: string[]; sessionId?: string; createdAtMs?: number; updatedAtMs?: number; }
-export interface V2RoleTemplate { id: string; name: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
+export interface V2RoleTemplate { id: string; name: string; color?: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
 export interface V2ExecutionBackendOption { id: string; displayName: string; kind: 'builtin' | 'external_cli'; installed: boolean; }
 export interface V2AgentRoomsDirectory { hostId: string; rooms: V2AgentRoom[]; experts: V2Expert[]; roleTemplates: V2RoleTemplate[]; executionBackends?: V2ExecutionBackendOption[]; }
 export interface V2ExpertReply {
-    error?: string; expertId?: string; expertName: string; role?: string; content: string; status?: string; color?: string;
+    error?: string; expertId?: string; expertName: string; role?: string; content: string; status?: string;
     backendId?: string; backendName?: string; modelId?: string; replyAttribution?: ReplyAttribution; createdAtMs?: number;
 }
 export interface V2Artifact {
@@ -396,7 +397,7 @@ export interface V2Message {
     replyProgress?: V2ReplyProgress;
     outcome?: V2TurnOutcome; id: string; renderKey?: string; seq?: number; runId?: string; role: 'user' | 'assistant' | 'system';
     content: string; reasoning?: string; toolCalls?: V2ToolCall[]; uiSurfaces?: UiSnapshot[]; attachments?: V2Attachment[];
-    expertId?: string; expertName?: string; expertColor?: string; executionBackend?: string; modelId?: string;
+    expertId?: string; expertName?: string; executionBackend?: string; modelId?: string;
     replyAttribution?: ReplyAttribution; reply_attribution?: ReplyAttribution; expertReplies?: V2ExpertReply[];
     expertMentions?: Pick<V2Expert, 'id' | 'name'>[]; createdAtMs?: number; startedAtMs?: number; finishedAtMs?: number;
     stage?: string; stepCount?: number; stageTimeline?: V2StageTimelineEntry[]; streaming?: boolean;
@@ -678,7 +679,6 @@ function parseExpertReply(row: Obj, live = false): V2ExpertReply {
         content: String(row.content ?? row.text ?? row.reply ?? ''),
         error: pickStr(row, 'error'),
         status: pickStr(row, 'status') ?? (live ? 'completed' : undefined),
-        color: pickStr(row, 'color'),
         backendId: pickStr(row, 'backendId', 'backend_id', 'executionBackend', 'execution_backend'),
         backendName: pickStr(row, 'backendName', 'backend_name'),
         modelId: pickStr(row, 'modelId', 'model_id', 'model'),
@@ -716,7 +716,7 @@ export async function loadV2MessagesWithUsage(
             attachments: attachments.length ? attachments : undefined,
             expertMentions: Array.isArray(m.expertMentions) ? m.expertMentions.filter((x): x is { id: string; name: string } => typeof x?.id === 'string' && typeof x?.name === 'string') : undefined,
             expertId: pickStr(m, 'expertId', 'expert_id'), expertName: pickStr(m, 'expertName', 'expert_name'),
-            expertColor: pickStr(m, 'expertColor', 'expert_color'), executionBackend: pickStr(m, 'executionBackend', 'execution_backend'),
+            executionBackend: pickStr(m, 'executionBackend', 'execution_backend'),
             modelId: pickStr(m, 'modelId', 'model_id', 'model'), replyAttribution: parseReplyAttribution(m.reply_attribution ?? m.replyAttribution),
             expertReplies: expertReplies.length ? expertReplies : undefined, createdAtMs: pickNum(m, 'createdAtMs', 'created_at_ms'),
             startedAtMs: readOptionalMs(m.startedAtMs ?? m.started_at_ms), finishedAtMs: readOptionalMs(m.finishedAtMs ?? m.finished_at_ms),
@@ -1172,11 +1172,11 @@ function parseExpertItem(raw: unknown): V2Expert | null {
     const defaultsExec = defaults ? pickObj(defaults, 'expertExecutor') : undefined;
     const rawBackend = pickStr(o, 'executionBackend', 'execution_backend')
         ?? (defaultsExec ? pickStr(defaultsExec, 'backend') : undefined);
-    const executionBackend = rawBackend?.toLowerCase() === 'open_code' ? 'opencode' : rawBackend;
+    const executionBackend = findExternalAgent(rawBackend)?.id ?? rawBackend;
     return {
         id, defaults, revision: pickNum(o, 'revision'), name, description: pickStr(o, 'description', 'responsibilities'),
         role: pickStr(o, 'role'), systemPrompt: pickStr(o, 'systemPrompt', 'system_prompt') ?? (defaults ? pickStr(defaults, 'systemPrompt') : undefined),
-        modelOverride: pickStr(o, 'modelOverride', 'model_override'), allowedTools: rawTools ? strList(rawTools) : undefined,
+        modelOverride: pickStr(o, 'modelOverride', 'model_override'), modelMissing: o.model_missing === true, localized: pickObj(o, 'localized'), allowedTools: rawTools ? strList(rawTools) : undefined,
         subagentCallable: (defaults ? pickBool(defaults, 'subagentCallable') : undefined) ?? pickBool(o, 'subagent_callable') ?? true,
         color: pickStr(o, 'color'), enabled: o.enabled !== false && !['disabled', 'archived'].includes(String(o.availability ?? '').toLowerCase()),
         executionBackend,
@@ -1203,30 +1203,11 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
     return parseAgentDirectory(await api<Obj>('/api/agent-rooms', { signal }));
 }
 
-// The existing read-only template command returns the directory in the same
-// response. Keep display translations separate from saved handles and drafts.
-export type ExpertLabels = ReadonlyMap<string, { name: Obj; description: Obj }>;
-
-export async function fetchV2ExpertCatalog(signal?: AbortSignal) {
-    const res = await postJson<Obj>('/api/agent-rooms', { command: { type: 'list_role_templates' } }, signal);
-    const catalog = pickObj(res, 'result');
-    const labels = new Map<string, { name: Obj; description: Obj }>();
-    for (const raw of catalog ? pickArr(catalog, 'templates') ?? [] : []) {
-        const item = asObj(raw);
-        if (!item) continue;
-        const id = pickStr(item, 'id'), name = pickObj(item, 'name'), description = pickObj(item, 'description');
-        if (id && name && description) labels.set(id, { name, description });
-    }
-    return { ...parseAgentDirectory(res), labels };
-}
-
-export function expertDisplay(expert: V2Expert, labels: ExpertLabels, language: string) {
-    const id = expert.defaults?.roleTemplateId;
-    const template = typeof id === 'string' && expert.revision === 1 ? labels.get(id) : undefined;
+/** What to show for an expert. Core translates the texts of a built-in one; the saved name stays its handle. */
+export function expertDisplay(expert: V2Expert, language: string) {
     const localized = (field: 'name' | 'description') => {
-        const copy = template?.[field];
-        const original = expert[field];
-        return copy && original === copy.en ? pickStr(copy, language) ?? original : original;
+        const copy = expert.localized && pickObj(expert.localized, field);
+        return (copy && pickStr(copy, language)) || expert[field];
     };
     return { name: localized('name') ?? expert.name, description: localized('description') };
 }
@@ -1237,7 +1218,7 @@ function parseAgentDirectory(res: Obj): V2AgentRoomsDirectory {
         if (!id) return null;
         const tp = pickObj(t, 'tool_pack');
         return {
-            id, name: String(t.name ?? t.title ?? id), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
+            id, name: String(t.name ?? t.title ?? id), color: pickStr(t, 'color'), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
             systemPrompt: pickStr(t, 'system_prompt', 'prompt'),
             suggestedTools: strList(pickArr(t, 'suggested_tools', 'suggestedTools') ?? (tp ? pickArr(tp, 'tools') : undefined)),
         };

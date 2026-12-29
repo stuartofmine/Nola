@@ -15,9 +15,11 @@ nonisolated struct AppleRoomParticipant: Codable, Identifiable, Equatable, Senda
     let description: String
     let contextConversationID: String
     let active: Bool
+    /// The colour of the expert. Older hosts do not send one.
+    var color: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, active, description
+        case id, active, description, color
         case agentID = "agent_id"
         case agentRevision = "agent_revision"
         case displayName = "display_name"
@@ -71,6 +73,26 @@ nonisolated struct ApplePersistentAgent<JSON: Codable & Sendable>: Codable, Iden
     let revision: Int64
     let availability: String
     let defaults: JSON
+    /// Core's translations of a built-in expert's untouched texts, by field and language.
+    var localized: [String: [String: String]]? = nil
+    /// Core always names one. Older hosts do not.
+    var color: String? = nil
+
+    var identityColor: AppleIdentityColor { .init(core: color) }
+
+    /// For display. Mentions and edits use `name`, the saved handle.
+    var displayName: String { shown("name", name) }
+    var displayDescription: String { shown("description", description) }
+
+    func matches(_ query: String) -> Bool {
+        [name, description, displayName, displayDescription].contains { $0.localizedStandardContains(query) }
+    }
+
+    private func shown(_ field: String, _ saved: String) -> String {
+        guard let copy = localized?[field] else { return saved }
+        let text = AppleExpertRoleTemplate.localized(copy, locale: .current)
+        return text.isEmpty ? saved : text
+    }
 }
 
 nonisolated struct AppleAgentDirectory<JSON: Codable & Sendable>: Codable, Sendable {

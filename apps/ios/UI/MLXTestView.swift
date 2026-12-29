@@ -77,7 +77,7 @@ struct MLXTestView: View {
                 } else {
                     Text(L10n.modelNotDownloaded)
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundColor(DesignTokens.warningColor)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

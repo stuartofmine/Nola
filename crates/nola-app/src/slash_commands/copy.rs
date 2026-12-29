@@ -13,18 +13,6 @@ pub(super) const BUSY: [&str; 9] = [
     "Дождитесь окончания ответа перед выполнением команды.",
 ];
 
-pub(super) const USAGE_BTW: [&str; 9] = [
-    "/btw <question>",
-    "/btw <问题>",
-    "/btw <問題>",
-    "/btw <質問>",
-    "/btw <질문>",
-    "/btw <Frage>",
-    "/btw <pregunta>",
-    "/btw <question>",
-    "/btw <вопрос>",
-];
-
 pub(super) const USAGE: [&str; 9] = [
     "Usage",
     "用法",
@@ -131,138 +119,6 @@ pub(super) const INVALID: [&str; 9] = [
     "Comando desconocido. Usa /help para ver los comandos o // para enviar texto que comienza con una barra.",
     "Commande inconnue. Utilisez /help pour voir les commandes ou // pour envoyer du texte commençant par une barre oblique.",
     "Неизвестная команда. Введите /help для списка команд или // для отправки текста с косой чертой в начале.",
-];
-
-pub(super) const DESC_STATUS: [&str; 9] = [
-    "Show the conversation, model, permissions and status",
-    "查看会话、模型、权限与状态",
-    "檢視對話、模型、權限與狀態",
-    "会話、モデル、権限、状態を表示",
-    "대화, 모델, 권한 및 상태 보기",
-    "Unterhaltung, Modell, Berechtigungen und Status anzeigen",
-    "Ver conversación, modelo, permisos y estado",
-    "Voir la conversation, le modèle, les autorisations et l’état",
-    "Показать диалог, модель, разрешения и состояние",
-];
-
-pub(super) const DESC_CLEAR: [&str; 9] = [
-    "Start a new conversation and keep this history",
-    "开启新会话，保留当前历史",
-    "開啟新對話，保留目前記錄",
-    "履歴を残して新しい会話を開始",
-    "기록을 유지하고 새 대화 시작",
-    "Neue Unterhaltung starten und Verlauf behalten",
-    "Iniciar una conversación sin borrar el historial",
-    "Démarrer une conversation en conservant l’historique",
-    "Начать новый диалог с сохранением истории",
-];
-
-pub(super) const DESC_CONFIG: [&str; 9] = [
-    "Show conversation settings and workspace",
-    "查看会话配置与工作区",
-    "檢視對話設定與工作區",
-    "会話の設定とワークスペースを表示",
-    "대화 설정 및 작업 공간 보기",
-    "Einstellungen und Arbeitsbereich anzeigen",
-    "Ver ajustes y espacio de trabajo",
-    "Voir les réglages et l’espace de travail",
-    "Показать настройки диалога и рабочую область",
-];
-
-pub(super) const DESC_THINKING: [&str; 9] = [
-    "View or change reasoning effort",
-    "查看或调整推理强度",
-    "檢視或調整推理強度",
-    "推論の強度を表示・変更",
-    "추론 강도 확인 및 변경",
-    "Denkaufwand anzeigen oder ändern",
-    "Ver o cambiar el esfuerzo de razonamiento",
-    "Voir ou régler l’effort de raisonnement",
-    "Посмотреть или изменить глубину рассуждений",
-];
-
-pub(super) const DESC_STOP: [&str; 9] = [
-    "Stop the current reply",
-    "停止当前回复",
-    "停止目前回覆",
-    "現在の応答を停止",
-    "현재 응답 중지",
-    "Aktuelle Antwort stoppen",
-    "Detener la respuesta actual",
-    "Arrêter la réponse en cours",
-    "Остановить текущий ответ",
-];
-
-pub(super) const DESC_GUIDE: [&str; 9] = [
-    "Add instructions for the next step of this reply",
-    "为当前回复补充指令，下一步生效",
-    "為目前回覆補充指令，下一步生效",
-    "この応答の次のステップに指示を追加",
-    "현재 응답의 다음 단계에 지침 추가",
-    "Hinweise für den nächsten Schritt hinzufügen",
-    "Añadir instrucciones para el próximo paso de la respuesta",
-    "Ajouter une consigne pour la suite de cette réponse",
-    "Добавить указания для следующего шага ответа",
-];
-
-pub(super) const DESC_TASKS: [&str; 9] = [
-    "Show background tasks in this conversation",
-    "查看本会话的后台任务",
-    "檢視此對話的背景任務",
-    "この会話のバックグラウンドタスクを表示",
-    "이 대화의 백그라운드 작업 보기",
-    "Hintergrundaufgaben der Unterhaltung anzeigen",
-    "Ver las tareas en segundo plano de la conversación",
-    "Voir les tâches de fond de la conversation",
-    "Показать фоновые задачи диалога",
-];
-
-pub(super) const DESC_SOURCES: [&str; 9] = [
-    "List configured data sources",
-    "列出已配置的数据源",
-    "列出已設定的資料來源",
-    "設定済みのデータソースを一覧表示",
-    "구성된 데이터 소스 보기",
-    "Konfigurierte Datenquellen anzeigen",
-    "Ver las fuentes de datos configuradas",
-    "Lister les sources de données configurées",
-    "Показать настроенные источники данных",
-];
-
-pub(super) const DESC_MCP: [&str; 9] = [
-    "List MCP servers",
-    "查看 MCP 服务",
-    "檢視 MCP 服務",
-    "MCP サーバーを一覧表示",
-    "MCP 서버 목록 보기",
-    "MCP-Server anzeigen",
-    "Ver servidores MCP",
-    "Lister les serveurs MCP",
-    "Показать серверы MCP",
-];
-
-pub(super) const DESC_MEMORY: [&str; 9] = [
-    "List or search long-term memory",
-    "查看或搜索长期记忆",
-    "檢視或搜尋長期記憶",
-    "長期記憶を表示・検索",
-    "장기 기억 확인 및 검색",
-    "Langzeitgedächtnis anzeigen oder durchsuchen",
-    "Ver o buscar en la memoria a largo plazo",
-    "Afficher ou rechercher dans la mémoire à long terme",
-    "Просмотреть долгосрочную память или найти запись",
-];
-
-pub(super) const DESC_COMMAND: [&str; 9] = [
-    "Open the command palette",
-    "打开命令面板",
-    "開啟指令面板",
-    "コマンドパレットを開く",
-    "명령 팔레트 열기",
-    "Befehlspalette öffnen",
-    "Abrir la paleta de comandos",
-    "Ouvrir la palette de commandes",
-    "Открыть палитру команд",
 ];
 
 pub(super) const CONVERSATION: [&str; 9] = [
@@ -385,30 +241,6 @@ pub(super) const DEFAULT: [&str; 9] = [
     "По умолчанию",
 ];
 
-pub(super) const ON: [&str; 9] = [
-    "On",
-    "已开启",
-    "已開啟",
-    "オン",
-    "켜짐",
-    "Ein",
-    "Activado",
-    "Activé",
-    "Включено",
-];
-
-pub(super) const OFF: [&str; 9] = [
-    "Off",
-    "已关闭",
-    "已關閉",
-    "オフ",
-    "꺼짐",
-    "Aus",
-    "Desactivado",
-    "Désactivé",
-    "Отключено",
-];
-
 pub(super) const IDLE: [&str; 9] = [
     "Idle",
     "空闲",
@@ -431,42 +263,6 @@ pub(super) const RUNNING: [&str; 9] = [
     "Respondiendo",
     "Réponse en cours",
     "Идёт ответ",
-];
-
-pub(super) const WAITING: [&str; 9] = [
-    "Waiting for input",
-    "等待确认",
-    "等待確認",
-    "入力待ち",
-    "입력 대기 중",
-    "Wartet auf Eingabe",
-    "Esperando respuesta",
-    "En attente de saisie",
-    "Ожидание ввода",
-];
-
-pub(super) const CANCELLING: [&str; 9] = [
-    "Stopping",
-    "正在停止",
-    "正在停止",
-    "停止中",
-    "중지 중",
-    "Wird gestoppt",
-    "Deteniendo",
-    "Arrêt en cours",
-    "Остановка",
-];
-
-pub(super) const FAILED: [&str; 9] = [
-    "Failed",
-    "失败",
-    "失敗",
-    "失敗",
-    "실패",
-    "Fehlgeschlagen",
-    "Error",
-    "Échec",
-    "Ошибка",
 ];
 
 pub(super) const COMPACTED: [&str; 9] = [
@@ -541,18 +337,6 @@ pub(super) const NO_TASKS: [&str; 9] = [
     "В диалоге нет фоновых задач.",
 ];
 
-pub(super) const NO_GOALS: [&str; 9] = [
-    "No autonomous goals yet.",
-    "暂无自主目标。",
-    "尚無自主目標。",
-    "自律目標はありません。",
-    "자율 목표가 없습니다.",
-    "Keine autonomen Ziele.",
-    "No hay objetivos autónomos.",
-    "Aucun objectif autonome.",
-    "Нет автономных целей.",
-];
-
 pub(super) const NO_ROOMS: [&str; 9] = [
     "No collaboration rooms yet.",
     "暂无协作房间。",
@@ -575,66 +359,6 @@ pub(super) const NO_SOURCES: [&str; 9] = [
     "No hay fuentes de datos configuradas.",
     "Aucune source de données configurée.",
     "Источники данных не настроены.",
-];
-
-pub(super) const NO_MCP: [&str; 9] = [
-    "No MCP servers configured.",
-    "暂无 MCP 服务。",
-    "尚無 MCP 服務。",
-    "MCP サーバーが設定されていません。",
-    "설정된 MCP 서버가 없습니다.",
-    "Keine MCP-Server eingerichtet.",
-    "No hay servidores MCP configurados.",
-    "Aucun serveur MCP configuré.",
-    "Серверы MCP не настроены.",
-];
-
-pub(super) const NO_MEMORY: [&str; 9] = [
-    "No matching memory entries.",
-    "没有匹配的长期记忆。",
-    "沒有符合的長期記憶。",
-    "一致する記憶はありません。",
-    "일치하는 장기 기억이 없습니다.",
-    "Keine passenden Erinnerungen.",
-    "No hay recuerdos coincidentes.",
-    "Aucun souvenir correspondant.",
-    "Нет подходящих записей памяти.",
-];
-
-pub(super) const NO_SKILLS: [&str; 9] = [
-    "No skills available.",
-    "暂无可用技能。",
-    "尚無可用技能。",
-    "利用可能なスキルはありません。",
-    "사용 가능한 스킬이 없습니다.",
-    "Keine Fähigkeiten verfügbar.",
-    "No hay habilidades disponibles.",
-    "Aucune compétence disponible.",
-    "Нет доступных навыков.",
-];
-
-pub(super) const NO_TOOLS: [&str; 9] = [
-    "No matching tools.",
-    "没有匹配的工具。",
-    "沒有符合的工具。",
-    "一致するツールはありません。",
-    "일치하는 도구가 없습니다.",
-    "Keine passenden Werkzeuge.",
-    "No hay herramientas coincidentes.",
-    "Aucun outil correspondant.",
-    "Нет подходящих инструментов.",
-];
-
-pub(super) const NO_HISTORY: [&str; 9] = [
-    "No events in this conversation yet.",
-    "此会话暂无事件。",
-    "此對話尚無事件。",
-    "この会話にイベントはありません。",
-    "이 대화에 이벤트가 없습니다.",
-    "Noch keine Ereignisse in dieser Unterhaltung.",
-    "No hay eventos en esta conversación.",
-    "Aucun événement dans cette conversation.",
-    "Событий в этом диалоге пока нет.",
 ];
 
 pub(super) const NO_CHECKPOINTS: [&str; 9] = [
@@ -685,6 +409,18 @@ pub(super) const NO_WORKSPACE: [&str; 9] = [
     "Рабочая область недоступна. Выберите папку заново.",
 ];
 
+pub(super) const NOT_GIT: [&str; 9] = [
+    "This folder is not a Git repository, so there are no changes to show.",
+    "此目录不是 Git 仓库，没有可显示的改动。",
+    "此目錄不是 Git 儲存庫，沒有可顯示的變更。",
+    "このフォルダーは Git リポジトリではないため、表示できる変更はありません。",
+    "이 폴더는 Git 저장소가 아니어서 표시할 변경 사항이 없습니다.",
+    "Dieser Ordner ist kein Git-Repository. Es gibt keine Änderungen zu zeigen.",
+    "Esta carpeta no es un repositorio Git, así que no hay cambios que mostrar.",
+    "Ce dossier n'est pas un dépôt Git : aucune modification à afficher.",
+    "Эта папка не является репозиторием Git, показывать нечего.",
+];
+
 pub(super) const GIT_ERROR: [&str; 9] = [
     "Could not read Git changes in this workspace.",
     "无法读取此工作区的 Git 变更。",
@@ -695,222 +431,6 @@ pub(super) const GIT_ERROR: [&str; 9] = [
     "No se pudieron leer los cambios de Git.",
     "Impossible de lire les modifications Git.",
     "Не удалось прочитать изменения Git.",
-];
-
-pub(super) const TRUNCATED: [&str; 9] = [
-    "Only part of the result is shown.",
-    "内容较长，仅显示部分结果。",
-    "內容較長，只顯示部分結果。",
-    "結果の一部のみ表示しています。",
-    "결과의 일부만 표시됩니다.",
-    "Nur ein Teil des Ergebnisses wird angezeigt.",
-    "Solo se muestra parte del resultado.",
-    "Seule une partie du résultat est affichée.",
-    "Показана только часть результата.",
-];
-
-pub(super) const USAGE_CONTINUE: [&str; 9] = [
-    "/continue [note]",
-    "/continue [补充说明]",
-    "/continue [補充說明]",
-    "/continue [補足]",
-    "/continue [메모]",
-    "/continue [Hinweis]",
-    "/continue [nota]",
-    "/continue [note]",
-    "/continue [примечание]",
-];
-
-pub(super) const USAGE_SEARCH: [&str; 9] = [
-    "/search [query]",
-    "/search [关键词]",
-    "/search [關鍵字]",
-    "/search [検索語]",
-    "/search [검색어]",
-    "/search [Suchbegriff]",
-    "/search [consulta]",
-    "/search [recherche]",
-    "/search [запрос]",
-];
-
-pub(super) const USAGE_MEMORY: [&str; 9] = [
-    "/memory [query]",
-    "/memory [关键词]",
-    "/memory [關鍵字]",
-    "/memory [検索語]",
-    "/memory [검색어]",
-    "/memory [Suchbegriff]",
-    "/memory [consulta]",
-    "/memory [recherche]",
-    "/memory [запрос]",
-];
-
-pub(super) const USAGE_TOOLS: [&str; 9] = [
-    "/tools [query]",
-    "/tools [关键词]",
-    "/tools [關鍵字]",
-    "/tools [検索語]",
-    "/tools [검색어]",
-    "/tools [Suchbegriff]",
-    "/tools [consulta]",
-    "/tools [recherche]",
-    "/tools [запрос]",
-];
-
-pub(super) const USAGE_MODEL: [&str; 9] = [
-    "/model [id] [effort]",
-    "/model [模型 ID] [推理强度]",
-    "/model [模型 ID] [推理強度]",
-    "/model [モデル ID] [推論強度]",
-    "/model [모델 ID] [추론 강도]",
-    "/model [ID] [Denkaufwand]",
-    "/model [id] [esfuerzo]",
-    "/model [ID] [effort]",
-    "/model [идентификатор] [уровень]",
-];
-
-pub(super) const USAGE_THINKING: [&str; 9] = [
-    "/thinking [effort]",
-    "/thinking [推理强度]",
-    "/thinking [推理強度]",
-    "/thinking [推論強度]",
-    "/thinking [추론 강도]",
-    "/thinking [Denkaufwand]",
-    "/thinking [esfuerzo]",
-    "/thinking [effort]",
-    "/thinking [уровень]",
-];
-
-pub(super) const USAGE_ALLOW: [&str; 9] = [
-    "/allow [profile]",
-    "/allow [权限模式]",
-    "/allow [權限模式]",
-    "/allow [権限モード]",
-    "/allow [권한 모드]",
-    "/allow [Berechtigungsprofil]",
-    "/allow [perfil]",
-    "/allow [profil]",
-    "/allow [профиль]",
-];
-
-pub(super) const USAGE_NOW: [&str; 9] = [
-    "/now [message]",
-    "/now [消息]",
-    "/now [訊息]",
-    "/now [メッセージ]",
-    "/now [메시지]",
-    "/now [Nachricht]",
-    "/now [mensaje]",
-    "/now [message]",
-    "/now [сообщение]",
-];
-
-pub(super) const USAGE_GUIDE: [&str; 9] = [
-    "/guide <instruction>",
-    "/guide <指令>",
-    "/guide <指令>",
-    "/guide <指示>",
-    "/guide <지시>",
-    "/guide <Anweisung>",
-    "/guide <instrucción>",
-    "/guide <instruction>",
-    "/guide <указание>",
-];
-
-pub(super) const USAGE_GOAL: [&str; 9] = [
-    "/goal [objective]",
-    "/goal [目标]",
-    "/goal [目標]",
-    "/goal [目標]",
-    "/goal [목표]",
-    "/goal [Ziel]",
-    "/goal [objetivo]",
-    "/goal [objectif]",
-    "/goal [цель]",
-];
-
-pub(super) const USAGE_AGENT: [&str; 9] = [
-    "/agent [name, ID or clear]",
-    "/agent [名字、ID 或 clear]",
-    "/agent [名稱、ID 或 clear]",
-    "/agent [名前、ID または clear]",
-    "/agent [이름, ID 또는 clear]",
-    "/agent [Name, ID oder clear]",
-    "/agent [nombre, ID o clear]",
-    "/agent [nom, ID ou clear]",
-    "/agent [имя, ID или clear]",
-];
-
-pub(super) const PAUSED: [&str; 9] = [
-    "Paused",
-    "已暂停",
-    "已暫停",
-    "一時停止中",
-    "일시 정지됨",
-    "Pausiert",
-    "En pausa",
-    "En pause",
-    "Приостановлено",
-];
-
-pub(super) const PENDING: [&str; 9] = [
-    "Queued",
-    "等待执行",
-    "等待執行",
-    "待機中",
-    "대기 중",
-    "In Warteschlange",
-    "En cola",
-    "En attente",
-    "В очереди",
-];
-
-pub(super) const SCHEDULED: [&str; 9] = [
-    "Scheduled",
-    "已安排",
-    "已排程",
-    "予定済み",
-    "예약됨",
-    "Geplant",
-    "Programado",
-    "Planifié",
-    "Запланировано",
-];
-
-pub(super) const TIMED_OUT: [&str; 9] = [
-    "Timed out",
-    "已超时",
-    "已逾時",
-    "タイムアウト",
-    "시간 초과",
-    "Zeitüberschreitung",
-    "Tiempo agotado",
-    "Délai dépassé",
-    "Время истекло",
-];
-
-pub(super) const DRAFT: [&str; 9] = [
-    "Draft",
-    "草稿",
-    "草稿",
-    "下書き",
-    "초안",
-    "Entwurf",
-    "Borrador",
-    "Brouillon",
-    "Черновик",
-];
-
-pub(super) const APPROVED: [&str; 9] = [
-    "Approved",
-    "已批准",
-    "已核准",
-    "承認済み",
-    "승인됨",
-    "Genehmigt",
-    "Aprobado",
-    "Approuvé",
-    "Одобрено",
 ];
 
 pub(super) const MANUAL: [&str; 9] = [
@@ -995,4 +515,148 @@ pub(super) const NOT_COMPACTED: [&str; 9] = [
     "Aún no hay contexto que compactar.",
     "Aucun contexte à compresser pour le moment.",
     "Пока нет контекста для сжатия.",
+];
+
+pub(super) const REVIEW: [&str; 9] = [
+    "Review {0}. Read the diff and the code around it before you judge. Report only problems that these changes introduce: wrong results, crashes, lost data, security holes, broken behavior for existing users, and risky parts without a test. For each one give a severity from P0 to P3, the file and line, a concrete case that fails, and the fix. Put the most severe first. Leave out style and guesses. If nothing is wrong, say so and name what you checked. Do not change any files.",
+    "请审查{0}。先读完差异和相关代码再下结论。只报告这些改动带来的问题：结果错误、崩溃、数据丢失、安全漏洞、影响现有用户的行为变化，以及没有测试覆盖的高风险部分。每个问题写明严重程度（P0 到 P3）、文件和行号、会出错的具体情况以及修复办法，最严重的排在最前。不要报告代码风格问题和猜测。如果没有问题，请直接说明，并列出检查过的内容。不要修改任何文件。",
+    "請審查{0}。先讀完差異和相關程式碼再下結論。只回報這些變更帶來的問題：結果錯誤、當機、資料遺失、安全漏洞、影響現有使用者的行為變化，以及沒有測試涵蓋的高風險部分。每個問題寫明嚴重程度（P0 到 P3）、檔案和行號、會出錯的具體情況以及修正方法，最嚴重的排在最前。不要回報程式碼風格問題和猜測。如果沒有問題，請直接說明，並列出檢查過的內容。不要修改任何檔案。",
+    "{0}をレビューしてください。判断する前に、差分とその周辺のコードを読んでください。報告するのは、この変更によって生じる問題だけです。誤った結果、クラッシュ、データの消失、セキュリティ上の欠陥、既存ユーザーへの影響、テストのない危険な箇所が対象です。それぞれに重大度（P0〜P3）、ファイルと行番号、失敗する具体的なケース、修正方法を書き、重大なものから並べてください。スタイルや推測は不要です。問題がなければその旨と確認した内容を書いてください。ファイルは変更しないでください。",
+    "{0}을(를) 검토해 주세요. 판단하기 전에 변경 내용과 주변 코드를 읽어 주세요. 이 변경으로 생긴 문제만 보고해 주세요. 잘못된 결과, 충돌, 데이터 손실, 보안 취약점, 기존 사용자에게 영향을 주는 동작 변화, 테스트가 없는 위험한 부분이 대상입니다. 각 문제마다 심각도(P0~P3), 파일과 줄 번호, 실패하는 구체적인 경우, 수정 방법을 적고 심각한 것부터 나열해 주세요. 스타일과 추측은 제외해 주세요. 문제가 없으면 그렇다고 말하고 확인한 내용을 알려 주세요. 파일은 변경하지 마세요.",
+    "Prüfe {0}. Lies zuerst den Diff und den Code darum herum. Melde nur Probleme, die durch diese Änderungen entstehen: falsche Ergebnisse, Abstürze, Datenverlust, Sicherheitslücken, geändertes Verhalten für bestehende Nutzer und riskante Stellen ohne Test. Nenne jeweils den Schweregrad von P0 bis P3, Datei und Zeile, einen konkreten Fehlerfall und die Lösung. Das Schwerste zuerst. Lass Stilfragen und Vermutungen weg. Wenn alles stimmt, sage das und nenne, was du geprüft hast. Ändere keine Dateien.",
+    "Revisa {0}. Lee el diff y el código que lo rodea antes de opinar. Informa solo de los problemas que introducen estos cambios: resultados incorrectos, bloqueos, pérdida de datos, fallos de seguridad, cambios que afecten a los usuarios actuales y partes de riesgo sin pruebas. Para cada uno indica la gravedad de P0 a P3, el archivo y la línea, un caso concreto que falle y la solución. Empieza por lo más grave. Omite el estilo y las suposiciones. Si no hay problemas, dilo e indica qué has comprobado. No modifiques ningún archivo.",
+    "Relis {0}. Lis le diff et le code autour avant de juger. Signale uniquement les problèmes introduits par ces modifications : résultats faux, plantages, pertes de données, failles de sécurité, changements gênants pour les utilisateurs actuels et parties risquées sans test. Pour chacun, indique la gravité de P0 à P3, le fichier et la ligne, un cas concret qui échoue et la correction. Commence par le plus grave. Laisse de côté le style et les suppositions. S’il n’y a rien, dis-le et précise ce que tu as vérifié. Ne modifie aucun fichier.",
+    "Проверь {0}. Сначала прочитай изменения и код вокруг них. Сообщай только о проблемах, которые вносят эти изменения: неверные результаты, сбои, потеря данных, уязвимости, нарушение работы у текущих пользователей и рискованные места без тестов. Для каждой укажи важность от P0 до P3, файл и строку, конкретный случай сбоя и способ исправления. Начни с самых серьёзных. Не пиши о стиле и догадках. Если проблем нет, так и скажи и перечисли, что проверено. Не меняй файлы.",
+];
+
+pub(super) const REVIEW_UNCOMMITTED: [&str; 9] = [
+    "the uncommitted changes in this workspace, including staged, unstaged and untracked files",
+    "当前工作区里未提交的改动，包括已暂存、未暂存和未跟踪的文件",
+    "目前工作區裡未提交的變更，包括已暫存、未暫存和未追蹤的檔案",
+    "このワークスペースの未コミットの変更（ステージ済み、未ステージ、未追跡のファイルを含む）",
+    "이 작업 공간의 커밋하지 않은 변경 사항(스테이징됨, 스테이징 안 됨, 추적되지 않는 파일 포함)",
+    "die nicht committeten Änderungen in diesem Arbeitsbereich, auch vorgemerkte, nicht vorgemerkte und unversionierte Dateien",
+    "los cambios sin confirmar de este espacio de trabajo, incluidos los preparados, los no preparados y los archivos sin seguimiento",
+    "les modifications non validées de cet espace de travail, y compris les fichiers indexés, non indexés et non suivis",
+    "незакоммиченные изменения в этой рабочей области, включая проиндексированные, непроиндексированные и неотслеживаемые файлы",
+];
+
+pub(super) const REVIEW_BASE: [&str; 9] = [
+    "the changes on the current branch since it left `{0}`",
+    "当前分支自 `{0}` 分出以来的改动",
+    "目前分支自 `{0}` 分出以來的變更",
+    "現在のブランチが `{0}` から分かれた後の変更",
+    "현재 브랜치가 `{0}`에서 갈라진 이후의 변경 사항",
+    "die Änderungen auf dem aktuellen Branch seit der Abzweigung von `{0}`",
+    "los cambios de la rama actual desde que se separó de `{0}`",
+    "les modifications de la branche actuelle depuis sa séparation de `{0}`",
+    "изменения в текущей ветке с момента её отделения от `{0}`",
+];
+
+pub(super) const REVIEW_COMMIT: [&str; 9] = [
+    "the changes in commit `{0}`",
+    "提交 `{0}` 的改动",
+    "提交 `{0}` 的變更",
+    "コミット `{0}` の変更",
+    "커밋 `{0}`의 변경 사항",
+    "die Änderungen im Commit `{0}`",
+    "los cambios del commit `{0}`",
+    "les modifications du commit `{0}`",
+    "изменения в коммите `{0}`",
+];
+
+pub(super) const REVIEW_FOCUS: [&str; 9] = [
+    "Also follow this request:",
+    "另外请按这项要求来做：",
+    "另外請依照這項要求：",
+    "次の依頼にも従ってください：",
+    "다음 요청도 따라 주세요:",
+    "Beachte außerdem diesen Wunsch:",
+    "Sigue también esta petición:",
+    "Suis aussi cette demande :",
+    "Учти также эту просьбу:",
+];
+
+pub(super) const INIT: [&str; 9] = [
+    "Write an AGENTS.md at the root of this project for the coding agents that work here. Read the README, the build files, the tests and the main code first. Include the commands to build, test and run the project, how the code is laid out, the conventions that the code really follows, and mistakes that are easy to make here. Run the commands you list when that is safe, and mark the ones you did not run. Keep it under 150 lines and leave out what any agent can see at a glance. If an AGENTS.md exists, improve it and keep the rules the user wrote.",
+    "请在项目根目录写一份 AGENTS.md，供在这里工作的编码智能体使用。先读 README、构建文件、测试和主要代码。内容包括：构建、测试和运行的命令，代码的组织方式，代码实际遵循的约定，以及这里容易犯的错误。写进去的命令在安全的前提下要实际运行一遍，没有运行的要注明。控制在 150 行以内，一眼就能看出来的内容不要写。如果已经有 AGENTS.md，请在原文基础上改进，并保留用户写的规则。",
+    "請在專案根目錄寫一份 AGENTS.md，供在這裡工作的程式設計智慧體使用。先讀 README、建置檔案、測試和主要程式碼。內容包括：建置、測試和執行的命令，程式碼的組織方式，程式碼實際遵循的慣例，以及這裡容易犯的錯誤。寫進去的命令在安全的前提下要實際執行一遍，沒有執行的要註明。控制在 150 行以內，一眼就能看出來的內容不要寫。如果已經有 AGENTS.md，請在原文基礎上改進，並保留使用者寫的規則。",
+    "このプロジェクトで作業するコーディングエージェントのために、ルートに AGENTS.md を書いてください。まず README、ビルドファイル、テスト、主要なコードを読んでください。ビルド・テスト・実行のコマンド、コードの構成、実際に守られている規約、ここで起こしやすい間違いを含めてください。載せるコマンドは安全なら実行して確かめ、実行していないものはその旨を書いてください。150 行以内に収め、見ればすぐ分かることは省いてください。AGENTS.md がすでにある場合は、ユーザーが書いたルールを残して改善してください。",
+    "이 프로젝트에서 작업하는 코딩 에이전트를 위해 루트에 AGENTS.md를 작성해 주세요. 먼저 README, 빌드 파일, 테스트, 주요 코드를 읽어 주세요. 빌드·테스트·실행 명령, 코드 구성, 코드가 실제로 따르는 규칙, 여기서 하기 쉬운 실수를 포함해 주세요. 적는 명령은 안전하면 직접 실행해 확인하고, 실행하지 않은 것은 표시해 주세요. 150줄 이내로 쓰고 한눈에 알 수 있는 내용은 빼 주세요. AGENTS.md가 이미 있으면 사용자가 쓴 규칙을 유지하면서 개선해 주세요.",
+    "Schreibe im Stammordner dieses Projekts eine AGENTS.md für die Coding-Agenten, die hier arbeiten. Lies zuerst README, Build-Dateien, Tests und den wichtigsten Code. Nenne die Befehle zum Bauen, Testen und Starten, den Aufbau des Codes, die Konventionen, die der Code wirklich einhält, und Fehler, die hier leicht passieren. Führe die genannten Befehle aus, wenn das sicher ist, und kennzeichne die anderen. Bleib unter 150 Zeilen und lass Offensichtliches weg. Wenn es schon eine AGENTS.md gibt, verbessere sie und behalte die Regeln des Nutzers.",
+    "Escribe un AGENTS.md en la raíz de este proyecto para los agentes de programación que trabajan aquí. Lee primero el README, los archivos de compilación, las pruebas y el código principal. Incluye los comandos para compilar, probar y ejecutar, cómo está organizado el código, las convenciones que sigue de verdad y los errores fáciles de cometer aquí. Ejecuta los comandos que anotes cuando sea seguro y marca los que no hayas ejecutado. No pases de 150 líneas y omite lo evidente. Si ya existe un AGENTS.md, mejóralo y conserva las reglas del usuario.",
+    "Écris un AGENTS.md à la racine de ce projet pour les agents de code qui y travaillent. Lis d’abord le README, les fichiers de build, les tests et le code principal. Indique les commandes pour compiler, tester et lancer le projet, l’organisation du code, les conventions réellement suivies et les erreurs faciles à commettre ici. Exécute les commandes citées quand c’est sans risque et signale celles que tu n’as pas exécutées. Reste sous 150 lignes et laisse de côté l’évident. Si un AGENTS.md existe, améliore-le en gardant les règles de l’utilisateur.",
+    "Напиши AGENTS.md в корне проекта для агентов, которые пишут здесь код. Сначала прочитай README, файлы сборки, тесты и основной код. Укажи команды сборки, тестирования и запуска, устройство кода, соглашения, которым код действительно следует, и типичные ошибки в этом проекте. Выполни указанные команды, если это безопасно, и отметь те, что не выполнял. Уложись в 150 строк и не пиши очевидного. Если AGENTS.md уже есть, улучши его и сохрани правила пользователя.",
+];
+
+pub(super) const RENAMED: [&str; 9] = [
+    "Renamed to {0}",
+    "已重命名为 {0}",
+    "已重新命名為 {0}",
+    "名前を {0} に変更しました",
+    "이름을 {0}(으)로 변경했습니다",
+    "Umbenannt in {0}",
+    "Nombre cambiado a {0}",
+    "Renommée en {0}",
+    "Переименовано: {0}",
+];
+
+pub(super) const ARCHIVED: [&str; 9] = [
+    "Archived. A new message brings the conversation back.",
+    "已归档。发送新消息后，会话会回到列表。",
+    "已封存。傳送新訊息後，對話會回到列表。",
+    "アーカイブしました。新しいメッセージを送ると一覧に戻ります。",
+    "보관했습니다. 새 메시지를 보내면 목록으로 돌아옵니다.",
+    "Archiviert. Eine neue Nachricht holt das Gespräch zurück.",
+    "Archivada. Un mensaje nuevo la devuelve a la lista.",
+    "Archivée. Un nouveau message la fait revenir dans la liste.",
+    "В архиве. Новое сообщение вернёт диалог в список.",
+];
+
+pub(super) const FORKED: [&str; 9] = [
+    "Copied to {0}. The original stays as it is.",
+    "已复制为 {0}，原会话保持不变。",
+    "已複製為 {0}，原對話保持不變。",
+    "{0} にコピーしました。元の会話はそのままです。",
+    "{0}(으)로 복사했습니다. 원래 대화는 그대로입니다.",
+    "Kopiert nach {0}. Das Original bleibt unverändert.",
+    "Copiada en {0}. La original no cambia.",
+    "Copiée dans {0}. L’originale ne change pas.",
+    "Скопировано в {0}. Исходный диалог не изменён.",
+];
+
+pub(super) const PROJECT_RULES: [&str; 9] = [
+    "Project instructions",
+    "项目说明文件",
+    "專案說明檔案",
+    "プロジェクトの指示",
+    "프로젝트 지침",
+    "Projektanweisungen",
+    "Instrucciones del proyecto",
+    "Instructions du projet",
+    "Инструкции проекта",
+];
+
+pub(super) const SAVED_MEMORY: [&str; 9] = [
+    "Saved: {0}",
+    "已保存记忆：{0}",
+    "已儲存記憶：{0}",
+    "記憶を保存しました：{0}",
+    "기억을 저장했습니다: {0}",
+    "Gespeichert: {0}",
+    "Guardado: {0}",
+    "Enregistré : {0}",
+    "Сохранено: {0}",
+];
+
+pub(super) const SAVED_CHECKPOINT: [&str; 9] = [
+    "Created checkpoint {0} ({1} files)",
+    "已创建检查点 {0}（{1} 个文件）",
+    "已建立檢查點 {0}（{1} 個檔案）",
+    "チェックポイント {0} を作成しました（{1} ファイル）",
+    "체크포인트 {0} 생성됨 ({1}개 파일)",
+    "Prüfpunkt {0} erstellt ({1} Dateien)",
+    "Punto de control {0} creado ({1} archivos)",
+    "Point de contrôle {0} créé ({1} fichiers)",
+    "Создана точка восстановления {0} ({1} файлов)",
 ];

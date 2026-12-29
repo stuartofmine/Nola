@@ -445,14 +445,6 @@ fn run_verify_command(
     if result.is_error { Err(format!("{}\n{combined}", result.payload.ui_summary()).trim().to_owned()) } else { Ok(combined) }
 }
 
-pub(crate) fn parse_reasoning_effort_strict(raw: &str) -> Result<String, String> {
-    let normalized = raw.trim().to_ascii_lowercase();
-    match normalized.as_str() {
-        "low" | "medium" | "high" | "max" => Ok(normalized),
-        _ => Err(format!("invalid reasoning_effort '{raw}'; expected one of: low, medium, high, max")),
-    }
-}
-
 pub fn check_usage_entry_quota_limited(entry: &Value) -> Option<String> {
     let quota = entry.get("usage_quota").filter(|v| !v.is_null()).unwrap_or(entry);
     if quota["limit_reached"].as_bool() == Some(true) || quota["allowed"].as_bool() == Some(false) {
@@ -640,7 +632,7 @@ impl ExternalAgentOrchestrator {
             let model_tier = spec.model_tier.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 .map(|r| ModelTier::parse_strict(r).map(|t| t.as_str().to_string())).transpose()?;
             let reasoning_effort = spec.reasoning_effort.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                .map(parse_reasoning_effort_strict).transpose()?;
+                .map(nola_engine::subagents::parse_reasoning_effort).transpose()?;
             let model = spec.model.filter(|s| !s.trim().is_empty()).or_else(|| {
                 (!(backend == "nola" && model_tier.is_some()))
                     .then(|| expert_peer.as_ref().and_then(|p| p.model_override.clone()).filter(|s| !s.trim().is_empty()))

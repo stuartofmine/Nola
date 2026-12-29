@@ -24,6 +24,10 @@
 "model.execution.output_auto" = "Автоматически";
 "app.unit_tests.placeholder" = "Модульные тесты Nola";
 
+"model.parameters.changed_elsewhere" = "Настройки изменены в другом месте. Ваши правки остались на экране. Скопируйте нужные данные перед обновлением.";
+"model.parameters.output_below_context" = "Лимит вывода (%1$@) должен быть меньше окна контекста (%2$@). Уменьшите лимит или увеличьте окно.";
+"model.parameters.responses_unsupported" = "Для Responses очистите поля начального значения и стоп-последовательностей в настройках модели. Установите штрафы за присутствие и частоту на 0.";
+"model.parameters.anthropic_unsupported" = "Для Anthropic очистите поле начального значения в настройках модели. Установите штрафы за присутствие и частоту на 0.";
 "model.parameters.context" = "Длина контекста";
 "model.parameters.sampling" = "Параметры сэмплинга";
 "model.parameters.max_length" = "Максимальная длина";
@@ -771,7 +775,7 @@
 "chat.message.copy" = "Копировать сообщение";
 "chat.model.cloud" = "Облачная модель";
 "chat.model.local" = "Локальная модель";
-"chat.model.manage" = "Управление моделями и параметрами";
+"chat.model.manage" = "Управление моделями";
 "chat.model.unconfigured" = "Модель не настроена";
 "chat.model.web_backend" = "Хост";
 "chat.more_settings.auto_compact_trigger" = "Автоматический компактный триггер";
@@ -793,9 +797,9 @@
 
 "model.parameters.response_style" = "Стиль ответа";
 "model.parameters.response_style.hint" = "В системное приглашение вводится только приглашение выбранного стиля ответа. Вы также можете переключаться для каждого разговора.";
-"model.parameters.seed.optional" = "Семена (по желанию)";
+"model.parameters.seed.optional" = "Начальное значение (необязательно)";
 "model.parameters.stop_sequences" = "Стоп-последовательности, по одной на строку";
-"model.parameters.stop_sequences.hint" = "Используется не более 8 последовательностей остановок; пустое начальное значение означает недетерминированную выборку.";
+"model.parameters.stop_sequences.hint" = "Указывайте начальное значение и стоп-последовательности, только если их поддерживают и модель, и протокол.";
 "scheduled.runs.path.server" = "Сервер";
 "scheduled.runs.path.local" = "Местный";
 "scheduled.run_detail.status.trigger" = "Курок";
@@ -973,7 +977,7 @@
 "scheduled.actions.ai_only.empty.title" = "Автоматизаций пока нет";
 "scheduled.actions.badge.paused" = "Приостановлено";
 "scheduled.actions.frequency.once" = "Один раз";
-"scheduled.actions.redesigned.title" = "Автоматизация и расписание";
+"scheduled.actions.redesigned.title" = "Автоматизация";
 "settings.data.export_complete" = "Экспорт успешно подготовлен.";
 "url_sources.form.local_file_note" = "Файлы и папки читаются только на этом устройстве для контекста чата или локальных запланированных действий.";
 "url_sources.form.pick_file" = "Выбрать локальный файл";
@@ -2010,19 +2014,8 @@
 "chat.checklist.checked" = "Отмечено";
 "chat.checklist.unchecked" = "Не отмечено";
 
-"settings.navigation.summary" = "Ваши привычки — меньше отвлечений.";
 "settings.navigation.appearance" = "Оформление";
-"settings.navigation.appearance.detail" = "Тема и системная анимация";
 "settings.navigation.notifications" = "Уведомления";
-"settings.navigation.notifications.detail" = "Напоминания и ожидающие ответа действия";
-"settings.navigation.agent" = "Агент и подключения";
-"settings.navigation.agent.detail" = "Управление Skills и MCP";
-"settings.navigation.memory" = "Данные и память";
-"settings.navigation.memory.detail" = "Долговременная память и её источники";
-"settings.navigation.privacy" = "Конфиденциальность и данные";
-"settings.navigation.privacy.detail" = "Локальное хранение, экспорт и удаление";
-"settings.navigation.plans" = "Планы";
-"settings.navigation.plans.detail" = "Регулярные и предстоящие действия";
 "settings.appearance.theme" = "Тема";
 "Delegated" = "Делегировано";
 "Model request failed" = "Ошибка запроса к модели";
@@ -2059,7 +2052,7 @@
 "Model request recorded" = "Запрос к модели зарегистрирован";
 "Model request running" = "Запрос к модели выполняется";
 "Model request waiting" = "Запрос к модели в ожидании";
-"Model route changed" = "Маршрут модели изменён";
+"Model route changed" = "Модель или аккаунт изменились. Проверьте выбранные настройки и повторите попытку.";
 "Request restarted" = "Запрос перезапущен";
 "a2ui.history.version" = "Просмотреть содержимое";
 "activity.emptyResponse" = "Сейчас нет запросов, требующих ответа";
@@ -2183,7 +2176,6 @@
 "onboarding.guide.action.later" = "Пока пропустить";
 
 "settings.navigation.general" = "Общие";
-"settings.navigation.general.detail" = "Оформление, уведомления и обновления";
 
 // Generated UI recovery and presentation
 "a2ui.revalidate" = "Проверить снова";
@@ -2611,7 +2603,7 @@
 "chat.conversations.pin" = "Закрепить";
 "chat.conversations.unpin" = "Открепить";
 "chat.conversations.archive" = "Архивировать";
-"chat.conversations.unarchive" = "Разархивировать";
+"chat.conversations.unarchive" = "Вернуть из архива";
 "chat.conversations.section.pinned" = "Закреплённые";
 "chat.conversations.section.archived_count" = "Архив (%d)";
 "chat.message.regenerate" = "Сгенерировать заново";
@@ -3054,12 +3046,6 @@
 "chat.action.automationCount" = "Автоматизаций: %d";
 "chat.action.toolCount" = "Найдено инструментов: %d";
 "chat.action.activatedCount" = "Активировано: %d";
-"skills.builtin.code-review" = "Проверяет безопасность, корректность и удобство сопровождения кода.";
-"skills.builtin.debugging" = "Воспроизводит ошибку на минимальном примере и находит причину перед исправлением.";
-"skills.builtin.tdd" = "Следует циклу разработки через тестирование от падающего теста к успешному и рефакторингу.";
-"skills.builtin.deep-research" = "Изучает несколько источников, обобщает выводы и проверяет ссылки.";
-"skills.builtin.writing-polish" = "Делает документы и сообщения яснее и короче, подбирает подходящий тон.";
-"skills.builtin.meeting-summary" = "Выделяет решения, ответственных и задачи из заметок и обсуждений.";
 
 "chat.execution.stage.skill.active" = "Загрузка навыка…";
 "chat.execution.stage.skill.group" = "Навыки";
@@ -3263,7 +3249,6 @@
 "scheduled.timeline.noUpcomingRun" = "Откройте автоматизацию и проверьте, включена ли она и настроено ли расписание.";
 "personal.capabilities.plugins.computer" = "Используйте плагины с компьютера в чате";
 "personal.capabilities.mcp.empty" = "Пока нет серверов MCP";
-"skills.builtin.nola-plugin-builder" = "Создавайте, настраивайте, обновляйте и проверяйте пакеты плагинов Nola.";
 "sources.file.missing" = "Не удалось найти «%@». Выберите файл или папку ещё раз.";
 "sources.folder.unreadable" = "Не удалось прочитать «%@». Выберите папку ещё раз.";
 "sources.editor.name_hint" = "Например, «Еженедельный отчёт»";

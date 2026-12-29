@@ -7,12 +7,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '../../windows/node_modules/playwright/index.mjs';
+import { ignoreChangeFeedWhenIdle, processToggle, readToolTrace } from './page_helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const WEB_ROOT = path.join(REPO_ROOT, 'apps/web');
 const NOLA_BIN = path.join(REPO_ROOT, 'target/debug/nola');
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME_PATH = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
 const LLM_ENDPOINT = (process.env.NOLA_REAL_LLM_ENDPOINT || 'http://192.168.31.18:8081/v1').trim();
 const LLM_MODEL = (process.env.NOLA_REAL_LLM_MODEL || 'qwen3.8-flash-next-iq3_s').trim();
@@ -201,7 +202,7 @@ async function run() {
             { name: 'nola_ui_locale', value: 'zh-Hans', url: baseUrl },
         ]);
 
-        const page = await context.newPage();
+        const page = ignoreChangeFeedWhenIdle(await context.newPage());
         page.setDefaultTimeout(20000);
 
         page.on('console', msg => {
@@ -228,8 +229,8 @@ async function run() {
         // Stage 1: /models — Configure real LAN model via UI, reload & verify
         // ------------------------------------------------------------------
         await page.goto(`${baseUrl}/models`, { waitUntil: 'networkidle' });
-        await page.locator('.models-toolbar button.primary').waitFor({ state: 'visible' });
-        await page.locator('.models-toolbar button.primary').click();
+        await page.locator('[data-testid=model-new-endpoint]').waitFor({ state: 'visible' });
+        await page.locator('[data-testid=model-new-endpoint]').click();
 
         const createDialog = page.locator('dialog[open]').last();
         await createDialog.waitFor({ state: 'visible' });
@@ -337,7 +338,7 @@ async function run() {
         // ------------------------------------------------------------------
         // Stage 1d: /models — Create Gemini model, Configure…, Save & verify Codex not wiped
         // ------------------------------------------------------------------
-        await page.locator('.models-toolbar button.primary').click();
+        await page.locator('[data-testid=model-new-endpoint]').click();
         const geminiCreateDialog = page.locator('dialog[open]').last();
         await geminiCreateDialog.waitFor({ state: 'visible' });
         await geminiCreateDialog.locator('.preset-chip').filter({ hasText: 'Google Gemini' }).click();
@@ -361,7 +362,8 @@ async function run() {
         await geminiCard.locator('article.model').getByText('Gemini E2E', { exact: false }).first().waitFor({ state: 'visible' });
 
         // Open Configure… on Gemini model, edit display name, verify Save button is enabled & saves cleanly.
-        const geminiConfigBtn = geminiCard.locator('article.model .wide-actions button').filter({ hasText: /配置|Configure/i }).first();
+        const geminiConfigBtn = geminiCard.locator('article.model .compact-menu button').filter({ hasText: /配置|Configure/i }).first();
+        await geminiCard.locator('article.model .icon-menu > summary').first().click();
         await geminiConfigBtn.click();
         const geminiConfigDialog = page.locator('dialog[open]').last();
         await geminiConfigDialog.waitFor({ state: 'visible' });
@@ -472,18 +474,13 @@ async function run() {
 
         const proofWritten = (await fs.readFile(proofPath, 'utf8')).trim() === 'REAL_TOOL_OK';
         const markerRead = (await replies.last().innerText()).includes(HANDOFF_MARKER);
-        const toolHistory = page.locator('article.message.assistant').last().locator('details.tool-history');
-        const readTrace = () => toolHistory.locator('details.tool-card').evaluateAll(cards => cards.map(card => ({
-            id: card.dataset.callId,
-            status: card.dataset.status,
-            args: card.querySelector('.interactive-args')?.textContent,
-            result: card.querySelector('.tool-summary')?.textContent,
-        })));
-        assert.equal(await toolHistory.getAttribute('open'), null);
-        await toolHistory.locator('> summary').click();
-        const liveTrace = await readTrace();
+        const toolReply = page.locator('article.message.assistant').last();
+        const toolHistory = processToggle(toolReply);
+        assert.equal(await toolHistory.getAttribute('aria-expanded'), 'false');
+        await toolHistory.click();
+        const liveTrace = await readToolTrace(toolReply);
         for (const basename of ['handoff.txt', 'e2e_proof.txt']) {
-            assert.ok(liveTrace.some(call => call.id && call.status === 'completed' && call.args?.includes(basename) && call.result),
+            assert.ok(liveTrace.some(call => call.id && call.status === 'completed' && JSON.stringify(call).includes(basename)),
                 `Expected completed tool input and result for ${basename}`);
         }
         const toolCardsCount = liveTrace.length;
@@ -492,10 +489,10 @@ async function run() {
         await recordShot(page, 'web-03-chat-tool.png');
         await page.reload({ waitUntil: 'networkidle' });
         await toolHistory.waitFor({ state: 'visible' });
-        assert.equal(await toolHistory.getAttribute('open'), null);
-        await toolHistory.locator('> summary').click();
-        assert.deepEqual(await readTrace(), liveTrace, 'Reload must preserve each tool ID, order, inputs, outcome and result');
-        await toolHistory.locator('details.tool-card > summary').first().click();
+        assert.equal(await toolHistory.getAttribute('aria-expanded'), 'false');
+        await toolHistory.click();
+        assert.deepEqual(await readToolTrace(toolReply), liveTrace, 'Reload must preserve each tool ID, order, inputs, outcome and result');
+        await toolReply.locator('details.tool-card > summary').first().click();
         await toolHistory.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await recordShot(page, 'web-03b-reloaded-tool-history.png');
         stages.chatTool = { ok: true, ...turn2, proofWritten, markerRead, toolCardsCount, restoredTrace: true };
@@ -518,7 +515,7 @@ async function run() {
         }
         await page.locator('#inspector-tab-artifacts').click();
         const writtenFile = page.locator('#inspector-panel-artifacts .art-card')
-            .filter({ has: page.locator('.art-title', { hasText: proofPath }) })
+            .filter({ has: page.locator('.art-title', { hasText: path.basename(proofPath) }) })
             .filter({ has: page.locator('.art-preview', { hasText: 'REAL_TOOL_OK' }) }).first();
         await writtenFile.locator('.art-actions button').last().click();
         assert.equal(await page.getByTestId('inspector-inline-preview').locator('pre').textContent(), await fs.readFile(proofPath, 'utf8'));
@@ -682,13 +679,13 @@ async function run() {
         await autoRow.waitFor({ state: 'visible' });
 
         // Toggle automation (Pause -> disabled, Enable -> enabled) and trigger Run Now if enabled.
-        const toggleBtn = autoRow.locator('.buttons > button').nth(1);
+        const toggleBtn = autoRow.locator('.heading > [role="switch"]');
         await toggleBtn.click();
         await autoRow.locator('.badge[data-status="disabled"]').waitFor({ state: 'visible' });
         await toggleBtn.click();
         await autoRow.locator('.badge[data-status="enabled"]').waitFor({ state: 'visible' });
 
-        const runNowBtn = autoRow.locator('.buttons > button').nth(0);
+        const runNowBtn = autoRow.locator('.buttons > button.run-now');
         assert.ok(await runNowBtn.isEnabled(), 'Expected runNowBtn to be enabled');
         const runNowRespPromise = page.waitForResponse(
             res => res.request().method() === 'POST' && /\/api\/scheduled-actions\/[^/]+\/run-now$/.test(new URL(res.url()).pathname),
@@ -717,10 +714,10 @@ async function run() {
         // Stage 7: /data-sources?tab=memory — Create & revise memory fact + create local Data Source
         // ------------------------------------------------------------------
         await page.goto(`${baseUrl}/data-sources?tab=memory`, { waitUntil: 'networkidle' });
-        const createMemBtn = page.locator('.memory-center .memory-actions button.primary');
+        const createMemBtn = page.locator('[data-testid=memory-create]');
         await createMemBtn.waitFor({ state: 'visible' });
         await page.waitForFunction(() => {
-            const btn = document.querySelector('.memory-center .memory-actions button.primary');
+            const btn = document.querySelector('[data-testid=memory-create]');
             return btn && !btn.hasAttribute('disabled');
         });
         await createMemBtn.click();
@@ -739,7 +736,8 @@ async function run() {
         await memArticle.waitFor({ state: 'visible' });
 
         // Revise memory fact & verify updated text persists across reload.
-        await memArticle.locator('.actions button:not(.danger)').filter({ hasText: /修订|修改|编辑|Revise|Edit/i }).first().click();
+        await memArticle.locator('.action-disclosure > summary').click();
+        await memArticle.locator('.disclosed-actions button:not(.danger)').filter({ hasText: /修订|修改|编辑|Revise|Edit/i }).first().click();
         const memReviseDialog = page.locator('dialog[open]').last();
         await memReviseDialog.waitFor({ state: 'visible' });
         const memoryProof = `LANTERN-${randomUUID()}`;
@@ -813,9 +811,8 @@ async function run() {
         await waitForStreamComplete(page, {autoApprovePermissions: true});
         const skillReply = page.locator('article.message.assistant').last();
         await skillReply.locator('.message-body').filter({hasText: skillProof}).waitFor({state: 'visible'});
-        const skillHistory = skillReply.locator('details.tool-history');
-        await skillHistory.locator(':scope > summary').click();
-        const loadCall = skillHistory.locator('details.tool-card[data-tool-name="skill_load"][data-status="completed"]');
+        await processToggle(skillReply).click();
+        const loadCall = skillReply.locator('details.tool-card[data-tool-name="skill_load"][data-status="completed"]');
         assert.ok(await loadCall.count() > 0, 'New skill must be loaded by Core during this turn');
         await skillReply.locator('.message-body').scrollIntoViewIfNeeded();
         await recordShot(page, 'web-08-live-skill.png');
@@ -866,27 +863,24 @@ async function run() {
             const toggle = page.getByTestId('inspector-toggle');
             if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
             await page.locator('#inspector-tab-tasks').click();
-            return page.locator('#inspector-panel-tasks .inspector-section').filter({
-                has: page.getByRole('heading', {name: '目标', exact: true}),
-            });
+            return page.locator('#inspector-panel-tasks').getByTestId('inspector-goal');
         }
         const goalArea = await openTasks(chatUrlAfterTurn1);
-        await goalArea.locator('button.link-mini').click();
-        await goalArea.locator('form input').fill('Verify durable workspace records');
-        await goalArea.locator('form textarea').fill('Review the saved records on the next audit.');
-        await goalArea.locator('form button[type="submit"]').click();
-        const goalCard = goalArea.locator('.goal-active-card');
-        await goalCard.getByText('Verify durable workspace records').waitFor();
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).click();
-        await goalCard.getByRole('button', {name: '继续', exact: true}).waitFor();
+        await goalArea.getByTestId('goal-edit').click();
+        await goalArea.getByTestId('goal-title').fill('Verify durable workspace records');
+        await goalArea.getByTestId('goal-objective').fill('Review the saved records on the next audit.');
+        await goalArea.getByTestId('goal-confirm').click();
+        await goalArea.getByText('Verify durable workspace records').waitFor();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).click();
+        await goalArea.getByRole('button', {name: '继续', exact: true}).waitFor();
         await openTasks(chatUrlAfterTurn1);
-        assert.equal(await goalCard.getAttribute('data-status'), 'paused');
+        assert.equal(await goalArea.getAttribute('data-status'), 'paused');
         await recordShot(page, 'web-08c-goal-paused.png');
-        await goalCard.getByRole('button', {name: '继续', exact: true}).click();
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await goalArea.getByRole('button', {name: '继续', exact: true}).click();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).waitFor();
         await openTasks(chatUrlAfterTurn1);
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
-        await page.locator('.new-conversation').click();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await page.locator('[data-conversation-nav].new-conversation').click();
         await modelSelect.selectOption(targetOptionValue);
         await composer.fill('请查询我的长期记忆并告诉我 Lantern Studio audit marker 的精确值。');
         await page.locator('.composer-actions button[type="submit"]').click();
@@ -895,18 +889,16 @@ async function run() {
         await recalled.locator('.message-body').filter({hasText: memoryProof}).waitFor();
         const memoryUrl = page.url();
         assert.notEqual(new URL(memoryUrl).searchParams.get('conversation'), new URL(chatUrlAfterTurn1).searchParams.get('conversation'));
-        const memoryHistory = recalled.locator('details.tool-history');
-        if (await memoryHistory.count()) {
-            if (!await memoryHistory.evaluate(el => el.open)) await memoryHistory.locator(':scope > summary').click();
-        }
+        const memoryHistory = processToggle(recalled);
+        if (await memoryHistory.count() && await memoryHistory.getAttribute('aria-expanded') === 'false') await memoryHistory.click();
         const memoryToolCalled = await recalled.locator('details[data-tool-name="memory_search"][data-status="completed"]').count() > 0;
         await recalled.locator('.message-body').scrollIntoViewIfNeeded();
         await recordShot(page, 'web-08d-memory-recalled.png');
         const emptyGoalArea = await openTasks(memoryUrl);
-        await emptyGoalArea.locator('.inspector-muted').waitFor();
-        assert.equal(await emptyGoalArea.locator('.goal-active-card').count(), 0);
+        await emptyGoalArea.getByText('当前会话未设置目标。', {exact: true}).waitFor();
+        assert.equal(await emptyGoalArea.getAttribute('data-status'), 'idle');
         await openTasks(chatUrlAfterTurn1);
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).waitFor();
         stages.goal = {ok: true, pauseSurvivedReload: true, resumedAfterReload: true, scopedToConversation: true};
         stages.memory.recalledFromNewConversation = true;
         stages.memory.searchToolCalled = memoryToolCalled;

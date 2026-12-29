@@ -713,102 +713,120 @@ pub fn set_external_agent_profile(
 ) -> Result<Value, String> {
     let agent = ExternalAgentId::parse(backend_id)
         .ok_or_else(|| format!("Unsupported external agent backend: {}", backend_id.trim()))?;
-    let key = agent.as_str().to_string();
-    hydrate_external_agent_profiles(store);
-    let mut all_kv: std::collections::BTreeMap<String, ExternalAgentProfileConfig> = store
-        .get_kv(KV_EXTERNAL_AGENT_PROFILES)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default();
-    let mut cfg = all_kv.get(&key).cloned().unwrap_or_default();
+    let key = agent.as_str();
+    let text = |value: &Value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+    let list = |field: &str| patch.get(field).and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(text).collect::<Vec<_>>());
 
-    if let Some(bin_val) = patch.get("custom_binary_path") {
-        cfg.custom_binary_path = bin_val
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-    }
-    if let Some(args_arr) = patch.get("extra_args").and_then(Value::as_array) {
-        cfg.extra_args = args_arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-    }
-    if let Some(env_obj) = patch.get("env_vars").and_then(Value::as_object) {
+    // Secrets live in the vault, which cannot be opened inside the write below.
+    let mut plain = None;
+    let mut added_secrets = Vec::new();
+    let mut removed_secrets = list("remove_secret_env_keys").unwrap_or_default();
+    if let Some(env) = patch.get("env_vars").and_then(Value::as_object) {
         let vault = crate::config::open_vault_for_store(store)?;
-        let mut next_plain = std::collections::BTreeMap::new();
-        for (ek, ev) in env_obj {
-            let clean_k = ek.trim();
-            if clean_k.is_empty() || clean_k.contains('=') || clean_k.contains('\0') {
-                continue;
-            }
-            let Some(raw_v) = ev.as_str() else { continue };
-            let clean_v = raw_v.trim();
-            if clean_v.is_empty() {
-                if is_secret_env_key(clean_k) {
-                    let _ = vault.delete_secret(&secret_env_vault_name(&key, clean_k));
-                    cfg.secret_env_keys.retain(|s| s != clean_k);
+        let mut next = std::collections::BTreeMap::new();
+        for (name, value) in env {
+            let name = name.trim();
+            if name.is_empty() || name.contains('=') || name.contains('\0') { continue; }
+            let Some(value) = value.as_str().map(str::trim) else { continue };
+            match (is_secret_env_key(name), value.is_empty()) {
+                (true, true) => removed_secrets.push(name.to_string()),
+                (true, false) => {
+                    vault.set_secret(&secret_env_vault_name(key, name), value)
+                        .map_err(|e| format!("failed to store secret env '{name}': {e}"))?;
+                    added_secrets.push(name.to_string());
                 }
-                continue;
-            }
-            if is_secret_env_key(clean_k) {
-                vault
-                    .set_secret(&secret_env_vault_name(&key, clean_k), clean_v)
-                    .map_err(|e| format!("failed to store secret env '{clean_k}': {e}"))?;
-                if !cfg.secret_env_keys.iter().any(|s| s == clean_k) {
-                    cfg.secret_env_keys.push(clean_k.to_string());
-                }
-            } else {
-                next_plain.insert(clean_k.to_string(), clean_v.to_string());
+                (false, true) => {}
+                (false, false) => { next.insert(name.to_string(), value.to_string()); }
             }
         }
-        cfg.env_vars = next_plain;
+        plain = Some(next);
     }
-    if let Some(rm_arr) = patch.get("remove_secret_env_keys").and_then(Value::as_array) {
+    if !removed_secrets.is_empty() {
         if let Ok(vault) = crate::config::open_vault_for_store(store) {
-            for item in rm_arr.iter().filter_map(Value::as_str) {
-                let clean_k = item.trim();
-                let _ = vault.delete_secret(&secret_env_vault_name(&key, clean_k));
-                cfg.secret_env_keys.retain(|s| s != clean_k);
-            }
+            for name in &removed_secrets { let _ = vault.delete_secret(&secret_env_vault_name(key, name)); }
         }
     }
-    if let Some(dm) = patch.get("default_model_id") {
-        cfg.default_model_id = dm.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
-    }
-    if let Some(em) = patch.get("enabled_model_ids").and_then(Value::as_array) {
-        cfg.enabled_model_ids = em.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string).collect();
-    }
-    if let Some(de) = patch.get("default_reasoning_effort") {
-        cfg.default_reasoning_effort = de.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
-    }
-    if let Some(raw_policy) = patch.get("environment_policy").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        let policy = nola_tools::ExecutionEnvironmentPolicy::parse_strict(raw_policy)?;
+    if let Some(policy) = patch.get("environment_policy").and_then(text) {
+        let policy = nola_tools::ExecutionEnvironmentPolicy::parse_strict(&policy)?;
         let plugin_id = patch.get("environment_plugin_id").and_then(Value::as_str).map(ToString::to_string);
-        let _ = set_external_provider_env_policy(store, &key, policy, plugin_id)?;
+        let _ = set_external_provider_env_policy(store, key, policy, plugin_id)?;
     }
 
-    all_kv.insert(key.clone(), cfg);
-    let serialized = serde_json::to_value(&all_kv).map_err(|e| format!("failed to serialize agent profiles: {e}"))?;
-    store
-        .set_kv(KV_EXTERNAL_AGENT_PROFILES, &serialized)
-        .map_err(|e| format!("failed to persist agent profile: {e}"))?;
+    // Read and write in one transaction: two quick edits must both survive.
+    store.with_write_tx(|tx| {
+        let mut all: serde_json::Map<String, Value> = tx.get_kv(KV_EXTERNAL_AGENT_PROFILES)?
+            .and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let mut cfg: ExternalAgentProfileConfig = all.get(key)
+            .and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        if let Some(path) = patch.get("custom_binary_path") { cfg.custom_binary_path = text(path); }
+        if let Some(args) = list("extra_args") { cfg.extra_args = args; }
+        if let Some(env) = plain { cfg.env_vars = env; }
+        cfg.secret_env_keys.retain(|name| !removed_secrets.contains(name));
+        for name in added_secrets {
+            if !cfg.secret_env_keys.contains(&name) { cfg.secret_env_keys.push(name); }
+        }
+        cfg.patch_models(patch);
+        all.insert(key.to_string(), serde_json::to_value(&cfg)?);
+        tx.set_kv(KV_EXTERNAL_AGENT_PROFILES, &Value::Object(all))
+    }).map_err(|e| format!("failed to persist agent profile: {e}"))?;
+    // A new binary, argument or variable can change what the agent offers.
+    // Choosing among its models cannot, so that keeps the last discovery.
+    if ["custom_binary_path", "extra_args", "env_vars", "remove_secret_env_keys", "environment_policy"]
+        .iter().any(|field| patch.get(field).is_some())
+    {
+        if let Ok(mut guard) = unified_catalog_cache().lock() { *guard = None; }
+        let _ = std::fs::remove_file(external_catalog_cache_path());
+        if let Ok(mut guard) = query_usage_snapshot_cache().lock() { guard.clear(); }
+    }
+    get_external_agent_profile_json(store, key)
+}
+
+impl ExternalAgentProfileConfig {
+    /// The default is always one of the enabled models. An empty list means
+    /// the person has not narrowed the models of this agent.
+    fn patch_models(&mut self, patch: &Value) {
+        let text = |value: &Value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+        let enabled = patch.get("enabled_model_ids").and_then(Value::as_array);
+        if let Some(items) = enabled {
+            self.enabled_model_ids.clear();
+            for id in items.iter().filter_map(text) {
+                if !self.enabled_model_ids.contains(&id) { self.enabled_model_ids.push(id); }
+            }
+        }
+        if let Some(chosen) = patch.get("default_model_id") {
+            self.default_model_id = text(chosen);
+            if let Some(id) = self.default_model_id.clone() {
+                if !self.enabled_model_ids.contains(&id) { self.enabled_model_ids.push(id); }
+            }
+        } else if enabled.is_some() && !self.default_model_id.as_ref().is_some_and(|id| self.enabled_model_ids.contains(id)) {
+            self.default_model_id = self.enabled_model_ids.first().cloned();
+        }
+        if let Some(effort) = patch.get("default_reasoning_effort") { self.default_reasoning_effort = text(effort); }
+    }
+}
+
+/// The model of a turn that names none: the default chosen for this agent.
+/// `None` leaves the choice to the agent's own configuration.
+pub(crate) fn turn_model(backend: &str, requested: Option<&str>) -> Option<String> {
+    requested.map(str::trim).filter(|id| !id.is_empty()).map(ToString::to_string).or_else(|| {
+        ExternalAgentId::parse(backend).and_then(|agent| cached_agent_profile(agent.as_str()).default_model_id)
+    })
+}
+
+/// Model choices of every agent the person has configured.
+pub(crate) fn external_agent_defaults(store: &nola_store::Store) -> Value {
     hydrate_external_agent_profiles(store);
-    // Invalidate unified catalog cache (memory + disk) and usage snapshot cache so
-    // custom_binary_path and env changes take effect immediately.
-    if let Ok(mut guard) = unified_catalog_cache().lock() {
-        *guard = None;
-    }
-    let _ = std::fs::remove_file(external_catalog_cache_path());
-    if let Ok(mut guard) = query_usage_snapshot_cache().lock() {
-        guard.clear();
-    }
-    get_external_agent_profile_json(store, &key)
+    Value::Object(SUPPORTED_EXTERNAL_AGENTS.iter().filter_map(|spec| {
+        let profile = cached_agent_profile(spec.canonical_id);
+        let chosen = profile.default_model_id.is_some() || !profile.enabled_model_ids.is_empty()
+            || profile.default_reasoning_effort.is_some();
+        chosen.then(|| (spec.canonical_id.to_string(), json!({
+            "default_model_id": profile.default_model_id,
+            "enabled_model_ids": profile.enabled_model_ids,
+            "default_reasoning_effort": profile.default_reasoning_effort,
+        })))
+    }).collect())
 }
 
 pub fn hydrate_external_provider_env_policies(store: &nola_store::Store) {
@@ -2337,6 +2355,19 @@ pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<
     results
 }
 
+/// The choices saved for each agent come before its own configuration.
+/// Discovery is cached without them, so a new choice shows at once.
+pub(crate) fn with_saved_choices(mut entries: Vec<Value>) -> Vec<Value> {
+    for entry in &mut entries {
+        let Some(agent) = entry["id"].as_str().and_then(ExternalAgentId::parse) else { continue };
+        let profile = cached_agent_profile(agent.as_str());
+        if let Some(id) = profile.default_model_id { entry["default_model_id"] = json!(id); }
+        if let Some(effort) = profile.default_reasoning_effort { entry["default_reasoning_effort"] = json!(effort); }
+        entry["enabled_model_ids"] = json!(profile.enabled_model_ids);
+    }
+    entries
+}
+
 pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
     inventory_with_usage(experts_only, false)
 }
@@ -2449,8 +2480,8 @@ fn build_inventory_from_entries(
             "diagnostic": diagnostic,
             "install_commands": spec.install_commands(),
             "models": models,
-            "default_model_id": profile.default_model_id.clone().map(Value::String).unwrap_or(default_model_id),
-            "default_reasoning_effort": profile.default_reasoning_effort.clone().map(Value::String).unwrap_or(default_reasoning_effort),
+            "default_model_id": default_model_id,
+            "default_reasoning_effort": default_reasoning_effort,
             "environment_policy": env_binding.policy.as_str(),
             "environment_plugin_id": env_binding.plugin_id,
             "accent_light": spec.accent_light,
@@ -2473,7 +2504,7 @@ fn build_inventory_from_entries(
         }
         backends.push(obj);
     }
-    backends
+    with_saved_choices(backends)
 }
 
 pub(crate) fn is_external_backend(backend: Option<&str>) -> bool {
@@ -5781,6 +5812,11 @@ pub(crate) fn run_external_agent_turn<F>(
 where
     F: FnMut(ExternalAgentStreamEvent),
 {
+    let external_model = turn_model(backend, external_model);
+    let external_model = external_model.as_deref();
+    let default_effort = ExternalAgentId::parse(backend)
+        .and_then(|agent| cached_agent_profile(agent.as_str()).default_reasoning_effort);
+    let reasoning_effort = reasoning_effort.or(default_effort.as_deref());
     let can_retry_opencode_variant = matches!(
         ExternalAgentId::parse(backend),
         Some(ExternalAgentId::OpenCode)
@@ -6694,7 +6730,7 @@ pub fn build_execution_targets_snapshot(store: &nola_store::Store) -> Value {
         .as_ref()
         .map(|d| format!("{}:{}", d.connection, d.model));
 
-    let external_backends: Vec<Value> = query_usage(None, false)
+    let external_backends: Vec<Value> = with_saved_choices(query_usage(None, false))
         .into_iter()
         .map(|entry| {
             let installed = entry

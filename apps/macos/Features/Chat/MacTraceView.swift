@@ -249,7 +249,7 @@ struct MacTraceRow: View {
             } else if trace.state == .waiting {
                 Text(String(localized: "Waiting"))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(MacDesignColor.warning)
             }
             if allowsCollapse {
                 if trace.tool == nil && fileReadOperation != nil {

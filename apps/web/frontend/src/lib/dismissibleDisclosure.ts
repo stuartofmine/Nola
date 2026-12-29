@@ -44,3 +44,10 @@ export function dismissibleDisclosure(node: HTMLDetailsElement) {
         node.removeEventListener('keydown', keydown);
     }};
 }
+
+/** A chosen action closes its menu, and focus later returns to the button that opened it. */
+export function menuOpener(item: HTMLElement): HTMLElement {
+    const menu = item.closest('details');
+    if (menu) menu.open = false;
+    return menu?.querySelector('summary') ?? item;
+}

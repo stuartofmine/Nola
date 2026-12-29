@@ -194,6 +194,8 @@ nonisolated enum IOSCoreAgentTurnRunner {
             "assistant_message_id": assistantMessageID, "prompt": prompt, "resume": true,
             "mobile_safe_builtins": true, "publish_live_journal": true, "persist_user_message": true,
             "stream": true, "route": route, "device_tools": tools,
+            // iOS schedules data sources and tasks itself. Nothing here would ever run a Core automation.
+            "disable_builtin_tools": ["automation_manage"],
         ]
         // Do NOT stamp `"permission_profile"` onto normal interactive turns; Core resolves
         // live conversation / Bot permission policy authoritatively (matching Android).

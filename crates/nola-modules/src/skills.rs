@@ -65,6 +65,24 @@ pub fn builtin_skills() -> Vec<SkillDescriptor> {
     }).collect()
 }
 
+/// Translations of a built-in summary the user has not rewritten, for display only.
+/// The saved text stays in English because no client is known when it is created.
+pub fn localized_skill_text(record: &Value) -> Option<Value> {
+    static SUMMARIES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
+        serde_json::from_str(include_str!("skills/builtin_summaries.json")).expect("built-in skill summaries"));
+    static TITLES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
+        serde_json::from_str(include_str!("skills/builtin_titles.json")).expect("built-in skill titles"));
+    // An app that ships its own Skills supplies their translations with them.
+    let Some(key) = builtin_key(record) else { return record.get("localized").filter(|text| text.is_object()).cloned() };
+    let original = builtin_skills().into_iter().find(|skill| skill.name == key)?;
+    let summary = SUMMARIES.get(key).filter(|_| record["summary"] == original.description)?;
+    let mut text = json!({"summary": summary});
+    if record["display_name"] == key {
+        text["display_name"] = TITLES.get(key)?.clone();
+    }
+    Some(text)
+}
+
 pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
     let all_persisted: Vec<Value> = store.list_module_records("skill")?;
     let mut known_keys = HashSet::new();
@@ -83,13 +101,20 @@ pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
             "writing-polish" | "meeting-summary" => "communication",
             _ => "general",
         };
+        // Bundled entries have no persisted timestamps until their first edit.
+        // Reads must return the same snapshot, independent of the wall clock.
         combined.push(json!({
+            "created_at_ms": 0, "updated_at_ms": 0,
             "id": stable_id, "source": "built_in", "display_name": builtin.name, "summary": builtin.description,
             "category": category, "instructions_ref": builtin.path, "instructions_text": builtin.body,
             "required_tools": [], "default_mode": "inline", "version": "1.0.0",
             "enabled": !store.get_kv(&skill_disabled_kv_key(&builtin.name))?.is_some_and(|v| v == true), "revision": 1
         }));
     }
+    // The first change to a built-in Skill saves a record for it. It still belongs
+    // after the user's own Skills, in the order of the catalog.
+    let catalog: Vec<String> = builtin_skills().into_iter().map(|skill| skill.name).collect();
+    combined.sort_by_key(|row| builtin_key(row).and_then(|key| catalog.iter().position(|name| name == key)).map_or(0, |at| at + 1));
     Ok(combined)
 }
 
@@ -183,6 +208,7 @@ pub fn try_discover_skills(
         let mut item = json!({
             "id": id, "name": record["display_name"], "description": record["summary"], "enabled": record["enabled"]
         });
+        if let Some(text) = localized_skill_text(&record) { item["localized"] = text; }
         if detailed {
             let base_dir = record["instructions_ref"].as_str().unwrap_or("")
                 .strip_prefix("file://").and_then(|p| Path::new(p).parent()).map(|p| p.to_string_lossy().into_owned());
@@ -289,6 +315,9 @@ impl SkillChanges {
                     || description.is_some_and(|v| record["summary"] != v)
                     || content.is_some_and(|v| record["instructions_text"] != v)
                 {
+                    if record["display_name"] != name || description.is_some_and(|v| record["summary"] != v) {
+                        if let Some(fields) = record.as_object_mut() { fields.remove("localized"); }
+                    }
                     record["display_name"] = json!(name);
                     record["enabled"] = json!(enabled);
                     if let Some(v) = description { record["summary"] = json!(v); }

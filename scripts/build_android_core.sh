@@ -14,7 +14,13 @@ OUTPUT_PROFILE="$PROFILE"
 
 export PATH="${HOME}/.cargo/bin:${PATH}"
 . "$ROOT/scripts/lib/rust_build_cache.sh"
-nola_rust_build_cache_init "${CARGO:-cargo}"
+nola_rust_build_cache_init "${CARGO:-cargo}" "$PROFILE"
+CARGO_ARGS=(build --lib)
+INSTALL_MODE=copy
+if [[ "$PROFILE" == dev ]]; then
+  CARGO_ARGS=(rustc --lib --crate-type=staticlib)
+  INSTALL_MODE=link
+fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 resolve_ndk_dir() {
@@ -80,7 +86,7 @@ for abi in "${ABIS[@]}"; do
   esac
 
   if command -v cargo-ndk >/dev/null 2>&1; then
-    (cd "$ROOT" && nola_cargo ndk -t "$abi" --platform "$MIN_API" -- build --locked --profile "$PROFILE" -p nola-app --lib)
+    (cd "$ROOT" && nola_cargo ndk -t "$abi" --platform "$MIN_API" -- "${CARGO_ARGS[@]}" --locked --profile "$PROFILE" -p nola-app)
   else
     [[ -x "$TOOLCHAIN_BIN/${CLANG_PREFIX}-clang" ]] || {
       echo "error: Android NDK clang not found at $TOOLCHAIN_BIN/${CLANG_PREFIX}-clang (set ANDROID_NDK_HOME or ANDROID_HOME)" >&2
@@ -99,21 +105,17 @@ for abi in "${ABIS[@]}"; do
       export "$RANLIB_VAR=$TOOLCHAIN_BIN/llvm-ranlib"
       export "$LINKER_VAR=$TOOLCHAIN_BIN/${CLANG_PREFIX}-clang"
       export "$TARGET_AR_VAR=$TOOLCHAIN_BIN/llvm-ar"
-      nola_cargo build \
+      nola_cargo "${CARGO_ARGS[@]}" \
         --locked \
         --manifest-path "$ROOT/Cargo.toml" \
         --profile "$PROFILE" \
         --target "$TRIPLE" \
-        -p nola-app \
-        --lib
+        -p nola-app
     )
   fi
 
   SRC_LIB="$CARGO_TARGET_DIR/$TRIPLE/$OUTPUT_PROFILE/libnola_app.a"
   [[ -f "$SRC_LIB" ]] || { echo "error: expected Rust staticlib at $SRC_LIB" >&2; exit 2; }
   mkdir -p "$OUTPUT_DIR/$abi"
-  DST_LIB="$OUTPUT_DIR/$abi/libnola_core.a"
-  if [[ ! -f "$DST_LIB" ]] || ! cmp -s "$SRC_LIB" "$DST_LIB"; then
-    cp -f "$SRC_LIB" "$DST_LIB"
-  fi
+  nola_install_rust_archive "$SRC_LIB" "$OUTPUT_DIR/$abi/libnola_core.a" "$INSTALL_MODE"
 done

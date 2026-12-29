@@ -282,6 +282,10 @@
 "model.not_downloaded" = "Not downloaded - please download from Model Management";
 
 /* Model Parameters */
+"model.parameters.changed_elsewhere" = "These settings changed elsewhere. Your edits are still here. Copy what you want to keep before reloading.";
+"model.parameters.output_below_context" = "The output limit (%1$@) must be less than the context window (%2$@). Lower the output limit or increase the context window.";
+"model.parameters.responses_unsupported" = "For Responses, clear Seed and stop sequences in model settings. Set both presence and frequency penalties to 0.";
+"model.parameters.anthropic_unsupported" = "For Anthropic, clear Seed in model settings. Set both presence and frequency penalties to 0.";
 "model.parameters.context" = "Context Length";
 "model.parameters.sampling" = "Sampling Parameters";
 "model.parameters.max_length" = "Max Length";
@@ -887,7 +891,7 @@
 "chat.markdown.expand" = "Expand";
 "chat.message.copied" = "Copied";
 "chat.message.copy" = "Copy message";
-"chat.model.manage" = "Manage models and parameters";
+"chat.model.manage" = "Manage models";
 "chat.suggest.brainstorm" = "Review meaningful changes in my recent data";
 "chat.suggest.schedule" = "Plan today around my schedule and priorities";
 "chat.suggest.translate" = "Analyze my uploaded file and extract facts and implications";
@@ -896,7 +900,7 @@
 "model.parameters.response_style.hint" = "Only the selected response-style prompt is injected into the system prompt. You can also switch per conversation.";
 "model.parameters.seed.optional" = "Seed (optional)";
 "model.parameters.stop_sequences" = "Stop sequences, one per line";
-"model.parameters.stop_sequences.hint" = "At most 8 stop sequences are used; empty Seed means nondeterministic sampling.";
+"model.parameters.stop_sequences.hint" = "Leave Seed and stop sequences blank unless your model and protocol support them.";
 "scheduled.runs.path.server" = "Server";
 "scheduled.runs.path.local" = "Local";
 "scheduled.run_detail.status.trigger" = "Trigger";
@@ -1074,7 +1078,7 @@
 "scheduled.actions.ai_only.empty.title" = "No automations yet";
 "scheduled.actions.badge.paused" = "Paused";
 "scheduled.actions.frequency.once" = "Once";
-"scheduled.actions.redesigned.title" = "Automation & Scheduling";
+"scheduled.actions.redesigned.title" = "Automations";
 "settings.data.export_complete" = "Export prepared successfully.";
 "url_sources.form.local_file_note" = "Files and folders are read only on this device for chat context or local scheduled actions.";
 "url_sources.form.pick_file" = "Select local file";
@@ -2053,7 +2057,7 @@
 "Response stopped" = "Response stopped";
 "Model request failed" = "Model request failed";
 "Request restarted" = "Request restarted";
-"Model route changed" = "Model route changed";
+"Model route changed" = "The model or account changed. Check your selection and try again.";
 "Model request recorded" = "Model request recorded";
 
 "prompt.templates.error.missing" = "The selected template is unavailable. Choose an available template.";
@@ -2207,19 +2211,8 @@
 "chat.checklist.checked" = "Checked";
 "chat.checklist.unchecked" = "Not checked";
 
-"settings.navigation.summary" = "Your habits, with fewer interruptions.";
 "settings.navigation.appearance" = "Appearance";
-"settings.navigation.appearance.detail" = "Theme and system motion";
 "settings.navigation.notifications" = "Notifications";
-"settings.navigation.notifications.detail" = "Reminders and items needing a response";
-"settings.navigation.agent" = "Agent & connections";
-"settings.navigation.agent.detail" = "Manage Skills and MCP";
-"settings.navigation.memory" = "Data & memory";
-"settings.navigation.memory.detail" = "Long-term memory and its evidence";
-"settings.navigation.privacy" = "Privacy & data";
-"settings.navigation.privacy.detail" = "Local storage, export and deletion";
-"settings.navigation.plans" = "Plans";
-"settings.navigation.plans.detail" = "Routines and upcoming actions";
 "settings.appearance.theme" = "Theme";
 "Task conversation · Read only" = "Task conversation · Read only";
 "Load earlier messages" = "Load earlier messages";
@@ -2310,7 +2303,6 @@
 "onboarding.guide.action.later" = "Skip for now";
 
 "settings.navigation.general" = "General";
-"settings.navigation.general.detail" = "Appearance, notifications and updates";
 
 "model.web_host.invalid_setup" = "Copy a pairing link or connection setup from Nola on your computer, then paste it here.";
 
@@ -2745,7 +2737,7 @@
 "chat.conversations.pin" = "Pin";
 "chat.conversations.unpin" = "Unpin";
 "chat.conversations.archive" = "Archive";
-"chat.conversations.unarchive" = "Unarchive";
+"chat.conversations.unarchive" = "Move out of archive";
 "chat.conversations.section.pinned" = "Pinned";
 "chat.conversations.section.archived_count" = "Archived (%d)";
 "chat.message.regenerate" = "Regenerate";
@@ -3190,12 +3182,6 @@
 "chat.action.automationCount" = "Automations: %d";
 "chat.action.toolCount" = "Tools found: %d";
 "chat.action.activatedCount" = "Activated: %d";
-"skills.builtin.code-review" = "Review code for security, correctness and maintainability.";
-"skills.builtin.debugging" = "Reproduce the bug with a minimal example and identify its cause before fixing it.";
-"skills.builtin.tdd" = "Follow the test-driven development cycle of red, green and refactor.";
-"skills.builtin.deep-research" = "Research multiple sources, synthesize findings and verify citations.";
-"skills.builtin.writing-polish" = "Make documents and messages clearer and more concise, and adjust the tone.";
-"skills.builtin.meeting-summary" = "Extract decisions, owners and action items from notes and discussions.";
 
 "chat.execution.stage.skill.active" = "Loading skill…";
 "chat.execution.stage.skill.group" = "Skills";
@@ -3399,7 +3385,6 @@
 "scheduled.timeline.noUpcomingRun" = "Open an automation to check that it’s enabled and has a schedule.";
 "personal.capabilities.plugins.computer" = "Use your computer’s plugins in chat";
 "personal.capabilities.mcp.empty" = "No MCP servers yet";
-"skills.builtin.nola-plugin-builder" = "Build, configure, update and verify Nola plugin bundles.";
 "sources.file.missing" = "Couldn’t find “%@”. Choose the file or folder again.";
 "sources.folder.unreadable" = "Can’t read “%@”. Choose the folder again.";
 "sources.editor.name_hint" = "For example, Weekly report";

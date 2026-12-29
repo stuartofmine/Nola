@@ -16,15 +16,14 @@ struct IOSAgentRoomsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var agents: [IOSPersistentAgent]
     @State private var editing: IOSPersistentAgent?
     @State private var isShowingEditor = false
     @State private var searchQuery = ""
     @State private var agentName = ""
     @State private var agentDescription = ""
-    @State private var draftBubbleColor: AppleExpertBubbleColor = .blue
-    @State private var initialBubbleColor: AppleExpertBubbleColor = .blue
+    @State private var draftBubbleColor: AppleIdentityColor = .blue
+    @State private var initialBubbleColor: AppleIdentityColor = .blue
     @State private var error: String?
     @State private var editorError: String?
     @State private var models: [ModelInfo]
@@ -39,7 +38,16 @@ struct IOSAgentRoomsView: View {
     @State private var showArchiveConfirmation = false
     @State private var isSaving = false
     private enum EditorField { case name, description }
-    @FocusState private var focusedField: EditorField?
+    // The presenting list and the editor are in different focus scopes.
+    private struct EditorFocus<Content: View>: View {
+        @FocusState private var field: EditorField?
+        let content: (FocusState<EditorField?>.Binding) -> Content
+
+        var body: some View {
+            content($field)
+                .nolaKeyboardDismiss(visible: field != nil, id: "experts.keyboard.done") { field = nil }
+        }
+    }
 
     init(embeddedInNavigationStack: Bool = false) {
         self.embeddedInNavigationStack = embeddedInNavigationStack
@@ -104,7 +112,7 @@ struct IOSAgentRoomsView: View {
         }
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .scrollDismissesKeyboard(.immediately)
-        .navigationTitle("experts.manage")
+        .navigationTitle("chat.experts.title")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -117,8 +125,11 @@ struct IOSAgentRoomsView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingEditor, onDismiss: { editorError = nil }) { expertEditorSheet }
+        .sheet(isPresented: $isShowingEditor, onDismiss: { editorError = nil; Task { await reloadEditorDataAsync() } }) {
+            EditorFocus(content: expertEditorSheet)
+        }
         .task { await reloadEditorDataAsync() }
+        .onCoreChange([.agents, .models]) { Task { await reloadEditorDataAsync() } }
     }
 
     private var starterRolesShelf: some View {
@@ -130,17 +141,12 @@ struct IOSAgentRoomsView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(Array(filteredRoles.enumerated()), id: \.element.id) { index, role in
+                    ForEach(filteredRoles) { role in
                         let roleName = role.localizedName(locale: locale)
-                        let tint = AppleExpertBubbleColor.allCases[index % AppleExpertBubbleColor.allCases.count]
-                        Button { openEditor(fromRole: role, suggestedColor: tint) } label: {
+                        Button { openEditor(fromRole: role) } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
-                                    Text(String(roleName.prefix(1)))
-                                        .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                        .frame(width: 30, height: 30)
-                                        .background(tint.fill(colorScheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                                    AppleExpertAvatar(name: roleName, size: 30, tint: role.identityColor)
                                     Text(roleName).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
                                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
@@ -210,7 +216,6 @@ struct IOSAgentRoomsView: View {
     }
 
     private func expertDirectoryCard(_ agent: IOSPersistentAgent) -> some View {
-        let bubble = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
         let draft = try? AppleExpertConfigurationDraft(defaults: agent.defaults)
         let roleName = draft.flatMap { cfg in roles.first { $0.id.caseInsensitiveCompare(cfg.templateID) == .orderedSame }?.localizedName(locale: locale) }
         let modelName = draft.flatMap { cfg -> String? in
@@ -219,18 +224,15 @@ struct IOSAgentRoomsView: View {
         }
         return Button { openEditor(for: agent) } label: {
             HStack(alignment: .center, spacing: 12) {
-                Text(String(agent.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased())
-                    .font(.headline.weight(.semibold)).foregroundStyle(.primary).frame(width: 42, height: 42)
-                    .background(bubble.fill(colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                AppleExpertAvatar(name: agent.displayName, size: 42, tint: agent.identityColor)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(agent.name).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        Text(agent.displayName).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         if agent.availability != "active" { badgePill(String(localized: "experts.archive")) }
                     }
                     if !agent.description.isEmpty {
-                        Text(agent.description).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                        Text(agent.displayDescription).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     }
                     if roleName != nil || modelName != nil || (draft?.allowedTools.isEmpty == false) || (draft?.subagentCallable ?? true) {
@@ -258,7 +260,7 @@ struct IOSAgentRoomsView: View {
         .accessibilityIdentifier("experts.edit." + agent.id)
     }
 
-    private var expertEditorSheet: some View {
+    private func expertEditorSheet(_ focus: FocusState<EditorField?>.Binding) -> some View {
         NavigationStack {
             List {
                 Group {
@@ -273,10 +275,10 @@ struct IOSAgentRoomsView: View {
                         ).padding(.vertical, 4)
                     }
                     Section(NSLocalizedString("experts.section.identity", value: "Identity & Role", comment: "Identity section")) {
-                        TextField("room.agent_name", text: $agentName).focused($focusedField, equals: .name)
-                            .submitLabel(.done).onSubmit { focusedField = nil }.accessibilityIdentifier("experts.name")
+                        TextField("room.agent_name", text: $agentName).focused(focus, equals: .name)
+                            .submitLabel(.done).onSubmit { focus.wrappedValue = nil }.accessibilityIdentifier("experts.name")
                         TextField("room.agent_description", text: $agentDescription, axis: .vertical)
-                            .lineLimit(2...4).focused($focusedField, equals: .description).accessibilityIdentifier("experts.description")
+                            .lineLimit(2...4).focused(focus, equals: .description).accessibilityIdentifier("experts.description")
                     }
                     Section(NSLocalizedString("experts.section.model", value: "Model & Reasoning", comment: "Model and reasoning section")) {
                         DisclosureGroup("tools.ui.advanced") {
@@ -352,21 +354,27 @@ struct IOSAgentRoomsView: View {
             .nolaGroupedSurface()
             .disabled(isSaving)
             .scrollDismissesKeyboard(.immediately)
+            .onChange(of: showDiscardConfirmation || showArchiveConfirmation) { _, showing in
+                if showing { focus.wrappedValue = nil }
+            }
             .navigationTitle(String(localized: editing == nil ? "room.create_agent" : "experts.edit.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.cancel) { requestEditorAction(.close) }.disabled(isSaving).accessibilityIdentifier("experts.editor.cancel")
+                    Button { requestEditorAction(.close) } label: {
+                        Label(L10n.cancel, systemImage: "xmark").labelStyle(.iconOnly)
+                    }
+                    .disabled(isSaving).accessibilityIdentifier("experts.editor.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("common.save") { saveAgentAsync() }
-                        .disabled(isSaving || !editorIsDirty || agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("experts.save")
-                }
-                if focusedField != nil {
-                    ToolbarItem(placement: .keyboard) {
-                        Button(L10n.done) { focusedField = nil }.accessibilityIdentifier("experts.keyboard.done")
+                    Button {
+                        focus.wrappedValue = nil
+                        saveAgentAsync()
+                    } label: {
+                        Label("common.save", systemImage: "checkmark").labelStyle(.iconOnly)
                     }
+                    .disabled(isSaving || !editorIsDirty || agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("experts.save")
                 }
             }
             .onChange(of: configuration.modelID) { _, _ in refreshReasoningEfforts() }
@@ -415,13 +423,13 @@ struct IOSAgentRoomsView: View {
         perform { editorError = nil; try installEditor(agent); isShowingEditor = true }
     }
 
-    private func openEditor(fromRole role: AppleExpertRoleTemplate, suggestedColor: AppleExpertBubbleColor) {
+    private func openEditor(fromRole role: AppleExpertRoleTemplate) {
         perform {
             editorError = nil
             try installEditor(nil)
             AppleExpertDraftHelpers.applyRole(role, locale: locale, configuration: &configuration, name: &agentName, description: &agentDescription, forceMetadata: true)
             configuration.subagentCallable = true
-            draftBubbleColor = suggestedColor; initialBubbleColor = suggestedColor
+            draftBubbleColor = role.identityColor; initialBubbleColor = role.identityColor
             isShowingEditor = true
         }
     }
@@ -489,7 +497,6 @@ struct IOSAgentRoomsView: View {
     }
 
     private func requestEditorAction(_ action: PendingEditorAction) {
-        focusedField = nil
         if editorIsDirty { pendingEditorAction = action; showDiscardConfirmation = true } else { performEditorAction(action) }
     }
 
@@ -519,7 +526,7 @@ struct IOSAgentRoomsView: View {
         let next = try agent.map { try AppleExpertConfigurationDraft(defaults: $0.defaults) } ?? AppleExpertConfigurationDraft()
         editing = agent; configuration = next; removedModelOverrides = []
         agentName = agent?.name ?? ""; agentDescription = agent?.description ?? ""
-        let color = agent.map { AppleExpertAppearance.selected(appearanceData, agentID: $0.id) } ?? .blue
+        let color = agent?.identityColor ?? .blue
         draftBubbleColor = color; initialBubbleColor = color
         refreshReasoningEfforts()
     }
@@ -530,7 +537,6 @@ struct IOSAgentRoomsView: View {
 
     private func saveAgentAsync() {
         guard !isSaving else { return }
-        focusedField = nil
         do {
             let nextDefaults = try AppleExpertEditorValidator.validateAndApply(
                 configuration: configuration, originalDefaults: editing?.defaults ?? .object([:]),
@@ -550,22 +556,19 @@ struct IOSAgentRoomsView: View {
             )
             let trimmedName = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedDescription = agentDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            let service = self.service, editingSnapshot = self.editing, targetID = editingSnapshot?.id ?? UUID().uuidString.lowercased()
+            let service = self.service, editingSnapshot = self.editing, targetID = editingSnapshot?.id ?? UUID().uuidString.lowercased(), color = draftBubbleColor
             isSaving = true
             Task { @MainActor in
                 defer { isSaving = false }
                 do {
                     let updated: [IOSPersistentAgent] = try await Task.detached(priority: .userInitiated) {
                         if let editingSnapshot {
-                            return try service.updateAgent(editingSnapshot, name: trimmedName, description: trimmedDescription, availability: editingSnapshot.availability, directory: service.directory(), defaults: nextDefaults).agents
+                            return try service.updateAgent(editingSnapshot, name: trimmedName, description: trimmedDescription, color: color, availability: editingSnapshot.availability, directory: service.directory(), defaults: nextDefaults).agents
                         }
-                        return try service.createAgent(id: targetID, name: trimmedName, description: trimmedDescription, defaults: nextDefaults, directory: service.directory()).agents
+                        return try service.createAgent(id: targetID, name: trimmedName, description: trimmedDescription, color: color, defaults: nextDefaults, directory: service.directory()).agents
                     }.value
                     agents = updated; IOSAgentRoomsCache.agents = updated
                     let savedAgent = updated.first { $0.id == targetID }
-                    if let savedAgent, let nextAppearance = AppleExpertAppearance.saving(draftBubbleColor, agentID: savedAgent.id, in: appearanceData) {
-                        appearanceData = nextAppearance
-                    }
                     try installEditor(savedAgent)
                     editorError = nil; isShowingEditor = false
                 } catch { self.editorError = error.localizedDescription }
@@ -629,7 +632,6 @@ struct IOSAgentRoomTimeline: View {
     var pending: [IOSRoomSubmissionWorkspace.Pending] = []
     var onRetry: (IOSRoomSubmissionWorkspace.Pending) -> Void = { _ in }
     var onCancelPending: (String) -> Void = { _ in }
-    @ObservedObject private var expertColors = IOSExpertColorPreferences.shared
     @ScaledMetric(relativeTo: .caption) private var expertIdentityWidth: CGFloat = 38
     @ScaledMetric(relativeTo: .caption) private var compactExpertIdentityWidth: CGFloat = 34
     @State private var timelineWidth: CGFloat = 390
@@ -730,7 +732,7 @@ struct IOSAgentRoomTimeline: View {
                     }.padding(.horizontal, 16)
                 }.fixedSize(horizontal: false, vertical: true)
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error { Text(error).font(.caption).foregroundStyle(DesignTokens.dangerColor) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -822,14 +824,14 @@ struct IOSAgentRoomTimeline: View {
             } else {
                 HStack(alignment: .top, spacing: identityGap) {
                     if row.message.role != .user {
-                        AppleExpertIdentityColumn(name: row.participant.displayName, avatarSize: 30, columnWidth: identityWidth, showsSender: startsSenderGroup(item), nameIdentifier: "room.expert.name." + row.projected.messageID)
+                        AppleExpertIdentityColumn(name: row.participant.displayName, color: .init(core: row.participant.color), avatarSize: 30, columnWidth: identityWidth, showsSender: startsSenderGroup(item), nameIdentifier: "room.expert.name." + row.projected.messageID)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         if row.message.role == .user && startsSenderGroup(item) {
                             Text(String(format: String(localized: "room.sent_to"), row.participant.displayName))
                                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
                         }
-                        let fill = expertColors.color(for: row.participant.agentID).fill(colorScheme)
+                        let fill = AppleIdentityColor(core: row.participant.color).fill(colorScheme)
                         if allowsLiveExecution, let owner = UUID(uuidString: row.participant.contextConversationID),
                            let execution = container.chatManager.executionForConversation(owner) {
                             IOSAgentRoomLiveMessage(
@@ -893,7 +895,7 @@ private struct IOSAgentRoomMemberStatus: View {
                     DisclosureGroup(isExpanded: $expandedError) {
                         Text(failure).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .leading)
                     } label: {
-                        Label(L10n.chatErrorUnknown, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                        Label(L10n.chatErrorUnknown, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(DesignTokens.dangerColor)
                     }
                     .disclosureGroupStyle(NolaRowDisclosureStyle()).frame(minHeight: 44)
                     .accessibilityIdentifier("room.submission.error.\(participant.id)")
@@ -975,7 +977,7 @@ struct IOSHostExpertEditor: View {
         NavigationStack {
             Form {
                 Group {
-                    if let error { Text(error).foregroundStyle(.red).accessibilityAddTraits(.isStaticText) }
+                    if let error { Text(error).foregroundStyle(DesignTokens.dangerColor).accessibilityAddTraits(.isStaticText) }
                     if let directory {
                         Picker("chat.experts.title", selection: Binding(get: { selectedID }, set: { id in
                             do { try select(directory.agents.first { $0.id == id }) } catch { self.error = error.localizedDescription }
@@ -1004,7 +1006,7 @@ struct IOSHostExpertEditor: View {
                 .listRowBackground(DesignTokens.cardBackgroundColor).listRowSeparatorTint(DesignTokens.borderColor)
             }
             .nolaGroupedSurface().disabled(busy)
-            .navigationTitle("experts.manage").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("chat.experts.title").navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(busy || dirty)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.cancel) { dismiss() }.disabled(busy) }
@@ -1114,7 +1116,7 @@ struct IOSUnifiedExpertConversation: View {
             if let association = submission.conversationAssociation {
                 ForEach(submission.pending[association.roomID] ?? []) { item in
                     if let failure = item.failure {
-                        Text(failure).foregroundStyle(.red)
+                        Text(failure).foregroundStyle(DesignTokens.dangerColor)
                         Button(NSLocalizedString("room.retry_expert_reply", value: "Retry expert reply", comment: "Retry failed expert reply")) { submission.retry(item) }.frame(minHeight: 44)
                     }
                 }
@@ -1128,7 +1130,7 @@ struct IOSUnifiedExpertConversation: View {
                     ).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
                 }
             }
-            if let error = submission.expertResumeError { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal) }
+            if let error = submission.expertResumeError { Text(error).font(.caption).foregroundStyle(DesignTokens.dangerColor).padding(.horizontal) }
             ForEach(workspace.room?.room.participants ?? []) { participant in
                 if !workspace.rows.contains(where: { $0.participant.id == participant.id && $0.message.role == .assistant }),
                    let id = UUID(uuidString: participant.contextConversationID),

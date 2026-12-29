@@ -1031,15 +1031,14 @@
     }
     nav {
         display: flex;
-        padding: 10px max(24px, calc((100% - 760px) / 2));
+        padding: 16px max(24px, calc((100% - var(--page-width)) / 2 + 24px)) 8px;
         position: sticky;
         top: 0;
         z-index: 2;
         background: color-mix(in srgb, var(--canvas) 94%, transparent);
         backdrop-filter: blur(12px);
-        border-bottom: 1px solid var(--hairline);
     }
-    .body { max-width: 808px; padding: 20px 24px; margin: 0 auto; }
+    .body { max-width: var(--page-width); padding: 12px 24px 20px; margin: 0 auto; }
     .stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
     .stack > button, .stack > .badge, .stack > a { align-self: flex-start; }
     .body { gap: 18px; }
@@ -1159,17 +1158,11 @@
     }
     summary::-webkit-details-marker { display: none; }
     summary::after {
-        content: '';
-        flex: 0 0 7px;
-        height: 7px;
-        color: var(--content-muted);
-        border-right: 2px solid;
-        border-bottom: 2px solid;
-        transform: rotate(-45deg);
-        margin: 0 4px;
-        transition: transform 150ms ease-out;
+        content: ''; flex: none; width: 14px; height: 14px; background: var(--content-muted);
+        mask: url("../../../../../assets/icons/chevron.svg") center / contain no-repeat;
+        transition: transform var(--motion-fast) ease;
     }
-    details[open] > summary::after { transform: rotate(45deg); }
+    details[open] > summary::after { transform: rotate(90deg); }
     .options > summary { padding-bottom: 6px; }
     .options[open] > summary { padding-bottom: 16px; }
     .badge {
@@ -1261,7 +1254,7 @@
         code.digits { font-size: 1.35rem; }
     }
     @media (max-width: 760px) {
-        .standalone nav { padding: 0 var(--mobile-gutter, 16px); border-bottom: 0; }
+        .standalone nav { padding: 0 var(--mobile-gutter, 16px); }
         .standalone nav .segments {
             width: 100%; background: transparent; padding: 0; border: 0; gap: 0;
             border-radius: 0; border-bottom: 1px solid var(--hairline);
@@ -1276,7 +1269,6 @@
         .standalone nav .compact { display: inline; }
         .standalone nav .label { display: none; }
         .standalone .body { padding: 16px var(--mobile-gutter, 16px); gap: 16px; }
-        .standalone .card { border-radius: 20px; }
         .standalone .hint { color: var(--content-muted); }
         .standalone .computer-chats { transition: background-color var(--motion-base) ease, transform var(--motion-fast) ease; }
         .standalone .computer-chats:active { transform: scale(.988); }

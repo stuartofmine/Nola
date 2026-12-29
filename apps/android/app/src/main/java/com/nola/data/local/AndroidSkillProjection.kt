@@ -1,5 +1,6 @@
 package com.nola.data.local
 
+import com.nola.data.repository.expertRoleText
 import com.nola.domain.model.UploadedContent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -9,6 +10,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+/** For display. Editors, mentions and requests keep the saved texts. */
+internal fun UploadedContent.shownName(language: String): String = shownText("display_name", language) ?: name
+internal fun UploadedContent.shownDescription(language: String): String = shownText("summary", language) ?: description
+
+private fun UploadedContent.shownText(field: String, language: String): String? =
+    ((canonicalSkillRecord?.get("localized") as? JsonObject)?.get(field) as? JsonObject)
+        ?.let { copy -> expertRoleText(copy.mapValues { it.value.jsonPrimitive.content }, language) }
+        ?.ifBlank { null }
 
 /** A malformed projection is an error, never a partially successful catalog. */
 internal fun decodeAndroidUserSkills(value: JsonElement): List<UploadedContent> =

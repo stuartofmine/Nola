@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount } from 'svelte';
     import { api as unscopedApi, type LlmModelConfig, type ModelsConfigResponse } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
@@ -27,6 +28,7 @@
 
     let routingConfig = $state<SubagentRoutingConfig>({ default_subagent_model: '', fast_model: '', strong_model: '' });
     let routingOptions = $state<RoutingModelOption[]>([]);
+    let missingSlots = $state<string[]>([]);
     let routingReady = $state(false);
     let routingLoading = $state(false);
     let routingSaving = $state(false);
@@ -92,28 +94,35 @@
         return [{ value: currentValue, label: currentValue }, ...routingOptions];
     }
 
-    async function load() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function load(quiet = false) {
         if (disposed || routingLoading || routingSaving) return;
         routingLoading = true;
-        routingError = '';
+        if (!quiet || readFailed) routingError = '';
+        readFailed = false;
         // A local inference engine may take longer to answer than the catalog.
         // Populate the configured routes as soon as Core returns them.
         const local = api<{ models?: LocalChoice[] }>('/api/local-models').catch(() => undefined);
         try {
             const catalog = await api<ModelsConfigResponse>('/api/model-profiles');
-            if (disposed) return;
+            if (disposed || routingSaving) return;
             if (!catalog.llm) throw new Error('invalid_settings_response');
             routingConfig = extractRoutingConfig(catalog.llm);
+            missingSlots = catalog.llm.missing_routing_slots ?? [];
             routingOptions = buildRoutingModelOptions(catalog.profiles, undefined);
             routingReady = true;
             const models = (await local)?.models;
             if (!disposed && models?.length) routingOptions = buildRoutingModelOptions(catalog.profiles, models);
         } catch {
+            readFailed = true;
             if (!disposed) routingError = t($locale, 'settings.readFailed');
         } finally {
             if (!disposed) routingLoading = false;
         }
     }
+
+    onCoreChange(['models', 'settings'], () => load(true), () => routingLoading || routingSaving);
 
     async function updateSlot(field: keyof SubagentRoutingConfig, value: string) {
         if (disposed || !routingReady || routingSaving || value === routingConfig[field]) return;
@@ -133,6 +142,7 @@
             if (disposed) return;
             if (!res?.llm) throw new Error('invalid_settings_response');
             routingConfig = extractRoutingConfig(res.llm);
+            missingSlots = res.llm.missing_routing_slots ?? [];
             routingSaved = true;
             savedTimer = setTimeout(() => { if (!disposed) routingSaved = false; }, 2200);
         } catch {
@@ -185,7 +195,11 @@
                             <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
                         {/each}
                     </select>
-                    <span class="routing-hint">{t($locale, slot.hintKey)}</span>
+                    {#if missingSlots.includes(slot.field)}
+                        <span class="routing-hint model-missing" role="status">{t($locale, 'botEditor.modelUnavailable')}</span>
+                    {:else}
+                        <span class="routing-hint">{t($locale, slot.hintKey)}</span>
+                    {/if}
                 </label>
             {/each}
         </div>
@@ -198,7 +212,7 @@
     .subagent-routing-settings-card { container: routing / inline-size; gap: 10px; padding: 16px; }
     .routing-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .routing-head h2 { margin: 0; }
-    .routing-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .routing-meta { display: flex; align-items: center; gap: 8px; font-size: var(--text-caption); }
     .routing-pill { padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--muted); font-variant-numeric: tabular-nums; }
     .routing-saved { color: var(--success, #16a34a); font-weight: 550; }
     .routing-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -209,6 +223,7 @@
     .routing-field > span:first-child { font-weight: 550; }
     .routing-field select { min-width: 0; min-height: 44px; max-width: 100%; border-radius: var(--field-radius); text-overflow: ellipsis; }
     .routing-guide, .routing-hint { font-size: var(--text-panel); line-height: 1.45; color: var(--content); }
+    .routing-hint.model-missing { color: var(--warning); }
     .routing-guide { margin: 0; }
     @container routing (min-width: 495px) {
         .routing-field {

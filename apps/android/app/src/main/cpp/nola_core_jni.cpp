@@ -190,6 +190,21 @@ JNI_METHOD(jlong, EstimateJsonTokens)(JNIEnv* env, jobject, jbyteArray input) {
     return bytes.data() ? static_cast<jlong>(nola_core_estimate_json_tokens(bytes.data(), bytes.size())) : 0;
 }
 
+JNI_METHOD(jbyteArray, Markdown)(JNIEnv* env, jobject, jbyteArray text, jboolean live) {
+    Bytes bytes(env, text);
+    return bytes.data() ? consume_json(env, nola_core_markdown(bytes.data(), bytes.size(), live == JNI_TRUE)) : nullptr;
+}
+
+JNI_METHOD(jint, RevealStep)(JNIEnv* env, jobject, jbyteArray waiting, jdouble elapsed, jdouble quiet, jdoubleArray carry) {
+    Bytes bytes(env, waiting);
+    if (!bytes.data() || !carry || env->GetArrayLength(carry) < 1) return static_cast<jint>(bytes.size());
+    jdouble rest = 0;
+    env->GetDoubleArrayRegion(carry, 0, 1, &rest);
+    const auto shown = nola_core_reveal_step(bytes.data(), bytes.size(), elapsed, quiet, &rest);
+    env->SetDoubleArrayRegion(carry, 0, 1, &rest);
+    return static_cast<jint>(shown);
+}
+
 JNI_METHOD(jlong, AgentTurnStart)(JNIEnv* env, jobject, jlong handle, jbyteArray input) {
     return handle ? start(env, input, nola_core_agent_turn_start, from_handle<NolaCoreApplication>(handle)) : 0;
 }

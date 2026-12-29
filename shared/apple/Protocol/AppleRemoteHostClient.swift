@@ -657,13 +657,15 @@ nonisolated enum AppleRemoteHostAPI {
         return try await AppleRemoteHostHTTP.sendDecodable(AppleRemoteWorkspaceDirectoryListing.self, endpoint: endpoint, url: url, timeout: timeout)
     }
 
-    static func updateConversationWorkspace(endpoint: AppleRemoteHostEndpoint, conversationID: String, workspaceRoot: String, requireResolvedNonEmpty: Bool = false, timeout: TimeInterval = 30) async throws -> (workspaceRoot: String, isScratch: Bool) {
+    static func updateConversationWorkspace(endpoint: AppleRemoteHostEndpoint, conversationID: String, workspaceRoot: String, expectedHostID: String? = nil, requireResolvedNonEmpty: Bool = false, timeout: TimeInterval = 30) async throws -> (workspaceRoot: String, isScratch: Bool) {
         let id = conversationID.trimmingCharacters(in: .whitespacesAndNewlines); guard !id.isEmpty else { throw AppleRemoteHostClientError.invalidURL }
         guard let url = AppleRemoteHostRuntimeURL.conversationEndpoint(
             base: endpoint.url(path: "chat/conversations"), conversationID: id, endpoint: "workspace"
         ) else { throw AppleRemoteHostClientError.invalidURL }
+        var body = ["workspace_root": requireResolvedNonEmpty ? workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines) : workspaceRoot]
+        if let expectedHostID, !expectedHostID.isEmpty { body["expected_host_id"] = expectedHostID }
         let obj = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: endpoint, url: url, method: "PATCH", timeout: timeout,
-                                                               jsonBody: ["workspace_root": requireResolvedNonEmpty ? workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines) : workspaceRoot], encryptBody: true)
+                                                               jsonBody: body, encryptBody: true)
         if let returned = obj["conversation_id"] as? String, !sameOwner(returned, id) {
             throw AppleRemoteHostClientError.invalidEnvelope
         }

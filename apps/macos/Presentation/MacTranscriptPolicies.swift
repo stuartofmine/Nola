@@ -749,7 +749,8 @@ enum MacContextSnapshotPublicationPolicy {
               current.promptCacheMeasurement == next.promptCacheMeasurement else {
             return true
         }
-        guard current.contextWindowTokens == next.contextWindowTokens,
+        guard current.breakdown == next.breakdown,
+              current.contextWindowTokens == next.contextWindowTokens,
               current.promptTokenLimit == next.promptTokenLimit,
               current.isEstimated == next.isEstimated else {
             return true

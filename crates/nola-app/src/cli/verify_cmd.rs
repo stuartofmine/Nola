@@ -5,18 +5,12 @@ use nola_store::Store;
 use nola_types::now_ms;
 use serde_json::{json, Value};
 
+use super::output::{command_for, facts, say, say_with, table, text};
 use crate::relay::cmd_relay_pair_create;
 use crate::verify_runtime::{
     cancel_verify_run, get_verify_run_snapshot, issue_scoped_worker_token, list_nodes,
     list_verify_runs_json,
 };
-
-const VERIFY_USAGE: &str = "Usage:\n  \
-    nola verify nodes [--json]\n  \
-    nola verify runs [--conversation <id>] [--limit <n>] [--json]\n  \
-    nola verify show <run_id> [--json]\n  \
-    nola verify cancel <run_id> [--json]\n  \
-    nola verify pair [--relay | --lan] [--os <auto|windows|macos|linux>] [--cap <default|gui|headless>] [--model-source <host|worker|delegated>] [--name <node_id>] [--host <ip:port>] [--json]";
 
 pub(super) fn handle_verify_cmd(
     store: &Store,
@@ -29,7 +23,7 @@ pub(super) fn handle_verify_cmd(
 
     match sub {
         "help" | "--help" | "-h" => {
-            println!("{VERIFY_USAGE}");
+            print!("{}", super::help::command("verify", crate::tui::i18n::TuiLocale::detect()).unwrap_or_default());
             Ok(0)
         }
         "nodes" | "ls" | "list" => {
@@ -46,25 +40,12 @@ pub(super) fn handle_verify_cmd(
                     .collect();
                 println!("{}", json!({ "nodes": rows, "count": rows.len() }));
             } else if nodes.is_empty() {
-                println!("No heterogeneous verify worker nodes registered yet.");
-                println!("Pair a cross-network worker: nola verify pair --relay --os auto");
+                println!("{}", say("No test computers yet. Add one with: nola verify pair"));
             } else {
-                println!(
-                    "{:<20} {:<10} {:<8} {:<18} {:<10}",
-                    "NODE", "OS", "STATE", "CAPS", "SLOTS"
-                );
-                for n in &nodes {
-                    let state = if n.is_online(now) { "online" } else { "offline" };
-                    let caps = if n.capabilities.is_empty() {
-                        "default".to_string()
-                    } else {
-                        n.capabilities.join(",")
-                    };
-                    println!(
-                        "{:<20} {:<10} {:<8} {:<18} {}/{}",
-                        n.node_id, n.os, state, caps, n.busy_slots, n.max_slots
-                    );
-                }
+                table(&["NODE", "OS", "STATUS", "CAPS", "SLOTS"], &nodes.iter().map(|n| vec![
+                    n.node_id.clone(), n.os.clone(), say(if n.is_online(now) { "online" } else { "offline" }).to_owned(),
+                    if n.capabilities.is_empty() { "default".into() } else { n.capabilities.join(",") }, format!("{}/{}", n.busy_slots, n.max_slots),
+                ]).collect::<Vec<_>>());
             }
             Ok(0)
         }
@@ -106,20 +87,12 @@ pub(super) fn handle_verify_cmd(
             if out_json {
                 println!("{}", json!({ "runs": runs, "count": runs.len() }));
             } else if runs.is_empty() {
-                println!("No heterogeneous verify runs found.");
+                println!("{}", say("No test runs yet."));
             } else {
-                println!("{:<36} {:<18} {:<6} {:<6}", "RUN ID", "PHASE", "EPOCH", "JOBS");
-                for entry in &runs {
-                    let run = &entry["run"];
-                    let jobs_len = entry["jobs"].as_array().map_or(0, Vec::len);
-                    println!(
-                        "{:<36} {:<18} {:<6} {:<6}",
-                        run["run_id"].as_str().unwrap_or(""),
-                        run["phase"].as_str().unwrap_or(""),
-                        run["epoch"].as_u64().unwrap_or(0),
-                        jobs_len
-                    );
-                }
+                table(&["ID", "PHASE", "EPOCH", "JOBS"], &runs.iter().map(|entry| vec![
+                    text(&entry["run"]["run_id"], ""), text(&entry["run"]["phase"], ""), entry["run"]["epoch"].as_u64().unwrap_or(0).to_string(),
+                    entry["jobs"].as_array().map_or(0, Vec::len).to_string(),
+                ]).collect::<Vec<_>>());
             }
             Ok(0)
         }
@@ -133,31 +106,13 @@ pub(super) fn handle_verify_cmd(
                 println!("{snap}");
             } else {
                 let run = &snap["run"];
-                println!("Run ID       : {}", run["run_id"].as_str().unwrap_or(""));
-                println!("Phase        : {}", run["phase"].as_str().unwrap_or(""));
-                println!("Epoch        : {}", run["epoch"]);
-                println!("Snapshot OID : {}", run["snapshot_oid"].as_str().unwrap_or(""));
-                if let Some(jobs) = snap["jobs"].as_array() {
-                    println!("Jobs ({}):", jobs.len());
-                    for j in jobs {
-                        let status = j["status"].as_str().unwrap_or("");
-                        let os = j["target_os"].as_str().unwrap_or("");
-                        let cap = j["target_cap"].as_str().unwrap_or("");
-                        let node = j["claimed_by_node_id"].as_str().unwrap_or("-");
-                        let exit = j["exit_code"]
-                            .as_i64()
-                            .map(|c| c.to_string())
-                            .unwrap_or_else(|| "-".to_string());
-                        println!(
-                            "  - {} [{}] target={}:{} node={} exit={}",
-                            j["job_id"].as_str().unwrap_or(""),
-                            status,
-                            os,
-                            cap,
-                            node,
-                            exit
-                        );
-                    }
+                facts(&[("Run", text(&run["run_id"], "")), ("Phase", text(&run["phase"], "")), ("Epoch", run["epoch"].to_string()), ("Snapshot", text(&run["snapshot_oid"], ""))]);
+                if let Some(jobs) = snap["jobs"].as_array().filter(|jobs| !jobs.is_empty()) {
+                    println!();
+                    table(&["JOB", "STATUS", "TARGET", "NODE", "EXIT"], &jobs.iter().map(|j| vec![
+                        text(&j["job_id"], ""), text(&j["status"], ""), format!("{}:{}", text(&j["target_os"], ""), text(&j["target_cap"], "")),
+                        text(&j["claimed_by_node_id"], "-"), j["exit_code"].as_i64().map_or_else(|| "-".into(), |code| code.to_string()),
+                    ]).collect::<Vec<_>>());
                 }
             }
             Ok(0)
@@ -174,10 +129,7 @@ pub(super) fn handle_verify_cmd(
                     json!({ "ok": true, "run": run, "cancelled_jobs": cancelled })
                 );
             } else {
-                println!(
-                    "Cancelled verify run {} ({} active job(s) stopped).",
-                    run.run_id, cancelled
-                );
+                println!("{}", say_with("Cancelled the test run {id}. Jobs stopped: {count}.", &[("{id}", &run.run_id), ("{count}", &cancelled.to_string())]));
             }
             Ok(0)
         }
@@ -241,19 +193,13 @@ pub(super) fn handle_verify_cmd(
                 if out_json {
                     println!("{val}");
                 } else {
-                    println!("Cross-Network E2EE Relay Worker Pairing Created");
-                    println!("Node ID      : {}", val["worker_node_id"].as_str().unwrap_or(""));
-                    println!("Target OS    : {}", val["worker_os"].as_str().unwrap_or("auto"));
-                    println!("Model Source : {}", val["worker_model_source"].as_str().unwrap_or("host"));
-                    println!("Room ID      : {}", val["room_id"].as_str().unwrap_or(""));
-                    println!(
-                        "\nmacOS / Linux:\n  {}",
-                        val["worker_posix_command"].as_str().unwrap_or("")
-                    );
-                    println!(
-                        "\nWindows (PowerShell):\n  {}",
-                        val["worker_powershell_command"].as_str().unwrap_or("")
-                    );
+                    facts(&[
+                        ("Computer", text(&val["worker_node_id"], "")), ("System", text(&val["worker_os"], "auto")),
+                        ("Model from", text(&val["worker_model_source"], "host")), ("Room", text(&val["room_id"], "")),
+                    ]);
+                    println!("\n{}", say("Run this on the other computer:"));
+                    command_for("macOS / Linux", &text(&val["worker_posix_command"], ""));
+                    command_for("Windows (PowerShell)", &text(&val["worker_powershell_command"], ""));
                 }
                 Ok(0)
             } else {
@@ -301,10 +247,8 @@ pub(super) fn handle_verify_cmd(
                         })
                     );
                 } else {
-                    println!("LAN Direct Worker Token Issued");
-                    println!("Node ID   : {}", rec.node_id);
-                    println!("Target OS : {}", rec.os);
-                    println!("Command   : {cmd}");
+                    facts(&[("Computer", rec.node_id.clone()), ("System", rec.os.clone())]);
+                    println!("\n{}\n  {cmd}", say("Run this on the other computer:"));
                 }
                 Ok(0)
             }

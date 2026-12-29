@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_edit_revision_changed">Le formulaire a changé. Vérifiez vos modifications.</string>
-    <string name="ui_preview_unavailable">Impossible de valider ces modifications. Réessayez.</string>
     <string name="ui_preview_failed">La validation des modifications a échoué.</string>
     <string name="ui_restore_failed">Impossible de lire l’envoi en attente.</string>
     <string name="ui_receipt_owner_mismatch">Le résultat de l’envoi appartient à un autre formulaire. Vérifiez à nouveau.</string>
@@ -25,15 +24,10 @@
     <string name="appearance_dark">Sombre</string>
     <string name="conversations_search_title">Rechercher des titres de conversations</string>
     <string name="activity_title">Activité et résultats</string>
-    <string name="activity_local_scope">Historique d’exécution reçu sur cet appareil pour les conversations, agents et plans.</string>
-    <string name="activity_search_title">Quelle activité ?</string>
-    <string name="activity_search">Rechercher</string>
     <string name="activity_all">Tout</string>
     <string name="activity_agent">Agent</string>
-    <string name="activity_plan">Plans</string>
     <string name="activity_needs_response">Réponse requise</string>
     <string name="activity_read_failed">Impossible de charger l’activité. Réessayez.</string>
-    <string name="activity_empty_filter">Aucune activité correspondante.</string>
     <string name="activity_empty">Aucun historique d’exécution pour le moment.</string>
     <string name="activity_load_more">Charger plus</string>
     <string name="activity_open_source">Ouvrir la conversation source</string>

@@ -350,8 +350,9 @@ struct ChatMessageTimeline: View {
     var isHydrating: Bool = false
     let activeAssistantMessageID: UUID?
     let retrievalInProgress: Bool
-    let hasModels: Bool
-    let selectedModel: ModelInfo?
+    let modelChoices: ChatModelChoices
+    let modelNotice: String?
+    private var selectedModel: ModelInfo? { modelChoices.selectedModel }
     let hybridDeviceToolsEnabled: Bool
     let hostConnectionPhase: ChatHostConnectionPhase
     let pendingHostPermissionRequest: HostAgentPermissionRequest?
@@ -736,7 +737,7 @@ struct ChatMessageTimeline: View {
             ZStack {
                 Color.clear.containerRelativeFrame(.vertical)
                 ChatEmptyStateCard(
-                    hasModels: hasModels, selectedModel: selectedModel,
+                    modelChoices: modelChoices, modelNotice: modelNotice,
                     hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
                     hostConnectionPhase: hostConnectionPhase,
                     onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction,
@@ -992,7 +993,7 @@ private struct ChatLearningFeedbackSheet: View {
                         Text(message.content)
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                            .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1018,7 +1019,7 @@ private struct ChatLearningFeedbackSheet: View {
                         TextEditor(text: $draft.note)
                             .accessibilityLabel(NSLocalizedString("chat.learning.note", value: "What should change?", comment: "Correction detail label"))
                             .font(.body).frame(minHeight: 86).padding(8).scrollContentBackground(.hidden)
-                            .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                             .overlay(alignment: .topLeading) {
                                 if draft.note.isEmpty {
                                     Text(NSLocalizedString("chat.learning.note.placeholder", value: "Tell Nola exactly how this answer should improve", comment: "Correction detail placeholder"))
@@ -1036,7 +1037,7 @@ private struct ChatLearningFeedbackSheet: View {
 
                     if draft.saveFailed {
                         Label(NSLocalizedString("chat.learning.save_failed", value: "Could not save the correction. Your draft is still here; try again.", comment: "Feedback save error"), systemImage: "exclamationmark.triangle")
-                            .font(.callout).foregroundStyle(.red).accessibilityIdentifier("chat.learning.save_error")
+                            .font(.callout).foregroundStyle(DesignTokens.dangerColor).accessibilityIdentifier("chat.learning.save_error")
                     }
                 }
                 .padding(20)

@@ -6,7 +6,6 @@ import com.nola.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -29,69 +28,70 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.nola.ui.theme.NolaIcons
 import kotlinx.serialization.json.*
 
 /** The pinned catalog names map to native vector artwork, never textual placeholders. */
 internal fun catalogIcon(name: String): ImageVector? = when (name) {
     "accountCircle" -> Icons.Filled.AccountCircle
-    "add" -> Icons.Filled.Add
-    "arrowBack" -> Icons.AutoMirrored.Filled.ArrowBack
+    "add" -> NolaIcons.Plus
+    "arrowBack" -> NolaIcons.Back
     "arrowForward" -> Icons.AutoMirrored.Filled.ArrowForward
     "attachFile" -> Icons.Filled.AttachFile
-    "calendarToday" -> Icons.Filled.CalendarToday
+    "calendarToday" -> NolaIcons.Calendar
     "call" -> Icons.Filled.Call
     "camera" -> Icons.Filled.Camera
-    "check" -> Icons.Filled.Check
-    "close" -> Icons.Filled.Close
-    "delete" -> Icons.Filled.Delete
+    "check" -> NolaIcons.Check
+    "close" -> NolaIcons.Close
+    "delete" -> NolaIcons.Trash
     "download" -> Icons.Filled.FileDownload
-    "edit" -> Icons.Filled.Edit
-    "event" -> Icons.Filled.Event
-    "error" -> Icons.Filled.Error
+    "edit" -> NolaIcons.Edit
+    "event" -> NolaIcons.Calendar
+    "error" -> NolaIcons.Error
     "fastForward" -> Icons.Filled.FastForward
     "favorite" -> Icons.Filled.Favorite
     "favoriteOff" -> Icons.Filled.FavoriteBorder
-    "folder" -> Icons.Filled.Folder
+    "folder" -> NolaIcons.Folder
     "help" -> Icons.AutoMirrored.Filled.Help
     "home" -> Icons.Filled.Home
-    "info" -> Icons.Filled.Info
+    "info" -> NolaIcons.Info
     "locationOn" -> Icons.Filled.LocationOn
-    "lock" -> Icons.Filled.Lock
+    "lock" -> NolaIcons.Lock
     "lockOpen" -> Icons.Filled.LockOpen
     "mail" -> Icons.Filled.Mail
     "menu" -> Icons.Filled.Menu
-    "moreVert" -> Icons.Filled.MoreVert
-    "moreHoriz" -> Icons.Filled.MoreHoriz
+    "moreVert" -> NolaIcons.More
+    "moreHoriz" -> NolaIcons.More
     "notificationsOff" -> Icons.Filled.NotificationsOff
-    "notifications" -> Icons.Filled.Notifications
+    "notifications" -> NolaIcons.Bell
     "pause" -> Icons.Filled.Pause
     "payment" -> Icons.Filled.Payment
-    "person" -> Icons.Filled.Person
+    "person" -> NolaIcons.Person
     "phone" -> Icons.Filled.Phone
     "photo" -> Icons.Filled.Photo
-    "play" -> Icons.Filled.PlayArrow
+    "play" -> NolaIcons.Play
     "print" -> Icons.Filled.Print
-    "refresh" -> Icons.Filled.Refresh
+    "refresh" -> NolaIcons.Refresh
     "rewind" -> Icons.Filled.FastRewind
-    "search" -> Icons.Filled.Search
+    "search" -> NolaIcons.Search
     "send" -> Icons.AutoMirrored.Filled.Send
-    "settings" -> Icons.Filled.Settings
-    "share" -> Icons.Filled.Share
+    "settings" -> NolaIcons.Settings
+    "share" -> NolaIcons.Share
     "shoppingCart" -> Icons.Filled.ShoppingCart
     "skipNext" -> Icons.Filled.SkipNext
     "skipPrevious" -> Icons.Filled.SkipPrevious
     "star" -> Icons.Filled.Star
     "starHalf" -> Icons.AutoMirrored.Filled.StarHalf
     "starOff" -> Icons.Filled.StarBorder
-    "stop" -> Icons.Filled.Stop
+    "stop" -> NolaIcons.Stop
     "upload" -> Icons.Filled.FileUpload
-    "visibility" -> Icons.Filled.Visibility
-    "visibilityOff" -> Icons.Filled.VisibilityOff
+    "visibility" -> NolaIcons.Eye
+    "visibilityOff" -> NolaIcons.EyeOff
     "volumeDown" -> Icons.AutoMirrored.Filled.VolumeDown
     "volumeMute" -> Icons.AutoMirrored.Filled.VolumeMute
     "volumeOff" -> Icons.AutoMirrored.Filled.VolumeOff
     "volumeUp" -> Icons.AutoMirrored.Filled.VolumeUp
-    "warning" -> Icons.Filled.Warning
+    "warning" -> NolaIcons.Warning
     else -> null
 }
 

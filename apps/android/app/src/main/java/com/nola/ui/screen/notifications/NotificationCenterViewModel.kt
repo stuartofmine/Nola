@@ -83,6 +83,9 @@ class NotificationCenterViewModel @Inject constructor(
         loadPreferences()
     }
 
+    /** A save in progress already returns the latest preferences. */
+    fun follow() { if (!_uiState.value.isSaving) loadPreferences() }
+
     fun loadPreferences() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = !it.hasLoaded, hasError = false) }

@@ -25,7 +25,7 @@ use crate::file_pipeline::{path_within_workspace, resolve_path};
 #[cfg(unix)]
 use crate::process_util::child_exited_without_reap;
 use crate::process_util::{
-    configure_process_group, finish_pipe_readers, kill_process_group, prune_exited_entries,
+    configure_unattended, finish_pipe_readers, kill_process_group, prune_exited_entries,
 };
 use crate::runtime_manager::{RuntimeEnvironmentSpec, RuntimeManager};
 use crate::sandbox::{build_shell_command_with_env_root, os_sandbox_would_apply};
@@ -458,7 +458,7 @@ impl ShellExecutionPipeline {
     }
 
     fn spawn_background(&self, mut cmd: std::process::Command, raw_command: &str, owner: &str, expected_duration_secs: u64) -> Result<String, String> {
-        configure_process_group(&mut cmd);
+        configure_unattended(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("failed to spawn background command: {e}"))?;
         let (pid, started_at) = (child.id(), Instant::now());
@@ -688,7 +688,7 @@ impl ToolHandler for BashTool {
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string" },
+                        "command": { "type": "string", "description": "Runs without a terminal and with empty input. Use pty_exec for a program that asks questions." },
                         "description": { "type": "string", "description": "Short natural-language summary of what this command does (shown to the user)" },
                         "cwd": { "type": "string", "description": "Optional working directory" },
                         "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120, max 1800)" },
@@ -812,7 +812,7 @@ impl ToolHandler for BashTool {
             };
         }
 
-        configure_process_group(&mut cmd);
+        configure_unattended(&mut cmd);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,

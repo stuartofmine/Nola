@@ -242,7 +242,7 @@ struct MacWorkerSettings: View {
                 HStack {
                     let message = readFailed ? workerLabel("workerCheckFailed") : workerLabel(error)
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 6)
                     if readFailed || error == "shareFailed" {
                         Button(workerLabel("refresh")) { Task { await refresh() } }.disabled(checking || busy)
@@ -336,7 +336,7 @@ struct MacWorkerSettings: View {
             Task { await perform(value ? "start" : "stop") }
         })) {
             Label(workerStatusLabel(info), systemImage: info.connected ? "checkmark.circle.fill" : "network")
-                .foregroundStyle(info.connected ? Color.green : Color.primary)
+                .foregroundStyle(info.connected ? MacDesignColor.success : Color.primary)
         }
         .toggleStyle(.macSwitch)
         .disabled(info.desktop != true || shareDraft != nil)
@@ -507,7 +507,7 @@ struct MacWorkerSettings: View {
                     Text(workerLabel(source + "Note"))
                         .foregroundStyle(.primary)
                         .padding(source == "delegated" ? 10 : 0)
-                        .background(Color.orange.opacity(source == "delegated" ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 10))
+                        .background(MacDesignColor.warning.opacity(source == "delegated" ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 10))
                 }
                 Text(workerLabel("workerAuto")).foregroundStyle(.primary)
             }.font(.body).fixedSize(horizontal: false, vertical: true)

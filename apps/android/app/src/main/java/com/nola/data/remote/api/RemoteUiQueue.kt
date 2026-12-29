@@ -1,5 +1,6 @@
 package com.nola.data.remote.api
 
+import com.nola.core.NolaJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -9,7 +10,7 @@ data class RemoteUiQueueHead(val command_id: String, val kind: String,
 data class RemoteUiQueueState(val head: RemoteUiQueueHead?, val dispatch: RemoteSubmissionReceipt?)
 fun decodeRemoteUiQueue(value: JsonObject, host: String, client: String, conversation: String): RemoteUiQueueState {
     require(value.keys == setOf("head", "dispatch"))
-    val head = Json.decodeFromString<RemoteUiQueueHead?>(value.getValue("head").toString())
+    val head = NolaJson.Default.decodeFromString<RemoteUiQueueHead?>(value.getValue("head").toString())
     if (head != null) {
         require(head.command_id.isNotBlank() && (head.lease_owner == null) == (head.lease_until_ms == null))
         require(head.kind in setOf("user_input", "active_submission", "permission_policy", "task_terminal", "task_guidance"))

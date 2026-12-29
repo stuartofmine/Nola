@@ -20,6 +20,7 @@ use base64::Engine as _;
 use nola_engine::{AgentEngine, AgentEvent, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller};
 use nola_store::{Store, Vault, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{SandboxMode, ToolContext};
+use nola_types::commands::{find_slash_command, slash_commands, MESSAGES};
 use nola_types::{
     new_id, now_ms, FrozenSystemBlock, HostCapabilities, MediaAttachment, MessagingChannel,
     ModelProtocol, ModelRouteConfig, ResourceEffect, ResourceOperation,
@@ -1755,12 +1756,26 @@ fn expand_tilde_path(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+/// The column of a channel's language in the shared command texts.
+fn im_text_column(locale: &str) -> usize {
+    match locale {
+        "zh-Hans" => 1, "zh-Hant" => 2, "ja" => 3, "ko" => 4,
+        "de" => 5, "es" => 6, "fr" => 7, "ru" => 8, _ => 0,
+    }
+}
+
 fn im_slash_command_menu(locale: &str) -> String {
-    im_t(locale, ["Nola IM 命令列表：\n/command [命令] [参数] — 显示此菜单或执行命令（别名：/cmd、/commands、/help）\n/status — 查看当前渠道、会话、模型、语言与工作区\n/model [编号|模型ID] — 查看当前模型或切换模型（/model default 恢复默认）\n/lang [语言代码] — 查看或切换回复语言（/lang default 恢复默认）\n/new — 为当前聊天开启新会话（别名：/clear）\n/sessions — 列出最近的 Nola 会话\n/use <id> — 切换到已有会话（完整 ID 或前缀）\n/history [n] — 查看当前会话最近 N 条消息（默认 10，最多 30）\n/compact — 立即压缩当前会话上下文\n/workspace [路径] — 查看或切换当前聊天的工作区目录\n/skills — 列出已安装的技能\n/memory [关键词] — 搜索或列出最近的记忆\n/goals — 列出活跃目标\n/mcp — 列出已配置的 MCP 服务器\n/tools [关键词] — 列出可用工具", "Nola IM 指令清單：\n/command [指令] [參數] — 顯示此選單或執行指令（別名：/cmd、/commands、/help）\n/status — 檢視目前頻道、工作階段、模型、語言與工作區\n/model [編號|模型ID] — 檢視目前模型或切換模型（/model default 恢復預設）\n/lang [語言代碼] — 檢視或切換回覆語言（/lang default 恢復預設）\n/new — 為目前聊天開啟新工作階段（別名：/clear）\n/sessions — 列出最近的 Nola 工作階段\n/use <id> — 切換至既有工作階段（完整 ID 或前綴）\n/history [n] — 檢視目前工作階段最近 N 則訊息（預設 10，最多 30）\n/compact — 立即壓縮目前工作階段上下文\n/workspace [路徑] — 檢視或切換目前聊天的工作區目錄\n/skills — 列出已安裝的技能\n/memory [關鍵字] — 搜尋或列出最近的記憶\n/goals — 列出進行中目標\n/mcp — 列出已設定的 MCP 伺服器\n/tools [關鍵字] — 列出可用工具", "Nola IM コマンド一覧：\n/command [名前] [引数] — このメニューを表示またはコマンドを実行（別名: /cmd, /commands, /help）\n/status — 現在のチャンネル・セッション・モデル・言語・ワークスペースを表示\n/model [番号|モデルID] — 現在のモデルを確認または切替（/model default で既定に戻す）\n/lang [言語コード] — 言語を確認または切替（/lang default で既定に戻す）\n/new — このチャットで新しいセッションを開始（別名: /clear）\n/sessions — 最近の Nola セッションを一覧表示\n/use <id> — 既存のセッションに切替（完全 ID または先頭一致）\n/history [n] — 現在のセッションの直近 N 件のメッセージを表示（既定 10、最大 30）\n/compact — 現在のセッションコンテキストを圧縮\n/workspace [パス] — ワークスペースディレクトリを表示または切替\n/skills — インストール済みスキルを一覧表示\n/memory [クエリ] — 最近の記憶を検索または一覧表示\n/goals — アクティブな目標を一覧表示\n/mcp — 設定済み MCP サーバーを一覧表示\n/tools [クエリ] — 利用可能なツールを一覧表示", "Nola IM 명령어 목록:\n/command [이름] [인수] — 이 메뉴 표시 또는 명령 실행 (별칭: /cmd, /commands, /help)\n/status — 현재 채널, 세션, 모델, 언어 및 워크스페이스 표시\n/model [번호|모델ID] — 현재 모델 확인 또는 전환 (/model default 로 기본값 복원)\n/lang [언어코드] — 응답 언어 확인 또는 전환 (/lang default 로 기본값 복원)\n/new — 이 채팅에서 새 세션 시작 (별칭: /clear)\n/sessions — 최근 Nola 세션 목록\n/use <id> — 기존 세션으로 전환 (전체 ID 또는 접두사)\n/history [n] — 현재 세션의 최근 N개 메시지 표시 (기본 10, 최대 30)\n/compact — 현재 세션 컨텍스트 즉시 압축\n/workspace [경로] — 워크스페이스 디렉터리 표시 또는 전환\n/skills — 설치된 스킬 목록\n/memory [검색어] — 최근 메모리 검색 또는 목록\n/goals — 활성 목표 목록\n/mcp — 구성된 MCP 서버 목록\n/tools [검색어] — 사용 가능한 도구 목록", "Nola IM-Befehle:\n/command [Name] [Args] — Dieses Menü anzeigen oder Befehl ausführen (Alias: /cmd, /commands, /help)\n/status — Kanal, Sitzung, Modell, Sprache & Arbeitsbereich anzeigen\n/model [Nr|Modell-ID] — Aktives Modell anzeigen oder wechseln (/model default für Standard)\n/lang [Code] — Sprache anzeigen oder wechseln (/lang default für Standard)\n/new — Neue Sitzung für diesen Chat starten (Alias: /clear)\n/sessions — Letzte Nola-Sitzungen auflisten\n/use <id> — Zu vorhandener Sitzung wechseln (volle ID oder Präfix)\n/history [n] — Letzte N Nachrichten dieser Sitzung anzeigen (Standard 10, max. 30)\n/compact — Aktuellen Sitzungskontext jetzt komprimieren\n/workspace [Pfad] — Arbeitsverzeichnis anzeigen oder wechseln\n/skills — Installierte Skills auflisten\n/memory [Suche] — Erinnerungen durchsuchen oder auflisten\n/goals — Aktive Ziele auflisten\n/mcp — Konfigurierte MCP-Server auflisten\n/tools [Suche] — Verfügbare Werkzeuge auflisten", "Comandos IM de Nola:\n/command [nombre] [args] — Mostrar este menú o ejecutar un comando (alias: /cmd, /commands, /help)\n/status — Ver canal, sesión, modelo, idioma y espacio de trabajo\n/model [nº|ID] — Ver modelo activo o cambiarlo (/model default para restablecer)\n/lang [código] — Ver o cambiar idioma (/lang default para restablecer)\n/new — Iniciar una nueva sesión para este chat (alias: /clear)\n/sessions — Listar sesiones recientes de Nola\n/use <id> — Cambiar a una sesión existente (ID completo o prefijo)\n/history [n] — Mostrar los últimos N mensajes de esta sesión (predeterminado 10, máx. 30)\n/compact — Compactar ahora el contexto de la sesión actual\n/workspace [ruta] — Ver o cambiar el directorio de trabajo\n/skills — Listar habilidades instaladas\n/memory [consulta] — Buscar o listar memorias recientes\n/goals — Listar objetivos activos\n/mcp — Listar servidores MCP configurados\n/tools [consulta] — Listar herramientas disponibles", "Commandes IM Nola :\n/command [nom] [args] — Afficher ce menu ou exécuter une commande (alias : /cmd, /commands, /help)\n/status — Afficher le canal, la session, le modèle, la langue et l'espace de travail\n/model [n°|ID] — Afficher ou changer le modèle actif (/model default pour réinitialiser)\n/lang [code] — Afficher ou changer la langue (/lang default pour réinitialiser)\n/new — Démarrer une nouvelle session pour ce chat (alias : /clear)\n/sessions — Lister les sessions Nola récentes\n/use <id> — Basculer vers une session existante (ID complet ou préfixe)\n/history [n] — Afficher les N derniers messages (par défaut 10, max 30)\n/compact — Compacter le contexte de la session maintenant\n/workspace [chemin] — Afficher ou changer le répertoire de travail\n/skills — Lister les compétences installées\n/memory [requête] — Rechercher ou lister les mémoires récentes\n/goals — Lister les objectifs actifs\n/mcp — Lister les serveurs MCP configurés\n/tools [requête] — Lister les outils disponibles", "Команды Nola IM:\n/command [имя] [арг] — Показать меню или выполнить команду (синонимы: /cmd, /commands, /help)\n/status — Показать канал, сессию, модель, язык и рабочую папку\n/model [№|ID] — Показать активную модель или переключить (/model default для сброса)\n/lang [код] — Показать или сменить язык (/lang default для сброса)\n/new — Начать новую сессию для этого чата (синоним: /clear)\n/sessions — Список недавних сессий Nola\n/use <id> — Переключиться на существующую сессию (полный ID или префикс)\n/history [n] — Показать последние N сообщений сессии (по умолч. 10, макс. 30)\n/compact — Сжать контекст текущей сессии\n/workspace [путь] — Показать или сменить рабочую папку\n/skills — Список установленных навыков\n/memory [запрос] — Поиск или список недавних воспоминаний\n/goals — Список активных целей\n/mcp — Список настроенных серверов MCP\n/tools [запрос] — Список доступных инструментов", "Nola IM Commands:\n/command [name] [args] — Show this menu or run a command (alias: /cmd, /commands, /help)\n/status — Show current channel, session, model, language & workspace\n/model [index|id] — Show active model or switch model (/model default to reset)\n/lang [code] — Show or switch reply language (/lang default to reset)\n/new — Start a fresh session for this chat (alias: /clear)\n/sessions — List recent Nola sessions\n/use <id> — Bind this chat to an existing session (full ID or prefix)\n/history [n] — Show last N (default 10, max 30) messages in this session\n/compact — Compact current session context now\n/workspace [path] — Show or switch workspace directory for this chat\n/skills — List installed skills\n/memory [query] — Search or list recent memories\n/goals — List active goals\n/mcp — List configured MCP servers\n/tools [query] — List available tools"]).to_string()
+    let column = im_text_column(locale);
+    let mut lines = vec![im_t(locale, ["Nola 命令：", "Nola 指令：", "Nola のコマンド：", "Nola 명령어:", "Nola-Befehle:", "Comandos de Nola:", "Commandes de Nola :", "Команды Nola:", "Nola commands:"]).to_owned()];
+    lines.extend(slash_commands(MESSAGES).map(|command| {
+        let usage = format!("{} {}", command.name, command.arguments(MESSAGES)[column]);
+        format!("{} — {}", usage.trim_end(), command.text[column])
+    }));
+    lines.join("\n")
 }
 
 fn im_unknown_command_text(locale: &str, cmd_display: &str) -> String {
-    im_fmt(locale, ["未知命令「{cmd_display}」。发送 /command 或 /help 查看可用命令。", "未知指令「{cmd_display}」。傳送 /command 或 /help 檢視可用指令。", "不明なコマンド「{cmd_display}」です。/command または /help で利用可能なコマンドを確認してください。", "알 수 없는 명령어 '{cmd_display}'입니다. /command 또는 /help 로 사용 가능한 명령어를 확인하세요.", "Unbekannter Befehl '{cmd_display}'. Sende /command oder /help für verfügbare Befehle.", "Comando desconocido '{cmd_display}'. Envía /command o /help para ver los comandos disponibles.", "Commande inconnue « {cmd_display} ». Envoyez /command ou /help pour la liste des commandes.", "Неизвестная команда «{cmd_display}». Отправьте /command или /help для списка команд.", "Unknown command '{cmd_display}'. Send /command or /help to list available commands."], &[("cmd_display", &format!("{}", cmd_display))])
+    im_fmt(locale, ["未知命令「{cmd_display}」。发送 /help 查看可用命令。", "未知指令「{cmd_display}」。傳送 /help 檢視可用指令。", "不明なコマンド「{cmd_display}」です。/help で利用可能なコマンドを確認してください。", "알 수 없는 명령어 '{cmd_display}'입니다. /help 로 사용 가능한 명령어를 확인하세요.", "Unbekannter Befehl '{cmd_display}'. Sende /help für verfügbare Befehle.", "Comando desconocido '{cmd_display}'. Envía /help para ver los comandos disponibles.", "Commande inconnue « {cmd_display} ». Envoyez /help pour la liste des commandes.", "Неизвестная команда «{cmd_display}». Отправьте /help для списка команд.", "Unknown command '{cmd_display}'. Send /help to list available commands."], &[("cmd_display", &format!("{}", cmd_display))])
 }
 
 fn im_untitled_label(locale: &str) -> &'static str {
@@ -1841,9 +1856,8 @@ fn is_ascii_command_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
-/// Handle built-in IM slash commands (`/`, `/command`, `/help`, `/status`, `/model`, `/lang`,
-/// `/new`, `/clear`, `/sessions`, `/use`, `/history`, `/compact`, `/workspace`, `/skills`,
-/// `/memory`, `/goals`, `/mcp`, `/tools`) directly in the gateway without invoking an LLM turn.
+/// Answers the commands of `nola_types::commands` that work in messaging
+/// channels, without a model.
 pub fn try_handle_im_slash_command(
     store: &Store,
     channel: &MessagingChannel,
@@ -1907,9 +1921,11 @@ fn try_handle_im_slash_command_inner(
     };
     let cur_ws_str = || cur_ws.to_string_lossy().into_owned();
 
-    match cmd.as_str() {
-        "/help" => Some(im_slash_command_menu(locale)),
-        "/command" | "/commands" | "/cmd" => {
+    let Some(command) = find_slash_command(&cmd, MESSAGES) else {
+        return is_ascii_command_token(&cmd_name).then(|| im_unknown_command_text(locale, &cmd));
+    };
+    match command.name {
+        "/help" => {
             if arg.is_empty() || depth >= 2 {
                 Some(im_slash_command_menu(locale))
             } else {
@@ -1966,7 +1982,7 @@ fn try_handle_im_slash_command_inner(
                 ImModelMatch::NotFound => Some(im_fmt(locale, ["未找到模型「{arg}」。请发送 /model 查看可用模型列表。", "找不到模型「{arg}」。請傳送 /model 檢視可用模型清單。", "モデル「{arg}」が見つかりません。/model で利用可能なモデル一覧を確認してください。", "모델 '{arg}'을(를) 찾을 수 없습니다. /model 로 사용 가능한 모델 목록을 확인하세요.", "Modell '{arg}' nicht gefunden. Nutze /model für verfügbare Modelle.", "Modelo '{arg}' no encontrado. Usa /model para ver los modelos disponibles.", "Modèle « {arg} » introuvable. Utilisez /model pour lister les modèles disponibles.", "Модель «{arg}» не найдена. Отправьте /model для списка доступных моделей.", "Model '{arg}' not found. Run /model to list available models."], &[("arg", arg)])),
             }
         }
-        "/new" | "/clear" => {
+        "/new" => {
             let short: String = new_id().chars().take(8).collect();
             let next_sid = format!("{}_{}", default_channel_session_id(&channel.id, thread_id), short);
             match save_binding(next_sid.clone(), Some(cur_ws_str()), cur_locale_override, cur_model_override) {
@@ -1974,12 +1990,12 @@ fn try_handle_im_slash_command_inner(
                 Err(e) => Some(im_fmt(locale, ["开启新会话失败：{e}", "開啟新工作階段失敗：{e}", "新しいセッションの開始に失敗しました：{e}", "새 세션 시작 실패: {e}", "Neue Sitzung konnte nicht gestartet werden: {e}", "Error al iniciar nueva sesión: {e}", "Échec du démarrage d'une nouvelle session : {e}", "Не удалось начать новую сессию: {e}", "Failed to start new session: {e}"], &[("e", &e)])),
             }
         }
-        "/sessions" => {
+        "/resume" if arg.is_empty() => {
             let sessions = store.list_root_sessions(10).unwrap_or_default();
             if sessions.is_empty() {
                 return Some(im_t(locale, ["暂无已保存的会话。发送消息或运行 /new 开启新会话。", "尚無已儲存的工作階段。傳送訊息或執行 /new 開啟新工作階段。", "保存されたセッションはまだありません。メッセージを送信するか /new を実行してください。", "저장된 세션이 없습니다. 메시지를 보내거나 /new 를 실행하세요.", "Noch keine gespeicherten Sitzungen. Sende eine Nachricht oder /new.", "Aún no hay sesiones guardadas. Envía un mensaje o ejecuta /new.", "Aucune session enregistrée. Envoyez un message ou exécutez /new.", "Сохранённых сессий пока нет. Отправьте сообщение или выполните /new.", "No saved sessions yet. Send a message or run /new."]).to_string());
             }
-            let mut lines = vec![im_t(locale, ["最近会话（使用 /use <id> 切换）：", "最近工作階段（使用 /use <id> 切換）：", "最近のセッション（/use <id> で切替）：", "최근 세션 (/use <id> 로 전환):", "Letzte Sitzungen (/use <id> zum Wechseln):", "Sesiones recientes (usa /use <id> para cambiar):", "Sessions récentes (utilisez /use <id> pour basculer) :", "Недавние сессии (/use <id> для переключения):", "Recent sessions (use `/use <id>` to switch):"]).to_string()];
+            let mut lines = vec![im_t(locale, ["最近会话（使用 /resume <id> 切换）：", "最近工作階段（使用 /resume <id> 切換）：", "最近のセッション（/resume <id> で切替）：", "최근 세션 (/resume <id> 로 전환):", "Letzte Sitzungen (/resume <id> zum Wechseln):", "Sesiones recientes (usa /resume <id> para cambiar):", "Sessions récentes (utilisez /resume <id> pour basculer) :", "Недавние сессии (/resume <id> для переключения):", "Recent sessions (use `/resume <id>` to switch):"]).to_string()];
             let untitled = im_untitled_label(locale);
             for s in sessions {
                 let marker = if s.id == cur_sid { "* " } else { "  " };
@@ -1988,10 +2004,7 @@ fn try_handle_im_slash_command_inner(
             }
             Some(lines.join("\n"))
         }
-        "/use" => {
-            if arg.is_empty() {
-                return Some(im_t(locale, ["用法：/use <会话ID或前缀>", "用法：/use <工作階段ID或前綴>", "使い方：/use <セッションIDまたは先頭文字>", "사용법: /use <세션_ID_또는_접두사>", "Verwendung: /use <Sitzungs-ID_oder_Präfix>", "Uso: /use <id_de_sesión_o_prefijo>", "Utilisation : /use <id_de_session_ou_préfixe>", "Использование: /use <ID_сессии_или_префикс>", "Usage: /use <session_id_or_prefix>"]).to_string());
-            }
+        "/resume" => {
             let target = match store.get_session(arg).ok().flatten() {
                 Some(s) => Some(s),
                 None => {
@@ -2003,7 +2016,7 @@ fn try_handle_im_slash_command_inner(
                 }
             };
             let Some(sess) = target else {
-                return Some(im_fmt(locale, ["未找到会话「{arg}」。请运行 /sessions 查看可用会话。", "找不到工作階段「{arg}」。請執行 /sessions 檢視可用工作階段。", "セッション「{arg}」が見つかりません。/sessions で一覧を確認してください。", "세션 '{arg}'을(를) 찾을 수 없습니다. /sessions 로 목록을 확인하세요.", "Sitzung '{arg}' nicht gefunden. Nutze /sessions für verfügbare Sitzungen.", "Sesión '{arg}' no encontrada. Ejecuta /sessions para listar sesiones.", "Session « {arg} » introuvable. Exécutez /sessions pour la liste.", "Сессия «{arg}» не найдена. Выполните /sessions для списка сессий.", "Session '{arg}' not found. Run /sessions to list available sessions."], &[("arg", arg)]));
+                return Some(im_fmt(locale, ["未找到会话「{arg}」。请运行 /resume 查看可用会话。", "找不到工作階段「{arg}」。請執行 /resume 檢視可用工作階段。", "セッション「{arg}」が見つかりません。/resume で一覧を確認してください。", "세션 '{arg}'을(를) 찾을 수 없습니다. /resume 로 목록을 확인하세요.", "Sitzung '{arg}' nicht gefunden. Nutze /resume für verfügbare Sitzungen.", "Sesión '{arg}' no encontrada. Ejecuta /resume para listar sesiones.", "Session « {arg} » introuvable. Exécutez /resume pour la liste.", "Сессия «{arg}» не найдена. Выполните /resume для списка сессий.", "Session '{arg}' not found. Run /resume to list available sessions."], &[("arg", arg)]));
             };
             let next_ws = if sess.workspace_root.is_empty() { cur_ws_str() } else { sess.workspace_root.clone() };
             if !Path::new(&next_ws).is_dir() {
@@ -2062,108 +2075,21 @@ fn try_handle_im_slash_command_inner(
                 Err(e) => Some(im_fmt(locale, ["切换工作区失败：{e}", "切換工作區失敗：{e}", "ワークスペースの切替に失敗しました：{e}", "워크스페이스 전환 실패: {e}", "Arbeitsbereich konnte nicht gewechselt werden: {e}", "Error al cambiar el espacio de trabajo: {e}", "Échec du changement d'espace de travail : {e}", "Не удалось сменить рабочую папку: {e}", "Failed to switch workspace: {e}"], &[("e", &e)])),
             }
         }
-        "/skills" => {
-            let skills = crate::skills::discover_skills_detailed(store, &cur_ws, user_home_dir().as_deref());
-            if skills.is_empty() {
-                return Some(im_t(locale, ["暂无已安装的技能。", "尚無已安裝的技能。", "インストール済みのスキルはありません。", "설치된 스킬이 없습니다.", "Keine Skills installiert.", "No hay habilidades instaladas.", "Aucune compétence installée.", "Навыки не установлены.", "No skills installed."]).to_string());
-            }
-            let total = skills.len();
-            let (on_lbl, off_lbl) = im_t(locale, [("启用", "停用"), ("啟用", "停用"), ("有効", "無効"), ("켜짐", "꺼짐"), ("an", "aus"), ("activo", "inactivo"), ("activé", "désactivé"), ("вкл", "выкл"), ("on", "off")]);
-            let mut lines = vec![im_fmt(locale, ["已安装技能（{total}）：", "已安裝技能（{total}）：", "インストール済みスキル（{total}）：", "설치된 스킬 ({total}):", "Installierte Skills ({total}):", "Habilidades instaladas ({total}):", "Compétences installées ({total}) :", "Установленные навыки ({total}):", "Installed skills ({total}):"], &[("total", &total.to_string())])];
-            for sk in skills.into_iter().take(25) {
-                let name = first_str(&sk, &["name", "id"]).unwrap_or("unnamed");
-                let status = if sk.get("enabled").and_then(Value::as_bool).unwrap_or(true) { on_lbl } else { off_lbl };
-                let desc = sk.get("description").and_then(Value::as_str).unwrap_or("").trim();
-                lines.push(if desc.is_empty() { format!("• {name} [{status}]") } else { format!("• {name} [{status}] — {}", truncate_preview(desc, 80)) });
-            }
-            if total > 25 {
-                lines.push(im_more_items_text(locale, total - 25));
-            }
-            Some(lines.join("\n"))
+        _ => {
+            let lists = crate::command_lists::Lists { language: im_text_column(locale), rows: 25, detail: 80 };
+            let shown = nola_store::conversation_access::bot_capabilities(store, &cur_sid).and_then(|limits| {
+                let home = user_home_dir();
+                let suite = || Arc::new(crate::ModulesSuite::new(store.clone(), cur_ws.clone(), home.clone()));
+                match command.name {
+                    "/skills" => lists.skills(store, &cur_ws, home.as_deref(), &limits),
+                    "/mcp" => lists.mcp(store, &cur_ws, &limits),
+                    "/memory" => lists.memory(store, arg),
+                    "/goal" => lists.goals(&suite()),
+                    _ => Ok(lists.tools(&suite().tool_registry().search_specs(arg))),
+                }
+            });
+            Some(shown.unwrap_or_else(|_| im_t(locale, ["无法读取数据，请重试。", "無法讀取資料，請重試。", "データを読み込めません。もう一度お試しください。", "데이터를 읽을 수 없습니다. 다시 시도하세요.", "Daten konnten nicht gelesen werden. Versuche es erneut.", "No se pudieron leer los datos. Inténtalo de nuevo.", "Impossible de lire les données. Réessayez.", "Не удалось прочитать данные. Повторите попытку.", "Could not read the data. Try again."]).to_owned()))
         }
-        "/memory" => {
-            let items = store.search_memory(arg, None, 10).unwrap_or_default();
-            if items.is_empty() {
-                return Some(if arg.is_empty() {
-                    im_t(locale, ["暂无已保存的记忆。", "尚無已儲存的記憶。", "保存された記憶はまだありません。", "저장된 메모리가 없습니다.", "Noch keine gespeicherten Erinnerungen.", "Aún no hay memorias guardadas.", "Aucune mémoire enregistrée pour l'instant.", "Сохранённых воспоминаний пока нет.", "No saved memories yet."]).to_string()
-                } else {
-                    im_fmt(locale, ["未找到匹配「{arg}」的记忆。", "找不到符合「{arg}」的記憶。", "「{arg}」に一致する記憶はありません。", "'{arg}'와 일치하는 메모리가 없습니다.", "Keine Erinnerungen zu '{arg}' gefunden.", "No se encontraron memorias para '{arg}'.", "Aucune mémoire correspondant à « {arg} ».", "Воспоминания по запросу «{arg}» не найдены.", "No memories matched '{arg}'."], &[("arg", arg)])
-                });
-            }
-            let n = items.len().to_string();
-            let header = if arg.is_empty() {
-                im_fmt(locale, ["最近记忆（{n}）：", "最近記憶（{n}）：", "最近の記憶（{n}）：", "최근 메모리 ({n}):", "Letzte Erinnerungen ({n}):", "Memorias recientes ({n}):", "Mémoires récentes ({n}) :", "Недавние воспоминания ({n}):", "Recent memories ({n}):"], &[("n", &n)])
-            } else {
-                im_fmt(locale, ["匹配「{arg}」的记忆（{n}）：", "符合「{arg}」的記憶（{n}）：", "「{arg}」に一致する記憶（{n}）：", "'{arg}' 검색 결과 ({n}):", "Erinnerungen zu '{arg}' ({n}):", "Memorias para '{arg}' ({n}):", "Mémoires pour « {arg} » ({n}) :", "Воспоминания по «{arg}» ({n}):", "Memories matching '{arg}' ({n}):"], &[("arg", arg), ("n", &n)])
-            };
-            let untitled = im_untitled_label(locale);
-            let mut lines = vec![header];
-            for m in items {
-                let title = if m.title.trim().is_empty() { untitled } else { m.title.trim() };
-                lines.push(format!("• {title}: {}", truncate_preview(&m.content, 100)));
-            }
-            Some(lines.join("\n"))
-        }
-        "/goals" => {
-            let goals: Vec<crate::goals_sops::GoalRecord> = store.list_module_records(crate::goals_sops::KIND_GOAL).unwrap_or_default();
-            if goals.is_empty() {
-                return Some(im_t(locale, ["暂未配置目标。", "尚未設定目標。", "設定された目標はありません。", "설정된 목표가 없습니다.", "Keine Ziele konfiguriert.", "No hay objetivos configurados.", "Aucun objectif configuré.", "Цели не настроены.", "No goals configured."]).to_string());
-            }
-            let active: Vec<_> = goals
-                .iter()
-                .filter(|g| matches!(g.status, nola_types::GoalStatus::Pending | nola_types::GoalStatus::Running | nola_types::GoalStatus::Paused))
-                .collect();
-            let list: Vec<_> = if active.is_empty() { goals.iter().take(15).collect() } else { active.into_iter().take(15).collect() };
-            let mut lines = vec![im_fmt(locale, ["目标列表（显示 {shown} / 共 {total}）：", "目標清單（顯示 {shown} / 共 {total}）：", "目標一覧（{shown} / 全 {total} 件）：", "목표 ({shown} / 전체 {total}):", "Ziele ({shown} angezeigt / {total} gesamt):", "Objetivos ({shown} mostrados / {total} en total):", "Objectifs ({shown} affichés / {total} au total) :", "Цели (показано {shown} из {total}):", "Goals ({shown} shown / {total} total):"], &[("shown", &list.len().to_string()), ("total", &goals.len().to_string())])];
-            for g in list {
-                lines.push(format!("• [{}] {} — {}", format!("{:?}", g.status).to_ascii_lowercase(), g.title.trim(), truncate_preview(&g.objective, 80)));
-            }
-            Some(lines.join("\n"))
-        }
-        "/mcp" => {
-            let servers = store.mcp_records().unwrap_or_default();
-            if servers.is_empty() {
-                return Some(im_t(locale, ["暂未配置 MCP 服务器。", "尚未設定 MCP 伺服器。", "設定された MCP サーバーはありません。", "구성된 MCP 서버가 없습니다.", "Keine MCP-Server konfiguriert.", "No hay servidores MCP configurados.", "Aucun serveur MCP configuré.", "Серверы MCP не настроены.", "No MCP servers configured."]).to_string());
-            }
-            let (en_lbl, dis_lbl) = im_t(locale, [("已启用", "已停用"), ("已啟用", "已停用"), ("有効", "無効"), ("활성", "비활성"), ("aktiv", "deaktiviert"), ("habilitado", "deshabilitado"), ("activé", "désactivé"), ("вкл", "откл"), ("enabled", "disabled")]);
-            let mut lines = vec![im_fmt(locale, ["MCP 服务器（{total}）：", "MCP 伺服器（{total}）：", "MCP サーバー（{total}）：", "MCP 서버 ({total}):", "MCP-Server ({total}):", "Servidores MCP ({total}):", "Serveurs MCP ({total}) :", "Серверы MCP ({total}):", "MCP servers ({total}):"], &[("total", &servers.len().to_string())])];
-            for rec in servers.into_iter().take(25) {
-                let cfg = rec.config;
-                let status = if cfg.enabled { en_lbl } else { dis_lbl };
-                let target = cfg.url.as_deref().or(cfg.command.as_deref()).unwrap_or("");
-                lines.push(if target.is_empty() { format!("• {} [{status}]", cfg.name) } else { format!("• {} [{status}] — {}", cfg.name, truncate_preview(target, 70)) });
-            }
-            Some(lines.join("\n"))
-        }
-        "/tools" => {
-            let suite = Arc::new(crate::ModulesSuite::new(store.clone(), cur_ws.clone(), user_home_dir()));
-            let registry = suite.tool_registry();
-            let mut specs = if arg.is_empty() { registry.all_specs() } else { registry.search_specs(arg) };
-            specs.sort_by(|a, b| a.schema.name.cmp(&b.schema.name));
-            if specs.is_empty() {
-                return Some(if arg.is_empty() {
-                    im_t(locale, ["暂无可用工具。", "尚無可用工具。", "利用可能なツールはありません。", "사용 가능한 도구가 없습니다.", "Keine Werkzeuge verfügbar.", "No hay herramientas disponibles.", "Aucun outil disponible.", "Доступных инструментов нет.", "No tools available."]).to_string()
-                } else {
-                    im_fmt(locale, ["未找到匹配「{arg}」的工具。", "找不到符合「{arg}」的工具。", "「{arg}」に一致するツールはありません。", "'{arg}'와 일치하는 도구가 없습니다.", "Keine Werkzeuge zu '{arg}' gefunden.", "No se encontraron herramientas para '{arg}'.", "Aucun outil correspondant à « {arg} ».", "Инструменты по запросу «{arg}» не найдены.", "No tools matched '{arg}'."], &[("arg", arg)])
-                });
-            }
-            let total = specs.len();
-            let total_s = total.to_string();
-            let header = if arg.is_empty() {
-                im_fmt(locale, ["可用工具（{total}）：", "可用工具（{total}）：", "利用可能なツール（{total}）：", "사용 가능한 도구 ({total}):", "Verfügbare Werkzeuge ({total}):", "Herramientas disponibles ({total}):", "Outils disponibles ({total}) :", "Доступные инструменты ({total}):", "Available tools ({total}):"], &[("total", &total_s)])
-            } else {
-                im_fmt(locale, ["匹配「{arg}」的工具（{total}）：", "符合「{arg}」的工具（{total}）：", "「{arg}」に一致するツール（{total}）：", "'{arg}' 일치 도구 ({total}):", "Werkzeuge zu '{arg}' ({total}):", "Herramientas para '{arg}' ({total}):", "Outils pour « {arg} » ({total}) :", "Инструменты по «{arg}» ({total}):", "Tools matching '{arg}' ({total}):"], &[("arg", arg), ("total", &total_s)])
-            };
-            let mut lines = vec![header];
-            for sp in specs.into_iter().take(25) {
-                lines.push(format!("• {} — {}", sp.schema.name, truncate_preview(&sp.schema.description, 70)));
-            }
-            if total > 25 {
-                lines.push(im_fmt(locale, ["… 还有 {more} 个。使用 /tools <关键词> 筛选。", "… 還有 {more} 個。使用 /tools <關鍵字> 篩選。", "… 他 {more} 件。/tools <クエリ> で絞り込めます。", "… 외 {more}개. /tools <검색어> 로 필터링하세요.", "… und {more} weitere. Nutze /tools <Suche> zum Filtern.", "… y {more} más. Usa /tools <consulta> para filtrar.", "… et {more} autres. Utilisez /tools <requête> pour filtrer.", "… и ещё {more}. Используйте /tools <запрос> для фильтрации.", "… and {more} more. Use `/tools <query>` to filter."], &[("more", &(total - 25).to_string())]));
-            }
-            Some(lines.join("\n"))
-        }
-        _ => is_ascii_command_token(&cmd_name).then(|| im_unknown_command_text(locale, &format!("/{cmd_name}"))),
     }
 }
 
@@ -2562,26 +2488,8 @@ fn telegram_api_url(api_base: &str, bot_token: &str, method: &str) -> String {
 
 fn telegram_register_bot_commands(api_base: &str, bot_token: &str) {
     let Ok(client) = im_http_client(Duration::from_secs(10)) else { return };
-    const CMDS: &[(&str, &str)] = &[
-        ("command", "Show command menu or run /command <name>"),
-        ("help", "Show available IM commands"),
-        ("status", "Show current session, model & workspace"),
-        ("model", "Show active model or switch model"),
-        ("lang", "Show or switch reply language"),
-        ("new", "Start a fresh session for this chat"),
-        ("clear", "Clear chat context (start fresh session)"),
-        ("sessions", "List recent Nola sessions"),
-        ("use", "Switch to an existing session by ID"),
-        ("history", "Show recent messages in this session"),
-        ("compact", "Compact current session context now"),
-        ("workspace", "Show or switch workspace directory"),
-        ("skills", "List installed skills"),
-        ("memory", "Search or list recent memories"),
-        ("goals", "List active goals"),
-        ("mcp", "List configured MCP servers"),
-        ("tools", "List available tools"),
-    ];
-    let commands: Vec<Value> = CMDS.iter().map(|(c, d)| json!({ "command": c, "description": d })).collect();
+    let commands: Vec<Value> = slash_commands(MESSAGES)
+        .map(|command| json!({ "command": command.name.trim_start_matches('/'), "description": command.text[0] })).collect();
     let _ = client.post(telegram_api_url(api_base, bot_token, "setMyCommands")).json(&json!({ "commands": commands })).send();
 }
 

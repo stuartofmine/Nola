@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,6 +37,7 @@ import com.nola.ui.components.nolaTween
 import com.nola.ui.navigation.NolaScaffold
 import com.nola.ui.screen.models.ConnectionSection
 import com.nola.ui.screen.onboarding.OnboardingScreen
+import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.NolaTheme
 import com.nola.util.DiagnosticLog
 import dagger.Lazy
@@ -111,7 +110,7 @@ class MainActivity : ComponentActivity() {
                         startup == Startup.Unavailable -> Surface(Modifier.fillMaxSize()) {
                             Box(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
                                 NolaEmptyState(
-                                    icon = Icons.Filled.ErrorOutline,
+                                    icon = NolaIcons.Error,
                                     title = stringResource(R.string.startup_data_unavailable),
                                     message = stringResource(R.string.startup_data_recovery),
                                 ) {

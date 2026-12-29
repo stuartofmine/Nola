@@ -170,22 +170,22 @@
     .preview-box, .bp-sub, .bp-item { gap: 6px; }
     .bp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .bp-item strong { min-width: 0; overflow-wrap: anywhere; }
-    h3 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
+    h3 { margin: 0; font-size: var(--text-caption); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
     .bp-status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-    .bp-stat, .bp-item { padding: 12px 14px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); font-size: 12px; }
+    .bp-stat, .bp-item { padding: 12px 14px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); font-size: var(--text-caption); }
     .bp-stat { gap: 2px; }
-    .bp-stat span { font-size: 11px; color: var(--muted); }
+    .bp-stat span { font-size: var(--text-micro); color: var(--muted); }
     .bp-stat strong.connected { color: var(--success); }
     .browser-iframe { width: 100%; height: 180px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--canvas); }
     .browser-iframe.expanded { height: 360px; }
-    .bp-sub-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+    .bp-sub-label { font-size: var(--text-micro); font-weight: 600; color: var(--muted); }
     .bp-list { list-style: none; margin: 0; padding: 0; }
-    .bp-item a { font-size: 11.5px; overflow-wrap: anywhere; }
+    .bp-item a { font-size: var(--text-caption); overflow-wrap: anywhere; }
     .bp-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
-    .bp-btn, .bp-link-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 4px 12px; font-size: 11.5px; font-weight: 500; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); text-decoration: none; cursor: pointer; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+    .bp-btn, .bp-link-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 4px 12px; font-size: var(--text-caption); font-weight: 500; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); text-decoration: none; cursor: pointer; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .bp-btn:hover:not(:disabled), .bp-link-btn:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
-    .bp-muted { margin: 0; font-size: 12px; color: var(--muted); }
-    .bp-guidance { margin: 0; font-size: 13px; line-height: 1.55; color: var(--content); }
-    .bp-error { margin: 0; padding: 10px 12px; border: 1px solid var(--danger-border); background: var(--danger-bg); border-radius: 14px; color: var(--danger); font-size: 12px; }
+    .bp-muted { margin: 0; font-size: var(--text-caption); color: var(--muted); }
+    .bp-guidance { margin: 0; font-size: var(--text-detail); line-height: 1.55; color: var(--content); }
+    .bp-error { margin: 0; padding: 10px 12px; border: 1px solid var(--danger-border); background: var(--danger-bg); border-radius: 14px; color: var(--danger); font-size: var(--text-caption); }
     @media (pointer: coarse), (max-width: 760px) { .bp-btn, .bp-link-btn { min-height: 44px; } }
 </style>

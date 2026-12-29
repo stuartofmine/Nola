@@ -74,6 +74,8 @@ impl ModulesSuite {
                     }
                 }
             }
+            let color = nola_types::identity_color::identity_color(object.get("color").and_then(Value::as_str), id);
+            object.insert("color".into(), json!(color));
             let incoming_defaults = field("defaults").and_then(Value::as_object);
             let explicit_execution_backend = field("execution_backend").or_else(|| field("executionBackend"));
             for (snake_key, camel_key) in [
@@ -203,7 +205,7 @@ impl ModulesSuite {
 /// Seven built-in expert role templates (`architect`, `reviewer`, `debugger`,
 /// `researcher`, `writer`, `planner`, `security`) for AgentRoom / CLI / Web UI.
 pub fn built_in_role_templates() -> Vec<Value> {
-    vec![
+    let mut templates = vec![
         json!({
             "id": "architect",
             "name": "System Architect",
@@ -312,7 +314,11 @@ pub fn built_in_role_templates() -> Vec<Value> {
             "system_prompt": "You are a security auditor. Check trust boundaries, fail-closed auth, path traversal, command injection, SSRF, secret redaction, and least privilege.",
             "suggested_tools": ["codebase_text_search", "codebase_read_symbol", "read_file", "grep"]
         }),
-    ]
+    ];
+    for template in &mut templates {
+        template["color"] = json!(nola_types::identity_color::identity_color(None, template["id"].as_str().unwrap_or_default()));
+    }
+    templates
 }
 
 /// Extract `@ExpertName` mentions from a room message.

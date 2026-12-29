@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.activity
 
-import android.text.format.DateUtils
+import com.nola.ui.components.nolaRelativeTime
+import com.nola.ui.components.NolaRadius
+import com.nola.ui.components.NolaFilterBar
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,12 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,6 +36,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
+import com.nola.data.local.OnCoreChange
 import com.nola.domain.model.ConversationTitlePresentationPolicy
 import com.nola.ui.components.MarkdownRenderer
 import com.nola.ui.components.NolaBadge
@@ -57,6 +54,7 @@ import com.nola.ui.components.nolaPageGutter
 import com.nola.ui.screen.chat.TaskExecutionTargetPill
 import com.nola.ui.screen.chat.formatTaskExecutionTarget
 import com.nola.ui.theme.NolaContinuousShape
+import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.nolaSurface
 import java.text.DateFormat
 import java.util.Date
@@ -66,18 +64,15 @@ internal fun WorkbenchHeader(
     library: Boolean, switchSection: () -> Unit, refresh: () -> Unit, refreshEnabled: Boolean,
     onOpenPlans: (() -> Unit)?, pending: Int = 0,
 ) {
-    Row(
-        Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter(), vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = nolaPageGutter())) {
+        NolaRootPageTitle(stringResource(R.string.tab_workbench)) { ActivityActions(refresh, refreshEnabled, onOpenPlans) }
         NolaSlidingTabs(
             items = listOf(false, true), selected = library,
             title = { stringResource(if (it) R.string.tab_information else R.string.tab_activity) },
             tag = { if (it) "workbench.library" else "workbench.activity" },
             count = { if (it) 0 else pending },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
         ) { if (it != library) switchSection() }
-        ActivityActions(refresh, refreshEnabled, onOpenPlans)
     }
 }
 
@@ -85,7 +80,7 @@ internal fun WorkbenchHeader(
 private fun ActivityActions(refresh: () -> Unit, refreshEnabled: Boolean, onOpenPlans: (() -> Unit)?) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = refresh, enabled = refreshEnabled, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh), Modifier.size(19.dp))
+            Icon(NolaIcons.Refresh, stringResource(R.string.common_refresh), Modifier.size(19.dp))
         }
         if (onOpenPlans != null) {
             IconButton(onClick = onOpenPlans, modifier = Modifier.size(48.dp)) {
@@ -116,6 +111,7 @@ internal fun ActivityScreen(
         viewModel.resume(source, needsResponse, "", section)
         onPauseOrDispose { }
     }
+    OnCoreChange("activity", "automations", "goals") { viewModel.follow() }
     val fallbackTitle = stringResource(R.string.conversation_untitled)
     val sections = remember(state.entries) { state.entries.groupBy { it.section } }
     val allAttentionEntries = sections["attention"].orEmpty()
@@ -154,7 +150,7 @@ internal fun ActivityScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "activity_controls", contentType = "controls") {
-                NolaSlidingTabs(
+                NolaFilterBar(
                     items = listOf("all", "attention", "running", "automation"),
                     selected = selectedTab,
                     title = { section ->
@@ -185,7 +181,7 @@ internal fun ActivityScreen(
                         else -> R.string.activity_empty
                     }
                     NolaEmptyState(
-                        icon = if (selectedTab == "attention") Icons.Filled.CheckCircle else Icons.Filled.History,
+                        icon = if (selectedTab == "attention") NolaIcons.CheckCircle else NolaIcons.Automation,
                         title = stringResource(title),
                         message = if (selectedTab == "all") stringResource(R.string.activity_guide_detail) else null,
                     ) {
@@ -311,7 +307,7 @@ internal fun ActivityScreen(
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(onClick = viewModel::closeDetail) {
-                        Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close))
+                        Icon(NolaIcons.Close, contentDescription = stringResource(R.string.common_close))
                     }
                 }
                 Column(
@@ -440,13 +436,6 @@ private fun activityStatus(status: String): Int = when (status) {
     else -> R.string.activity_status_other
 }
 
-private fun activityRelativeTime(timestampMs: Long): String = DateUtils.getRelativeTimeSpanString(
-    timestampMs,
-    System.currentTimeMillis(),
-    DateUtils.MINUTE_IN_MILLIS,
-    DateUtils.FORMAT_ABBREV_RELATIVE,
-).toString()
-
 private fun formatElapsedDuration(startedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
     val elapsedSec = ((nowMs - startedAtMs).coerceAtLeast(0L) / 1000L)
     val mins = elapsedSec / 60L
@@ -488,7 +477,7 @@ private fun ActivitySectionHeader(
         if (trailingLabel != null && onTrailingClick != null) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(NolaRadius.sm))
                     .clickable(role = Role.Button, onClick = onTrailingClick)
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -500,7 +489,7 @@ private fun ActivitySectionHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    NolaIcons.Chevron,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -565,7 +554,7 @@ private fun ActivityGlassCard(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = activityRelativeTime(entry.created_at_ms),
+                text = nolaRelativeTime(entry.created_at_ms),
                 style = MaterialTheme.typography.labelSmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -756,7 +745,7 @@ private fun ActivityRunningCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                NolaIcons.Chevron,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -814,7 +803,7 @@ private fun ActivityBriefingRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     modifier = Modifier
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), RoundedCornerShape(NolaRadius.xs))
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 )
                 Text(
@@ -841,13 +830,13 @@ private fun ActivityBriefingRow(
             }
         }
         Text(
-            text = activityRelativeTime(entry.created_at_ms),
+            text = nolaRelativeTime(entry.created_at_ms),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            NolaIcons.Chevron,
             contentDescription = null,
             modifier = Modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,

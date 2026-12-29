@@ -5,11 +5,11 @@ import SwiftUI
 /// rendered once by AppleExpertName in the external identity column.
 struct AppleExpertAvatar: View {
     let name: String
-    var tint: AppleExpertBubbleColor? = nil
+    var tint: AppleIdentityColor? = nil
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .caption) private var diameter: CGFloat = 28
 
-    init(name: String, size: CGFloat = 28, tint: AppleExpertBubbleColor? = nil) {
+    init(name: String, size: CGFloat = 28, tint: AppleIdentityColor? = nil) {
         self.name = name
         self.tint = tint
         _diameter = ScaledMetric(wrappedValue: size, relativeTo: .caption)

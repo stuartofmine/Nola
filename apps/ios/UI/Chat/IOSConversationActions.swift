@@ -156,7 +156,7 @@ struct IOSConversationActionPresentation: ViewModifier {
                 if let key = actions.feedback {
                     Button { actions.feedback = nil } label: {
                         Text(verbatim: copy(key)).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                            .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                            .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("chat.continuity.feedback")
@@ -166,7 +166,7 @@ struct IOSConversationActionPresentation: ViewModifier {
                         if !Task.isCancelled && actions.feedback == key { actions.feedback = nil }
                     }
                 } else if actions.exporting {
-                    ProgressView(copy("export")).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    ProgressView(copy("export")).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg))
                 }
             }
     }
@@ -278,7 +278,7 @@ private struct IOSSideQuestion: View {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 copied = true
                             } label: {
-                                Label(copy(copied ? "copied" : "copyAnswer"), systemImage: copied ? "checkmark" : "doc.on.doc")
+                                Label(copied ? copy("copied") : copy("copyAnswer"), systemImage: copied ? "checkmark" : "doc.on.doc")
                                     .frame(minHeight: 44)
                             }
                             .buttonStyle(NolaSecondaryButtonStyle())
@@ -296,7 +296,7 @@ private struct IOSSideQuestion: View {
                                         } else {
                                             Image(systemName: "arrow.up.right.square")
                                         }
-                                        Text(verbatim: copy(promoting ? "sidePromoting" : "sidePromote"))
+                                        Text(verbatim: promoting ? copy("sidePromoting") : copy("sidePromote"))
                                     }
                                     .frame(minHeight: 44)
                                 }

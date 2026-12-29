@@ -334,6 +334,19 @@ struct PersistedSessionState {
     effective_context_window: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effective_context_model: Option<String>,
+    /// The configured window this limit was learned under. A limit without one,
+    /// or learned under another setting, says nothing about the current setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effective_context_configured: Option<usize>,
+}
+
+impl PersistedSessionState {
+    fn learned_window(&self, route: &ModelRouteConfig) -> Option<usize> {
+        resolve_learned_window(
+            self.effective_context_window, self.effective_context_model.as_deref(),
+            self.effective_context_configured, &route.model, configured_window(route),
+        )
+    }
 }
 
 fn deserialize_persisted_session_state(raw: Value) -> Result<(PersistedSessionState, bool), serde_json::Error> {
@@ -394,6 +407,8 @@ struct PersistedSessionStateRef<'a> {
     effective_context_window: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     effective_context_model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_context_configured: Option<usize>,
 }
 
 fn private_tool_result(name: &str) -> bool {
@@ -431,6 +446,10 @@ pub fn load_session_usage(store: &Store, session_id: &str) -> TokenUsage {
         .map(|s| s.usage).unwrap_or_default()
 }
 
+/// A provider limit found below the configured window, and that window.
+#[derive(Clone, Copy)]
+struct LearnedWindow { tokens: usize, configured: usize }
+
 fn build_route_budget(route: &ModelRouteConfig, window: usize, auto_compact_percent: Option<u8>) -> ContextBudget {
     ContextBudget::for_window(window, route.capabilities.reasoning)
         .with_explicit_output_limit(route.max_output_tokens)
@@ -438,11 +457,20 @@ fn build_route_budget(route: &ModelRouteConfig, window: usize, auto_compact_perc
         .with_explicit_compact_threshold(route.compact_threshold_tokens)
 }
 
-pub fn session_budget(store: &Store, route: Option<&ModelRouteConfig>, saved: Option<usize>, model: Option<&str>) -> ContextBudget {
-    let percent = store.get_auto_compact_percent();
+fn configured_window(route: &ModelRouteConfig) -> usize {
+    resolve_context_window((route.context_window >= 512).then_some(route.context_window))
+}
+
+/// The one budget for a saved conversation: compaction and every usage display
+/// read it, so a changed model setting reaches both at once.
+pub fn session_budget(percent: Option<u8>, route: Option<&ModelRouteConfig>, state: &Value) -> ContextBudget {
+    let tokens = |key: &str| state[key].as_u64().map(|n| n as usize);
+    let saved = tokens("effective_context_window");
     if let Some(r) = route {
-        let window = resolve_context_window(Some(r.context_window));
-        let learned = resolve_learned_window(saved, model, &r.model, window);
+        let window = configured_window(r);
+        let learned = resolve_learned_window(
+            saved, state["effective_context_model"].as_str(), tokens("effective_context_configured"), &r.model, window,
+        );
         build_route_budget(r, learned.unwrap_or(window), percent)
     } else {
         let window = saved.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS).unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
@@ -458,9 +486,11 @@ fn calibrate_budget(budget: ContextBudget, calibration: f64) -> ContextBudget {
     }
 }
 
-fn resolve_learned_window(saved_window: Option<usize>, saved_model: Option<&str>, route_model: &str, configured: usize) -> Option<usize> {
-    saved_window.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
-        .filter(|_| saved_model.is_none_or(|m| m == route_model))
+fn resolve_learned_window(
+    saved: Option<usize>, saved_model: Option<&str>, learned_under: Option<usize>, route_model: &str, configured: usize,
+) -> Option<usize> {
+    saved.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
+        .filter(|_| learned_under == Some(configured) && saved_model.is_none_or(|m| m == route_model))
 }
 
 fn apply_live_workspace_switch(
@@ -488,13 +518,14 @@ fn apply_live_workspace_switch(
 fn maybe_handle_workspace_switch(
     tool_name: &str, result: &ToolExecutionResult, run_ctx: &mut ToolContext, live_workspace: &RwLock<PathBuf>,
     active_policy: &mut EffectivePolicy, middleware: &ToolExecutionMiddleware, store: &Store,
-    session_id: &str, pending_reminders: &mut Vec<RuntimeReminder>,
+    session_id: &str, pending_reminders: &mut Vec<RuntimeReminder>, blocks: &mut Vec<FrozenSystemBlock>,
 ) {
     if tool_name != "set_workspace" || result.is_error { return; }
     let val = result.payload.to_model_value();
     if val.get("switched").and_then(Value::as_bool) == Some(false) { return; }
     if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
         if apply_live_workspace_switch(run_ctx, live_workspace, active_policy, middleware, store, session_id, new_ws) {
+            crate::project_instructions::refresh(blocks, &run_ctx.workspace_root);
             pending_reminders.push(RuntimeReminder {
                 tag: "workspace_switched".into(),
                 text: format!("Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."),
@@ -509,6 +540,9 @@ fn execute_admitted_tool(
 ) -> MiddlewareOutcome {
     if cancel.load(Ordering::Acquire) {
         return err_outcome("cancelled", "execution cancelled");
+    }
+    if let Some(reason) = nola_llm::unreadable_arguments_error(&call.arguments) {
+        return err_outcome("invalid_arguments", &reason);
     }
     middleware.execute(registry, ctx, &call.name, call.arguments.clone())
 }
@@ -583,15 +617,17 @@ impl SessionStatePersister {
     #[allow(clippy::too_many_arguments)]
     fn save(
         &mut self, store: &Store, history: &[HistoryMessage], policy: &EffectivePolicy, activated_tools: &[String],
-        usage: &TokenUsage, token_calibration: f64, effective_context_window: Option<usize>, model: &str,
+        usage: &TokenUsage, token_calibration: f64, learned: Option<LearnedWindow>, model: &str,
     ) -> Result<(), AgentError> {
         let next_revision = self.revision.saturating_add(1);
         SavedDocument::reconcile(&mut self.documents, history);
         let val = serde_json::to_value(PersistedSessionStateRef {
             attachment_documents: &self.documents, run_id: self.run_id.as_deref(), history, policy,
             activated_tools, usage, accounting: &self.accounting, revision: next_revision,
-            token_calibration: token_calibration.clamp(1.0, 2.5), effective_context_window,
-            effective_context_model: effective_context_window.map(|_| model),
+            token_calibration: token_calibration.clamp(1.0, 2.5),
+            effective_context_window: learned.map(|w| w.tokens),
+            effective_context_model: learned.map(|_| model),
+            effective_context_configured: learned.map(|w| w.configured),
         }).unwrap_or(json!({}));
         if !store.set_kv_cas_json_revision(&self.key, &val, Some(self.revision))? {
             return Err(AgentError::ConcurrentSessionConflict {
@@ -607,7 +643,7 @@ impl SessionStatePersister {
     fn save_with_partial(
         &mut self, store: &Store, history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str,
         policy: &EffectivePolicy, activated_tools: &[String], usage: &TokenUsage,
-        token_calibration: f64, effective_context_window: Option<usize>, model: &str,
+        token_calibration: f64, learned: Option<LearnedWindow>, model: &str,
     ) -> Result<(), AgentError> {
         let has_partial = !text.is_empty() || !reasoning.is_empty();
         if has_partial {
@@ -616,7 +652,7 @@ impl SessionStatePersister {
                 tool_calls: Vec::new(), continuation: None,
             });
         }
-        let res = self.save(store, history, policy, activated_tools, usage, token_calibration, effective_context_window, model);
+        let res = self.save(store, history, policy, activated_tools, usage, token_calibration, learned, model);
         if has_partial { history.pop(); }
         res
     }
@@ -629,10 +665,10 @@ pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option
         "after_messages": count, "tokens_before": tokens, "tokens_after": tokens, "summary": "", "checkpoint_revision": rev,
     }));
     let Some(raw_state) = store.get_kv(&state_key).map_err(|e| e.to_string())? else { return unchanged(0, 0, 0); };
-    let (mut state, _) = deserialize_persisted_session_state(raw_state)
+    let (mut state, _) = deserialize_persisted_session_state(raw_state.clone())
         .map_err(|e| format!("invalid persisted session state for '{session_id}': {e}"))?;
     let before_messages = state.history.len();
-    let budget = session_budget(store, route, state.effective_context_window, state.effective_context_model.as_deref());
+    let budget = session_budget(store.get_auto_compact_percent(), route, &raw_state);
     let report = if let (Some(client), Some(r)) = (llm, route) {
         compact_history_budgeted(&mut state.history, budget, 0, &|slice, limit| summarize_history_with_llm_client(client, r, slice, limit), true)
     } else {
@@ -696,14 +732,32 @@ impl AgentEngine {
 
     pub fn run_identified(
         &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>,
-        mut cfg: AgentRunConfig, run_id: Option<&str>, on_event: impl FnMut(AgentEvent),
+        cfg: AgentRunConfig, run_id: Option<&str>, on_event: impl FnMut(AgentEvent),
+    ) -> Result<AgentRunResult, AgentError> {
+        self.run_with_model_selection(ctx, user_prompt, user_media, cfg, run_id, true, on_event)
+    }
+
+    /// A caller resolving an inherited default can execute that route without
+    /// turning it into a persistent choice on the first message.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_with_model_selection(
+        &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>,
+        mut cfg: AgentRunConfig, run_id: Option<&str>, pin_new_model: bool, on_event: impl FnMut(AgentEvent),
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = cfg.session_id.get_or_insert_with(new_id).clone();
+        // One place for conversations, subagents, goals, automations and rooms.
+        if self.registry.get("read_file").is_some() {
+            crate::project_instructions::refresh(&mut cfg.frozen_system_blocks, &ctx.workspace_root);
+        }
         cfg.frozen_system_blocks.retain(|b| b.id != "host_calendar");
         cfg.frozen_system_blocks.push(FrozenSystemBlock {
             id: "host_calendar".into(),
             text: format!("Host local date: {}. Resolve relative dates against this date. Distinguish a source's publication date from the date of this request.", chrono::Local::now().format("%Y-%m-%d (%:z)")),
         });
+        cfg.frozen_system_blocks.retain(|b| b.id != "tools_withheld");
+        if let Some(reason) = self.registry.withheld {
+            cfg.frozen_system_blocks.push(FrozenSystemBlock { id: "tools_withheld".into(), text: reason.into() });
+        }
         let started_at = now_ms();
         let cancel = Arc::clone(&cfg.cancel);
         let session_key = format!("cancel_requested:{session_id}");
@@ -719,7 +773,7 @@ impl AgentEngine {
                     if cancel.load(Ordering::Acquire) || check() { break; }
                 }
             });
-            let result = self.run_session(ctx, user_prompt, user_media, cfg, on_event, &session_id, run_id, started_at);
+            let result = self.run_session(ctx, user_prompt, user_media, cfg, on_event, &session_id, run_id, started_at, pin_new_model);
             drop(done);
             result
         })
@@ -743,7 +797,7 @@ impl AgentEngine {
     #[allow(clippy::too_many_arguments)]
     fn run_session(
         &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>, mut cfg: AgentRunConfig,
-        mut on_event: impl FnMut(AgentEvent), session_id: &str, run_id: Option<&str>, now: i64,
+        mut on_event: impl FnMut(AgentEvent), session_id: &str, run_id: Option<&str>, now: i64, pin_new_model: bool,
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = session_id.to_owned();
         let guidance = self.runtime.as_ref().filter(|_| cfg.json_schema.is_none())
@@ -772,7 +826,7 @@ impl AgentEngine {
         let mut accounting = SessionAccounting::default();
         let mut state_revision: u64 = 0;
         let mut token_calibration: f64 = 1.0;
-        let configured_context_window = resolve_context_window((cfg.route.context_window >= 512).then_some(cfg.route.context_window));
+        let configured_context_window = configured_window(&cfg.route);
         let mut learned_context_window: Option<usize> = None;
         let mut documents = Vec::new();
         let mut history: Vec<HistoryMessage> = if cfg.resume {
@@ -781,12 +835,12 @@ impl AgentEngine {
                     Ok((saved, recovered_legacy)) => {
                         let _ = &saved.policy;
                         catalog.restore_activated(&saved.activated_tools, &self.registry);
+                        learned_context_window = saved.learned_window(&cfg.route);
                         session_usage = saved.usage;
                         accounting = saved.accounting;
                         accounting.last = None;
                         state_revision = saved.revision;
                         if saved.token_calibration.is_finite() { token_calibration = saved.token_calibration.clamp(1.0, 2.5); }
-                        learned_context_window = resolve_learned_window(saved.effective_context_window, saved.effective_context_model.as_deref(), &cfg.route.model, configured_context_window);
                         documents = saved.attachment_documents;
                         if recovered_legacy && saved.history.is_empty() { hydrate_history_from_events(&self.store, &session_id, user_prompt) } else { saved.history }
                     }
@@ -821,9 +875,17 @@ impl AgentEngine {
             let title = crate::conversation_title::run_title(tx, &session_id, existing.as_ref().map(|s| s.title.as_str()), user_prompt)?;
             let workspace_root = existing.as_ref().filter(|s| cfg.resume && !s.workspace_root.trim().is_empty())
                 .map(|s| s.workspace_root.clone()).unwrap_or_else(|| run_ctx.workspace_root.display().to_string());
+            // The run can use an execution alias, a Bot default, or a one-shot override.
+            let (model_connection, model_id) = if let Some(session) = &existing {
+                (session.model_connection.clone(), session.model_id.clone())
+            } else if pin_new_model {
+                (Some(cfg.route.connection_id.clone()), Some(cfg.route.model.clone()))
+            } else {
+                (None, None)
+            };
             tx.upsert_session(&Session {
                 id: session_id.clone(), title, workspace_root,
-                model_connection: Some(cfg.route.connection_id.clone()), model_id: Some(cfg.route.model.clone()),
+                model_connection, model_id,
                 created_at_ms: existing.map_or(now, |s| s.created_at_ms), updated_at_ms: now,
             })
         })?;
@@ -907,6 +969,7 @@ impl AgentEngine {
         let (mut accumulated_text_segments, mut prior_step_trailing_newlines): (Vec<String>, Option<usize>) = (Vec::new(), None);
         let (mut steps, mut consecutive_output_limits, mut consecutive_empty_responses, mut consecutive_malformed_tool_calls) = (0usize, 0, 0, 0);
         let (mut cancelled, mut stop_reason): (bool, Option<String>) = (false, None);
+        let mut ran_tools = false;
         let execution_deadline_ms: Option<i64> = std::env::var("NOLA_EXECUTION_DEADLINE_UNIX_MS").ok().and_then(|s| s.trim().parse().ok()).filter(|&v| v > 0);
         let (mut deadline_warn_180_sent, mut deadline_warn_60_sent) = (false, false);
 
@@ -943,7 +1006,7 @@ impl AgentEngine {
         };
         macro_rules! save_state {
             () => {
-                persister.save(&self.store, &history, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)?
+                persister.save(&self.store, &history, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)?
             };
         }
         save_state!();
@@ -1106,7 +1169,7 @@ impl AgentEngine {
                     })
                 };
                 let mut checkpoint = |hist: &mut Vec<HistoryMessage>, txt: &str, rsn: &str| {
-                    persister.save_with_partial(&self.store, hist, txt, rsn, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)
+                    persister.save_with_partial(&self.store, hist, txt, rsn, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)
                 };
                 let response = self.caller.call_cancellable(&active_route, &request, &call_params, cfg.stream, &mut |delta| {
                     if checkpoint_error.is_some() { return; }
@@ -1197,7 +1260,7 @@ impl AgentEngine {
                             if effective_context_window == prev_window && !same_win { break; }
                         }
                         if !made_progress {
-                            persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)?;
+                            persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)?;
                             return Err(AgentError::Llm(error));
                         }
                         if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
@@ -1368,12 +1431,14 @@ impl AgentEngine {
                     continue;
                 }
                 if let Some(schema) = &cfg.json_schema { validate_json_output(&resp.content, schema)?; }
+                if accumulated_text_segments.is_empty() && !ran_tools { stop_reason = Some("empty_reply".into()); }
                 final_text = if cfg.json_schema.is_some() { resp.content } else { join_assistant_segments(&accumulated_text_segments) };
                 save_state!();
                 break;
             }
             consecutive_empty_responses = 0;
             consecutive_malformed_tool_calls = 0;
+            ran_tools = true;
 
             let mixed_skill_batch = resp.tool_calls.iter().any(|tc| tc.name == "skill_load") && resp.tool_calls.iter().any(|tc| tc.name != "skill_load");
             let all_read_only = !mixed_skill_batch && resp.tool_calls.len() > 1 && resp.tool_calls.iter().all(|tc| match tc.name.as_str() {
@@ -1391,6 +1456,17 @@ impl AgentEngine {
                 None => &resp.tool_calls,
             };
             let width = if all_read_only { MAX_PARALLEL_READ_TOOLS } else { 1 };
+            // Nola can be killed while a command runs. The next turn must know
+            // that the command was started, so its record is stored before it runs.
+            if calls.iter().any(|tc| self.registry.get(&tc.name).is_none_or(|h| !h.spec().read_only)) {
+                let completed = history.len();
+                history.extend(resp.tool_calls.iter().map(|tc| HistoryMessage::Tool {
+                    call_id: tc.call_id.clone(), tool_name: tc.name.clone(), is_error: true, media: Vec::new(),
+                    payload: err_outcome("interrupted", "Nola stopped before a result was recorded. The tool may have run in part or in full. Check the current state before running it again.").result.payload,
+                }));
+                save_state!();
+                history.truncate(completed);
+            }
             let mut guard_batch = Vec::with_capacity(calls.len());
             for chunk in calls.chunks(width) {
                 if cfg.cancel.load(Ordering::Acquire) {
@@ -1468,7 +1544,7 @@ impl AgentEngine {
                             });
                         }
                     }
-                    maybe_handle_workspace_switch(&tc.name, &out.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders);
+                    maybe_handle_workspace_switch(&tc.name, &out.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders, &mut cfg.frozen_system_blocks);
 
                     pending_reminders.extend(out.reminders);
                     all_effects.extend(out.result.effects.clone());
@@ -2007,9 +2083,9 @@ fn push_or_merge_assistant_history(
     history.push(HistoryMessage::Assistant { content, reasoning, tool_calls, continuation });
 }
 
-fn join_assistant_segments(segments: &[String]) -> String {
+pub fn join_assistant_segments<T: AsRef<str>>(segments: &[T]) -> String {
     let mut out = String::new();
-    for seg in segments.iter().filter(|s| !s.trim().is_empty()) {
+    for seg in segments.iter().map(AsRef::as_ref).filter(|s| !s.trim().is_empty()) {
         if !out.is_empty() {
             let trailing = out.chars().rev().take_while(|&c| c == '\n').count();
             let leading = seg.chars().take_while(|&c| c == '\n').count();

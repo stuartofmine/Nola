@@ -242,11 +242,8 @@ class RealModelE2EAndroidTest {
             composeRule.onAllNodesWithTag(modelTag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         confirmFixtureCapabilitiesIfPresent(activeFixture.model)
-        val useMatcher = hasText(context.getString(R.string.models_use)) and hasAnyAncestor(hasTestTag(modelTag))
-        if (composeRule.onAllNodes(useMatcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
-            composeRule.onAllNodes(useMatcher, useUnmergedTree = true)[0].performProductScrollTo().performProductClick()
-        }
-        val selectedMatcher = hasText(context.getString(R.string.models_selected)) and hasAnyAncestor(hasTestTag(modelTag))
+        composeRule.onNodeWithTag(modelTag, useUnmergedTree = true).performProductScrollTo().performProductClick()
+        val selectedMatcher = hasContentDescription(context.getString(R.string.models_selected)) and hasAnyAncestor(hasTestTag(modelTag))
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodes(selectedMatcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -1212,7 +1209,7 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithText(item.name).performProductScrollTo().assertIsDisplayed().performProductClick()
         composeRule.waitUntil(12_000) {
             val selected = runtime.modelProfile(item.id)?.toConfiguredModelInfo() ?: return@waitUntil false
-            runBlocking { prefs.defaultModelSelection(listOf(selected)) }?.id == item.id
+            runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(listOf(selected)) }?.id == item.id
         }
         composeRule.waitUntil(12_000) {
             composeRule.onAllNodes(hasText(item.name) and isSelected()).fetchSemanticsNodes().size == 1
@@ -1224,7 +1221,7 @@ class RealModelE2EAndroidTest {
 
         val store = MemoryProfileDataStore(app, SecureTokenStore(app), runtime)
         val repository = com.nola.data.repository.ModelRepositoryImpl(store, com.nola.llm.local.DeviceModelStore(app))
-        val model = checkNotNull(runBlocking { prefs.defaultModelSelection(repository.listConfiguredModels()) })
+        val model = checkNotNull(runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(repository.listConfiguredModels()) })
         val config = checkNotNull(runBlocking { repository.getApiModelConfigFor(model) })
         assertTrue(config.apiKey.isEmpty())
         assertEquals(item.id, config.model)
@@ -1357,7 +1354,7 @@ class RealModelE2EAndroidTest {
             assertEquals(endpoint, Json.parseToJsonElement(profile.sourceJson).jsonObject.getValue("baseURL").jsonPrimitive.content)
             assertTrue(profile.selected && store.resolveApiProfile(profile).second.isBlank())
             val item = profile.toConfiguredModelInfo()
-            assertEquals(item, runBlocking { prefs.defaultModelSelection(listOf(item)) })
+            assertEquals(item, runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(listOf(item)) })
             node(MODEL_ROW_TEST_TAG_PREFIX + profile.id).performProductScrollTo().assertIsDisplayed()
             captureScreenshot(image)
             return profile
@@ -1841,7 +1838,7 @@ class RealModelE2EAndroidTest {
             val secondOwner = runBlocking {
                 val firstProfile = requireNotNull(prefs.activeWebHostProfileId())
                 assertEquals(expectedId, prefs.pairedWebHost()?.identity)
-                assertEquals(null, prefs.defaultModelSelection(listOf(desktopModel)))
+                assertEquals(null, prefs.deviceDefault(listOf(desktopModel)))
                 assertEquals(secondId, peer.getAgentSettings(secondUrl, secondToken).hostIdentity?.id)
                 prefs.saveWebHostConfig(secondUrl, secondToken, verifiedHostId = secondId)
                 prefs.renameWebHost(requireNotNull(prefs.activeWebHostProfileId()), studioName)
@@ -1872,7 +1869,7 @@ class RealModelE2EAndroidTest {
                 assertFalse(peer.handoffStatus(host, owner).active)
                 assertFalse(peer.handoffStatus(host, busy).active)
                 assertEquals(expectedId, prefs.pairedWebHost()?.identity)
-                assertEquals(desktopModel, prefs.defaultModelSelection(listOf(desktopModel)))
+                assertEquals(desktopModel, prefs.deviceDefault(listOf(desktopModel)))
             }
             shown("chat.handoff.choose").performProductClick()
             shown("chat.handoff.row.$owner")
@@ -2634,18 +2631,10 @@ class RealModelE2EAndroidTest {
         composeRule.waitUntil(10_000) { composeRule.onAllNodes(editableComposer).fetchSemanticsNodes().size == 1 }
         composeRule.onNode(editableComposer).performProductClick()
         composeRule.onNode(editableComposer).performTextReplacement("/help")
-        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("chat.command.help").fetchSemanticsNodes().isNotEmpty() }
-        // The clean emulator starts its keyboard on first input. Wait for the popup
-        // to move above it before tapping the row at its on-screen coordinates.
-        if (InstrumentationRegistry.getArguments().getString("isolatedAvdRunId") != null &&
-            android.os.Build.VERSION.SDK_INT >= 30) {
-            val window = composeRule.activity.window.decorView
-            composeRule.waitUntil(10_000) {
-                composeRule.runOnUiThread { window.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true }
-            }
-        }
+        // Phones keep the command menu closed. The command itself lists everything.
+        composeRule.onNodeWithTag("chat.command.help").assertDoesNotExist()
         captureScreenshot("android-composer-command.png")
-        composeRule.onNodeWithTag("chat.command.help").assertIsDisplayed().performTouchInput { click() }
+        composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
         composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("chat.command.result.close").fetchSemanticsNodes().isNotEmpty() }
         captureScreenshot("android-composer-help.png")
         composeRule.onNodeWithTag("chat.command.result.close").performProductClick()
@@ -3212,6 +3201,11 @@ class RealModelE2EAndroidTest {
                 return composeRule.onNodeWithTag(tag).performProductScrollTo()
             }
 
+            fun chooseFormat(value: String) {
+                field("scheduled.format").performProductClick()
+                composeRule.onNodeWithTag("scheduled.format.$value").performProductClick()
+            }
+
             composeRule.onNodeWithContentDescription(context.getString(R.string.scheduled_title)).performProductClick()
             waitForTag("scheduled.create")
             composeRule.onNodeWithTag("scheduled.create").performProductClick()
@@ -3219,7 +3213,7 @@ class RealModelE2EAndroidTest {
             val name = "Review latest release"
             field("scheduled.name").performTextReplacement(name)
             field("scheduled-task-instruction").performTextReplacement("Summarize the latest changes.")
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("data_source")
             val empty = context.getString(R.string.scheduled_sources_empty)
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(empty).fetchSemanticsNodes().isNotEmpty() }
             field("scheduled.source.manage").assertIsDisplayed()
@@ -3260,23 +3254,23 @@ class RealModelE2EAndroidTest {
             composeRule.onNodeWithText("Private notes").assertDoesNotExist()
             captureScreenshot("android-source-choices.png")
             composeRule.onNodeWithText(local.name).performProductClick()
-            field("scheduled.format.url").performProductClick()
+            chooseFormat("url")
             field("scheduled.url").performTextReplacement("https://example.org/news")
-            field("scheduled.format.agent").performProductClick()
+            chooseFormat("agent")
             composeRule.onNodeWithTag("scheduled.url").assertDoesNotExist()
-            field("scheduled.format.webhook").performProductClick()
+            chooseFormat("webhook")
             field("scheduled.webhook.help").assertIsDisplayed()
             captureScreenshot("android-webhook-guide.png")
             composeRule.onNodeWithTag("scheduled.url").assertDoesNotExist()
             field("schedule-save").assertIsNotEnabled()
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("data_source")
             waitForTag("scheduled.source")
             field("scheduled.source")
             composeRule.onNodeWithText(local.name).assertIsDisplayed()
-            field("scheduled.format.url").performProductClick()
+            chooseFormat("url")
             field("scheduled.url")
             composeRule.onNodeWithText("https://example.org/news").assertIsDisplayed()
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("data_source")
             waitForTag("scheduled.source")
             field("scheduled.frequency").performProductClick()
             composeRule.onNodeWithTag("scheduled.frequency.manual").performProductScrollTo().performProductClick()
@@ -3325,8 +3319,8 @@ class RealModelE2EAndroidTest {
                 val revoked = runCatching { resolver.validateForUse(source, session, prepared, refs) }
                 check(revoked.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
             }
-            field("scheduled.format.agent").performProductClick()
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("agent")
+            chooseFormat("data_source")
             val unavailable = context.getString(R.string.scheduled_source_reselect)
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNodeWithText(unavailable).performProductScrollTo()
@@ -3510,7 +3504,7 @@ class RealModelE2EAndroidTest {
             AndroidApplicationRuntime(context, v2Db).use { runtime ->
                 runtime.createConversation(convId, "Android v2 Roundtrip", now, now, null)
                 val row = runtime.listRootConversationHeaders().single { it.id == convId }
-                assertTrue(!row.isPinned)
+                assertTrue(!row.shelf.pinned)
                 runtime.patchConversationConfiguration(convId, requireNotNull(row.configurationRevision),
                     """{"isPinned":true}""").requireCommitted()
                 runtime.upsertModelProfile(
@@ -3552,11 +3546,11 @@ class RealModelE2EAndroidTest {
                 assertNotNull("Conversation must survive cold SQLite reopen", conversation)
                 assertEquals("Android v2 Roundtrip", conversation?.title)
                 val pinned = reopened.listRootConversationHeaders().single { it.id == convId }
-                assertTrue("Pinned state must survive cold SQLite reopen", pinned.isPinned)
+                assertTrue("Pinned state must survive cold SQLite reopen", pinned.shelf.pinned)
                 assertEquals("Pinning must not change last activity", now, pinned.updatedAtMs)
                 reopened.patchConversationConfiguration(convId, requireNotNull(pinned.configurationRevision),
                     """{"isPinned":false}""").requireCommitted()
-                assertTrue(!reopened.listRootConversationHeaders().single { it.id == convId }.isPinned)
+                assertTrue(!reopened.listRootConversationHeaders().single { it.id == convId }.shelf.pinned)
 
                 val profile = reopened.listModelProfiles().singleOrNull { it.id == modelId }
                 assertNotNull("Model profile must survive cold SQLite reopen", profile)
@@ -3646,7 +3640,7 @@ class RealModelE2EAndroidTest {
                     memoryProfile.updateModelExecutionCapabilities(requireNotNull(configured.profileId),
                         requireNotNull(configured.profileRevision), configured.executionCapabilities.copy(toolCalls = true))
                 }
-                preferences.saveDefaultModelSelection(configured)
+                com.nola.data.local.AppDefaultModel(preferences, runtime).choose(configured)
             }
     }
 

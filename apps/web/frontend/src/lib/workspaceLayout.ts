@@ -64,3 +64,15 @@ export function trapFocusTarget<T>(focusables: T[], active: T | null, shift: boo
     if (!shift && active === last) return first;
     return null;
 }
+
+const FOCUSABLE = 'a[href],button,input,select,textarea,summary,iframe,[contenteditable="true"],[tabindex]';
+
+/** Keep Tab inside a modal surface that is not a native `<dialog>`. */
+export function trapTab(event: KeyboardEvent, surface: HTMLElement): void {
+    const items = Array.from(surface.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el =>
+        el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length > 0,
+    );
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const target = trapFocusTarget(items, active && surface.contains(active) ? active : null, event.shiftKey);
+    if (target) { event.preventDefault(); target.focus(); }
+}

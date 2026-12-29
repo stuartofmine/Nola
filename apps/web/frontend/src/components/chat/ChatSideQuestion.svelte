@@ -101,10 +101,7 @@
     use:dialogBackdropDismiss={onclose} oncancel={event => { event.preventDefault(); onclose(); }}>
     <header class="sq-header">
         <span class="sq-icon-badge" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5 18l-2 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H5Z" />
-                <path d="M10 8a2 2 0 1 1 3 1.8c-.7.4-1 1-1 1.7M12 14h.01" />
-            </svg>
+            <PrototypeIcon name="question" size={17} />
         </span>
         <div class="sq-title-group">
             <div class="sq-title-row">
@@ -130,14 +127,14 @@
             <span class="sq-kbd-hint">{t($locale, 'chatConversations.sideSubmitHint')}</span>
             <button type="submit" class="primary sq-ask-btn" disabled={busy || promoting || !text.trim()}>
                 <span>{t($locale, problem ? 'chatOverview.retry' : 'chatConversations.ask')}</span>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                <PrototypeIcon name="arrow" size={13} />
             </button>
         </div>
     </form>
 
     {#if problem}
         <div class="sq-error" role="alert" transition:slide={{ duration: 180 }}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <PrototypeIcon name="error" size={15} />
             <span>{problem}</span>
         </div>
     {/if}
@@ -179,7 +176,7 @@
         <span class="sq-privacy-note">{t($locale, answer ? 'chatConversations.sideNotSaved' : 'chatConversations.sidePromoteHint')}</span>
         {#if answer && !busy && onpromote}
             <button type="button" class="primary sq-promote-btn" data-testid="side-question-promote" disabled={promoting} transition:fade={{ duration: 160 }} onclick={() => void promote()}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                <PrototypeIcon name="external" size={14} />
                 <span>{t($locale, promoting ? 'chatConversations.promoting' : 'chatConversations.promoteToConversation')}</span>
             </button>
         {/if}
@@ -207,14 +204,14 @@
     }
     .sq-title-group { min-width: 0; flex: 1; }
     .sq-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    h2 { margin: 0; font-size: 16.5px; font-weight: 640; line-height: 1.3; }
+    h2 { margin: 0; font-size: var(--text-dialog); font-weight: 640; line-height: 1.3; }
     .sq-cmd-pill {
         padding: 2px 8px; border-radius: 999px;
         background: var(--surface-subtle, var(--control-bg));
         border: 1px solid var(--hairline);
-        font-family: var(--font-code); font-size: 11.5px; font-weight: 550; color: var(--muted);
+        font-family: var(--font-code); font-size: var(--text-caption); font-weight: 550; color: var(--muted);
     }
-    .explain { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+    .explain { margin: 4px 0 0; font-size: var(--text-detail); line-height: 1.5; color: var(--muted); }
     button.close {
         margin-inline-start: auto; flex: none;
         width: 32px; height: 32px; min-width: 32px; min-height: 32px;
@@ -239,26 +236,25 @@
     textarea {
         width: 100%; resize: none; min-height: 68px; max-height: 28dvh;
         border: 0; outline: none; background: transparent; box-shadow: none;
-        font: inherit; font-size: 14.5px; line-height: 1.55; color: var(--content);
+        font: inherit; font-size: var(--text-section); line-height: 1.55; color: var(--content);
         padding: 2px;
     }
     textarea:focus { outline: none; box-shadow: none; }
     .sq-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .sq-kbd-hint { font-size: 11.5px; color: var(--muted); }
+    .sq-kbd-hint { font-size: var(--text-caption); color: var(--muted); }
     .sq-ask-btn {
         display: inline-flex; align-items: center; gap: 6px;
         min-height: 32px; padding: 0 12px; border-radius: 999px;
-        font-size: 13px; font-weight: 600;
+        font-size: var(--text-detail); font-weight: 600;
     }
 
     .sq-error {
         margin-top: 12px; padding: 10px 12px; border-radius: 11px;
         display: flex; align-items: flex-start; gap: 8px;
-        font-size: 13px; line-height: 1.45; color: var(--danger);
+        font-size: var(--text-detail); line-height: 1.45; color: var(--danger);
         background: color-mix(in srgb, var(--danger) 10%, transparent);
         border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
     }
-    .sq-error svg { flex: none; margin-top: 2px; }
 
     .sq-answer-card {
         margin-top: 14px; border-radius: 14px;
@@ -275,15 +271,15 @@
         width: 20px; height: 20px; border-radius: 50%; flex: none;
         display: grid; place-items: center;
         background: var(--content); color: var(--canvas);
-        font-size: 11px; font-weight: 700;
+        font-size: var(--text-micro); font-weight: 700;
     }
-    .sq-nola-name { font-size: 12.5px; font-weight: 600; color: var(--content); }
+    .sq-nola-name { font-size: var(--text-detail); font-weight: 600; color: var(--content); }
     .sq-copy-btn {
         margin-inline-start: auto;
         display: inline-flex; align-items: center; gap: 5px;
         min-height: 28px; padding: 0 10px; border-radius: 999px;
         border: 1px solid var(--hairline); background: transparent;
-        color: var(--muted); font-size: 12px; font-weight: 500; box-shadow: none;
+        color: var(--muted); font-size: var(--text-caption); font-weight: 500; box-shadow: none;
     }
     .sq-copy-btn:hover { background: var(--row-hover); color: var(--content); border-color: var(--border); }
     .sq-copy-btn.copied { color: var(--success); border-color: color-mix(in srgb, var(--success) 38%, transparent); }
@@ -291,9 +287,9 @@
         padding: 12px 14px 14px;
         max-height: min(320px, 38dvh);
         overflow-y: auto;
-        font-size: 14.5px; line-height: 1.6;
+        font-size: var(--text-section); line-height: 1.6;
     }
-    .loading { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+    .loading { margin: 0 0 10px; color: var(--muted); font-size: var(--text-detail); }
     .sq-shimmer-lines { display: flex; flex-direction: column; gap: 9px; }
     .sq-shimmer-bar {
         display: block; height: 11px; border-radius: 6px;
@@ -307,12 +303,12 @@
         margin-top: 14px;
         display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     }
-    .sq-privacy-note { font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .sq-privacy-note { font-size: var(--text-caption); color: var(--muted); line-height: 1.45; }
     .sq-promote-btn {
         margin-inline-start: auto;
         display: inline-flex; align-items: center; gap: 7px;
         min-height: 36px; padding: 0 14px; border-radius: 999px;
-        font-size: 13px; font-weight: 600;
+        font-size: var(--text-detail); font-weight: 600;
         transition: transform 140ms ease, filter 140ms ease;
     }
     .sq-promote-btn:hover:not(:disabled) { transform: translateY(-1px); }

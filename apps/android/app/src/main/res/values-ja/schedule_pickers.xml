@@ -3,9 +3,9 @@
     <string name="scheduled_saving">保存中…</string>
     <string name="scheduled_save_failed">保存できませんでした。下書きは保持されています。もう一度お試しください。</string>
     <string name="scheduled_save_partial">タスクは保存されましたが、スケジュールの設定に失敗しました。下書きは保持されています。再試行してスケジュールを適用してください。</string>
-    <string name="scheduled_pick_date">日付：%1$s</string>
-    <string name="scheduled_pick_time">時刻：%1$s</string>
-    <string name="scheduled_pick_zone">タイムゾーン：%1$s</string>
+    <string name="scheduled_pick_date">日付</string>
+    <string name="scheduled_pick_time">時刻</string>
+    <string name="scheduled_pick_zone">タイムゾーン</string>
     <string name="scheduled_not_selected">選択…</string>
     <string name="scheduled_zone_wall_time">タイムゾーンを変更しても、表示されている日付と時刻は維持されます。実際の実行時点は変わります。</string>
     <string name="scheduled_recurring_dst">現地時刻に従います。時計の変更で存在しない時刻はスキップし、重複する時刻は2回分の予定を作成します。</string>
@@ -19,4 +19,5 @@
     <string name="scheduled_zone_selected">選択中：%1$s</string>
     <string name="scheduled_zone_no_matches">一致するタイムゾーンがありません。</string>
     <string name="scheduled_frequency_unsupported">このエディタは「%1$s」に対応していません。既存のスケジュールは変更されていません。置き換えるには対応する頻度を選択してください。</string>
+    <string name="scheduled_next_run">次回 %1$s</string>
 </resources>

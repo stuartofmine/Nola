@@ -11,6 +11,10 @@ private func macExtensionsText(_ key: String, _ fallback: String) -> String {
     return keyed != key ? keyed : Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil)
 }
 
+private func macExtensionAccessTitle(_ editable: Bool) -> String {
+    editable ? macExtensionsText("mac.extensions.detail.editable", "Editable") : macExtensionsText("mac.extensions.detail.read_only", "Read Only")
+}
+
 private func macMCPStateText(_ state: MacMCPCapabilitySummary.State) -> String {
     switch state {
     case .configured: macExtensionsText("mac.extensions.mcp.configured", "Configured")
@@ -192,6 +196,7 @@ struct MacExtensionsCenterView: View {
         .onReceive(NotificationCenter.default.publisher(for: .macDesktopPluginsChanged).receive(on: RunLoop.main)) { _ in
             refresh()
         }
+        .onCoreChange([.capabilities]) { refresh() }
         .confirmationDialog(macExtensionsText("mac.extensions.remove.title", "Remove extension?"),
                             isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
                             titleVisibility: .visible, presenting: pendingRemoval) { item in
@@ -528,8 +533,8 @@ struct MacExtensionsCenterView: View {
                     if let id = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
                         try MacBuiltInSkillRegistry.setEnabled(enabled, for: id, store: store)
                         return true
-                    } else if let id = item.installedSkillID {
-                        guard let editor = try store.skillEditor(id), editor.record.gitHubSourceURL != nil else {
+                    } else if let id = item.coreSkillID ?? item.installedSkillID {
+                        guard let editor = try store.skillEditor(id), item.coreSkillID != nil || editor.record.gitHubSourceURL != nil else {
                             throw MacExtensionsServiceError.contentUnavailable
                         }
                         _ = try store.setSkillEnabled(
@@ -619,7 +624,7 @@ enum MacExtensionCatalog {
         var others: [MacExtensionItem.Kind: [MacExtensionItem]] = [:]
         for item in items {
             if item.kind == .skill {
-                let category = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory ?? .custom
+                let category = item.skillCategory ?? .custom
                 skills[category, default: []].append(item)
             } else {
                 others[item.kind, default: []].append(item)
@@ -677,9 +682,11 @@ struct MacExtensionGallery: View {
                     Label(macExtensionsText("mac.extensions.action.edit_mcp", "Edit MCP Server"), systemImage: "slider.horizontal.3")
                 }
             }
-            Divider()
-            Button(role: .destructive) { onRemove(item) } label: {
-                Label(macExtensionsText("mac.extensions.action.remove", "Remove"), systemImage: "trash")
+            if item.isRemovable {
+                Divider()
+                Button(role: .destructive) { onRemove(item) } label: {
+                    Label(macExtensionsText("mac.extensions.action.remove", "Remove"), systemImage: "trash")
+                }
             }
         } else if let path = item.path {
             let url = URL(fileURLWithPath: path)
@@ -747,6 +754,13 @@ private struct MacExtensionGalleryCard: View {
     let action: () -> Void
     @State private var isHovering = false
 
+    private var sourceTitle: String {
+        guard item.kind == .skill, item.source == .builtIn else { return item.source.title }
+        return "\(item.source.title) · \(macExtensionAccessTitle(item.isLocallyEditable))"
+    }
+
+    private var accessibleTitle: String { "\(item.title), \(sourceTitle)" }
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Button(action: action) {
@@ -772,7 +786,7 @@ private struct MacExtensionGalleryCard: View {
                     }
 
                     HStack {
-                        Label(item.source.title, systemImage: sourceSymbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        Label(sourceTitle, systemImage: sourceSymbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         if onEnabledChange == nil {
                             MacStatusBadge(
@@ -790,7 +804,7 @@ private struct MacExtensionGalleryCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(item.title), \(item.source.title)")
+            .accessibilityLabel(accessibleTitle)
             .accessibilityHint(macExtensionsText("mac.extensions.action.open_details", "Open details"))
             .accessibilityIdentifier("mac.extensions.details.\(item.id)")
             if item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:") {
@@ -799,7 +813,7 @@ private struct MacExtensionGalleryCard: View {
                 Toggle(macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
                        isOn: Binding(get: { item.isEnabled }, set: onEnabledChange))
                     .toggleStyle(.macSwitchControl)
-                    .accessibilityLabel(item.title)
+                    .accessibilityLabel(accessibleTitle)
                     .accessibilityIdentifier("mac.extensions.toggle.\(item.id)")
                     .padding(.trailing, 16).padding(.bottom, 14)
             }
@@ -815,7 +829,7 @@ private struct MacExtensionGalleryCard: View {
         .onHover { hovering in withAnimation(.easeOut(duration: 0.16)) { isHovering = hovering } }
     }
 
-    private var skillCategory: MacSkillFunctionalCategory? { MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory }
+    private var skillCategory: MacSkillFunctionalCategory? { item.skillCategory }
     private var cardSymbol: String { skillCategory?.symbol ?? item.kind.symbol }
     private var categoryTitle: String { skillCategory?.localizedTitle ?? item.kind.title }
     private var cardTint: Color { macExtensionItemTint(item, category: skillCategory) }
@@ -1174,7 +1188,7 @@ private struct MacExtensionDetail: View {
                 Spacer()
                 if let document {
                     MacStatusBadge(
-                        title: document.isEditable ? macExtensionsText("mac.extensions.detail.editable", "Editable") : macExtensionsText("mac.extensions.detail.read_only", "Read Only"),
+                        title: macExtensionAccessTitle(document.isEditable),
                         tint: document.isEditable ? detailTint : Color.secondary, symbol: document.isEditable ? "pencil.line" : "lock.fill")
                 }
             }.padding(.horizontal, 22).padding(.vertical, 15)
@@ -1202,7 +1216,7 @@ private struct MacExtensionDetail: View {
                             .toggleStyle(.macSwitchControl).accessibilityLabel(item.title)
                     }
                 }
-                if item.source == .builtIn || item.installedSkillID != nil || item.id.hasPrefix("managed-mcp:") {
+                if item.isRemovable {
                     Menu {
                         Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) { requestExit(onRemove) }
                     } label: { Image(systemName: "ellipsis") }
@@ -1231,7 +1245,7 @@ private struct MacExtensionDetail: View {
     }
 
     private var visibleErrorMessage: String? { errorMessage ?? externalErrorMessage }
-    private var skillCategory: MacSkillFunctionalCategory? { MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory }
+    private var skillCategory: MacSkillFunctionalCategory? { item.skillCategory }
     private var detailSymbol: String { skillCategory?.symbol ?? item.kind.symbol }
     private var detailTint: Color { macExtensionItemTint(item, category: skillCategory) }
 
@@ -1251,9 +1265,9 @@ private struct MacExtensionDetail: View {
                         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
                     Group {
                         if hasUnsavedChanges {
-                            Label(macExtensionsText("mac.extensions.detail.unsaved", "Unsaved Changes"), systemImage: "circle.fill").foregroundStyle(.orange)
+                            Label(macExtensionsText("mac.extensions.detail.unsaved", "Unsaved Changes"), systemImage: "circle.fill").foregroundStyle(MacDesignColor.warning)
                         } else if showsSavedConfirmation {
-                            Label(macExtensionsText("mac.extensions.detail.saved", "Saved"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                            Label(macExtensionsText("mac.extensions.detail.saved", "Saved"), systemImage: "checkmark.circle.fill").foregroundStyle(MacDesignColor.success)
                         }
                     }
                     .font(.system(size: 9.5, weight: .medium)).frame(width: 116, alignment: .leading)
@@ -1912,7 +1926,7 @@ private struct MacGitHubSkillInstallSheet: View {
                     Text(result.repo).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let stars = result.stars {
                         HStack(spacing: 3) {
-                            Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                            Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(MacDesignColor.warning)
                             Text("\(stars)").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { onDestroy, onMount } from 'svelte';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
@@ -69,10 +70,10 @@
         </div>
         <div class="reader-actions">
             <button type="button" class="reader-icon-btn" class:copied={copyState === 'copied'} disabled={copyState === 'copying'} aria-busy={copyState === 'copying'} aria-label={copyState === 'copied' ? t($locale, 'chatInspector.copied') : t($locale, 'chatPage.copyText')} title={copyState === 'copied' ? t($locale, 'chatInspector.copied') : t($locale, 'chatPage.copyText')} onclick={copy}>
-                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copyState === 'copied' ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copyState === 'copied'}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                <PrototypeIcon name={copyState === 'copied' ? 'check' : 'copy'} size={15} />
             </button>
             <button type="button" class="reader-icon-btn" bind:this={back} aria-label={t($locale, 'chatPage.closeReader')} title={t($locale, 'chatPage.closeReader')} onclick={close}>
-                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                <PrototypeIcon name="close" size={15} />
             </button>
         </div>
     </header>
@@ -135,13 +136,13 @@
     h2 {
         min-width: 0;
         margin: 0;
-        font-size: 16px;
+        font-size: 1rem;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
     .reader-subtitle {
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
         overflow: hidden;
         text-overflow: ellipsis;
@@ -195,7 +196,7 @@
         border: 1px solid var(--glass-rim);
         border-radius: 14px;
         font-family: var(--font-code, monospace);
-        font-size: 13px;
+        font-size: var(--text-detail);
         line-height: 1.6;
     }
     .reader-notices {
@@ -205,7 +206,7 @@
     .snapshot-note,
     .copy-status {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
     .copy-status {

@@ -100,6 +100,8 @@ internal object AgentCoreNative {
     external fun nativeWebToolExecute(input: ByteArray): ByteArray?
     external fun nativeEstimateTokens(text: ByteArray): Long
     external fun nativeEstimateJsonTokens(jsonBytes: ByteArray): Long
+    external fun nativeMarkdown(text: ByteArray, live: Boolean): ByteArray?
+    external fun nativeRevealStep(waiting: ByteArray, elapsed: Double, quiet: Double, carry: DoubleArray): Int
     external fun nativeAgentTurnAbiVersion(): Int
     external fun nativeAgentTurnStart(application: Long, input: ByteArray): Long
     external fun nativeAgentTurnPoll(handle: Long, waitMs: Int): ByteArray?

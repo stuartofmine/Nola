@@ -4,8 +4,6 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,7 +21,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.core.NolaJson
 import com.nola.data.local.*
+import com.nola.data.local.OnCoreChange
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaIcons
 
 private enum class CustomToolsSubTab { TOOLSETS, CUSTOM_TOOLS }
 
@@ -42,6 +42,7 @@ fun CustomToolsAndToolsetsPanel(
     onShowMessage: (String) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    OnCoreChange("capabilities") { if (!state.isBusy) viewModel.refresh() }
     val clipboard = LocalClipboardManager.current
     var subTab by rememberSaveable { mutableStateOf(CustomToolsSubTab.TOOLSETS) }
     var original by remember { mutableStateOf<ToolsetDef?>(null) }
@@ -65,11 +66,11 @@ fun CustomToolsAndToolsetsPanel(
             Spacer(Modifier.width(4.dp))
             IconButton(onClick = { viewModel.refresh() }, enabled = !state.isLoading && !state.isBusy) {
                 if (state.isLoading || state.isBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else Icon(Icons.Filled.Refresh, stringResource(R.string.common_retry))
+                else Icon(NolaIcons.Refresh, stringResource(R.string.common_retry))
             }
         }
         state.errorMessage?.let { error ->
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer,
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.md), color = MaterialTheme.colorScheme.errorContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
@@ -133,11 +134,11 @@ private fun ToolsetsSection(
         SectionHeader(R.string.custom_tools_toolsets_title, R.string.custom_tools_toolsets_subtitle)
         ScrollableRow {
             PrimaryPillButton(R.string.custom_tools_new_toolset, !isBusy, onCreate)
-            OutlinedButton(onClick = onImport, enabled = !isBusy, shape = CircleShape, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                Icon(Icons.Filled.FileDownload, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.custom_tools_import_json))
+            OutlinedButton(onClick = onImport, enabled = !isBusy, shape = NolaDialogTokens.buttonShape, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                Icon(NolaIcons.Download, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.custom_tools_import_json))
             }
         }
-        if (toolsets.isEmpty()) NolaEmptyState(Icons.Filled.Build, stringResource(R.string.custom_tools_toolsets_empty_title), stringResource(R.string.custom_tools_toolsets_empty_message))
+        if (toolsets.isEmpty()) NolaEmptyState(NolaIcons.Wrench, stringResource(R.string.custom_tools_toolsets_empty_title), stringResource(R.string.custom_tools_toolsets_empty_message))
         else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             toolsets.forEach { ts -> ToolsetCard(ts, isBusy, onEdit, { onExport(ts) }, { onDelete(ts) }) }
         }
@@ -172,10 +173,10 @@ private fun ToolsetCard(toolset: ToolsetDef, isBusy: Boolean, onEdit: (ToolsetDe
                 Text(stringResource(R.string.toolset_ui_duplicate))
             }
             TextButton(onClick = onExport, enabled = !isBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                Icon(Icons.Filled.ContentCopy, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.custom_tools_export_json))
+                Icon(NolaIcons.Copy, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.custom_tools_export_json))
             }
             if (!toolset.builtinPreset) IconButton(onClick = onDelete, enabled = !isBusy, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                Icon(Icons.Filled.Delete, stringResource(R.string.common_delete), Modifier.size(18.dp))
+                Icon(NolaIcons.Trash, stringResource(R.string.common_delete), Modifier.size(18.dp))
             }
         }
     }
@@ -191,7 +192,7 @@ private fun CustomToolsSection(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             PrimaryPillButton(R.string.custom_tools_new_tool, !isBusy, onCreate)
         }
-        if (tools.isEmpty()) NolaEmptyState(Icons.Filled.Build, stringResource(R.string.custom_tools_empty_title), stringResource(R.string.custom_tools_empty_message))
+        if (tools.isEmpty()) NolaEmptyState(NolaIcons.Wrench, stringResource(R.string.custom_tools_empty_title), stringResource(R.string.custom_tools_empty_message))
         else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             tools.forEach { t -> CustomToolCard(t, isBusy, { onEdit(t) }, { onToggleEnabled(t, it) }, { onTest(t) }, { onDelete(t) }) }
         }
@@ -226,11 +227,11 @@ private fun CustomToolCard(tool: CustomToolDef, isBusy: Boolean, onEdit: () -> U
                 Text(stringResource(R.string.toolset_ui_edit))
             }
             TextButton(onClick = onTest, enabled = !isBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.custom_tools_test_action))
+                Icon(NolaIcons.Play, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.custom_tools_test_action))
             }
             TextButton(onClick = onDelete, enabled = !isBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                Icon(Icons.Filled.Delete, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.common_delete))
+                Icon(NolaIcons.Trash, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.common_delete))
             }
         }
     }
@@ -273,7 +274,7 @@ private fun CreateToolsetDialog(
                     ChoiceChip(activationMode == "on_demand", stringResource(R.string.custom_tools_mode_on_demand)) { activationMode = "on_demand" }
                     ChoiceChip(activationMode == "always_active", stringResource(R.string.custom_tools_mode_always_active)) { activationMode = "always_active" }
                 }
-                SwitchRow(R.string.custom_tools_field_read_only_only, readOnlyOnly) { readOnlyOnly = it }
+                NolaToggleRow(stringResource(R.string.custom_tools_field_read_only_only), readOnlyOnly, { readOnlyOnly = it }, inset = 0.dp)
                 TextButton(onClick = { expanded = !expanded }) {
                     Text(stringResource(R.string.custom_tools_toolset_counts, builtins.size, selectedCustomToolIds.size, mcps.size) + if (expanded) "  ▴" else "  ▾")
                 }
@@ -418,7 +419,7 @@ private fun CreateCustomToolDialog(original: CustomToolDef?, isBusy: Boolean, er
                 }
                 FormField(paramsSchemaText, { paramsSchemaText = it; localError = null }, R.string.custom_tools_field_parameters_schema, minLines = 2, maxLines = 5)
                 FormField(secret, { secret = it }, R.string.custom_tools_field_vault_secret, singleLine = true, visualTransformation = PasswordVisualTransformation())
-                SwitchRow(R.string.custom_tools_badge_read_only, readOnly) { readOnly = it }
+                NolaToggleRow(stringResource(R.string.custom_tools_badge_read_only), readOnly, { readOnly = it }, inset = 0.dp)
                 (localError ?: errorMessage)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
         },
@@ -486,7 +487,7 @@ private fun TestCustomToolDialog(tool: CustomToolDef, isTesting: Boolean, result
                 }
                 result?.let { res ->
                     val ok = res.ok && !res.isError
-                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.md),
                         color = if (ok) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f) else MaterialTheme.colorScheme.errorContainer,
                         border = BorderStroke(1.dp, NolaColors.glassBorder)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -521,15 +522,15 @@ private fun SectionHeader(@StringRes titleRes: Int, @StringRes subtitleRes: Int)
 
 @Composable
 private fun PanelCard(content: @Composable ColumnScope.() -> Unit) =
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.card), color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 
 @Composable
 private fun PrimaryPillButton(@StringRes labelRes: Int, enabled: Boolean, onClick: () -> Unit) = Button(
-    onClick = onClick, enabled = enabled, shape = CircleShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
+    onClick = onClick, enabled = enabled, shape = NolaDialogTokens.buttonShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
     elevation = nolaFlatButtonElevation(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-) { Icon(Icons.Filled.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(labelRes)) }
+) { Icon(NolaIcons.Plus, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(labelRes)) }
 
 @Composable
 private fun DialogPrimaryButton(@StringRes labelRes: Int, enabled: Boolean, onClick: () -> Unit) =
@@ -552,18 +553,11 @@ private fun FormField(
     value: String, onValueChange: (String) -> Unit, @StringRes labelRes: Int, placeholder: String? = null,
     singleLine: Boolean = false, minLines: Int = 1, maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     visualTransformation: VisualTransformation = VisualTransformation.None,
-) = OutlinedTextField(
+) = NolaTextField(
     value = value, onValueChange = onValueChange, label = { Text(stringResource(labelRes)) },
     placeholder = placeholder?.let { p -> { Text(p) } }, singleLine = singleLine, minLines = minLines, maxLines = maxLines,
     visualTransformation = visualTransformation, modifier = Modifier.fillMaxWidth(),
 )
-
-@Composable
-private fun SwitchRow(@StringRes labelRes: Int, checked: Boolean, onCheckedChange: (Boolean) -> Unit) =
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Text(stringResource(labelRes), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        NolaSwitch(checked = checked, onCheckedChange = onCheckedChange)
-    }
 
 @Composable
 private fun StatusPill(text: String) =

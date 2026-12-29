@@ -1,3 +1,4 @@
+import { findExternalAgent } from './externalAgents';
 export type ReplyAttributionKind =
     | 'nola'
     | 'expert'
@@ -31,34 +32,6 @@ export interface ReplyAttributionInput {
     model?: string | null;
 }
 
-const KNOWN_BACKEND_DISPLAY_NAMES: Record<string, string> = {
-    codex: 'Codex',
-    antigravity: 'Antigravity CLI',
-    agy: 'Antigravity CLI',
-    claude_code: 'Claude Code',
-    'claude-code': 'Claude Code',
-    claude: 'Claude Code',
-    opencode: 'OpenCode',
-    open_code: 'OpenCode',
-    'open-code': 'OpenCode',
-    dsh: 'DeepSeek Harness',
-    deepseek_harness: 'DeepSeek Harness',
-    'deepseek-harness': 'DeepSeek Harness',
-    cursor_agent: 'Cursor Agent',
-    'cursor-agent': 'Cursor Agent',
-    cursor: 'Cursor Agent',
-    kimi_code: 'Kimi Code',
-    'kimi-code': 'Kimi Code',
-    kimi: 'Kimi Code',
-    qwen_code: 'Qwen Code',
-    'qwen-code': 'Qwen Code',
-    qwen: 'Qwen Code',
-    copilot_cli: 'GitHub Copilot CLI',
-    'copilot-cli': 'GitHub Copilot CLI',
-    copilot: 'GitHub Copilot CLI',
-    goose: 'Goose',
-};
-
 const VALID_KINDS = new Set<ReplyAttributionKind>([
     'nola',
     'expert',
@@ -82,18 +55,8 @@ export function formatBackendDisplayName(
     backendId?: string | null,
     explicitName?: string | null,
 ): string | null {
-    const trimmedName = nonEmptyString(explicitName);
-    if (trimmedName) {
-        const lowerName = trimmedName.toLowerCase();
-        if (lowerName in KNOWN_BACKEND_DISPLAY_NAMES) {
-            return KNOWN_BACKEND_DISPLAY_NAMES[lowerName];
-        }
-        return trimmedName;
-    }
-    const trimmedId = nonEmptyString(backendId);
-    if (!trimmedId) return null;
-    const lowerId = trimmedId.toLowerCase();
-    return KNOWN_BACKEND_DISPLAY_NAMES[lowerId] ?? trimmedId;
+    const label = nonEmptyString(explicitName) ?? nonEmptyString(backendId);
+    return findExternalAgent(label)?.name ?? label;
 }
 
 export function parseReplyAttribution(raw: unknown): ReplyAttribution | undefined {

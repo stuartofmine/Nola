@@ -1,0 +1,79 @@
+{
+  "nola-plugin-builder": {
+    "en": "Create, configure, update and verify Nola plugins.",
+    "zh-Hans": "创建、配置、更新并验证 Nola 插件。",
+    "de": "Nola-Plug-ins erstellen, einrichten, aktualisieren und prüfen.",
+    "es": "Crea, configura, actualiza y verifica complementos de Nola.",
+    "fr": "Créez, configurez, mettez à jour et vérifiez les extensions Nola.",
+    "ja": "Nola プラグインの作成、設定、更新、検証を行います。",
+    "ru": "Создание, настройка, обновление и проверка плагинов Nola.",
+    "zh-Hant": "建立、設定、更新並驗證 Nola 外掛程式。",
+    "ko": "Nola 플러그인을 만들고 설정, 업데이트, 검증합니다."
+  },
+  "code-review": {
+    "en": "Systematic security, correctness, and maintainability review workflow.",
+    "zh-Hans": "系统化的安全性、正确性与可维护性代码评审工作流。",
+    "de": "Systematischer Review-Workflow für Sicherheit, Korrektheit und Wartbarkeit.",
+    "es": "Flujo sistemático de revisión de seguridad, corrección y mantenibilidad.",
+    "fr": "Processus systématique de revue de sécurité, d’exactitude et de maintenabilité.",
+    "ja": "セキュリティ・正確性・保守性を体系的に確認するコードレビュー手順。",
+    "ru": "Системный процесс проверки безопасности, корректности и поддерживаемости кода.",
+    "zh-Hant": "系統化的安全性、正確性與可維護性程式碼審查工作流。",
+    "ko": "보안, 정확성 및 유지보수성을 체계적으로 검토하는 코드 리뷰 워크플로."
+  },
+  "debugging": {
+    "en": "Root-cause debugging workflow with minimal reproduction before patching.",
+    "zh-Hans": "先最小化复现、再定位根因并修复的调试工作流。",
+    "de": "Ursachen-Debugging-Workflow mit minimaler Reproduktion vor dem Fix.",
+    "es": "Flujo de depuración de causa raíz con reproducción mínima antes de corregir.",
+    "fr": "Processus de débogage de la cause racine avec reproduction minimale avant correction.",
+    "ja": "修正前に最小再現を行い根本原因を特定するデバッグ手順。",
+    "ru": "Поиск первопричины ошибок с минимальным воспроизведением перед исправлением.",
+    "zh-Hant": "先最小化重現、再定位根因並修復的除錯工作流。",
+    "ko": "수정 전에 최소 재현으로 근본 원인을 찾는 디버깅 워크플로."
+  },
+  "tdd": {
+    "en": "Test-driven development loop (red → green → refactor).",
+    "zh-Hans": "测试驱动开发循环（红灯 → 绿灯 → 重构）。",
+    "de": "Testgetriebener Entwicklungszyklus (Rot → Grün → Refactoring).",
+    "es": "Ciclo de desarrollo guiado por pruebas (rojo → verde → refactorizar).",
+    "fr": "Cycle de développement piloté par les tests (rouge → vert → refactorisation).",
+    "ja": "テスト駆動開発のサイクル（レッド → グリーン → リファクタリング）。",
+    "ru": "Цикл разработки через тестирование (красный → зелёный → рефакторинг).",
+    "zh-Hant": "測試驅動開發循環（紅燈 → 綠燈 → 重構）。",
+    "ko": "테스트 주도 개발 사이클(실패 → 통과 → 리팩터링)."
+  },
+  "deep-research": {
+    "en": "Multi-source research and structured synthesis with cited evidence.",
+    "zh-Hans": "多来源深度调研与附带引用依据的结构化综述。",
+    "de": "Mehrquellen-Recherche und strukturierte Synthese mit belegten Quellen.",
+    "es": "Investigación multifuente y síntesis estructurada con evidencias citadas.",
+    "fr": "Recherche multisource et synthèse structurée avec références citées.",
+    "ja": "複数ソースの徹底調査と出典付きの構造化まとめ。",
+    "ru": "Глубокое исследование по нескольким источникам и структурированный синтез со ссылками.",
+    "zh-Hant": "多來源深度調研與附帶引用依據的結構化綜述。",
+    "ko": "다중 출처 심층 리서치 및 근거 인용을 포함한 구조화된 요약."
+  },
+  "meeting-summary": {
+    "en": "Distill meeting notes into key decisions, action items, and owners.",
+    "zh-Hans": "将会议记录提炼为关键结论、待办事项与负责人。",
+    "de": "Besprechungsnotizen in Entscheidungen, Aufgaben und Verantwortliche gliedern.",
+    "es": "Resume notas de reuniones en decisiones clave, tareas y responsables.",
+    "fr": "Synthétise les notes de réunion en décisions clés, actions et responsables.",
+    "ja": "議事メモから決定事項・アクション項目・担当者を整理します。",
+    "ru": "Структурирование заметок встреч: решения, задачи и ответственные.",
+    "zh-Hant": "將會議紀錄提煉為關鍵決議、待辦事項與負責人。",
+    "ko": "회의록을 핵심 결정 사항, 실행 항목 및 담당자로 정리합니다."
+  },
+  "writing-polish": {
+    "en": "Refine clarity, tone, and structure while preserving original meaning.",
+    "zh-Hans": "在保留原意的前提下优化表达清晰度、语气与篇章结构。",
+    "de": "Klarheit, Ton und Struktur verfeinern und die ursprüngliche Bedeutung bewahren.",
+    "es": "Mejora la claridad, el tono y la estructura manteniendo el sentido original.",
+    "fr": "Affiner la clarté, le ton et la structure tout en préservant le sens initial.",
+    "ja": "本来の意味を保ちながら、明快さ・トーン・構成を洗練させます。",
+    "ru": "Улучшение ясности, тона и структуры текста с сохранением исходного смысла.",
+    "zh-Hant": "在保留原意的前提下最佳化表達清晰度、語氣與篇章結構。",
+    "ko": "원래 의미를 유지하면서 문장의 명확성, 어조 및 구조를 다듬습니다."
+  }
+}

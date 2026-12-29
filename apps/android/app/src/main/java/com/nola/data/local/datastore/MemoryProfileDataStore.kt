@@ -12,6 +12,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -30,7 +32,10 @@ class MemoryProfileDataStore @Inject constructor(
     private val modelConfiguration = AndroidModelConfiguration(applicationRuntime)
 
     private fun bumpRevision() { revision.update { it + 1 } }
-    private fun <T> revisionFlow(block: () -> T): Flow<T> = revision.map { block() }.flowOn(Dispatchers.IO)
+    // Other modules write the same records, so follow Core as well as this store.
+    private val coreChanges = applicationRuntime.changes.of("memory", "models", "data_sources", "capabilities", "settings")
+    private fun <T> revisionFlow(block: () -> T): Flow<T> =
+        combine(revision, coreChanges) { own, core -> own to core }.map { block() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> = applicationRuntime.recallProfileMemories(query, limit)
 
@@ -282,9 +287,16 @@ class MemoryProfileDataStore @Inject constructor(
     suspend fun getSnapshot(): ChatMemoryProfile = profile.first()
     private fun memoryLines(records: List<StructuredMemoryRecord>, namespace: String) = records.filter { it.isProfileEntry(namespace) }.map { it.content }
 
+    /** The chat editor shows one entry per line, so an entry with several lines comes back in pieces. */
+    private fun MutableList<String>.take(content: String): Boolean {
+        if (remove(content.trim())) return true
+        val parts = content.lines().map(String::trim).filter(String::isNotEmpty)
+        return parts.size > 1 && containsAll(parts) && parts.all(::remove)
+    }
+
     private fun reconciledProfileMemories(profile: ChatMemoryProfile): List<StructuredMemoryRecord> {
         val remaining = mapOf("long_term" to profile.longTermMemory, "user_preferences" to profile.userPreferences).mapValues { (_, l) -> l.map(String::trim).toMutableList() }
-        val records = profile.memoryRecords.filter { r -> val lines = remaining[r.namespace]; lines == null || !r.isProfileEntry(r.namespace) || lines.remove(r.content.trim()) }.toMutableList()
+        val records = profile.memoryRecords.filter { r -> val lines = remaining[r.profileSection]; lines == null || lines.take(r.content) }.toMutableList()
         remaining.forEach { (ns, lines) ->
             val kind = if (ns == "long_term") "reference" else "preference"
             lines.filter(String::isNotEmpty).forEach { records.add(profileMemoryRecord(ns, kind, it)) }
@@ -311,7 +323,7 @@ class MemoryProfileDataStore @Inject constructor(
 @Serializable private data class Setting<T>(val schemaVersion: Int, val value: T)
 @Serializable private data class ChatPreferences(val schemaVersion: Int = 1, val autoCompactTriggerPercent: Int)
 
-internal fun StructuredMemoryRecord.isProfileEntry(target: String): Boolean = namespace == target && scope == "global" && owner == PROFILE_OWNER
+internal fun StructuredMemoryRecord.isProfileEntry(target: String): Boolean = profileSection == target
 
 private fun profileMemoryRecord(namespace: String, kind: String, content: String, provenanceKind: String = "explicit_user") =
-    StructuredMemoryRecord(UUID.randomUUID().toString(), PROFILE_OWNER, namespace, kind = kind, content = content, confidence = 0.8, provenanceKind = provenanceKind, sourceReference = "profile://android")
+    StructuredMemoryRecord(UUID.randomUUID().toString(), PROFILE_OWNER, namespace, kind = kind, content = content, confidence = 0.8, provenanceKind = provenanceKind, sourceReference = "profile://android", profileSection = namespace)

@@ -39,7 +39,7 @@ if (useOpenAI || useDeepSeek) delete process.env.NOLA_E2E_LLAMA_PORT;
 const runChatTools = useOpenAI || Boolean(process.env.NOLA_E2E_LLAMA_PORT);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
-const CHROME_BIN = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME_BIN = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const EXPECTED_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
 const qId = (id) => `#${id}, [data-workspace-id="${id}"]`;
 
@@ -348,9 +348,13 @@ async function withRealNolaChrome(t, run, { openAI = false, deepSeek = false } =
     let cdp = null;
     try {
         await waitForHttp(`${baseUrl}/api/health`);
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -705,13 +709,13 @@ test('Real Chrome E2E for a narrow library in nine locales and retrying interrup
         await cdp.navigate(library);
         await ready(query('.hub-failure') + '?.innerText.includes("数据源") && ' + query('.hub-failure') + '?.innerText.includes("记忆")');
         assert.equal(await cdp.evalJson('document.querySelectorAll(".hub-failure").length'), 1);
-        await fill('.hub-search-pill input', 'unmatched-245');
+        await fill('.mobile-overview .search-field input', 'unmatched-245');
         assert.equal(await cdp.evalJson('!!document.querySelector(".hub-search-empty")'), false);
         await screenshot(cdp, 'library-interrupted-phone');
         await cdp.send('Network.setBlockedURLs', { urls: [] });
         await tap('.hub-failure button');
         await ready('!' + query('.hub-failure') + ' && ' + query('.hub-search-empty'));
-        await tap('.hub-search-clear');
+        await tap('.mobile-overview .search-clear');
         await ready(query(add));
     });
 });
@@ -733,7 +737,7 @@ test('Real Chrome E2E for the expert directory, localized mentions and interrupt
         await ready(query('.mgr-error'));
         assert.equal(await cdp.evalJson('!!' + query('.mgr-empty-card')), false);
         await cdp.send('Network.setBlockedURLs', { urls: [] });
-        await tap('.mgr-header-actions button:not(.primary)');
+        await tap('.mgr-error button');
         await matches(4, '代码编写');
         assert.equal(await cdp.evalJson(query('.expert-templates') + '.open'), false);
         await capturePage('experts-list-phone');
@@ -785,6 +789,7 @@ test('Real Chrome E2E for the expert directory, localized mentions and interrupt
         await tap('.entity-actions button:not(.danger)');
         await ready(query('.mgr-form-col button[type="submit"]') + '?.disabled');
         await capturePage('expert-edit-phone');
+        await cdp.evalJson(query('.mgr-form-col summary') + '.scrollIntoView({block:"center",behavior:"instant"});true');
         await tap('.mgr-form-col summary');
         await ready(query('.mgr-form-col details[open]'));
         const danger = '.mgr-form-col .delete-expert';
@@ -841,7 +846,7 @@ test('Real Chrome E2E for saved knowledge, wiki-only chats and returning to the 
         await save(both, '周五交付', '发布前确认文档');
         await cdp.navigate(baseUrl + '/data-sources');
         await ready(count + " === '2'");
-        await fill('.hub-search-pill input', 'LIME-4241');
+        await fill('.mobile-overview .search-field input', 'LIME-4241');
         const result = '.hub-source-row[href*="knowledge="]';
         await ready(query(result) + "?.textContent.includes('首发准备')");
         await click(result);
@@ -892,7 +897,7 @@ test('Real Chrome E2E for memory overview and editing the same Core records', as
         await ready(query('.memory-center .information-empty'));
         assert.equal(await cdp.evalJson("document.querySelectorAll('.memory-heading, .memory-filters, .core-profile-card').length"), 0);
         await screenshot(cdp, 'memory-empty-light');
-        await click('.memory-center .memory-actions .primary');
+        await click('[data-testid=memory-create]');
         await fill(dialog + ' textarea', '周报用中文编写');
         await screenshot(cdp, 'memory-edit-light');
         const saveVisible = await cdp.evalJson(query(save) + '.getBoundingClientRect().bottom <= visualViewport.height');
@@ -915,7 +920,8 @@ test('Real Chrome E2E for memory overview and editing the same Core records', as
         await cdp.evalJson(query(note) + ".scrollIntoView({ block: 'center' });true");
         await screenshot(cdp, 'memory-list-dark');
         await viewport(1050, 750);
-        await click('.memory-center article .actions button:not(.danger)');
+        await click('.memory-center article .action-disclosure > summary');
+        await click('.memory-center article .disclosed-actions button:not(.danger)');
         await fill(dialog + ' textarea', '修订后的项目记录');
         await screenshot(cdp, 'memory-revise-dark');
         await click(save);
@@ -945,10 +951,10 @@ test('Real Chrome E2E for empty activity guidance, filtering and opening automat
             const summary = inbox + ' > summary';
             await ready(query(inbox + ' .inbox-body') + "?.getAttribute('aria-busy') === 'false'");
             assert.equal(await cdp.evalJson(query(inbox) + '.open'), false);
-            assert.equal(await cdp.evalJson("document.querySelectorAll('.notif-inbox button, .activity-list .act-refresh').length"), 1);
+            assert.equal(await cdp.evalJson("document.querySelectorAll('.notif-inbox button, .activity-list .refresh-button').length"), 1);
             await click(summary);
             await ready(query(inbox) + '.open && ' + query(inbox + ' .inbox-body p'));
-            await click('.activity-list .act-refresh');
+            await click('.activity-list .refresh-button');
             await ready(loaded + ' && ' + query(inbox) + '.open');
             await click(summary);
             await ready('!' + query(inbox) + '.open');
@@ -1404,7 +1410,9 @@ test('Real Chrome E2E for the capability catalog, MCP edits and clearing filters
         assert.equal(await cdp.evalJson(query(edit + 'input[role=switch]') + '.checked'), false);
         await click(edit + 'button[type=submit]');
         await ready(query(list) + "?.textContent.includes('Catalog QA')");
-        assert.equal(await cdp.evalJson(`performance.getEntriesByName(${JSON.stringify(endpoint)}).length`), 2);
+        // Opening an editor reads nothing. A save reads once, and again when Core announces it.
+        const reads = await cdp.evalJson(`performance.getEntriesByName(${JSON.stringify(endpoint)}).length`);
+        assert.ok(reads === 2 || reads === 3, 'Unexpected catalog reads: ' + reads);
         const view = await (await fetch(endpoint)).json();
         assert.equal(view.mcp_servers.length, 1);
         assert.equal(view.mcp_servers[0].endpoint, address);
@@ -1872,7 +1880,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         await cdp.navigate(baseUrl + '/chat?conversation=' + owner);
         await ready(query(row + '.conversation[aria-current]'));
         await click(row + 'details.row-actions summary');
-        await click(row + '.row-action-buttons button:nth-child(2)');
+        await click(row + '.row-action-buttons [data-testid="rename-conversation"]');
         await fill(row + '.rename-form input', '已保存的会话');
         assert.equal(await cdp.evalJson("getComputedStyle(" + query(row + '.rename-form input') + ").cursor"), 'text');
         await cdp.send('Network.emulateNetworkConditions', {
@@ -1885,7 +1893,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         assert.notEqual(destination, owner);
         const next = '.conversation-row[data-conversation-id="' + destination + '"] ';
         await click(next + 'details.row-actions summary');
-        await click(next + '.row-action-buttons button:nth-child(2)');
+        await click(next + '.row-action-buttons [data-testid="rename-conversation"]');
         await fill(next + '.rename-form input', '暂时离线');
         await cdp.send('Network.emulateNetworkConditions', {
             offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
@@ -3950,7 +3958,7 @@ test('Real Chrome E2E for on-demand external agents and interrupted usage reads'
         assert.deepEqual(requests, [], 'Opening API providers should not probe the external CLIs');
         await click('#tab-external');
         const alert = '#panel-external [role=alert]';
-        const reload = '.models-toolbar-actions button.secondary, #panel-external [role=alert] button';
+        const reload = '.models-toolbar-actions .refresh-button, #panel-external [role=alert] button';
         const cards = 'Array.from(document.querySelectorAll(".external-agent-card"), el => el.dataset.agent)';
         await ready(query(alert));
         for (const theme of ['light', 'dark']) {
@@ -4293,6 +4301,90 @@ test('Real Chrome E2E for localized model setup and provider changes', async t =
         }
         await click('.workspace-topbar .back-to-chat-btn');
         await ready('!' + query('.workspace-topbar .back-to-chat-btn') + ' && ' + query('.workspace-topbar > .icon-btn') + '?.offsetHeight > 0');
+    });
+});
+
+test('Real Chrome E2E for edits begun while a page follows a change made elsewhere', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
+        const { query, ready, fill, viewport } = pageActions(cdp);
+        const send = async (resource, method, data) => {
+            const response = await fetch(baseUrl + resource, {
+                method, headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+            });
+            assert.ok(response.ok, method + ' ' + resource + ' returned ' + response.status);
+            return response.json();
+        };
+        // The real answer is read at once and handed to the page only when released.
+        const holdReads = resource => cdp.evalJson(`(() => {
+            const real = window.fetch;
+            window.held = 0;
+            window.release = () => {};
+            const gate = new Promise(done => { window.release = () => { window.fetch = real; done(); }; });
+            window.fetch = async (input, init) => {
+                const response = await real(input, init);
+                const url = new URL(input?.url ?? input, location.href), method = init?.method ?? input?.method ?? 'GET';
+                if (method === 'GET' && url.pathname === ${JSON.stringify(resource)}) { window.held++; await gate; }
+                return response;
+            };
+            return true;
+        })()`);
+        const keepsFocus = async selector => {
+            assert.equal(await cdp.evalJson(query(selector) + '.matches(":enabled") && !' + query(selector) + '.closest("[inert]")'
+                + ' && document.activeElement === ' + query(selector)), true, selector + ' lost focus or was disabled');
+        };
+        await viewport(1190, 940);
+
+        const { bot } = await send('/api/bots', 'POST', { name: 'Shared Bot', description: 'First' });
+        const name = 'input[value="Shared Bot"], .bot-detail input[type=text]';
+        await cdp.navigate(baseUrl + '/bots');
+        await ready(query(name) + '?.value === "Shared Bot"');
+        await cdp.evalJson(query(name) + '.focus();true');
+        await holdReads('/api/bots');
+        await send('/api/bots/' + bot.id, 'PATCH', { description: 'Second' });
+        await ready('window.held > 0');
+        await keepsFocus(name);
+        await fill(name, 'My unsaved name');
+        await cdp.evalJson('window.release();true');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        assert.equal(await cdp.evalJson(query(name) + '.value'), 'My unsaved name');
+        // Undoing the edit lets the change from elsewhere in; it was not dropped.
+        await fill(name, 'Shared Bot');
+        await ready('document.body.innerText.includes("Second") || [...document.querySelectorAll("textarea")].some(el => el.value === "Second")');
+
+        const prefixes = '.security-center textarea';
+        await cdp.navigate(baseUrl + '/settings?section=permissions');
+        await ready('Boolean(' + query('.security-center') + ')');
+        await cdp.evalJson('[...document.querySelectorAll(".security-center [role=tab]")].forEach(tab => { if (!document.querySelector(".security-center textarea")) tab.click(); });true');
+        await ready(query(prefixes) + '?.matches(":enabled")');
+        const original = await cdp.evalJson(query(prefixes) + '.value');
+        await cdp.evalJson(query(prefixes) + '.focus();true');
+        await holdReads('/api/security/policy');
+        await send('/api/security/policy', 'PATCH', { pii_redaction_mode: 'always' });
+        await ready('window.held > 0');
+        await keepsFocus(prefixes);
+        await fill(prefixes, 'git status');
+        await cdp.evalJson('window.release();true');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        assert.equal(await cdp.evalJson(query(prefixes) + '.value'), 'git status');
+        await cdp.evalJson(query(prefixes) + '.value = ' + JSON.stringify(original) + ';' + query(prefixes) + '.dispatchEvent(new Event("input", { bubbles: true }));true');
+        await cdp.evalJson(query('[id$=security-subtab-data_boundary]') + '.click();true');
+        await ready('[...document.querySelectorAll(".security-center select")].some(el => el.value === "always")');
+
+        const project = '.im-worker-form [name=project_root]';
+        await cdp.navigate(baseUrl + '/settings?section=messaging');
+        await cdp.evalJson('document.querySelector(".im-worker-disclosure > summary")?.click();true');
+        await ready(query(project) + '?.matches(":enabled")');
+        await cdp.evalJson('document.querySelector(".im-worker-disclosure").open || document.querySelector(".im-worker-disclosure > summary").click();true');
+        await ready(query(project) + '.checkVisibility()');
+        await cdp.evalJson(query(project) + '.focus();true');
+        await holdReads('/api/messaging-channel-worker');
+        await send('/api/messaging-channels', 'PUT', { connection_id: 'telegram_local', display_name: 'Support', kind: 'telegram', enabled: false });
+        await ready('window.held > 0');
+        await keepsFocus(project);
+        await fill(project, wsDir);
+        await cdp.evalJson('window.release();true');
+        await ready('document.body.innerText.includes("Support")');
+        assert.equal(await cdp.evalJson(query(project) + '.value'), wsDir);
     });
 });
 
@@ -4649,13 +4741,17 @@ test('Real Chrome E2E for localized composer commands, draft ownership and goal 
             const {commands} = await (await fetch(baseUrl + api + '?locale=' + lang)).json();
             const live = await (await fetch(baseUrl + api + '?running=1&locale=' + lang)).json();
             assert.deepEqual(live.commands, commands.filter(command => command.allow_mid_run));
-            assert.ok(!live.commands.some(command => command.name === '/clear'));
-            assert.ok(commands.length >= 32 && commands.every(item => item.description && item.usage));
+            assert.ok(!live.commands.some(command => command.name === '/new'));
+            assert.ok(commands.length >= 31 && commands.every(item => item.description && item.usage));
+            // One entry per command. The former names only work when typed.
+            const names = commands.flatMap(command => [command.name, ...command.aliases]);
+            assert.equal(new Set(names).size, names.length);
+            assert.ok(names.includes('/allow') && !commands.some(command => command.name === '/allow'));
             guides.add(commands.find(item => item.name === '/guide').description);
         }
         assert.equal(guides.size, languages.length);
         for (const input of ['/stop later', '/compact ignore', '/model gpt invalid', '/model other high extra',
-            '/thinking invalid', '/history -1', '/history 99', '/diff /--staged', '/clear all']) {
+            '/thinking invalid', '/allow everything', '/permissions everything', '/diff /--staged', '/clear all']) {
             const result = await execute(input);
             assert.equal(result.kind, 'error', input);
             assert.equal(result.ok, false);
@@ -4673,7 +4769,7 @@ test('Real Chrome E2E for localized composer commands, draft ownership and goal 
         await cdp.evalJson("localStorage.setItem('nola.web.locale','de')");
         await cdp.navigate(url);
         await fill(editor, '/');
-        await ready('document.querySelectorAll(".slash-option").length >= 33');
+        await ready('document.querySelectorAll(".slash-option").length >= 31');
         for (const theme of ['light','dark']) {
             await appearance(theme);
             await screenshot(cdp, 'composer-commands-de-' + theme);
@@ -4686,10 +4782,55 @@ test('Real Chrome E2E for localized composer commands, draft ownership and goal 
         await ready(query('.slash-result-body') + '?.textContent.includes("high")');
         assert.equal((await control()).reasoning_effort, 'high');
         await click('.slash-result-close');
-        await fill(editor, '/history 999');
+        await fill(editor, '/thinking 999');
         await click(send);
-        await ready('document.body.innerText.includes("Verwendung")');
-        assert.equal(await cdp.evalJson(query(editor) + '.value'), '/history 999');
+        await ready('document.querySelector(".toast, [role=alert]")');
+        assert.equal(await cdp.evalJson(query(editor) + '.value'), '/thinking 999');
+
+        // Names come first. What a command does is searched only when no name fits.
+        const names = '[...document.querySelectorAll(".slash-option .slash-command-name")].map(name => name.textContent.trim().split(/\\s/)[0])';
+        await fill(editor, '/re');
+        await ready(`JSON.stringify(${names}) === '["/rename","/review","/resources"]'`);
+        await fill(editor, '/schritt');
+        await ready(`${names}.includes("/guide")`);
+        // A former name still finds the command and does the same.
+        await fill(editor, '/allow');
+        await ready(query('.slash-option.highlighted .slash-command-name') + '?.textContent.startsWith("/permissions")');
+        await escape();
+        await fill(editor, '/allow allow_all');
+        await click(send);
+        await ready(query(editor) + '.value === ""');
+        assert.equal((await control()).permission_profile, 'allow_all');
+        await fill(editor, '/permissions ' + original.permission_profile);
+        await click(send);
+        await ready(query(editor) + '.value === ""');
+        assert.equal((await control()).permission_profile, original.permission_profile);
+        await click('.slash-result-close');
+
+        // The menu is the help, and typing on narrows it down.
+        for (const help of ['/help', '/commands']) {
+            await fill(editor, help);
+            await escape();
+            await click(send);
+            await ready(query(editor) + '.value === "/" && document.querySelectorAll(".slash-option").length >= 31');
+        }
+        await escape();
+
+        // A command chosen from the menu keeps the text that is already there.
+        await fill(editor, 'Notizen zur Reise');
+        await click('[data-testid="composer-slash-btn"]');
+        const offered = '[...document.querySelectorAll(".slash-option")]';
+        await ready(offered + '.length > 5');
+        assert.ok(await cdp.evalJson(offered + '.every(option => /[<[]/.test(option.querySelector(".slash-command-name").textContent))'));
+        await cdp.evalJson(offered + '.find(option => option.textContent.includes("/rename")).click()');
+        await ready(query(editor) + '.value === "/rename Notizen zur Reise"');
+        await click(send);
+        await ready(`document.querySelector('[data-conversation-id="${id}"]')?.textContent.includes("Notizen zur Reise")`);
+        // Without text, a command that needs none runs at once.
+        await fill(editor, '/experts');
+        await cdp.evalJson(query(editor) + `.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}))`);
+        await ready(query(editor) + '.value === "" && document.querySelector(".expert-popup")');
+        await escape();
         await fill(editor, '/goal ' + note);
         await click(send);
         await ready(query('[data-testid="goal-title"]') + '?.value === "第一点"');
@@ -4894,7 +5035,7 @@ test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and com
         await ready(query('.bot-header.first-bot .primary'));
         assert.equal(await cdp.evalJson("document.querySelectorAll('.bot-mgr .primary').length"), 1);
         await snap('first');
-        await click('.bot-header-actions .primary');
+        await click('.bot-header .page-actions .primary');
         const name = '.bot-form input[required]';
         await ready('document.activeElement === ' + query(name));
         await fill(name, '远程验收 QA');
@@ -4957,7 +5098,7 @@ test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and com
         await click('.bot-doc-actions .primary');
         await ready("document.querySelector('.bot-error')?.textContent?.includes('已在别处修改')");
         assert.equal(await cdp.evalJson(query(area) + '.value'), draft);
-        await click('.bot-header-actions .primary');
+        await click('.bot-header .page-actions .primary');
         await click('dialog[open] .confirmation .actions button:first-child');
         await ready(query(area) + '.value === ' + JSON.stringify(draft));
         await appearance('dark');
@@ -4968,7 +5109,7 @@ test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and com
         await tab(1);
         await snap('overview-narrow');
         assert.ok(await cdp.evalJson(
-            "[...document.querySelectorAll('.bot-swatch')].every(el => el.clientHeight >= 44 && el.clientWidth >= 44)",
+            "[...document.querySelectorAll('.identity-color')].every(el => el.clientHeight >= 44 && el.clientWidth >= 44)",
         ));
         const before = await read();
         assert.equal(before.bot.description, description);
@@ -4995,7 +5136,10 @@ test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and com
         assert.equal((await read()).bot.enabled, false);
         await cdp.evalJson("localStorage.setItem('nola.web.locale','de')");
         await cdp.reload();
-        await ready('document.querySelector(".bot-tabs")');
+        await ready(query('.bot-item:not(:disabled)'));
+        assert.equal(await cdp.evalJson(query('.bot-detail') + '.offsetWidth'), 0);
+        await click('.bot-item');
+        await ready(query('.bot-tabs') + '?.offsetWidth > 0');
         await click('.bot-advanced-summary');
         await cdp.evalJson("document.querySelector('.bot-advanced').scrollIntoView()");
         await snap('de-narrow');
@@ -5278,7 +5422,7 @@ test('Web phone connections and workspace tabs retain sections, searches and pro
         const section = name => '[data-mobile-section=' + name + ']';
         const modelSetup = '[data-testid="model-new-endpoint"]';
         const activitySearch = '.activity-list.full .act-search';
-        const librarySearch = '.hub-search-pill input';
+        const librarySearch = '.mobile-overview .search-field input';
         const rootHeading = async () => {
             await ready(query('.mobile-root-heading h1'));
             return cdp.evalJson('(' + (() => {
@@ -7278,7 +7422,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await cdp.navigate(baseUrl + '/experts');
         await clickUI('.expert-templates:not([open]) summary');
         await waitUI("Array.from(document.querySelectorAll('.expert-templates[open] .starter-card')).some(b => b.innerText.includes('系统架构师'))");
-        await clickUI('.mgr-header-actions .primary');
+        await clickUI('.page-actions .page-action.primary');
         await setName('.mgr-form-col input[type=text]', 'E2E Expert');
         await cdp.evalJson("(() => { const d = document.querySelector('.mgr-form-col details.advanced'); if (d && !d.open) d.querySelector('summary')?.click(); return true; })()");
         await waitUI("Array.from(document.querySelectorAll('.tool-chip')).some(b=>b.innerText.includes('E2E Edited'))");
@@ -7831,9 +7975,13 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
         // =========================================================================
         // 2. Connect Headless Chrome via CDP against the live populated `nola web`
         // =========================================================================
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -8412,6 +8560,330 @@ test('Real nola server 0.0.0.0 handshake & mobile pairing API roundtrip E2E', { 
     }
 });
 
+test('Real Chrome E2E: a streaming reply shows no Markdown syntax and never moves what was read', { timeout: 120000 }, async t => {
+    const section = n => [
+        `## 第 ${n} 节 检查结果`,
+        '这是**“重点”**内容，运行**`cargo test`**即可，~~旧结论。~~新结论见[使用文档](https://example.com/docs)。',
+        'Streaming words appear whole, so a sentence that reaches the end of a line keeps its line breaks while the rest of the paragraph is still arriving from the model.',
+        '- 第一项\n  - 子项 alpha\n- 第二项 **加粗**\n- 第三项 $E=mc^2$ 与 $a_1 + b_2$',
+        '| 名称 | 状态 |\n|:--|--:|\n| core | **“完成”**了 |\n| web | 完成 |',
+        '```rust\nfn main() {\n    let answer = 42;\n}\n```',
+        '$$\nS = \\sum_{i=1}^{n} x_i\n$$',
+        '普通文字\n- 紧跟着的列表\n\n结束语。',
+    ].join('\n\n');
+    const llm = await startLoopbackOpenAiSseServer([1, 2, 3].map(section).join('\n\n'), { chunkSize: 5, chunkDelayMs: 12 });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click, viewport } = pageActions(cdp);
+            const saved = await fetch(`${baseUrl}/api/models/config`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify({
+                    connection_id: 'steady', endpoint: llm.baseUrl, protocol: 'chat_completions',
+                    model: 'nola-e2e-stream-model', api_key: 'e2e-local-api-key',
+                }),
+            });
+            assert.equal(saved.status, 200, await saved.clone().text());
+            for (const [name, width, height, mobile] of [['desktop', 1280, 820, false], ['phone', 390, 844, true]]) {
+                await viewport(width, height, mobile);
+                await cdp.navigate(`${baseUrl}/chat?new=1`);
+                await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+                await fill('#chat-composer', '检查流式输出');
+                await cdp.evalJson(`(() => {
+                    const seen = window.steady = { frames: 0, raw: [], flips: [], moved: [], back: 0, shifts: [], done: false };
+                    let tags = [], places = [], scroll = 0, started = 0, after = 0;
+                    new PerformanceObserver(list => {
+                        // Sending a message rearranges the page. The reply must not.
+                        for (const entry of list.getEntries()) if (started && entry.startTime > started) seen.shifts.push(
+                            entry.value.toFixed(4) + ' ' + entry.sources.map(s => (s.node?.nodeType === 1 ? s.node : s.node?.parentElement)?.outerHTML?.slice(0, 120)).join(' | '));
+                    }).observe({ type: 'layout-shift' });
+                    const sample = () => {
+                        const view = document.querySelector('.transcript');
+                        const body = view && [...view.querySelectorAll('.message.assistant')].at(-1)?.querySelector('.markdown');
+                        if (body) {
+                            started ||= performance.now();
+                            seen.frames++;
+                            const copy = body.cloneNode(true);
+                            copy.querySelectorAll('pre, code').forEach(node => node.remove());
+                            const text = copy.textContent;
+                            for (const syntax of ['**', '~~', '](', '\`', '$', '|', '##', '\\u200B']) {
+                                if (text.includes(syntax)) seen.raw.push(syntax + ' in ' + text.slice(-60));
+                            }
+                            const blocks = [...body.children];
+                            if (blocks.length < tags.length) seen.flips.push(tags.length + ' blocks to ' + blocks.length);
+                            const top = body.getBoundingClientRect().top;
+                            blocks.forEach((block, i) => {
+                                if (tags[i] && tags[i] !== block.tagName) seen.flips.push(i + ' ' + tags[i] + ' to ' + block.tagName);
+                                tags[i] = block.tagName;
+                                if (i === blocks.length - 1) return;
+                                const box = block.getBoundingClientRect(), place = [box.top - top, box.height];
+                                if (places[i]?.some((value, at) => Math.abs(value - place[at]) > 0.6)) {
+                                    seen.moved.push(i + ' ' + block.tagName + ' ' + places[i] + ' to ' + place + ' ' + block.textContent.slice(0, 40));
+                                }
+                                places[i] = place;
+                            });
+                            if (view.scrollTop < scroll - 1) seen.back++;
+                            scroll = view.scrollTop;
+                        }
+                        if (started && !document.querySelector('.composer-stop-btn') && ++after > 40) { seen.done = true; return; }
+                        requestAnimationFrame(sample);
+                    };
+                    requestAnimationFrame(sample);
+                    return true;
+                })()`);
+                await click('.composer-send-btn');
+                await ready('window.steady.done', 45000);
+                const seen = await cdp.evalJson('window.steady');
+                assert.ok(seen.frames > 60, `${name}: the reply appeared in ${seen.frames} frames`);
+                assert.deepEqual(seen.raw.slice(0, 5), [], `${name}: Markdown syntax was visible`);
+                assert.deepEqual(seen.flips.slice(0, 5), [], `${name}: a block changed its kind`);
+                assert.deepEqual(seen.moved.slice(0, 5), [], `${name}: a finished block moved`);
+                assert.equal(seen.back, 0, `${name}: the transcript scrolled back`);
+                assert.deepEqual(seen.shifts.slice(0, 5), [], `${name}: the layout shifted`);
+                await ready('[...document.querySelectorAll(".message.assistant")].at(-1).querySelectorAll("strong").length >= 12');
+            }
+        });
+    } finally {
+        await llm.close();
+    }
+});
+
+test('Real Chrome E2E: the command palette finds chats and pages from the keyboard', { timeout: 60000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const created = [];
+        for (const title of ['季度预算复盘', 'Release checklist']) {
+            const response = await fetch(`${baseUrl}/api/chat/conversations`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify({ title }),
+            });
+            assert.ok(response.ok, await response.clone().text());
+            created.push((await response.json()).conversationId);
+        }
+        const press = async (key, code, keyCode, modifiers = 0, text) => {
+            await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, modifiers, text });
+            await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+        };
+        const control = 2, palette = () => press('k', 'KeyK', 75, control), enter = () => press('Enter', 'Enter', 13, 0, '\r');
+        const type = text => cdp.send('Input.insertText', { text });
+        const composing = 'document.activeElement?.id === "chat-composer"', open = 'document.querySelector(".command-palette").open';
+        const chosen = 'document.querySelector(".palette-row[aria-selected=true]")?.dataset.command';
+        const at = path => `new URL(location.href).searchParams.get("content") === ${JSON.stringify(path)}`;
+        await viewport(1280, 820, false);
+        await cdp.navigate(`${baseUrl}/chat?new=1`);
+        await ready('document.querySelectorAll(".conversation-row").length >= 2 && document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+        await cdp.evalJson('document.querySelector("#chat-composer").focus(),true');
+
+        // Opening it again closes it, and typing continues where it was.
+        await palette();
+        await ready(`${open} && document.activeElement?.getAttribute("role") === "combobox" && !!${chosen}`);
+        await palette();
+        await ready(`!${open} && ${composing}`);
+
+        // A chat opens ready for the next message.
+        await palette(); await type('预算');
+        await ready(`${chosen} === "chat-${created[0]}"`);
+        await enter();
+        await ready(`!${open} && new URL(location.href).searchParams.get("conversation") === "${created[0]}" && ${composing}`);
+
+        // English names of pages work in every language.
+        await palette(); await type('automations');
+        await ready(`${chosen} === "/automations"`);
+        await enter();
+        await ready(at('/automations'));
+        await press(',', 'Comma', 188, control);
+        await ready(at('/settings?section=general'));
+
+        // From a page, a chat command returns to the chat first.
+        await palette(); await type('message');
+        await ready(`${chosen} === "write"`);
+        await enter();
+        await ready(composing);
+
+        await press('b', 'KeyB', 66, control);
+        await ready('document.querySelector(".chat-shell.sidebar-collapsed")');
+        await press('b', 'KeyB', 66, control);
+        await ready('!document.querySelector(".chat-shell.sidebar-collapsed")');
+        await palette(); await type('no such thing');
+        await ready('document.querySelector(".palette-empty") && !document.querySelector(".palette-row")');
+        await enter();
+        await press('Escape', 'Escape', 27);
+        await ready(`!${open} && ${composing}`);
+    });
+});
+
+test('Real Chrome E2E: assistant defaults live in Core and reach open pages from other clients', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const endpoint = baseUrl + '/api/settings/assistant';
+        const saved = async () => (await fetch(endpoint)).json();
+        const elsewhere = async patch => {
+            const response = await fetch(endpoint, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(patch) });
+            assert.ok(response.ok, await response.clone().text());
+        };
+        const local = "JSON.parse(localStorage.getItem('nola.web.preferences.v1') || '{}')";
+        const engine = '(document.querySelector(".runtime-pill-trigger")?.getAttribute("title") ?? "")';
+        await viewport(1280, 820, false);
+
+        // Earlier versions kept these in the browser. Core receives them once.
+        await cdp.navigate(baseUrl + '/api/health');
+        await cdp.evalJson(`localStorage.setItem('nola.web.preferences.v1', JSON.stringify({ defaultExecutionBackend: 'claude_code',
+            defaultReasoningEffort: 'high', externalAgentDefaults: { codex: { modelId: 'kept-model', enabledModelIds: ['kept-model'] } } })), true`);
+        await cdp.navigate(baseUrl + '/chat?new=1');
+        await ready(`localStorage.getItem('nola.web.assistantDefaults.moved') === '1' && ${engine}.includes('Claude Code')`);
+        assert.deepEqual(await saved(), { default_execution_backend: 'claude_code', default_reasoning_effort: 'high', external_agents: {
+            codex: { default_model_id: 'kept-model', enabled_model_ids: ['kept-model'], default_reasoning_effort: null },
+        } });
+
+        // A change made in another client reaches this open page.
+        await elsewhere({ default_execution_backend: 'codex', external_agents: { codex: { default_model_id: 'other-model' } } });
+        await ready(`${engine}.includes('Codex') && ${local}.externalAgentDefaults.codex.modelId === 'other-model'`);
+
+        // Settings shows Core's value and writes to Core.
+        await cdp.navigate(baseUrl + '/settings?section=agent');
+        const field = value => `[...document.querySelectorAll('select')].find(item => item.offsetParent && [...item.options].some(option => option.value === '${value}'))`;
+        await ready(`${field('claude_code')}?.value === 'codex' && ${field('ultra')}?.value === 'high'`);
+        await cdp.evalJson(`(() => { const select = ${field('ultra')}; select.value = 'low'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+        for (let tries = 0; (await saved()).default_reasoning_effort !== 'low'; tries++) {
+            assert.ok(tries < 50, 'The new default did not reach Core');
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        await elsewhere({ default_execution_backend: 'nola', default_reasoning_effort: 'automatic' });
+        await ready(`${field('claude_code')}?.value === 'nola' && ${field('ultra')}?.value === 'automatic'`);
+
+        // The old browser copy is never offered to Core again.
+        await cdp.evalJson(`localStorage.setItem('nola.web.preferences.v1', JSON.stringify({ defaultExecutionBackend: 'opencode' })), true`);
+        await cdp.navigate(baseUrl + '/chat?new=1');
+        await ready(`${local}.defaultExecutionBackend === 'nola'`);
+        assert.equal((await saved()).default_execution_backend, 'nola');
+    });
+});
+
+test('Real Chrome E2E: archiving a chat files it away in every open client', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const send = async (method, path, body) => {
+            const response = await fetch(baseUrl + path, { method, headers: { 'Content-Type': 'application/json', Origin: baseUrl }, ...(body ? { body: JSON.stringify(body) } : {}) });
+            assert.ok(response.ok, await response.clone().text());
+            return response.json();
+        };
+        const made = await send('POST', '/api/chat/conversations', { title: 'Trip notes' });
+        await send('POST', '/api/chat/conversations', { title: 'Kept chat' });
+        const id = made.conversationId ?? made.conversation?.conversationId;
+        const path = `/api/chat/conversations/${id}/configuration`;
+        const row = `document.querySelector('[data-conversation-id="${id}"]')`;
+        const header = "document.querySelector('.archived-group-header')";
+        const choose = label => cdp.evalJson(`(() => { const menu = ${row}.querySelector('details.row-actions'); menu.open = true;
+            const item = menu.querySelector('[data-testid="archive-conversation"]'); if (item.textContent.trim() !== ${JSON.stringify(label)}) throw new Error(item.textContent); item.click(); return true; })()`);
+        await viewport(1280, 820, false);
+        await cdp.navigate(baseUrl + '/chat');
+        await ready(`${row} && !${header}`);
+
+        // Filed away: the row leaves the list and Core remembers it.
+        await choose('Archive');
+        await ready(`!${row} && ${header}?.querySelector('.group-count').textContent === '1'`);
+        assert.equal((await send('GET', path)).isArchived, true);
+
+        // Another client takes it out while this page stays open.
+        const revision = async () => (await send('GET', path)).configurationRevision;
+        await send('PATCH', path, { expectedRevision: await revision(), isArchived: false });
+        await ready(`${row} && !${header}`);
+
+        // Pinning elsewhere wins over the archive, here too.
+        await choose('Archive');
+        await ready(`!${row} && ${header}`);
+        await send('PATCH', path, { expectedRevision: await revision(), isPinned: true });
+        await ready(`${row}?.querySelector('.pin-indicator svg') && !${header}`);
+        await choose('Archive');
+        await ready(`!${row} && ${header}`);
+        await cdp.evalJson(`${header}.click(), true`);
+        await ready(row);
+        await choose('Move out of archive');
+        await ready(`${row} && !${header} && !${row}.querySelector('.pin-indicator')`);
+    });
+});
+
+test('Real Chrome E2E: chat commands copy, rename and archive the open chat', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport, fill, click } = pageActions(cdp);
+        const send = async (path, body) => {
+            const response = await fetch(baseUrl + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(body) } : {});
+            assert.ok(response.ok, await response.clone().text());
+            return response.json();
+        };
+        const id = (await send('/api/chat/conversations', { title: 'Trip notes' })).conversationId;
+        const row = chat => `document.querySelector('[data-conversation-id="${chat}"]')`;
+        const opened = 'new URL(location.href).searchParams.get("conversation")';
+        const run = async text => { await fill('#chat-composer', text); await click('button[type="submit"].composer-send-btn'); };
+        await viewport(1280, 820, false);
+        await cdp.navigate(`${baseUrl}/chat?conversation=${id}`);
+        await ready(`${row(id)} && document.querySelector('#chat-composer') && !document.querySelector('#chat-composer').disabled`);
+
+        // The copy opens at once and has its own number and row.
+        await run('/fork');
+        await ready(`${opened} && ${opened} !== '${id}'`);
+        const copy = await cdp.evalJson(opened);
+        await ready(`${row(copy)}?.textContent.includes('Trip notes (2)') && document.querySelector('#chat-composer').value === ''`);
+        await ready(`document.querySelector('.workspace-topbar')?.textContent.includes('Trip notes (2)')`);
+
+        // The list and the heading follow without a reload.
+        await run('/rename Packing list');
+        await ready(`${row(copy)}?.textContent.includes('Packing list') && document.querySelector('.workspace-topbar')?.textContent.includes('Packing list')`);
+        assert.ok(await cdp.evalJson(`${row(id)}.textContent.includes('Trip notes')`));
+
+        await run('/archive');
+        await ready(`!${row(copy)} && document.querySelector('.archived-group-header .group-count')?.textContent === '1'`);
+        assert.equal((await send(`/api/chat/conversations/${copy}/configuration`)).isArchived, true);
+
+        // A mistake keeps the text for another try.
+        await run('/review base');
+        await ready(`document.querySelector('.toast, [role="alert"]') && document.querySelector('#chat-composer').value.startsWith('/review base')`);
+    });
+});
+
+test('Real Chrome E2E: the font size setting reaches every page and stays after a reload', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const response = await fetch(`${baseUrl}/api/chat/conversations`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify({ title: 'Font size' }),
+        });
+        assert.ok(response.ok, await response.clone().text());
+        const select = '[...document.querySelectorAll("select")].find(item => item.offsetParent && [...item.options].some(option => option.value === "xlarge"))';
+        const sizes = `(() => { const found = {};
+            for (const element of document.body.querySelectorAll('*')) {
+                if (!element.offsetParent || ![...element.childNodes].some(node => node.nodeType === 3 && node.data.trim())) continue;
+                const name = element.tagName + '.' + element.className + ' ' + element.textContent.trim().slice(0, 24);
+                found[name] = Math.min(found[name] ?? Infinity, parseFloat(getComputedStyle(element).fontSize));
+            }
+            return found;
+        })()`;
+        const measure = async path => {
+            await cdp.navigate(baseUrl + path);
+            await ready('document.querySelectorAll(".conversation-row").length >= 1');
+            // Pages arrive after the shell. Read once two readings agree.
+            for (let before = '';;) {
+                const now = await cdp.evalJson(sizes), names = Object.keys(now).join();
+                if (names === before) return now;
+                before = names;
+                await new Promise(resolve => setTimeout(resolve, 400));
+            }
+        };
+        const paths = ['/chat?new=1', '/bots', '/capabilities', '/automations', '/data-sources', '/connections', '/models?tab=external'];
+        await viewport(1280, 820, false);
+        const standard = new Map();
+        for (const path of paths) standard.set(path, await measure(path));
+
+        await cdp.navigate(`${baseUrl}/settings?section=general`);
+        await ready(`!!${select}`);
+        await cdp.evalJson(`(() => { const field = ${select}; field.value = 'xlarge'; field.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+        for (const path of paths) {
+            const large = await measure(path), before = standard.get(path);
+            const compared = Object.keys(before).filter(name => name in large);
+            assert.ok(compared.length > 10, `${path}: too little text to compare`);
+            assert.deepEqual(compared.filter(name => large[name] < before[name] * 1.2), [], `${path}: text ignores the setting`);
+            assert.ok(await cdp.evalJson('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1'), `${path} overflows`);
+        }
+    });
+});
+
 test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive preview, table/accordion interactions & Light/Dark screenshots', { timeout: 120000 }, async (t) => {
     if (!fs.existsSync(CHROME_BIN)) {
         t.skip('Google Chrome not installed');
@@ -8506,9 +8978,13 @@ test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive prev
         });
         assert.equal(cfgSeedRes.status, 200, `POST /api/models/config failed: ${await cfgSeedRes.clone().text()}`);
 
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -8881,9 +9357,13 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
             );
         }
 
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -8901,7 +9381,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
                 const card = cards.find((c) => c.innerText.includes('E2E One-Shot Reminder'));
                 if (!card) return null;
                 const text = card.innerText;
-                const editBtn = card.querySelector('.heading > button');
+                const editBtn = card.querySelector('.disclosed-actions > button');
                 const timeEl = card.querySelector('time.scheduled-at');
                 return {
                     text,
@@ -9399,7 +9879,8 @@ test('Web chat handoff, temporary side question and paged text export', async t 
         // Exercise an actual OS file-lock collision with another process.
         // A busy runner is not a device handoff. The chat stays readable.
         if (process.platform !== 'win32') {
-            await ready(query(row + ' .conversation'));
+            // A phone returns to the list after giving the chat back.
+            await ready("location.pathname === '/conversations' && " + query('.conversation-list-page ' + row + ' .conversation'));
             await click(row + ' .conversation');
             const folder = path.join(tmpDir, '.nola-turns');
             const files = fs.readdirSync(folder);
@@ -9556,7 +10037,7 @@ test('Web client chooses a computer chat before handing off, including older and
         await click(confirm);
         await ready(query(row(chosen) + '.locked:disabled') + ' && ' + query(picker + ' [role=alert]'));
         assert.equal((await lease(chosen, 'release')).active, false);
-        await click(picker + ' .refresh');
+        await click(picker + ' .refresh-button');
         await ready(query(row(chosen) + ':not(:disabled)'));
         // Rotate a short phone while the chooser is open. Reach pagination
         // with an actual scroll, then check the action buttons stay in view.
@@ -9626,7 +10107,7 @@ test('Web client chooses a computer chat before handing off, including older and
             await appearance(mode);
             await fill(directorySearch, '本周');
             await tap('.page-list ' + entry);
-            await ready(query(row(chosen) + ':not(:disabled)') + ' && ' + reachable(picker + ' .refresh'));
+            await ready(query(row(chosen) + ':not(:disabled)') + ' && ' + reachable(picker + ' .refresh-button'));
             await screenshot(cdp, 'computer-chats-small-' + language + '-' + mode);
             assert.equal(await cdp.evalJson('getComputedStyle(' + query(field) + ').fontSize'), '16px');
             const time = query(row(chosen) + ' .time');

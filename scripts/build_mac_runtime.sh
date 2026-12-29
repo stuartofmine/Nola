@@ -22,7 +22,6 @@ if [[ -z "$CARGO_BIN" || ! -x "$CARGO_BIN" ]]; then
   echo "error: cargo was not found in the current or login-shell environment. Set CARGO to override it." >&2
   exit 127
 fi
-nola_rust_build_cache_init "$CARGO_BIN"
 
 export CARGO_TARGET_DIR="${NOLA_AGENT_CARGO_TARGET_DIR:-${CARGO_TARGET_DIR:-${ROOT}/target}}"
 BUILD_PROFILE="${NOLA_BUILD_PROFILE:-}"
@@ -32,6 +31,7 @@ if [[ -z "$BUILD_PROFILE" ]]; then
     *) BUILD_PROFILE="dev" ;;
   esac
 fi
+nola_rust_build_cache_init "$CARGO_BIN" "$BUILD_PROFILE"
 OUTPUT_PROFILE="$BUILD_PROFILE"
 [[ "$OUTPUT_PROFILE" == "dev" ]] && OUTPUT_PROFILE="debug"
 HOST_ARCH="${ARCHS:-$(uname -m)}"
@@ -44,38 +44,6 @@ esac
 NOLA_ARTIFACT="${CARGO_TARGET_DIR}/${RUST_TARGET}/${OUTPUT_PROFILE}/nola"
 
 mkdir -p "$CARGO_TARGET_DIR"
-
-escape_dependency_path() {
-  printf '%s' "$1" | sed 's/[\\ #]/\\&/g'
-}
-
-write_dependency_file() {
-  local dependency_file="${NOLA_DEPENDENCY_FILE:-}"
-  [[ -z "$dependency_file" ]] && return
-  mkdir -p "$(dirname "$dependency_file")"
-  {
-    printf '%s:' "$(escape_dependency_path "$NOLA_DEST")"
-    {
-      find \
-        "$ROOT/crates" \
-        -type d \( -name target -o -name 'target_*' -o -name tests \) -prune -o \
-        -type f \( -name '*.rs' -o -name '*.json' -o -name 'Cargo.toml' -o -name 'build.rs' -o -name '*.sql' -o -name '*.h' \) \
-        -print
-      find "$ROOT/apps/macos/Resources/NolaBuiltInSkills.bundle" \
-        -type f ! -name '*.pyc' -print
-      printf '%s\n' "$ROOT/apps/web/native_browser/extension/page-state.js" "$ROOT/apps/web/native_browser/extension/scroll.js"
-      printf '%s\n' \
-        "$ROOT/Cargo.toml" \
-        "$ROOT/Cargo.lock" \
-        "$ROOT/rust-toolchain.toml" \
-        "$ROOT/scripts/build_mac_runtime.sh" \
-        "$NOLA_RUST_BUILD_CACHE_HELPER" \
-        "$NOLA_MAC_INSTALL_HELPER" \
-        "$ROOT/apps/macos/Resources/com.gaojc.Nola.background-scheduler.plist"
-    } | LC_ALL=C sort -u | sed 's/[\\ #]/\\&/g' | awk '{ printf " %s", $0 }'
-    printf '\n'
-  } > "$dependency_file"
-}
 
 {
   if [[ "$BUILD_PROFILE" == "release" ]]; then
@@ -96,10 +64,11 @@ write_dependency_file() {
     NOLA_RUST_CARGO_COMMAND=$2
     NOLA_RUST_CACHE_BACKEND=$3
     NOLA_RUST_CACHE_MBX=$4
-    shift 4
+    NOLA_RUST_CACHE_SCCACHE=$5
+    shift 5
     nola_cargo_exec_owned_group "$@"
   ' nola-rust-build "$NOLA_RUST_BUILD_CACHE_HELPER" "$NOLA_RUST_CARGO_COMMAND" \
-    "$NOLA_RUST_CACHE_BACKEND" "$NOLA_RUST_CACHE_MBX" "${CARGO_ARGS[@]}" &
+    "$NOLA_RUST_CACHE_BACKEND" "$NOLA_RUST_CACHE_MBX" "$NOLA_RUST_CACHE_SCCACHE" "${CARGO_ARGS[@]}" &
   CARGO_PID=$!
   set +m
   cleanup_cargo() {
@@ -142,4 +111,4 @@ fi
 mkdir -p "$(dirname "$AGENT_PLIST_DEST")"
 cp "$AGENT_PLIST_SOURCE" "$AGENT_PLIST_DEST"
 chmod 644 "$AGENT_PLIST_DEST"
-write_dependency_file
+nola_write_apple_rust_dependencies "$ROOT" "$NOLA_DEST" "$NOLA_ARTIFACT.d"

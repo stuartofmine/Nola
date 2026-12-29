@@ -757,11 +757,29 @@ fn im_slash_commands_session_and_workspace_switching_e2e() {
         reply: "ACK".into(),
     });
 
-    // 1. /help, /command & / default to zh-Hans on Feishu/Weixin and expose /model + /lang
+    // 1. /help and / default to zh-Hans on Feishu/Weixin and expose /model + /lang
     let help = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/help", |_| {}).unwrap();
-    assert!(help.contains("/new") && help.contains("/sessions") && help.contains("/use") && help.contains("/workspace") && help.contains("/model") && help.contains("/lang"));
+    assert!(help.contains("/new") && help.contains("/resume [id]") && !help.contains("/sessions") && help.contains("/workspace") && help.contains("/model") && help.contains("/lang"));
     let bare = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/", |_| {}).unwrap();
-    assert!(bare.contains("/command") && bare.contains("/model") && bare.contains("/lang"));
+    assert_eq!(bare, help);
+
+    // A Bot shows only what it may use, as in the apps, and no sensitive memory.
+    let skill = tmp.path().join(".nola/skills/pack");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: packing\ndescription: Packs releases\n---\nDo it.\n").unwrap();
+    let skills = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/skills", |_| {}).unwrap();
+    assert!(skills.contains("• packing") && skills.contains("Packs releases"), "{skills}");
+    use nola_modules::MemorySensitivity::{Normal, Sensitive};
+    for (id, title, sensitivity) in [("open", "Release day", Normal), ("pin", "Door pin", Sensitive)] {
+        nola_modules::save_memory_v2(&store, nola_types::MemoryItem {
+            id: id.into(), namespace: "default".into(), title: title.into(), content: "Friday".into(),
+            tags: Vec::new(), created_at_ms: 1, updated_at_ms: 1,
+        }, nola_modules::MemoryMetadata { sensitivity, ..Default::default() }).unwrap();
+    }
+    let memory = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/memory", |_| {}).unwrap();
+    assert!(memory.contains("Release day") && !memory.contains("Door pin"), "{memory}");
+    let goals = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/goals", |_| {}).unwrap();
+    assert!(goals.contains("暂无自主目标"), "{goals}");
 
     // 1b. /model displays active model
     let model_info = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/model", |_| {}).unwrap();
@@ -771,7 +789,7 @@ fn im_slash_commands_session_and_workspace_switching_e2e() {
     let list = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/sessions", |_| {}).unwrap();
     assert!(list.contains("sess_desktop") && list.contains("重构渲染引擎"));
 
-    // 3. /use with prefix switches both session and workspace
+    // 3. /resume with a prefix switches both session and workspace, also under its old name
     let used = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/use sess_desktop", |_| {}).unwrap();
     assert!(used.contains("sess_desktop_998877"));
     let (sid, ws) = resolve_im_thread_binding(&store, &ch.id, "chat1", tmp.path());

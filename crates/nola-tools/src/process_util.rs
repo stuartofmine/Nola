@@ -44,6 +44,25 @@ pub fn configure_process_group(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Detach a command that nobody can answer from the terminal of Nola.
+///
+/// Its input is empty and it has no controlling terminal. A program that asks a
+/// question or a password fails at once, and cannot take keys typed in the
+/// terminal interface. The child still leads its own process group.
+pub fn configure_unattended(cmd: &mut Command) {
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` is async-signal-safe and touches no memory of the parent.
+        unsafe {
+            cmd.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+    }
+    #[cfg(not(unix))]
+    configure_process_group(cmd);
+}
+
 /// Terminate an entire Windows child process tree via `taskkill /T /F /PID <pid>`
 /// without flashing a console window so grandchild processes are never orphaned.
 #[cfg(windows)]

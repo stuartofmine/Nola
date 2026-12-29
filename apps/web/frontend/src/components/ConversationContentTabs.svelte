@@ -3,46 +3,10 @@
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { visibleTabScrollLeft } from '../lib/settingsTabVisibility';
-    import { conversationTabKey, contentTabDomId, isConnectionsPage, type ConversationContentTabs } from '../lib/conversationContentTabs';
+    import { conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
+    import { destinationAt } from '../lib/workspaceDestinations';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import VerifyNodesStatusIndicator from './VerifyNodesStatusIndicator.svelte';
-
-    type PrimarySectionMeta = {
-        icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings' | 'person' | 'host';
-        labelKey: string;
-        subtitleKey?: string;
-    };
-
-    function primarySectionForPath(path: string): PrimarySectionMeta | null {
-        let pathname = path;
-        try {
-            pathname = new URL(path, 'http://nola.invalid').pathname;
-        } catch {
-            // Keep raw path when URL parsing fails.
-        }
-        if (pathname === '/bots') {
-            return { icon: 'person', labelKey: 'shell.nav.bots', subtitleKey: 'botEditor.summary' };
-        }
-        if (pathname === '/models' || pathname.startsWith('/models/')) {
-            return { icon: 'models', labelKey: 'shell.nav.models', subtitleKey: 'models.subtitle' };
-        }
-        if (pathname === '/capabilities' || pathname === '/experts') {
-            return { icon: 'puzzle', labelKey: 'shell.quickNav.expertsSkills', subtitleKey: 'capability.subtitle' };
-        }
-        if (pathname === '/automations' || pathname === '/scheduled-actions') {
-            return { icon: 'automation', labelKey: 'shell.nav.automation', subtitleKey: 'automation.subtitle' };
-        }
-        if (pathname === '/data-sources') {
-            return { icon: 'brain', labelKey: 'shell.quickNav.memoryData', subtitleKey: 'data_sources.header.subtitle' };
-        }
-        if (isConnectionsPage(pathname)) {
-            return { icon: 'host', labelKey: 'settings.connections.tabTitle' };
-        }
-        if (pathname === '/settings') {
-            return { icon: 'settings', labelKey: 'shell.settings' };
-        }
-        return null;
-    }
 
     let {
         state: tabsState,
@@ -79,11 +43,11 @@
     const isConversationSelected = $derived(tabsState.selected === conversationTabKey);
     const activeItem = $derived(tabsState.items.find(item => item.key === tabsState.selected));
     const activePrimarySection = $derived(
-        activeItem?.kind === 'page' ? primarySectionForPath(activeItem.path) : null,
+        activeItem?.kind === 'page' ? destinationAt(activeItem.path) : null,
     );
     const secondaryItems = $derived(
         tabsState.items.filter(
-            item => item.kind === 'pdf' || (item.kind === 'page' && !primarySectionForPath(item.path)),
+            item => item.kind === 'pdf' || (item.kind === 'page' && !destinationAt(item.path)),
         ),
     );
     const hasSecondaryTabs = $derived(!activePrimarySection && secondaryItems.length > 0);
@@ -160,7 +124,7 @@
             aria-label={t($locale, 'chatPage.backToChat')}
             onclick={() => onselect?.(conversationTabKey)}
         >
-            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+            <PrototypeIcon name="back" size={14} />
             <span>{t($locale, 'chatPage.backToChat')}</span>
         </button>
     {/if}
@@ -231,7 +195,7 @@
                         aria-label={t($locale, 'chatConversations.rename')}
                         onclick={() => void beginRename()}
                     >
-                        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" /></svg>
+                        <PrototypeIcon name="edit" size={13} />
                     </button>
                 {/if}
             </div>
@@ -256,7 +220,7 @@
                         title={t($locale, 'chatPage.closeTab')}
                         aria-label={`${t($locale, 'chatPage.closeTab')}: ${tabLabel}`}
                         onclick={() => void onclose?.(item.key)}
-                    >×</button>
+                    ><PrototypeIcon name="close" size={12} /></button>
                 </div>
             {/each}
         </div>
@@ -281,7 +245,7 @@
                     aria-label={t($locale, 'chatConversations.rename')}
                     onclick={() => void beginRename()}
                 >
-                    <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" /></svg>
+                    <PrototypeIcon name="edit" size={13} />
                 </button>
             {/if}
         </div>
@@ -331,7 +295,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 15px;
+        font-size: var(--text-section);
         font-weight: 600;
         letter-spacing: -0.015em;
         line-height: 1.2;
@@ -343,7 +307,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 11.5px;
+        font-size: var(--text-caption);
         font-weight: 400;
         line-height: 1.25;
         color: var(--muted);
@@ -365,7 +329,7 @@
         border-radius: 999px;
         background: var(--glass-bg);
         color: var(--content);
-        font-size: 12.5px;
+        font-size: var(--text-detail);
         font-weight: 500;
         white-space: nowrap;
         cursor: pointer;
@@ -380,15 +344,6 @@
     }
     .back-to-chat-btn:hover {
         background: var(--composer-pill-hover-bg);
-    }
-    .back-to-chat-btn svg {
-        width: 14px;
-        height: 14px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.75;
-        stroke-linecap: round;
-        stroke-linejoin: round;
     }
     .content-tab-strip {
         display: flex;
@@ -439,7 +394,7 @@
         background: transparent;
         color: inherit;
         font: inherit;
-        font-size: 12.5px;
+        font-size: var(--text-detail);
         cursor: pointer;
     }
     .content-tab-btn:hover {
@@ -466,7 +421,7 @@
         border-radius: 999px;
         background: transparent;
         color: var(--muted);
-        font-size: 14px;
+        font-size: var(--text-panel);
         line-height: 1;
         cursor: pointer;
     }
@@ -497,7 +452,7 @@
         min-height: 44px;
         padding-inline: 4px;
         background: transparent;
-        font-size: 14px;
+        font-size: var(--text-panel);
         font-weight: 600;
     }
     @container phone-model (width < 150px) {
@@ -544,7 +499,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 14px;
+        font-size: var(--text-panel);
         font-weight: 600;
         letter-spacing: -0.01em;
         color: var(--content);
@@ -572,15 +527,6 @@
         color: var(--content);
         background: var(--composer-pill-hover-bg);
     }
-    .edit-hint svg {
-        width: 13px;
-        height: 13px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.5;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-    }
     .title-group:hover .edit-hint,
     .title-group:focus-within .edit-hint {
         opacity: 1;
@@ -598,7 +544,7 @@
         border-radius: 999px;
         background: var(--glass-bg);
         color: var(--content);
-        font-size: 13.5px;
+        font-size: var(--text-panel);
     }
     @media (max-width: 600px) {
         .topbar-title-bar { padding-inline: 0; }
@@ -606,7 +552,7 @@
         .back-to-chat-btn ~ .content-tab-strip > .content-tab-pill:first-child { display: none; }
         .content-tab-pill { height: 42px; padding-inline: 12px 0; }
         .content-tab-btn { min-height: 40px; }
-        .tab-close-btn { min-width: 40px; min-height: 40px; font-size: 17px; }
+        .tab-close-btn { min-width: 40px; min-height: 40px; font-size: var(--text-dialog); }
     }
     @media (pointer: coarse) {
         .edit-hint {

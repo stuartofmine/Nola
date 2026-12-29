@@ -3,6 +3,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
+    import { trapTab } from '../lib/workspaceLayout';
     import { pushToast } from '../lib/toast';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
@@ -18,6 +19,7 @@
     let imageDims = $state<{ width: number; height: number } | null>(null);
     let copyTimer: ReturnType<typeof setTimeout> | undefined;
     let closeBtnEl = $state<HTMLButtonElement>();
+    let dialogEl = $state<HTMLElement>();
 
     $effect(() => {
         item;
@@ -61,7 +63,7 @@
                 event.stopPropagation();
                 event.stopImmediatePropagation();
                 onclose();
-            }
+            } else if (event.key === 'Tab' && dialogEl) trapTab(event, dialogEl);
         };
         window.addEventListener('keydown', onKeydown, true);
         return () => {
@@ -82,6 +84,7 @@
         }}
     >
         <div
+            bind:this={dialogEl}
             class="file-preview-dialog"
             class:is-image={item.kind === 'image'}
             class:is-pdf={item.kind === 'pdf'}
@@ -106,7 +109,7 @@
                             aria-label={t($locale, 'chatResource.downloadFile')}
                             title={t($locale, 'chatResource.downloadFile')}
                         >
-                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+                            <PrototypeIcon name="download" size={15} />
                             <span class="sr-only">{t($locale, 'chatResource.downloadFile')}</span>
                         </a>
                     {:else if item.kind === 'pdf' && item.pdfUrl}
@@ -118,7 +121,7 @@
                             aria-label={t($locale, 'chatResource.openSeparate')}
                             title={t($locale, 'chatResource.openSeparate')}
                         >
-                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3" /></svg>
+                            <PrototypeIcon name="external" size={15} />
                             <span class="sr-only">{t($locale, 'chatResource.openSeparate')}</span>
                         </a>
                         <a
@@ -128,7 +131,7 @@
                             aria-label={t($locale, 'chatResource.download')}
                             title={t($locale, 'chatResource.download')}
                         >
-                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+                            <PrototypeIcon name="download" size={15} />
                             <span class="sr-only">{t($locale, 'chatResource.download')}</span>
                         </a>
                     {:else if item.text || item.path}
@@ -140,7 +143,7 @@
                             title={copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
                             onclick={() => void copyContent(item)}
                         >
-                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                            <PrototypeIcon name={copied ? 'check' : 'copy'} size={15} />
                             <span class="sr-only">{copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}</span>
                         </button>
                     {/if}

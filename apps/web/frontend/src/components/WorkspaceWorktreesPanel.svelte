@@ -5,6 +5,7 @@
     import { locale, t } from '../lib/i18n';
     import { workspaceErrorKey } from '../lib/workspaceReview';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import {
         createV2WorkspaceWorktree,
         integrateV2WorkspaceWorktree,
@@ -152,7 +153,7 @@
     <div class="wt-head">
         {#if !compact}<h3>{t($locale, 'chatInspector.worktrees')}</h3>{/if}
         <div class="wt-actions">
-            <button type="button" class="wt-btn" onclick={() => void load()} disabled={loading || busy}>{t($locale, 'rooms.refresh')}</button>
+            <RefreshButton {loading} disabled={busy} refresh={() => void load()} />
             {#if current}
                 <button type="button" class="wt-btn" aria-expanded={expanded} disabled={editingDisabled}
                     onclick={() => expanded = !expanded}>{t($locale, expanded ? 'shell.cancel' : 'chatInspector.worktreeCreate')}</button>
@@ -202,7 +203,7 @@
                     {#if current && tree !== current && !tree.prunable}
                         <div class="wt-actions">
                             <button type="button" class="wt-btn" disabled={editingDisabled}
-                                onclick={() => void switchWorktree(tree)}>{t($locale, 'chatInspector.worktreeSwitch') !== 'chatInspector.worktreeSwitch' ? t($locale, 'chatInspector.worktreeSwitch') : ({ 'zh-Hans': '切换', 'zh-Hant': '切換', en: 'Switch', ja: '切替', ko: '전환', de: 'Wechseln', es: 'Cambiar', fr: 'Basculer', ru: 'Переключить' }[$locale] ?? 'Switch')}</button>
+                                onclick={() => void switchWorktree(tree)}>{t($locale, 'chatInspector.worktreeSwitch')}</button>
                             {#if !tree.isMain && !tree.locked}
                                 {#if !tree.detached}
                                     <button type="button" class="wt-btn" disabled={editingDisabled || tree.dirty}
@@ -227,7 +228,7 @@
     }
     .worktrees-panel.compact { padding: 0 12px 12px; }
     .wt-head, .wt-form { min-width: 0; }
-    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--content); font-size: var(--text-detail); overflow-wrap: anywhere; }
     .wt-form input { min-width: 0; }
     .wt-branch { overflow-wrap: anywhere; }
     .wt-path { white-space: pre-wrap; }
@@ -242,7 +243,7 @@
     }
     .wt-head h3 {
         margin: 0;
-        font-size: 13px;
+        font-size: var(--text-detail);
         font-weight: 600;
         color: var(--content);
     }
@@ -258,14 +259,14 @@
         border-radius: var(--radius-control);
         background: var(--input-bg);
         color: var(--content);
-        font-size: 13px;
+        font-size: var(--text-detail);
     }
     .wt-btn {
         min-height: var(--control-hit-size);
         max-width: 100%;
         min-width: 0;
         padding: 4px 12px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         border-radius: 999px;
         align-self: flex-start;
     }
@@ -287,7 +288,7 @@
         border: 1px solid var(--glass-rim);
         border-radius: 16px;
         background: var(--surface);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     .wt-meta {
         display: flex;
@@ -303,13 +304,13 @@
     }
     .wt-branch {
         font-family: var(--font-code, monospace);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     .wt-badge {
         padding: 2px 8px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
-        font-size: 10px;
+        font-size: var(--text-micro);
         color: var(--muted);
     }
     .wt-badge.warn {
@@ -318,7 +319,7 @@
     }
     .wt-head-sha,
     .wt-path {
-        font-size: 11px;
+        font-size: var(--text-micro);
         color: var(--muted);
         overflow-wrap: anywhere;
     }
@@ -329,7 +330,7 @@
     }
     .wt-muted {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
     .wt-notice {
@@ -338,7 +339,7 @@
         border: 1px solid var(--glass-rim);
         border-radius: 14px;
         background: var(--surface);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     .wt-error {
         margin: 0;
@@ -347,9 +348,9 @@
         background: var(--danger-bg);
         border-radius: 14px;
         color: var(--danger);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .wt-form input { font-size: 16px; }
+        .wt-form input { font-size: max(16px, 1rem); }
     }
 </style>

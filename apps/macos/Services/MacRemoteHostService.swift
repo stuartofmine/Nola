@@ -1534,7 +1534,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
 
     func updateRemoteConversationWorkspace(conversationId: String, workspaceRoot: String, configuration: MacRemoteHostConfiguration) async throws -> (workspaceRoot: String, isScratch: Bool) {
         try await mapClientError {
-            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: endpoint(for: configuration), conversationID: conversationId, workspaceRoot: workspaceRoot, requireResolvedNonEmpty: true, timeout: 30)
+            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: endpoint(for: configuration), conversationID: conversationId, workspaceRoot: workspaceRoot, expectedHostID: configuration.expectedHostID, requireResolvedNonEmpty: true, timeout: 30)
         }
     }
 

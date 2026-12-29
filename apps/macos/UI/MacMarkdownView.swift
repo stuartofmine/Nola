@@ -220,8 +220,7 @@ enum MacInlineMarkdownCache {
         case .document: markdown = MacMarkdownInlinePreprocessor.prepare(MacMarkdownParser.preservingSoftBreaks(in: markdown), repairingIncompleteSyntax: false)
         }
         markdown = AppleInlineReferenceStyle.delimitBareWebURLs(markdown)
-        var value = (try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible))) ?? AttributedString(source)
-        value = MacMarkdownInlinePreprocessor.repairUnparsedStrongEmphasis(value, source: markdown)
+        var value = AttributedString(inlineMarkdown: markdown) ?? AttributedString(source)
         for run in Array(value.runs) where run.inlinePresentationIntent?.contains(.code) == true {
             value[run.range].font = .system(size: MacMarkdownTypography.inlineCodeSize * fontScale, design: .monospaced)
             value[run.range].backgroundColor = Color.primary.opacity(0.06)

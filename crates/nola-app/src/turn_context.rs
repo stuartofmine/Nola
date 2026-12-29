@@ -148,29 +148,15 @@ fn configured_turn_policy(
         .or_else(|| conv_id.and_then(|id| load_conversation_memory_override(store, id)))
         .unwrap_or(security_policy.data_boundary.auto_recall_memory_default);
 
-    let explicit_store_profile = store
-        .get_kv("security_policy")
-        .ok()
-        .flatten()
-        .and_then(|v| v.pointer("/tool_policy/default_permission_profile").and_then(Value::as_str).map(str::to_owned))
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            store
-                .get_kv("agent_settings")
-                .ok()
-                .flatten()
-                .and_then(|v| {
-                    v.get("permission_profile")
-                        .or_else(|| v.get("permissionProfile"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .filter(|s| !s.trim().is_empty())
-        });
+    // The security page saves its default profile here too.
+    let has_saved_profile = store.get_kv("agent_settings").ok().flatten().is_some_and(|v| {
+        v.get("permission_profile").or_else(|| v.get("permissionProfile")).and_then(Value::as_str)
+            .is_some_and(|profile| !profile.trim().is_empty())
+    });
     let env_profile = std::env::var("NOLA_PERMISSION_PROFILE")
         .ok()
         .and_then(|s| PermissionProfile::parse_strict(&s).ok());
-    let default_profile = if explicit_store_profile.is_some() {
+    let default_profile = if has_saved_profile {
         PermissionProfile::parse_strict(&security_policy.tool_policy.default_permission_profile)
             .unwrap_or(PermissionProfile::WorkspaceAuto)
     } else {
@@ -485,11 +471,10 @@ where
     F: FnMut(AgentEvent),
     S: FnMut(&str),
 {
-    let initial_model = model
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(backend)
-        .to_string();
+    crate::execution_backends::hydrate_external_provider_env_policies(store);
+    let chosen_model = crate::execution_backends::turn_model(backend, model);
+    let model = chosen_model.as_deref();
+    let initial_model = model.unwrap_or(backend).to_string();
     let now = nola_types::now_ms();
     let admitted = store.with_write_tx(|tx| {
         if cancel.load(std::sync::atomic::Ordering::Acquire)
@@ -572,7 +557,6 @@ where
     if attach_mcp_guidance {
         effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");
     }
-    crate::execution_backends::hydrate_external_provider_env_policies(store);
     let db_path = store.database_path().ok().flatten();
     use crate::external_pty::Channel;
     let recorder = crate::external_pty::record_external_turn_start(

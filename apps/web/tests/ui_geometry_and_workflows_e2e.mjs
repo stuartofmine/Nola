@@ -8,12 +8,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { chromium } from '../../windows/node_modules/playwright/index.mjs';
+import { ignoreChangeFeedWhenIdle, processToggle, readToolTrace } from './page_helpers.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const WEB_ROOT = path.join(REPO_ROOT, 'apps/web');
 const NOLA_BIN = process.env.NOLA_BIN || path.join(REPO_ROOT, 'target/debug/nola');
-const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME_PATH = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SCREENSHOT_DIR = path.resolve(
     process.env.NOLA_WEB_GEOMETRY_SCREENSHOT_DIR ||
         path.join(os.tmpdir(), 'nola-web-geometry'),
@@ -276,7 +277,9 @@ async function startDeterministicMockLlm({ workspaceDir, modelId = 'mock-geo-mod
                     break;
                 }
             }
-            const lastUserText = lastUserIdx >= 0 ? extractMessageText(messages[lastUserIdx].content) : '';
+            // Core joins a failed turn with the next question. The newest marker decides.
+            const joinedUserText = lastUserIdx >= 0 ? extractMessageText(messages[lastUserIdx].content) : '';
+            const lastUserText = joinedUserText.slice(Math.max(0, joinedUserText.lastIndexOf('[GEO_')));
             const toolMessagesAfterUser =
                 lastUserIdx >= 0 ? messages.slice(lastUserIdx + 1).filter(m => m?.role === 'tool') : [];
 
@@ -720,6 +723,27 @@ async function assertComposerStableAcrossModeSwitches(page, label) {
     return baseline;
 }
 
+/** An attachment opens over the chat, keeps keyboard focus, and returns it on Escape. */
+async function verifyAttachmentModal(page, extraPages, opener, name) {
+    await opener.click();
+    const modal = page.getByTestId('file-preview-modal');
+    const image = modal.locator('img.file-preview-image');
+    await image.waitFor({ state: 'visible' });
+    await modal.locator('.file-preview-dims').waitFor({ state: 'visible' });
+    const size = await image.evaluate(img => ({ naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight }));
+    assert.deepEqual(size, { naturalWidth: 24, naturalHeight: 24 });
+    assert.equal((await modal.locator('.file-preview-title').innerText()).trim(), name);
+    for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+        await page.keyboard.press(key);
+        assert.ok(await modal.evaluate(el => el.contains(document.activeElement)), `${key} left the attachment preview`);
+    }
+    assert.equal(extraPages.length, 0);
+    await page.keyboard.press('Escape');
+    await modal.waitFor({ state: 'detached' });
+    assert.ok(await opener.evaluate(el => el === document.activeElement), 'Closing the preview must return focus');
+    return size;
+}
+
 async function assertRightSidebarInlinePreview(page, extraPages, label) {
     assert.equal(extraPages.length, 0, `[${label}] Expected ZERO new tabs/popups, but ${extraPages.length} opened`);
     const openDialogs = await page.locator('dialog[open]').count();
@@ -767,11 +791,15 @@ async function assertRightSidebarInlinePreview(page, extraPages, label) {
 // ---------------------------------------------------------------------------
 
 async function verifyToolDetails(page, snap) {
-    await page.locator('select:has(option[value="allow_all"])').selectOption('allow_all');
+    await page.locator('.permission-control').click();
+    await page.locator('.access-mode select.toolbar-select').selectOption('allow_all');
+    await page.keyboard.press('Escape');
     await sendChatMessage(page, '[GEO_TOOLS_AND_RICH_MD] 读取 notes.txt 并运行诊断命令，然后输出中文结构化报告。');
     await waitForStreamComplete(page);
-    const history = page.locator('.tool-history').last();
-    await history.locator('> summary').click();
+    const turn = page.locator('article.message.assistant').last();
+    const toggle = processToggle(turn);
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    const history = turn.locator('.process-disclosure').last();
     const success = history.locator('.tool-card[data-tool-name="read_file"][data-status="completed"]');
     const failure = history.locator('.tool-card[data-tool-name="bash"][data-status="failed"]');
     for (const card of [success, failure]) {
@@ -779,11 +807,11 @@ async function verifyToolDetails(page, snap) {
         await card.locator('.tool-summary').waitFor({ state: 'visible' });
         assert.ok(await card.locator('.interactive-args').isHidden());
     }
-    await failure.getByText('工具输入', { exact: true }).click();
-    assert.match(await failure.locator('.interactive-args').innerText(), /exit 128/);
+    await failure.locator('[data-pane="command"]').click();
+    assert.match(await failure.locator('.tool-command').innerText(), /exit 128/);
     assert.ok(await failure.locator('.tool-summary').isHidden());
     assert.ok(await success.locator('.tool-summary').isVisible());
-    await failure.getByText('输出预览', { exact: true }).click();
+    await failure.locator('[data-pane="out"]').click();
     for (const [width, height] of [[1280, 900], [390, 844]]) {
         await page.setViewportSize({ width, height });
         for (const colorScheme of ['light', 'dark']) {
@@ -1016,7 +1044,7 @@ async function run() {
         });
         await context.addCookies([{ name: 'nola_ui_locale', value: 'zh-Hans', url: baseUrl }]);
 
-        const page = await context.newPage();
+        const page = ignoreChangeFeedWhenIdle(await context.newPage());
         page.setDefaultTimeout(15_000);
         page.on('request', req => pendingRequests.add(req));
         page.on('requestfinished', req => pendingRequests.delete(req));
@@ -1044,7 +1072,7 @@ async function run() {
         // Setup: Configure deterministic mock model in /models UI (reasoning enabled)
         // ------------------------------------------------------------------
         await page.goto(`${baseUrl}/models`, { waitUntil: 'networkidle' });
-        await page.locator('.models-toolbar button.primary').click();
+        await page.locator('[data-testid=model-new-endpoint]').click();
         const createDialog = page.locator('dialog[open]').last();
         await createDialog.waitFor({ state: 'visible' });
         await createDialog.locator('input[type="url"]').fill(mockLlm.v1Url);
@@ -1132,7 +1160,7 @@ async function run() {
         await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
 
         // Create an active conversation so permission/reasoning PATCH requests actually fire too
-        await page.locator('.conversation-manager button.new-conversation').click();
+        await page.locator('#chat-sidebar-panel button.new-conversation').click();
         await page.waitForFunction(() => new URL(window.location.href).searchParams.has('conversation'));
         // The URL switches before the previous draft and mention chips retire.
         await page.locator('.composer-staged-chips').waitFor({ state: 'hidden' });
@@ -1142,13 +1170,15 @@ async function run() {
         const initialUiPolish = await page.evaluate(() => {
             const topbarTitle = document.querySelector('.topbar-title-bar h1')?.textContent?.trim() || '';
             const sidebarTitle = document.querySelector('.conversation-list .conversation-heading > span')?.textContent?.trim() || '';
-            const firstSelect = document.querySelector('.permission-control');
-            const selectBgImage = firstSelect ? getComputedStyle(firstSelect).backgroundImage : 'none';
-            return { topbarTitle, sidebarTitle, selectBgImage };
+            const permission = document.querySelector('.permission-control');
+            return {
+                topbarTitle, sidebarTitle, permissionIcon: Boolean(permission?.querySelector('.permission-icon')),
+                permissionLabel: permission?.querySelector('.permission-name')?.textContent?.trim() || '',
+            };
         });
         assert.equal(initialUiPolish.topbarTitle, '新对话', `Expected localized topbar title "新对话", got "${initialUiPolish.topbarTitle}"`);
         assert.equal(initialUiPolish.sidebarTitle, '新对话', `Expected localized sidebar title "新对话", got "${initialUiPolish.sidebarTitle}"`);
-        assert.notEqual(initialUiPolish.selectBgImage, 'none', 'Expected custom SVG dropdown chevron on .toolbar-select');
+        assert.ok(initialUiPolish.permissionIcon && initialUiPolish.permissionLabel, `Permission control needs its icon and label: ${JSON.stringify(initialUiPolish)}`);
 
         // ==================================================================
         // Suite 1: Composer Geometry Stability (Desktop 1280x800 & Narrow 720x800)
@@ -1208,18 +1238,13 @@ async function run() {
         await waitForStreamComplete(page);
 
         const lastAssistantMsg = page.locator('article.message.assistant').last();
-        const toolHistory = lastAssistantMsg.locator('details.tool-history');
-        assert.equal(await toolHistory.getAttribute('open'), null, 'Tool history must start collapsed');
-        await toolHistory.locator('> summary').click();
+        const toolHistory = processToggle(lastAssistantMsg);
+        assert.equal(await toolHistory.getAttribute('aria-expanded'), 'false', 'Tool history must start collapsed');
+        await toolHistory.click();
         const toolCards = lastAssistantMsg.locator('details.tool-card');
-        const toolTrace = cards => cards.evaluateAll(els => els.map(el => ({
-            id: el.dataset.callId, status: el.dataset.status, name: el.dataset.toolName,
-            args: el.querySelector('.interactive-args')?.textContent,
-            summary: el.querySelector('.tool-summary')?.textContent,
-        })));
-        const liveTrace = await toolTrace(toolCards);
-        assert.match(liveTrace.find(row => row.name === 'read_file')?.args ?? '', /notes\.txt/);
-        assert.match(liveTrace.find(row => row.name === 'bash')?.args ?? '', /exit 128/);
+        const liveTrace = await readToolTrace(lastAssistantMsg);
+        assert.match(liveTrace.find(row => row.name === 'read_file')?.in ?? '', /notes\.txt/, JSON.stringify(liveTrace));
+        assert.match(liveTrace.find(row => row.name === 'bash')?.command ?? '', /exit 128/);
         assert.equal(new Set(liveTrace.map(row => row.id)).size, liveTrace.length);
         const toolCardCount = await toolCards.count();
         assert.ok(toolCardCount >= 2, `Expected >= 2 tool cards (read_file + bash), got ${toolCardCount}`);
@@ -1281,10 +1306,8 @@ async function run() {
             /128|STDERR_PROBE_FAILURE|exit|error|failed/i.test(toolVisualCheck.failSummary),
             `Expected failing bash summary to report error/stderr, got: ${toolVisualCheck.failSummary.slice(0, 200)}`,
         );
-        assert.ok(
-            /128|STDERR_PROBE_FAILURE/i.test(toolVisualCheck.failInlinePreview),
-            `Expected bash collapsed header preview to include exit/stderr snippet, got: ${toolVisualCheck.failInlinePreview}`,
-        );
+        // Collapsed rows can be visible in a screen share: the program only, never its output.
+        assert.equal(toolVisualCheck.failInlinePreview, 'echo …');
 
         // Verify rich Markdown (CJK, code block bounds + internal horizontal scroll, table cells, inline + display math)
         const richMdGeo = await lastAssistantMsg.evaluate(el => {
@@ -1365,7 +1388,7 @@ async function run() {
         // Suite 4: Right-Sidebar Inline Preview (ZERO Modal Popups, ZERO New Tabs)
         // ==================================================================
 
-        // 4a. Stage PNG + code file in composer -> click staged PNG chip -> verify right-sidebar inline preview -> Esc x2
+        // 4a. Stage PNG + code file in composer -> click staged PNG chip -> modal preview
         const questionBeforeUpload = await page.locator('#chat-composer').inputValue();
         await page.locator('.composer-wrap input[type="file"]').setInputFiles([samplePngPath, sampleCodePath]);
         const stagedPreviewBtn = page
@@ -1375,26 +1398,10 @@ async function run() {
         const stagedCode = page.locator('.composer-staged-chips .chip-preview-btn', { hasText: 'architecture-notes.ts' });
         assert.equal((await stagedCode.innerText()).trim(), 'architecture-notes.ts');
         assert.equal(await page.locator('#chat-composer').inputValue(), questionBeforeUpload);
-        await stagedPreviewBtn.click();
+        const stagedImg = await verifyAttachmentModal(page, extraPages, stagedPreviewBtn, 'sample-diagram.png');
+        assert.equal(await page.getByTestId('conversation-inspector').count(), 0);
 
-        await assertRightSidebarInlinePreview(page, extraPages, '4a-staged-png');
-        const stagedImg = await page.locator('[data-testid="inspector-inline-preview"] img.inspector-image-full').evaluate(img => ({
-            complete: img.complete,
-            naturalWidth: img.naturalWidth,
-            naturalHeight: img.naturalHeight,
-        }));
-        assert.ok(stagedImg.complete && stagedImg.naturalWidth === 24 && stagedImg.naturalHeight === 24, `Invalid staged preview image: ${JSON.stringify(stagedImg)}`);
-        await snap(page, 'web-rewrite-04a-staged-image-inline-preview.png');
-
-        // Press Escape once -> exits inline preview back to inspector tabs
-        await page.keyboard.press('Escape');
-        await page.locator('[data-testid="inspector-inline-preview"]').waitFor({ state: 'hidden' });
-        await page.locator('#inspector-tab-tasks').waitFor({ state: 'visible' });
-        // Press Escape second time -> closes inspector cleanly
-        await page.keyboard.press('Escape');
-        await page.locator('[data-testid="conversation-inspector"]').waitFor({ state: 'hidden' });
-
-        // 4b. Send staged PNG -> click sent attachment chip -> verify right-sidebar inline preview
+        // 4b. Send staged PNG -> click sent attachment chip -> modal preview
         await sendChatMessage(page, '[GEO_IMAGE_ATTACH] 请确认收到图片附件。');
         await waitForStreamComplete(page);
         assert.match(await page.locator('.message.assistant .message-body').last().innerText(), /IMAGE_ATTACHMENT_RECEIVED_OK/);
@@ -1403,18 +1410,7 @@ async function run() {
             .locator('.message.user .attachment-chips .attachment-chip-btn', { hasText: 'sample-diagram.png' })
             .last();
         await sentImgChip.waitFor({ state: 'visible' });
-        await sentImgChip.click();
-        await assertRightSidebarInlinePreview(page, extraPages, '4b-sent-png');
-        const sentImg = await page.locator('[data-testid="inspector-inline-preview"] img.inspector-image-full').evaluate(img => ({
-            complete: img.complete,
-            naturalWidth: img.naturalWidth,
-            naturalHeight: img.naturalHeight,
-        }));
-        assert.ok(sentImg.complete && sentImg.naturalWidth === 24, `Invalid sent preview image: ${JSON.stringify(sentImg)}`);
-
-        // Escape once -> back to inspector tabs
-        await page.keyboard.press('Escape');
-        await page.locator('[data-testid="inspector-inline-preview"]').waitFor({ state: 'hidden' });
+        const sentImg = await verifyAttachmentModal(page, extraPages, sentImgChip, 'sample-diagram.png');
 
         // 4c. Artifacts tab -> click image artifact & file/text artifact -> both open inside right sidebar
         await page.locator('#inspector-tab-artifacts').click();
@@ -1472,10 +1468,10 @@ async function run() {
         );
         assert.ok(uploadStatus.ok, `PDF resource upload failed: ${JSON.stringify(uploadStatus)}`);
 
-        await page.locator('[data-testid="conversation-inspector"] .inspector-header-actions button').first().click();
-        const pdfItem = page.locator('#inspector-panel-artifacts .bp-item', { hasText: 'architecture-spec.pdf' }).first();
+        // Another writer added this resource. The open panel must show it without a manual refresh.
+        const pdfItem = page.locator('#inspector-panel-artifacts .art-card', { hasText: 'architecture-spec.pdf' }).first();
         await pdfItem.waitFor({ state: 'visible', timeout: 10_000 });
-        await pdfItem.locator('.bp-actions button.bp-btn').first().click();
+        await pdfItem.locator('.art-open').click();
 
         await assertRightSidebarInlinePreview(page, extraPages, '4d-pdf-inline-preview');
         const pdfIframeInfo = await page
@@ -1594,7 +1590,8 @@ async function run() {
         assert.equal(await page.locator('#chat-composer').inputValue(), pendingDraft);
         await page.locator('.composer-stop-btn').click();
         await waitForStreamComplete(page);
-        const cancelled = page.locator('article.message.assistant').last().locator('.turn-outcome[data-status="cancelled"]');
+        const cancelled = page.locator('article.message.assistant').last()
+            .locator('.turn-outcome[data-status="cancelled"], .process-disclosure[data-status="cancelled"]');
         await cancelled.waitFor({ state: 'visible', timeout: 8000 });
         assert.equal(await fs.readFile(deniedPath, 'utf8'), 'ORIGINAL');
 
@@ -1609,10 +1606,10 @@ async function run() {
         assert.match(await restoredFailure.innerText(), /400/);
         await snap(page, 'web-cancelled-turn-restored.png');
         const restoredTurn = page.locator('article.message.assistant', { hasText: 'RICH_TOOLS_MD_OK' });
-        const restoredHistory = restoredTurn.locator('details.tool-history');
-        assert.equal(await restoredHistory.getAttribute('open'), null);
-        await restoredHistory.locator('> summary').click();
-        assert.deepEqual(await toolTrace(restoredTurn.locator('details.tool-card')), liveTrace);
+        const restoredHistory = processToggle(restoredTurn);
+        assert.equal(await restoredHistory.getAttribute('aria-expanded'), 'false');
+        await restoredHistory.click();
+        assert.deepEqual(await readToolTrace(restoredTurn), liveTrace);
         await restoredHistory.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await snap(page, 'web-restored-tool-trace.png');
         const persistedState = await page.evaluate(() => {
@@ -1669,7 +1666,7 @@ async function run() {
         // ==================================================================
         // Suite 6: Dark & Light Theme Contrast + Narrow Viewport (720x800)
         // ==================================================================
-        const themeToggleBtn = page.locator('.sidebar-tools button.icon-btn').nth(1);
+        const themeToggleBtn = page.locator('.sidebar-tools .appearance-toggle');
         await themeToggleBtn.waitFor({ state: 'visible' });
 
         const measureTheme = async () =>
@@ -1724,7 +1721,7 @@ async function run() {
         await page.setViewportSize({ width: 720, height: 800 });
         await page.waitForTimeout(150);
         await assertNoHorizontalOverflow(page, 'suite6-narrow-720x800');
-        await page.locator('[data-testid="inspector-toggle"]').click();
+        await page.getByTestId('inspector-toggle-tasks').click();
         await page.locator('[data-testid="conversation-inspector"]').waitFor({ state: 'visible' });
         const narrowInspectorRect = await page
             .locator('[data-testid="conversation-inspector"]')
@@ -1737,25 +1734,16 @@ async function run() {
             `Narrow viewport inspector out of bounds: ${JSON.stringify(narrowInspectorRect)}`,
         );
         await page.locator('#inspector-tab-tasks').click();
-        const taskBadges = page.locator('[data-testid="inspector-delegation-tree"] .delegation-node .status-pill');
-        await taskBadges.first().waitFor({ state: 'visible' });
-        const inspectorBadgeTexts = await taskBadges.allInnerTexts();
-        assert.ok(inspectorBadgeTexts.length >= 2, `Expected task status badges in inspector, got ${JSON.stringify(inspectorBadgeTexts)}`);
-        assert.ok(
-            inspectorBadgeTexts.every(txt => !/^(completed|failed|running|pending)$/i.test(txt.trim())),
-            `Inspector task badges must be localized in zh-Hans, got: ${JSON.stringify(inspectorBadgeTexts)}`,
-        );
-        assert.ok(
-            inspectorBadgeTexts.some(txt => txt.includes('已完成')) && inspectorBadgeTexts.some(txt => txt.includes('失败')),
-            `Expected localized 已完成 and 失败 badges in inspector, got: ${JSON.stringify(inspectorBadgeTexts)}`,
-        );
+        // Tool calls belong to the reply. This panel lists goals and delegated work only.
+        await page.getByTestId('inspector-goal').getByText('当前会话未设置目标。').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('.delegation-node').count(), 0);
+        // The drawer has its own labelled tabs, so the toolbar keeps icons only.
+        assert.equal(await page.locator('.topbar-seg-label').count(), 0);
         await page.locator('#inspector-tab-artifacts').click();
         const workspaceDiff = page.getByTestId('inspector-diff-section');
-        await workspaceDiff.locator('summary').click();
-        const worktrees = workspaceDiff.locator('.worktrees-panel');
-        await worktrees.getByText('在 Git 仓库中打开工作区即可使用工作树。').waitFor({state: 'visible'});
-        assert.equal(await worktrees.locator('form').count(), 0);
-        await workspaceDiff.locator('summary').click();
+        await workspaceDiff.waitFor({ state: 'visible' });
+        // Worktrees need a Git repository, so this workspace offers none.
+        assert.equal(await workspaceDiff.locator('.worktrees-panel, .wt-disclosure').count(), 0);
         await page.locator('#inspector-tab-tasks').click();
         await assertNoHorizontalOverflow(page, 'suite6-narrow-720x800-inspector');
         await snap(page, 'web-rewrite-06c-narrow-viewport.png');
@@ -1853,17 +1841,16 @@ async function run() {
             }
             const sendRect = await page.locator('.composer-send-btn').boundingBox();
             assert.ok(sendRect.x >= 0 && sendRect.x + sendRect.width <= 390);
-            const titleStrip = await page.locator('.topbar-title-bar').boundingBox();
-            const readableTitle = await page.locator('.topbar-title-text').boundingBox();
-            assert.ok(readableTitle.width >= 140, 'The title needs space for multiple words on a 390px phone');
+            // Phones give the title place to the model picker. Renaming is in the menu.
+            const modelTitle = await page.locator('.topbar-title-bar .phone-model .runtime-pill-trigger').boundingBox();
+            assert.ok(modelTitle.width >= 44 && modelTitle.x >= 0 && modelTitle.x + modelTitle.width <= 390, JSON.stringify(modelTitle));
             const moreActions = page.locator('.workspace-topbar .topbar-more summary');
             assert.ok((await moreActions.boundingBox()).height >= 44);
             await moreActions.click();
             // This is a new session with no messages to branch from.
             assert.equal(await page.locator('.topbar-more .branch-btn').count(), 0);
-            for (const action of ['.topbar-icon-pill', '[data-testid="host-status-pill"]']) {
-                await page.locator('.workspace-topbar .topbar-more').locator(action).first().waitFor({state: 'visible'});
-            }
+            const renameAction = page.locator('.topbar-more').getByRole('button', { name: '重命名' });
+            await renameAction.waitFor({ state: 'visible' });
             await page.waitForFunction(() => {
                 const menu = document.querySelector('.topbar-more [popover]:popover-open');
                 return menu && getComputedStyle(menu).opacity === '1';
@@ -1871,9 +1858,11 @@ async function run() {
             await snap(page, 'web-touch-conversation-menu.png');
             await page.keyboard.press('Escape');
             assert.equal(await moreActions.evaluate(el => el === document.activeElement), true);
-            const editTitle = page.locator('.topbar-title-bar .edit-hint');
-            const editRect = await editTitle.boundingBox();
-            assert.ok(editRect.x + editRect.width <= titleStrip.x + titleStrip.width);
+            await moreActions.click();
+            await renameAction.waitFor({ state: 'visible' });
+            await page.waitForTimeout(250);
+            const editRect = await renameAction.boundingBox();
+            assert.ok(editRect.x >= 0 && editRect.x + editRect.width <= 390 && editRect.height >= 44);
             await touchSession.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: editRect.x + editRect.width / 2, y: editRect.y + editRect.height / 2 }] });
             await touchSession.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
             await page.locator('.title-rename input').waitFor();
@@ -1896,11 +1885,14 @@ async function run() {
         const posted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/messages'));
         await sendChatMessage(page, 'Check the current session settings.');
         const request = (await posted).postDataJSON();
-        assert.equal(request.permissionProfile, 'cautious');
+        // Core owns the saved profile. A stale tab must not be able to send its own copy.
+        assert.equal(request.permissionProfile, undefined);
+        const ownedProfile = (await (await context.request.get(snapshotUrl)).json()).control.permission_profile;
+        assert.equal(ownedProfile, 'cautious');
         assert.equal(request.selectedModelId, undefined);
         assert.equal(request.modelId, undefined);
         await waitForStreamComplete(page);
-        results.sessionSwitch = { configurationFailureRecovered: true, permissions: request.permissionProfile };
+        results.sessionSwitch = { configurationFailureRecovered: true, permissions: ownedProfile };
 
         // Seed only the isolated host database. The UI still reads through the live HTTP projection.
         const { DatabaseSync } = await import('node:sqlite');
@@ -1952,25 +1944,21 @@ async function run() {
         const transcript = page.locator('.transcript');
         await page.getByText('文档问题 164', { exact: true }).waitFor();
         assert.equal(await page.locator('.messages-list .message').count(), 80);
-        for (const appearance of ['light', 'dark']) {
-            await page.setViewportSize({ width: 1280, height: 800 });
-            if ((await measureTheme()).appearance !== appearance) await themeToggleBtn.click();
-            for (const width of [1280, 390]) {
-                await page.setViewportSize({ width, height: 844 });
-                await transcript.evaluate(el => { el.scrollTop = 0; });
-                await page.waitForTimeout(250);
-                await assertNoHorizontalOverflow(page, 'history-' + width);
-                await snap(page, 'web-history-' + appearance + '-' + width + '.png');
-            }
-        }
-        await page.setViewportSize({ width: 1280, height: 800 });
-        await transcript.evaluate(el => { el.scrollTop = 0; });
-        await page.waitForTimeout(250);
-        const anchor = page.getByText('文档问题 85', { exact: true });
-        const originalTop = (await anchor.boundingBox()).y;
+        // Reaching the top loads earlier messages by itself. Hold that read to
+        // record where the reader is, then release it.
+        let releaseHistory;
+        const historyHeld = new Promise(resolve => { releaseHistory = resolve; });
+        const earlierPages = url => url.href.startsWith(otherApi + '/messages?');
+        await page.route(earlierPages, async route => { await historyHeld; await route.continue(); });
         // Exercise the app's own anchoring even in browsers without scroll anchoring.
         await transcript.evaluate(el => { el.style.overflowAnchor = 'none'; });
-        await historyButton.click();
+        const requested = page.waitForRequest(req => earlierPages(new URL(req.url())));
+        await transcript.hover();
+        await transcript.evaluate(el => { el.scrollTop = 90; });
+        await requested;
+        const anchor = page.getByText('文档问题 85', { exact: true });
+        const originalTop = (await anchor.boundingBox()).y;
+        releaseHistory();
         await page.getByText('文档问题 5', { exact: true }).waitFor();
         await page.waitForTimeout(150);
         assert.ok(Math.abs((await anchor.boundingBox()).y - originalTop) < 3, 'Prepending moved the reading position');
@@ -1988,9 +1976,23 @@ async function run() {
         assert.ok(readerTop > originalTop + 150, `History scroll moved from ${originalTop} to ${readerTop}`);
         await earlier.evaluate(el => { el.closest('.message').style.minHeight = ''; });
         await transcript.evaluate(el => { el.style.overflowAnchor = ''; });
-        await historyButton.click();
+        await page.unroute(earlierPages);
+        await transcript.evaluate(el => { el.scrollTop = 0; });
         await historyButton.waitFor({ state: 'detached' });
         assert.equal(await page.locator('.messages-list .message').count(), firstPayload.totalMessageCount);
+
+        for (const appearance of ['light', 'dark']) {
+            await page.setViewportSize({ width: 1280, height: 800 });
+            if ((await measureTheme()).appearance !== appearance) await themeToggleBtn.click();
+            for (const width of [1280, 390]) {
+                await page.setViewportSize({ width, height: 844 });
+                await transcript.evaluate(el => { el.scrollTop = 0; });
+                await page.waitForTimeout(250);
+                await assertNoHorizontalOverflow(page, 'history-' + width);
+                await snap(page, 'web-history-' + appearance + '-' + width + '.png');
+            }
+        }
+        await page.setViewportSize({ width: 1280, height: 800 });
 
         const longRow = page.locator(`.conversation-row[data-conversation-id="${longId}"] button.conversation`);
         results.history5000 = [];

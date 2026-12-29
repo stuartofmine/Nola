@@ -188,7 +188,7 @@ pub(crate) fn finalize_partial_tool_calls(
                 tool_calls.push(ModelToolCall {
                     call_id,
                     name,
-                    arguments: parse_tool_arguments(&raw_args)?,
+                    arguments: parse_tool_arguments(&raw_args),
                 });
             }
         }
@@ -212,15 +212,22 @@ pub(crate) fn for_each_sse_frame(
         if trimmed.is_empty() {
             continue;
         }
+        // The reply ends with its last event. Some gateways keep the connection open after it.
         if trimmed == "[DONE]" {
-            handler(SseFrame::Done)?;
-            continue;
+            return handler(SseFrame::Done);
         }
         let payload: Value = serde_json::from_str(trimmed)?;
+        let last = matches!(
+            payload.get("type").and_then(Value::as_str),
+            Some("message_stop" | "response.completed" | "response.incomplete" | "response.failed")
+        );
         handler(SseFrame::Json {
             event: ev.event,
             payload,
         })?;
+        if last {
+            return Ok(());
+        }
     }
     Ok(())
 }

@@ -16,16 +16,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import com.nola.core.AgentCoreNative
 import com.nola.ui.screen.chat.LocalNolaImageLoader
 import com.nola.ui.screen.chat.NolaFullscreenImageLightbox
 import com.nola.ui.screen.chat.decodeDownsampledBitmap
 import com.nola.ui.screen.chat.loadArtifactImageBytes
 import com.nola.ui.screen.chat.nolaImageActionLabel
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
@@ -44,15 +45,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.WrapText
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -285,12 +277,12 @@ private fun MarkdownTextSegments(
                         MarkdownTable(structured)
                     }
                     else -> {
+                        // Screen readers read what is on screen, not the Markdown.
+                        var spoken by remember { mutableStateOf(segment.markdown) }
                         val segmentModifier = if (isMutableTail) {
                             Modifier.fillMaxWidth()
                         } else {
-                            Modifier.fillMaxWidth().clearAndSetSemantics {
-                                this.text = AnnotatedString(segment.markdown)
-                            }
+                            Modifier.fillMaxWidth().clearAndSetSemantics { this.text = AnnotatedString(spoken) }
                         }
                         // Committed blocks inside a streaming reply are immutable: pass
                         // streamInProgress=false so they hit StaticMarkdownSpannedCache and
@@ -301,6 +293,7 @@ private fun MarkdownTextSegments(
                             revealAppendedText = revealAppendedText && isMutableTail,
                             streamInProgress = isMutableTail,
                             modifier = segmentModifier.then(entrance),
+                            onRendered = { spoken = it },
                         )
                     }
                 }
@@ -450,7 +443,7 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
         }
     }
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(NolaRadius.control)
     val borderCol = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val loadedBitmap = bitmap
@@ -476,7 +469,7 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Filled.BrokenImage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Icon(NolaIcons.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
                     val imgLoc = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
                     Text(alt.ifBlank { nolaImageActionLabel("load_failed", imgLoc) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -498,7 +491,7 @@ private fun DiagramToolbarChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(NolaRadius.xs))
             .clickable(onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
     ) {
@@ -537,22 +530,22 @@ private fun MermaidToolbar(
             horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             IconButton(onClick = { onZoomChange((zoom - 0.2f).coerceAtLeast(0.6f)) }, modifier = Modifier.size(btnSize)) {
-                Icon(Icons.Filled.Remove, contentDescription = "−", modifier = Modifier.size(iconSize), tint = contentColor)
+                Icon(NolaIcons.Minus, contentDescription = "−", modifier = Modifier.size(iconSize), tint = contentColor)
             }
             DiagramToolbarChip("${(zoom * 100).toInt()}%", { onZoomChange(1.0f) }, labelStyle, contentColor, if (modal) 8.dp else 6.dp, vPad)
             IconButton(onClick = { onZoomChange((zoom + 0.2f).coerceAtMost(maxZoom)) }, modifier = Modifier.size(btnSize)) {
-                Icon(Icons.Filled.Add, contentDescription = "+", modifier = Modifier.size(iconSize), tint = contentColor)
+                Icon(NolaIcons.Plus, contentDescription = "+", modifier = Modifier.size(iconSize), tint = contentColor)
             }
             IconButton(onClick = onCopy, modifier = Modifier.size(btnSize)) {
                 if (copied) {
-                    Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(iconSize), tint = MaterialTheme.colorScheme.primary)
+                    Icon(NolaIcons.Check, contentDescription = copiedLabel, modifier = Modifier.size(iconSize), tint = MaterialTheme.colorScheme.primary)
                 } else {
                     Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(iconSize), tint = contentColor)
                 }
             }
             IconButton(onClick = onEndClick, modifier = Modifier.size(btnSize)) {
                 Icon(
-                    imageVector = if (modal) Icons.Filled.Close else Icons.Filled.OpenInFull,
+                    imageVector = if (modal) NolaIcons.Close else NolaIcons.Expand,
                     contentDescription = stringResource(if (modal) R.string.common_close else R.string.common_expand),
                     modifier = Modifier.size(iconSize),
                     tint = contentColor,
@@ -987,7 +980,7 @@ private fun SafeSvgDiagramView(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(48.dp)) {
                     Icon(
-                        imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                        imageVector = if (dark) NolaIcons.Sun else NolaIcons.Moon,
                         contentDescription = stringResource(if (dark) R.string.appearance_light else R.string.appearance_dark),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -995,13 +988,13 @@ private fun SafeSvgDiagramView(
                 }
                 IconButton(onClick = copySource, modifier = Modifier.size(48.dp)) {
                     if (copied) {
-                        Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Icon(NolaIcons.Check, contentDescription = copiedLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                     } else {
                         Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 IconButton(onClick = { isExpanded = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(NolaIcons.Expand, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -1037,7 +1030,7 @@ private fun SafeSvgDiagramView(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(44.dp)) {
                             Icon(
-                                imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                imageVector = if (dark) NolaIcons.Sun else NolaIcons.Moon,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.onSurface,
@@ -1045,13 +1038,13 @@ private fun SafeSvgDiagramView(
                         }
                         IconButton(onClick = copySource, modifier = Modifier.size(44.dp)) {
                             if (copied) {
-                                Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Icon(NolaIcons.Check, contentDescription = copiedLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                             } else {
                                 Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                         IconButton(onClick = { isExpanded = false }, modifier = Modifier.size(44.dp)) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                            Icon(NolaIcons.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -1224,6 +1217,7 @@ private object MarkwonCache {
                     }
                 }
                 override fun configureSpansFactory(builder: io.noties.markwon.MarkwonSpansFactory.Builder) {
+                    builder.setFactory(org.commonmark.node.Code::class.java) { _, _ -> InlineCodeSpan(key.codeBackgroundColor) }
                     builder.setFactory(org.commonmark.node.Link::class.java) { configuration, props ->
                         val destination = io.noties.markwon.core.CoreProps.LINK_DESTINATION.require(props)
                         if (!isSafeHttpLinkDestination(destination)) return@setFactory null
@@ -1281,11 +1275,11 @@ private fun FormulaViewer(preview: FormulaPreview, dismiss: () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.padding(16.dp).fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(NolaRadius.message))
                 .padding(12.dp),
         ) {
             IconButton(onClick = dismiss, modifier = Modifier.align(Alignment.End)) {
-                Icon(Icons.Default.Close, stringResource(R.string.common_close))
+                Icon(NolaIcons.Close, stringResource(R.string.common_close))
             }
             Box(
                 modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
@@ -1342,7 +1336,12 @@ private fun RichMarkdownRenderer(
     revealAppendedText: Boolean = false,
     streamInProgress: Boolean = revealAppendedText,
     textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyLarge,
+    onRendered: ((String) -> Unit)? = null,
 ) {
+    // Text that was read while it arrived keeps its line breaks when the reply ends.
+    val breakStrategy = remember { intArrayOf(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY) }.also {
+        if (streamInProgress) it[0] = android.text.Layout.BREAK_STRATEGY_SIMPLE
+    }[0]
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val textColor = cs.onSurface.toArgb()
@@ -1402,11 +1401,7 @@ private fun RichMarkdownRenderer(
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
                 includeFontPadding = false
-                breakStrategy = if (streamInProgress) {
-                    android.text.Layout.BREAK_STRATEGY_SIMPLE
-                } else {
-                    android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
-                }
+                this.breakStrategy = breakStrategy
                 hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
                 if (textStyle.letterSpacing.isSp && textStyle.fontSize.value > 0f) {
                     letterSpacing = textStyle.letterSpacing.value / textStyle.fontSize.value
@@ -1425,12 +1420,7 @@ private fun RichMarkdownRenderer(
             textView.onContentHeightChanged = if (streamInProgress) null else { h ->
                 if (h > 0 && h != measuredContentHeightPx) measuredContentHeightPx = h
             }
-            val desiredBreakStrategy = if (streamInProgress) {
-                android.text.Layout.BREAK_STRATEGY_SIMPLE
-            } else {
-                android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
-            }
-            if (textView.breakStrategy != desiredBreakStrategy) textView.breakStrategy = desiredBreakStrategy
+            if (textView.breakStrategy != breakStrategy) textView.breakStrategy = breakStrategy
             if (textView.isTextSelectable != !streamInProgress) textView.setTextIsSelectable(!streamInProgress)
             textView.onFormulaClick = { enlarged = it }
             // Recycled rich cells can move between a numeric column and normal prose.
@@ -1445,6 +1435,7 @@ private fun RichMarkdownRenderer(
             }
             textView.applyTypographyIfNeeded(bodyTextSizePx, bodyLineHeightPx, textColor, linkColor, resolvedTypeface)
             textView.renderMarkdown(markwon, normalizedText, renderKey, revealAppendedText, streamInProgress)
+            if (!streamInProgress) onRendered?.invoke(textView.text.toString().replace('\u00A0', ' '))
         },
     )
 }
@@ -1465,6 +1456,21 @@ private class MarkdownParagraphGap : android.text.style.LineHeightSpan {
         fm.bottom = (fm.descent * 0.14f).roundToInt()
         fm.descent = fm.bottom
     }
+}
+
+/** The view draws the background. A text span can only fill the full height of the line. */
+private class InlineCodeSpan(val background: Int) : android.text.style.MetricAffectingSpan() {
+    var textSize = 0f
+        private set
+
+    private fun apply(paint: android.text.TextPaint) {
+        paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, paint.typeface?.style ?: 0)
+        paint.textSize *= 0.865f
+        textSize = paint.textSize
+    }
+
+    override fun updateMeasureState(paint: android.text.TextPaint) = apply(paint)
+    override fun updateDrawState(paint: android.text.TextPaint) = apply(paint)
 }
 
 private class MeasuredMarkdownTextView(
@@ -1528,6 +1534,7 @@ private class MeasuredMarkdownTextView(
         onFormulaClick = null
         onContentHeightChanged = null
         pressedLinkSpan = null
+        inlineCode = emptyArray()
         text = ""
     }
 
@@ -1595,7 +1602,36 @@ private class MeasuredMarkdownTextView(
         return spans
     }
 
+    private var inlineCode = emptyArray<InlineCodeSpan>()
+    private val codePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    private fun drawInlineCode(canvas: android.graphics.Canvas) {
+        val content = text as? android.text.Spanned ?: return
+        val lines = layout ?: return
+        val radius = 5f * resources.displayMetrics.density
+        for (span in inlineCode) {
+            val start = content.getSpanStart(span)
+            val end = content.getSpanEnd(span)
+            if (start < 0 || end <= start) continue
+            codePaint.color = span.background
+            val first = lines.getLineForOffset(start)
+            val last = lines.getLineForOffset(end)
+            for (line in first..last) {
+                val from = if (line == first) lines.getPrimaryHorizontal(start) else lines.getLineLeft(line)
+                val to = if (line == last) lines.getPrimaryHorizontal(end) else lines.getLineRight(line)
+                if (kotlin.math.abs(to - from) < 1f) continue
+                val baseline = lines.getLineBaseline(line).toFloat()
+                canvas.drawRoundRect(
+                    totalPaddingLeft + minOf(from, to), totalPaddingTop + baseline - span.textSize * 1.08f,
+                    totalPaddingLeft + maxOf(from, to), totalPaddingTop + baseline + span.textSize * 0.38f,
+                    radius, radius, codePaint,
+                )
+            }
+        }
+    }
+
     override fun onDraw(canvas: android.graphics.Canvas) {
+        if (inlineCode.isNotEmpty()) drawInlineCode(canvas)
         super.onDraw(canvas)
         val latest = appends.lastOrNull() ?: return
         if (android.os.SystemClock.uptimeMillis() - latest.created < NolaReplyMotion.appendMs && visibleTail()) {
@@ -1670,7 +1706,7 @@ private class MeasuredMarkdownTextView(
         currentRenderKey = renderKey
         val cacheKey = if (!streamInProgress) "${System.identityHashCode(markwon)}:$markdown" else null
         val cachedParsed = cacheKey?.let { StaticMarkdownSpannedCache.get(it) }
-        val parsed = cachedParsed ?: markwon.toMarkdown(delimitBareWebURLs(markdown))
+        val parsed = cachedParsed ?: markwon.toMarkdown(coreMarkdown(delimitBareWebURLs(markdown), live = false)).withoutJoiners()
         val formulas = if (cachedParsed != null) emptyArray() else parsed.getSpans(0, parsed.length, JLatexAsyncDrawableSpan::class.java)
         // Reuse only resolved spans in the same view, at the same offset and
         // with the same renderer. Never share a drawable between attached views.
@@ -1725,6 +1761,7 @@ private class MeasuredMarkdownTextView(
             StaticMarkdownSpannedCache.put(cacheKey, rendered)
         }
         markwon.setParsedMarkdown(this, if (animateAppend) fadeVisibleAppend(rendered) else rendered)
+        inlineCode = (text as? android.text.Spanned)?.getSpans(0, text.length, InlineCodeSpan::class.java) ?: emptyArray()
         // Markwon replaces the selection movement method on every render.
         movementMethod = if (isTextSelectable) android.text.method.ArrowKeyMovementMethod.getInstance() else null
         isClickable = isTextSelectable
@@ -1994,62 +2031,37 @@ fun SmoothStreamingMarkdownRenderer(
 ) {
     val hasStreamed = remember { isStreaming || revealOnFirstComposition }
     val latestText by rememberUpdatedState(text)
-    var displayedText by remember { mutableStateOf(if (isStreaming && !revealOnFirstComposition) text else text) }
+    var displayedText by remember { mutableStateOf(text) }
 
-    // Display-synced adaptive velocity cursor driven by Choreographer (60/90/120Hz):
-    // decouples bursty SSE/JNI arrivals from smooth visual reveal without dropping frames.
+    // Bursts from the network appear at a steady pace. Core sets it for every client.
     LaunchedEffect(isStreaming) {
         if (!isStreaming) {
             displayedText = latestText
             return@LaunchedEffect
         }
-        var lastFrameNanos = 0L
-        var carry = 0.0
+        val carry = DoubleArray(1)
+        var lastFrame = 0L
+        var arrived = 0L
+        var known = displayedText
         while (true) {
-            val target = latestText
-            if (target.isEmpty() || !target.startsWith(displayedText)) {
-                displayedText = if (target.isEmpty()) "" else target.take(minOf(2, target.length))
-                carry = 0.0
-                lastFrameNanos = 0L
-            } else if (displayedText.length < target.length) {
-                val frameNanos = withFrameNanos { it }
-                val currentTarget = latestText
-                if (!currentTarget.startsWith(displayedText)) {
-                    displayedText = currentTarget.take(minOf(2, currentTarget.length))
-                    carry = 0.0
-                    lastFrameNanos = frameNanos
-                    continue
-                }
-                val backlog = currentTarget.length - displayedText.length
-                if (backlog > 0) {
-                    val step = if (displayedText.isEmpty()) {
-                        minOf(2, backlog)
-                    } else {
-                        val dt = if (lastFrameNanos > 0L) {
-                            ((frameNanos - lastFrameNanos) / 1_000_000_000.0).coerceIn(0.004, 0.050)
-                        } else {
-                            1.0 / 60.0
-                        }
-                        val rate = maxOf(60.0, backlog * 7.5)
-                        val exact = rate * dt + carry
-                        val count = minOf(backlog, exact.toInt())
-                        carry = exact - count
-                        count
-                    }
-                    lastFrameNanos = frameNanos
-                    if (step > 0) {
-                        var nextEnd = (displayedText.length + step).coerceAtMost(currentTarget.length)
-                        if (nextEnd < currentTarget.length && Character.isHighSurrogate(currentTarget[nextEnd - 1])) {
-                            nextEnd += 1
-                        }
-                        displayedText = currentTarget.substring(0, nextEnd)
-                    }
-                }
-            } else {
-                carry = 0.0
-                lastFrameNanos = 0L
+            if (latestText == displayedText) {
+                lastFrame = 0L
                 snapshotFlow { latestText }.first { it != displayedText }
             }
+            val frame = withFrameNanos { it }
+            val target = latestText
+            if (target != known) { known = target; arrived = frame }
+            if (!target.startsWith(displayedText)) {
+                displayedText = ""
+                carry[0] = 0.0
+            }
+            val waiting = target.substring(displayedText.length)
+            // The first words appear at once.
+            val quiet = if (displayedText.isEmpty()) 1.0 else (frame - arrived) / 1e9
+            val elapsed = if (lastFrame > 0L) (frame - lastFrame) / 1e9 else 1.0 / 60.0
+            lastFrame = frame
+            val shown = revealStep(waiting, elapsed, quiet, carry)
+            if (shown > 0) displayedText = target.substring(0, displayedText.length + shown)
         }
     }
 
@@ -2068,236 +2080,28 @@ fun SmoothStreamingMarkdownRenderer(
     )
 }
 
-private val TRAILING_BARE_HEADING_REGEX = Regex("""(?:\r?\n|^)[ \t]{0,3}#{1,6}[ \t]*$""")
-private val TRAILING_BARE_LIST_MARKER_REGEX = Regex("""(?:\r?\n|^)[ \t]{0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]*$""")
-private val INCOMPLETE_TRAILING_LINK_REGEX = Regex("""(?<!!)\[([^\]\n]+)\]\([^)\n]*$""")
-private val HORIZONTAL_RULE_LINE_REGEX = Regex("""^[ \t]*(?:\*{3,}|_{3,}|-{3,})[ \t]*$""")
+/** Core holds back Markdown whose meaning is still open and closes the open spans. */
+internal fun stabilizeStreamingMarkdownTail(source: String): String = coreMarkdown(source, live = true)
 
-private data class OpenInlineMarker(
-    val token: String,
-    val startIndex: Int,
-)
-
-internal fun stabilizeStreamingMarkdownTail(source: String): String {
-    if (source.isEmpty()) return source
-
-    // 1. Track fenced code blocks (``` / ~~~). If a fence is still open at the end of the tail,
-    // auto-close it without touching inline syntax inside the code block.
-    var openFence: Char? = null
-    var openFenceCount = 0
-    var tailStart = 0
-    var pos = 0
-    while (pos < source.length) {
-        val newline = source.indexOf('\n', pos)
-        val lineEnd = if (newline < 0) source.length else newline + 1
-        val line = source.substring(pos, if (newline < 0) source.length else newline)
-        val trimmed = line.trimStart()
-        val markerChar = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' }
-        val markerCount = markerChar?.let { ch -> trimmed.takeWhile { it == ch }.length } ?: 0
-        if (openFence == null) {
-            if (markerChar != null && markerCount >= 3) {
-                openFence = markerChar
-                openFenceCount = markerCount
-            }
-        } else if (
-            markerChar == openFence &&
-            markerCount >= openFenceCount &&
-            trimmed.drop(markerCount).isBlank()
-        ) {
-            openFence = null
-            openFenceCount = 0
-            tailStart = lineEnd
-        }
-        pos = lineEnd
-    }
-    if (openFence != null) {
-        val closeFence = openFence.toString().repeat(openFenceCount)
-        return if (source.endsWith('\n')) "$source$closeFence" else "$source\n$closeFence"
-    }
-
-    val prefix = source.substring(0, tailStart)
-    var tail = source.substring(tailStart)
-    if (tail.isEmpty()) return source
-
-    // 2. Strip trailing bare heading or list marker openers with no content yet (e.g. "\n###", "\n- ", "\n1. ").
-    val bareHeadingMatch = TRAILING_BARE_HEADING_REGEX.find(tail)
-    if (bareHeadingMatch != null) {
-        tail = tail.substring(0, bareHeadingMatch.range.first)
-        if (tail.isEmpty()) return prefix
-    }
-    val bareListMatch = TRAILING_BARE_LIST_MARKER_REGEX.find(tail)
-    if (bareListMatch != null) {
-        tail = tail.substring(0, bareListMatch.range.first)
-        if (tail.isEmpty()) return prefix
-    }
-
-    // 3. Replace incomplete trailing Markdown links `[label](https://...` with `label`
-    // when outside inline backtick spans.
-    if (!isInsideInlineCodeAtEnd(tail)) {
-        val linkMatch = INCOMPLETE_TRAILING_LINK_REGEX.find(tail)
-        if (linkMatch != null) {
-            tail = tail.substring(0, linkMatch.range.first) + linkMatch.groupValues[1]
-        }
-    }
-
-    // 4. Scan inline code and emphasis markers in a single pass, ignoring emphasis inside
-    // inline backtick spans. Strip dangling trailing openers with no content yet, and close
-    // genuinely open spans that already have content.
-    var inInlineCode = false
-    var inlineCodeTickCount = 0
-    var inlineCodeStartIndex = -1
-    val emphasisStack = ArrayDeque<OpenInlineMarker>()
-
-    var i = 0
-    var atLineStart = true
-    while (i < tail.length) {
-        val c = tail[i]
-        if (c == '\n') {
-            atLineStart = true
-            i++
-            continue
-        }
-        if (atLineStart && !inInlineCode) {
-            val lineEnd = tail.indexOf('\n', i).let { if (it < 0) tail.length else it }
-            val lineSlice = tail.substring(i, lineEnd)
-            if (HORIZONTAL_RULE_LINE_REGEX.matches(lineSlice)) {
-                i = lineEnd
-                atLineStart = false
-                continue
-            }
-            // Skip leading indentation and unordered list bullets (* , - , + )
-            var scan = i
-            while (scan < lineEnd && (tail[scan] == ' ' || tail[scan] == '\t')) scan++
-            if (scan < lineEnd && (tail[scan] == '*' || tail[scan] == '-' || tail[scan] == '+') &&
-                scan + 1 < lineEnd && (tail[scan + 1] == ' ' || tail[scan + 1] == '\t')
-            ) {
-                i = scan + 2
-                atLineStart = false
-                continue
-            }
-            atLineStart = false
-        }
-
-        if (c == '\\' && !inInlineCode && i + 1 < tail.length) {
-            i += 2
-            continue
-        }
-
-        if (c == '`') {
-            var tickCount = 0
-            while (i + tickCount < tail.length && tail[i + tickCount] == '`') tickCount++
-            if (!inInlineCode) {
-                inInlineCode = true
-                inlineCodeTickCount = tickCount
-                inlineCodeStartIndex = i
-            } else if (tickCount == inlineCodeTickCount) {
-                inInlineCode = false
-                inlineCodeTickCount = 0
-                inlineCodeStartIndex = -1
-            }
-            i += tickCount
-            continue
-        }
-
-        if (inInlineCode) {
-            i++
-            continue
-        }
-
-        // Two-character emphasis / strikethrough markers: **, __, ~~
-        if (i + 1 < tail.length && ((c == '*' && tail[i + 1] == '*') ||
-                (c == '_' && tail[i + 1] == '_') ||
-                (c == '~' && tail[i + 1] == '~'))
-        ) {
-            val token = tail.substring(i, i + 2)
-            val openIdx = emphasisStack.indexOfLast { it.token == token }
-            if (openIdx >= 0) {
-                while (emphasisStack.size > openIdx) emphasisStack.removeLast()
-            } else {
-                emphasisStack.addLast(OpenInlineMarker(token, i))
-            }
-            i += 2
-            continue
-        }
-
-        // Single-character emphasis markers: *, _
-        if (c == '*' || c == '_') {
-            val token = c.toString()
-            val prev = if (i > 0) tail[i - 1] else null
-            val next = if (i + 1 < tail.length) tail[i + 1] else null
-            val isIntraWordUnderscore = c == '_' &&
-                prev != null && prev.isLetterOrDigit() &&
-                next != null && next.isLetterOrDigit()
-            if (!isIntraWordUnderscore) {
-                val openIdx = emphasisStack.indexOfLast { it.token == token }
-                if (openIdx >= 0) {
-                    val canClose = !(c == '_' && next != null && next.isLetterOrDigit()) &&
-                        !(prev != null && prev.isWhitespace())
-                    if (canClose) {
-                        while (emphasisStack.size > openIdx) emphasisStack.removeLast()
-                    }
-                } else {
-                    val canOpen = (next == null || !next.isWhitespace()) &&
-                        !(c == '_' && prev != null && prev.isLetterOrDigit())
-                    if (canOpen) {
-                        emphasisStack.addLast(OpenInlineMarker(token, i))
-                    }
-                }
-            }
-            i++
-            continue
-        }
-
-        i++
-    }
-
-    val result = StringBuilder(tail)
-    if (inInlineCode && inlineCodeStartIndex >= 0) {
-        if (inlineCodeStartIndex + inlineCodeTickCount == result.length) {
-            result.delete(inlineCodeStartIndex, result.length)
-        } else {
-            repeat(inlineCodeTickCount) { result.append('`') }
-        }
-    }
-
-    while (emphasisStack.isNotEmpty()) {
-        val marker = emphasisStack.removeLast()
-        if (marker.startIndex + marker.token.length == result.length) {
-            result.delete(marker.startIndex, result.length)
-        } else {
-            result.append(marker.token)
-        }
-    }
-
-    return prefix + result.toString()
+private fun coreMarkdown(source: String, live: Boolean): String {
+    if (source.isEmpty() || !AgentCoreNative.isLoaded) return source
+    return AgentCoreNative.nativeMarkdown(source.encodeToByteArray(), live)?.decodeToString() ?: source
 }
 
-private fun isInsideInlineCodeAtEnd(source: String): Boolean {
-    var inCode = false
-    var tickCount = 0
-    var i = 0
-    while (i < source.length) {
-        val c = source[i]
-        if (c == '\\' && !inCode && i + 1 < source.length) {
-            i += 2
-            continue
-        }
-        if (c == '`') {
-            var count = 0
-            while (i + count < source.length && source[i + count] == '`') count++
-            if (!inCode) {
-                inCode = true
-                tickCount = count
-            } else if (count == tickCount) {
-                inCode = false
-                tickCount = 0
-            }
-            i += count
-            continue
-        }
-        i++
+/** Characters of the waiting text to show in this frame. */
+private fun revealStep(waiting: String, elapsed: Double, quiet: Double, carry: DoubleArray): Int {
+    if (!AgentCoreNative.isLoaded) return waiting.length
+    val bytes = waiting.encodeToByteArray()
+    val shown = AgentCoreNative.nativeRevealStep(bytes, elapsed, quiet, carry)
+    return if (shown >= bytes.size) waiting.length else bytes.decodeToString(0, shown).length
+}
+
+/** Core marks emphasis next to Chinese and Japanese punctuation with U+200B for the parser. */
+private fun android.text.Spanned.withoutJoiners(): android.text.Spanned {
+    if ('\u200B' !in this) return this
+    return android.text.SpannableStringBuilder(this).apply {
+        for (index in length - 1 downTo 0) if (this[index] == '\u200B') delete(index, index + 1)
     }
-    return inCode
 }
 
 /**
@@ -2422,9 +2226,9 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     val headerFill = if (isDark) Color(0xFF1E1E22) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
     val borderStroke = if (isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.md))
             .background(bodyFill)
-            .border(0.5.dp, borderStroke, RoundedCornerShape(12.dp)),
+            .border(0.5.dp, borderStroke, RoundedCornerShape(NolaRadius.md)),
     ) {
         val narrow = maxWidth < 600.dp
         var wrap by remember(narrow) { mutableStateOf(narrow) }
@@ -2435,8 +2239,8 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                 IconToggleButton(
                     checked = wrap, onCheckedChange = { wrap = it }, modifier = Modifier.size(48.dp).testTag("chat.code.wrap"),
                     colors = androidx.compose.material3.IconButtonDefaults.iconToggleButtonColors(
-                        checkedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f), checkedContentColor = MaterialTheme.colorScheme.onSurface),
-                ) { Icon(Icons.AutoMirrored.Filled.WrapText, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp)) }
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), checkedContainerColor = Color.Transparent, checkedContentColor = MaterialTheme.colorScheme.onSurface),
+                ) { Icon(NolaIcons.Wrap, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp)) }
                 MessageCopyAction(block.code, compact = true)
             }
             Text(block.code, Modifier.then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(horizontal)).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2485,7 +2289,7 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
     }
     if (intrinsic.isEmpty()) return
     var isExpanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(NolaRadius.md)
     MarkdownTableContent(
         block, intrinsic, expanded = false,
         modifier = Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
@@ -2526,7 +2330,7 @@ private fun MarkdownTableContent(
                 modifier = Modifier.size(48.dp).testTag(if (expanded) "chat.table.close" else "chat.table.expand"),
             ) {
                 Icon(
-                    if (expanded) Icons.Filled.Close else Icons.Filled.OpenInFull,
+                    if (expanded) NolaIcons.Close else NolaIcons.Expand,
                     stringResource(if (expanded) R.string.common_close else R.string.common_expand),
                     Modifier.size(18.dp), tint = colors.onSurface,
                 )

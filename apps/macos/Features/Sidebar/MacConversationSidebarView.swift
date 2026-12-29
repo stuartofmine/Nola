@@ -284,12 +284,8 @@ struct MacConversationSidebar: View {
         return (last.isEmpty ? clean : last, clean)
     }
 
-    private func isAutoArchived(_ conversation: MacConversation, now: Date) -> Bool {
-        CorePresentationPolicy.isAutoArchived(
-            days: autoArchiveDays, pinned: conversation.isPinned, active: model.selectedConversationID == conversation.id,
-            reference: (conversation.lastUserMessageAt ?? conversation.createdAt ?? conversation.updatedAt).timeIntervalSince1970,
-            now: now.timeIntervalSince1970
-        )
+    private func isArchived(_ conversation: MacConversation, now: Date = .now) -> Bool {
+        conversation.shelf.isFiled(days: autoArchiveDays, active: model.selectedConversationID == conversation.id, now: now)
     }
 
     private func partitionedConversations() -> (pinned: [MacConversation], active: [MacConversation], workspaceGroups: [WorkspaceGroup], archived: [MacConversation]) {
@@ -307,7 +303,7 @@ struct MacConversationSidebar: View {
         for conversation in filtered {
             if conversation.isPinned {
                 pinnedList.append(conversation)
-            } else if isAutoArchived(conversation, now: now) {
+            } else if isArchived(conversation, now: now) {
                 archivedList.append(conversation)
             } else {
                 activeList.append(conversation)
@@ -621,7 +617,7 @@ struct MacConversationSidebar: View {
                                 .padding(.top, 8)
                             collapsibleGroupHeader(
                                 title: String(localized: "mac.sidebar.archived", defaultValue: "Archived"),
-                                symbol: "clock",
+                                symbol: "archivebox",
                                 count: archived.count,
                                 isCollapsed: !isArchivedExpanded,
                                 tooltip: nil
@@ -962,9 +958,17 @@ struct MacConversationSidebar: View {
                             ? String(localized: "Unpin")
                             : String(localized: "Pin")
                     ) {
-                        model.togglePinned(conversation)
+                        model.shelve(conversation, .pinned(!conversation.isPinned))
                     }
-                    .disabled(locked)
+                    .disabled(locked || !conversation.isPersisted)
+                    Button(
+                        isArchived(conversation)
+                            ? String(localized: "mac.sidebar.unarchive", defaultValue: "Move Out of Archive")
+                            : String(localized: "mac.sidebar.archive", defaultValue: "Archive")
+                    ) {
+                        model.shelve(conversation, .archived(!isArchived(conversation)))
+                    }
+                    .disabled(locked || !conversation.isPersisted)
                     Divider()
                     Button("Delete", role: .destructive) {
                         deletionTarget = conversation

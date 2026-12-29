@@ -13,74 +13,120 @@ APPLE = ROOT / "shared/apple/Protocol/AppleCommandContract.swift"
 ANDROID = ROOT / "apps/android/app/src/main/java/com/nola/data/local/CoreCommandContract.kt"
 
 
+def slash_commands():
+    """Read the command table. Fail closed on a row this script does not understand."""
+    source = (ROOT / "crates/nola-types/src/commands.rs").read_text()
+    groups = dict(re.findall(r'Group::(\w+) => "(\w+)",', source))
+    head = re.compile(r'command\("/([\w-]+)", Group::(\w+), ([A-Z| ]+), ')
+    decode = json.JSONDecoder().raw_decode
+    commands = []
+    for line in source.split("pub const SLASH_COMMANDS: &[SlashCommand] = &[\n", 1)[1].split("\n];", 1)[0].splitlines():
+        line = line.strip()
+        if not line or line.startswith("//"):
+            continue
+        match = head.match(line)
+        if not match:
+            raise SystemExit(f"Unknown command row: {line[:80]}")
+        name, group, places = match.groups()
+        text, at = decode(line, match.end())
+        row = {"name": name, "group": groups[group], "places": places.split(" | "), "text": text, "aliases": [],
+               "usage": [], "during_reply": "never", "needs_chat": False, "opens_screen": "never"}
+        if line[at] != ")":
+            raise SystemExit(f"Unknown command row: /{name}")
+        rest = line[at + 1:]
+        while rest != ",":
+            call = re.match(r"\.(\w+)\((?:(TERMINAL|MESSAGES|APP), )?", rest)
+            if not call:
+                raise SystemExit(f"Unknown setting of /{name}: {rest[:60]}")
+            key, place = call.groups()
+            rest, value = rest[call.end():], None
+            if rest.startswith("NOTHING"):
+                rest, value = rest.removeprefix("NOTHING"), []
+            elif rest[0] != ")":
+                one = rest.startswith("same(")
+                rest = rest.removeprefix("same(").removeprefix("&")
+                value, at = decode(rest)
+                rest, value = rest[at + one:], [value] * 9 if one else value
+            rest = rest[1:]
+            if key in ("during_reply", "opens_screen"):
+                row[key] = "always"
+            elif key in ("during_reply_alone", "opens_screen_alone"):
+                row[key.removesuffix("_alone")] = "alone"
+            elif key == "needs_chat":
+                row[key] = True
+            elif key == "aliases":
+                row[key] = [alias[1:] for alias in value]
+            elif key == "takes" or (key == "takes_in" and place == "APP"):
+                row["usage"] = value
+            elif key not in ("takes_in", "words"):
+                raise SystemExit(f"Unknown setting of /{name}: {key}")
+        if any(len(row[key]) != 9 or not all(map(str.strip, row[key])) for key in ("text", "usage") if row[key]):
+            raise SystemExit(f"Missing translation of /{name}")
+        commands.append(row)
+    for place in ("APP", "TERMINAL", "MESSAGES"):
+        names = [name for row in commands if place in row["places"] for name in (row["name"], *row["aliases"])]
+        if not names or len(set(names)) != len(names):
+            raise SystemExit(f"Two commands share a name in {place}")
+    return commands
+
+
 def composer_bindings():
     """Keep typing local and deterministic, including before the first host response."""
-    path = CORE.parent / "slash_commands.rs"
-    source = path.read_text()
-    table = source.split("const COMPOSER_COMMANDS:", 1)[1].split("];", 1)[0]
-    defs = re.findall(
-        r'CommandDef \{\s*name: "(/\w+)",\s*usage: "([^"]+)",\s*accepts_argument: (true|false),'
-        r'\s*allow_mid_run: (true|false),\s*category: "(\w+)",\s*arguments: &\[[^\]]*\],?\s*\}', table)
-    names = [row[0] for row in defs]
-    if not names or len(set(names)) != len(names) or len(names) != table.count("CommandDef {"):
-        raise SystemExit("Invalid or duplicated composer definition")
-    required = set(json.loads(re.search(r"const REQUIRES_CONVERSATION: .*? = &(\[.*?\]);", source)[1]))
-    if required - set(names):
-        raise SystemExit("Unknown command in REQUIRES_CONVERSATION")
-    copy = path.with_suffix("") / "copy.rs"
+    copy = (CORE.parent / "slash_commands/copy.rs").read_text()
     labels = {k: json.loads("[" + v.strip().rstrip(",") + "]") for k, v in
-              re.findall(r"const (\w+): \[&str; 9\] = \[(.*?)\];", copy.read_text(), re.S)}
-    tui = (CORE.parent / "tui/i18n.rs").read_text()
-    descriptions = {cmd: json.loads(row) for cmd, row in re.findall(r'\("(/\w+)", (\[.*\])\)', tui)}
-    overrides = source.split("const COMPOSER_DESCRIPTIONS:", 1)[1].split(" = &[", 1)[1].split("];", 1)[0]
-    for cmd, key in re.findall(r'\("(/\w+)", copy::(\w+)\)', overrides):
-        descriptions[cmd] = labels[key]
-    usages = source.split("const COMPOSER_USAGES:", 1)[1].split(" = &[", 1)[1].split("];", 1)[0]
-    translated_usage = {cmd: labels[key] for cmd, key in re.findall(r'\("(/\w+)", copy::(\w+)\)', usages)}
+              re.findall(r"const (\w+): \[&str; 9\] = \[(.*?)\];", copy, re.S)}
     locales = ["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru"]
-    marker = "// SPDX-License-Identifier: AGPL-3.0-only\n// Generated by scripts/generate_command_contract.py from Rust slash commands."
-    swift = [marker, "import Foundation", "", "nonisolated enum ComposerCommand: String, CaseIterable, Identifiable, Sendable {"]
-    kotlin = [marker, "package com.nola.ui.screen.chat", "", "internal enum class ComposerCommand(",
-              "    val acceptsArgument: Boolean,", "    val allowMidRun: Boolean,",
-              "    val requiresConversation: Boolean,", "    val descriptions: List<String>,", ") {"]
+    marker = "// SPDX-License-Identifier: AGPL-3.0-only\n// Generated by scripts/generate_command_contract.py from crates/nola-types/src/commands.rs."
+    swift = [marker, "import Foundation", "", "/// How much of a command works in one situation: nothing, only the command alone, or all of it.",
+             "nonisolated enum ComposerCommandExtent: Sendable { case never, alone, always }", "",
+             "nonisolated enum ComposerCommand: String, CaseIterable, Identifiable, Sendable {"]
+    kotlin = [marker, "package com.nola.ui.screen.chat", "",
+              "/** How much of a command works in one situation: nothing, only the command alone, or all of it. */",
+              "internal enum class ComposerCommandExtent { never, alone, always }", "",
+              "internal enum class ComposerCommand(",
+              "    val aliases: List<String>,", "    /** What may follow the name, per language. Empty when nothing may. */",
+              "    val usage: List<String>,", "    val duringReply: ComposerCommandExtent,",
+              "    val requiresConversation: Boolean,", "    val opensScreen: ComposerCommandExtent,",
+              "    val descriptions: List<String>,", ") {"]
     web = [marker, "export const coreComposerLocales: readonly string[] = " + json.dumps(locales) + ";",
-           "export const coreComposerCommands = ["]
+           "/** `usage` is what may follow the name, per language. It is empty when nothing may. */",
+           "export const coreComposerCommands: readonly {",
+           "    command: string; aliases: readonly string[]; usage: readonly string[]; category: string;",
+           "    allowMidRun: boolean; requiresActiveConversation: boolean; descriptions: readonly string[];",
+           "}[] = ["]
     metadata = []
-    # Native shells also provide their own command palette.
-    for cmd, usage, accepts, live, category in [("/command", "/command", "false", "true", "session"), *defs]:
-        row = descriptions.get(cmd)
-        if not row or len(row) != len(locales) or any(not label.strip() for label in row):
-            raise SystemExit(f"Missing localized description for {cmd}")
-        key = cmd[1:] if cmd != "/continue" else "\x60continue\x60"
-        req = str(cmd in required).lower()
-        strings = json.dumps(row, ensure_ascii=False)
+    for row in slash_commands():
+        if "APP" not in row["places"]:
+            continue
+        name = row["name"]
+        # Both languages reserve these words.
+        key = f"`{name}`" if name in ("continue", "init") else name
+        needs = str(row["needs_chat"]).lower()
+        aliases, usage, text = (json.dumps(row[part], ensure_ascii=False) for part in ("aliases", "usage", "text"))
         swift.append(f"    case {key}")
-        metadata.append(f"        case .{cmd[1:]}: return ({accepts}, {live}, {req}, {strings})")
-        kotlin.append(f"    {key}({accepts}, {live}, {req}, listOf({strings[1:-1]})),")
-        if cmd != "/command":
-            variants = translated_usage.get(cmd, [])
-            if variants and (len(variants) != len(locales) or any(not text.startswith(cmd + " ") for text in variants)):
-                raise SystemExit(f"Invalid localized usage for {cmd}")
-            web.append(f'    {{ command: "{cmd}", usage: "{usage}", usages: {json.dumps(variants, ensure_ascii=False)}, category: "{category}", '
-                       f'acceptsArgument: {accepts}, allowMidRun: {live}, requiresActiveConversation: {req}, '
-                       f'descriptions: {strings} }},')
+        metadata.append(f"        case .{key}: return ({aliases}, {usage}, .{row['during_reply']}, {needs}, .{row['opens_screen']}, {text})")
+        kotlin.append(f"    {key}(listOf({aliases[1:-1]}), listOf({usage[1:-1]}), ComposerCommandExtent.{row['during_reply']}, {needs}, "
+                      f"ComposerCommandExtent.{row['opens_screen']}, listOf({text[1:-1]})),")
+        slashed = json.dumps(["/" + alias for alias in row["aliases"]])
+        web.append(f'    {{ command: "/{name}", aliases: {slashed}, usage: {usage}, category: "{row["group"]}", '
+                   f'allowMidRun: {str(row["during_reply"] != "never").lower()}, requiresActiveConversation: {needs}, descriptions: {text} }},')
     swift += ["", "    var id: String { rawValue }",
-              "    var metadata: (acceptsArgument: Bool, allowMidRun: Bool, requiresConversation: Bool, descriptions: [String]) {",
+              "    /// `usage` is what may follow the name, per language. It is empty when nothing may.",
+              "    var metadata: (aliases: [String], usage: [String], duringReply: ComposerCommandExtent, requiresConversation: Bool,",
+              "                   opensScreen: ComposerCommandExtent, descriptions: [String]) {",
               "        switch self {", *metadata, "        }", "    }", "",
               f"    static let locales = {json.dumps(locales)}"]
     kotlin[-1] = kotlin[-1][:-1] + ";"
     kotlin += ["", "    companion object {", f"        val locales = listOf({json.dumps(locales)[1:-1]})"]
+    web += ["];", "", "export const coreComposerCopy = {"]
     for key, prop in [("BUSY", "busy"), ("SELECT_CONVERSATION", "selectConversation"),
                       ("GUIDE_CLOSED", "guideClosed"), ("INVALID", "invalid")]:
         values = json.dumps(labels[key], ensure_ascii=False)
         swift.append(f"    static let {prop}Copy = {values}")
         kotlin.append(f"        val {prop}Copy = listOf({values[1:-1]})")
+        web.append(f"    {prop}: {values},")
     swift += ["}", ""]
     kotlin += ["    }", "}", ""]
-    web += ["] as const;", "", "export const coreComposerCopy = {"]
-    for key, prop in [("BUSY", "busy"), ("SELECT_CONVERSATION", "selectConversation"),
-                      ("GUIDE_CLOSED", "guideClosed"), ("INVALID", "invalid")]:
-        web.append(f"    {prop}: {json.dumps(labels[key], ensure_ascii=False)},")
     web += ["} as const;", ""]
     yield APPLE.with_name("CoreComposerCatalog.swift"), "\n".join(swift)
     yield ANDROID.parents[2] / "ui/screen/chat/CoreComposerCatalog.kt", "\n".join(kotlin)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Clean v2 WebHost JSON projections and workspace/CRUD helpers shared across Web & Windows clients.
 
+use crate::bot_conversation::{BotIdentity, DirectoryBots};
 use crate::json_args::{copy_non_null_fields, JsonValueExt, KvExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use chrono::Utc;
 use nola_modules::scheduler::{ automation_stats_summary, next_scheduled_at_ms_for_raw, parse_automation_value, };
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
-use nola_types::{new_id, now_ms, PermissionProfile, Session};
+use nola_types::{new_id, now_ms, presentation::ConversationShelf, PermissionProfile, Session};
 use serde_json::{json, Value};
 
 use crate::config::{load_active_config, redacted_llm_config, AppliedConfig};
@@ -70,6 +71,12 @@ pub(crate) fn ensure_source_store_epoch(store: &Store) -> String {
 pub(crate) fn session_revision(meta: &Value) -> i64 { meta.i64_any(&["revision"]).unwrap_or(1).max(1) }
 
 pub fn session_meta_key(id: &str) -> String { format!("conv_meta:{id}") }
+
+/// Archived by hand and without a new message since.
+pub(crate) fn session_is_archived(store: &Store, session: &Session) -> bool {
+    let meta = store.get_kv(&session_meta_key(&session.id)).ok().flatten().unwrap_or_default();
+    ConversationShelf::read(&meta, store.last_user_message_at_ms(&session.id).ok().flatten(), session.created_at_ms).archived
+}
 
 pub fn conversation_knowledge_key(id: &str) -> String { format!("conv_knowledge:{id}") }
 
@@ -420,44 +427,25 @@ pub fn session_to_conversation_json_with_config(
     store: &Store,
     s: &Session,
     preloaded_cfg: Option<&crate::config::AppliedConfig>,
-) -> Value { session_to_conversation_json_with_preloaded( store, s, preloaded_cfg, None, None, None, None, None, None, None, None, None, ) }
-
-#[allow(clippy::too_many_arguments)]
-fn session_to_conversation_json_with_preloaded(
-    store: &Store,
-    s: &Session,
-    preloaded_cfg: Option<&crate::config::AppliedConfig>,
-    preloaded_default_route: Option<Option<&nola_types::ModelRouteConfig>>,
-    preloaded_auto_compact_percent: Option<Option<u8>>,
-    preloaded_default_profile: Option<PermissionProfile>,
-    preloaded_auto_archive_days: Option<u16>,
-    preloaded_meta: Option<Option<&Value>>,
-    preloaded_knowledge: Option<Option<&Value>>,
-    preloaded_session_state: Option<Option<&Value>>,
-    preloaded_last_user_ms: Option<Option<i64>>,
-    preloaded_revision: Option<((i64, i64), usize)>,
 ) -> Value {
-    let history = history_summary_with_preloaded(store, &s.id, preloaded_revision);
-    let mut header = session_header_json_inner(
-        store,
-        s,
-        preloaded_default_profile,
-        preloaded_auto_archive_days,
-        preloaded_meta,
-        preloaded_knowledge,
-        preloaded_session_state,
-        preloaded_last_user_ms,
-        Some(history.total),
-        preloaded_revision.map(|(stamp, _)| stamp),
-    );
+    let route = crate::conversation_model::context_route(store, preloaded_cfg, Some(s));
+    let history = history_summary(store, &s.id);
+    let header = session_header_json_inner(store, s, None, None, None, None, None, None, Some(history.total), None);
+    with_usage(store, s, header, history, route.as_ref(), None, None)
+}
+
+fn with_usage(
+    store: &Store, s: &Session, mut header: Value, history: HistorySlice,
+    route: Option<&nola_types::ModelRouteConfig>,
+    preloaded_auto_compact_percent: Option<Option<u8>>,
+    preloaded_session_state: Option<Option<&Value>>,
+) -> Value {
     let ctx = crate::daemon::context::context_usage_with_preloaded_state(
         store,
         &s.id,
         1,
-        preloaded_cfg,
-        preloaded_default_route,
+        route,
         preloaded_auto_compact_percent,
-        Some(s),
         preloaded_session_state, || history.estimated_tokens,
     );
     header["tokenUsage"] = session_usage_with_context(&ctx);
@@ -466,81 +454,58 @@ fn session_to_conversation_json_with_preloaded(
 }
 
 pub fn sessions_to_conversation_json(store: &Store, sessions: &[Session]) -> Vec<Value> {
-    if sessions.is_empty() { return Vec::new(); }
-    let cfg = crate::config::load_active_config(store);
-    let default_route = crate::config::resolve_model_route(&cfg).ok();
-    let default_profile = global_default_permission_profile(store);
-    let auto_archive_days = store.get_conversation_auto_archive_days();
-    let auto_compact_percent = store.get_auto_compact_percent();
-    let mut kv_keys = Vec::with_capacity(sessions.len() * 3);
-    let mut scopes = Vec::with_capacity(sessions.len());
-    for s in sessions {
-        kv_keys.push(session_meta_key(&s.id));
-        kv_keys.push(conversation_knowledge_key(&s.id));
-        kv_keys.push(format!("session_state:{}", s.id));
-        scopes.push(s.id.clone());
-    }
-    let kv_map = store.get_kv_batch(&kv_keys).unwrap_or_default();
-    let last_user_map = store.last_user_message_timestamps_batch(&scopes).unwrap_or_default();
-    let rev_map = store.batch_transcript_scope_revisions(&scopes).unwrap_or_default();
-    sessions.iter().map(|s| {
-            let meta = kv_map.get(&session_meta_key(&s.id));
-            let knowledge = kv_map.get(&conversation_knowledge_key(&s.id));
-            let session_state = kv_map.get(&format!("session_state:{}", s.id));
-            let last_user_ms = last_user_map.get(&s.id).copied();
-            let rev = rev_map.get(&s.id).copied();
-            session_to_conversation_json_with_preloaded(
-                store,
-                s,
-                Some(&cfg),
-                Some(default_route.as_ref()),
-                Some(auto_compact_percent),
-                Some(default_profile),
-                Some(auto_archive_days),
-                Some(meta),
-                Some(knowledge),
-                Some(session_state),
-                Some(last_user_ms),
-                rev,
-            )
-        }).collect()
+    session_page(store, sessions, true)
 }
 
 pub(crate) fn sessions_to_header_json(store: &Store, sessions: &[Session]) -> Vec<Value> {
+    session_page(store, sessions, false)
+}
+
+fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec<Value> {
     if sessions.is_empty() { return Vec::new(); }
+    let cfg = include_usage.then(|| load_active_config(store));
+    let auto_compact_percent = include_usage.then(|| store.get_auto_compact_percent());
     let default_profile = global_default_permission_profile(store);
     let auto_archive_days = store.get_conversation_auto_archive_days();
-    let mut kv_keys = Vec::with_capacity(sessions.len() * 3);
+    let mut bots = DirectoryBots::default();
+    let mut selections = crate::conversation_model::Selections::default();
+    let mut routes = HashMap::new();
+    let mut kv_keys = Vec::with_capacity(sessions.len() * 4);
     let mut scopes = Vec::with_capacity(sessions.len());
     for s in sessions {
         kv_keys.push(session_meta_key(&s.id));
         kv_keys.push(conversation_knowledge_key(&s.id));
         kv_keys.push(format!("session_state:{}", s.id));
+        if include_usage { kv_keys.push(format!("conv_settings:{}", s.id)); }
         scopes.push(s.id.clone());
     }
     let kv_map = store.get_kv_batch(&kv_keys).unwrap_or_default();
     let last_user_map = store.last_user_message_timestamps_batch(&scopes).unwrap_or_default();
     let rev_map = store.batch_transcript_scope_revisions(&scopes).unwrap_or_default();
     sessions.iter().map(|s| {
-            let meta = kv_map.get(&session_meta_key(&s.id));
-            let knowledge = kv_map.get(&conversation_knowledge_key(&s.id));
-            let session_state = kv_map.get(&format!("session_state:{}", s.id));
-            let last_user_ms = last_user_map.get(&s.id).copied();
-            let rev = rev_map.get(&s.id).copied();
-            let known_count = rev.and_then(|(_, activity)| (activity == 0).then_some(0));
-            session_header_json_inner(
-                store,
-                s,
-                Some(default_profile),
-                Some(auto_archive_days),
-                Some(meta),
-                Some(knowledge),
-                Some(session_state),
-                Some(last_user_ms),
-                known_count,
-                rev.map(|(stamp, _)| stamp),
-            )
-        }).collect()
+        let meta = kv_map.get(&session_meta_key(&s.id)).unwrap_or(&Value::Null);
+        let bot = bots.header(store, meta);
+        let state = kv_map.get(&format!("session_state:{}", s.id));
+        let rev = rev_map.get(&s.id).copied();
+        let history = include_usage.then(|| history_summary_with_preloaded(store, &s.id, rev));
+        let count = history.as_ref().map(|h| h.total).or_else(|| rev.and_then(|(_, n)| (n == 0).then_some(0)));
+        let header = session_header_json_inner(
+            store, s, Some(default_profile), Some(auto_archive_days), Some((meta, &bot)),
+            Some(kv_map.get(&conversation_knowledge_key(&s.id))), Some(state),
+            Some(last_user_map.get(&s.id).copied()), count, rev.map(|(stamp, _)| stamp),
+        );
+        let (Some(cfg), Some(history)) = (&cfg, history) else { return header };
+        let settings = kv_map.get(&format!("conv_settings:{}", s.id));
+        let row = crate::conversation_model::effective_session_with(s, meta, settings, |_| bot.model.clone());
+        // Cache misses too. A missing account must not fall back to the default or a namesake.
+        let key = (row.model_connection.clone(), row.model_id.clone());
+        let base = routes.entry(key).or_insert_with(|| selections.budget_route(store, cfg, Some(&row), None));
+        let mut route = base.as_ref().map(std::borrow::Cow::Borrowed);
+        if let (Some(route), Some(settings)) = (&mut route, settings) {
+            selections.apply_limits(store, route.to_mut(), Some(settings));
+        }
+        with_usage(store, s, header, history, route.as_deref(), auto_compact_percent, Some(state))
+    }).collect()
 }
 
 /// Exclusive upper bound in projected messages, never raw event sequence numbers.
@@ -690,18 +655,6 @@ pub(crate) fn workspace_display_name(workspace_root: &str) -> Option<String> {
     cleaned.rsplit(['/', '\\']).find(|segment| !segment.is_empty()).map(ToString::to_string)
 }
 
-pub(crate) fn compute_is_auto_archived(
-    auto_archive_days: u16,
-    is_pinned: bool,
-    last_user_message_at_ms: Option<i64>,
-    created_at_ms: i64,
-) -> bool {
-    if auto_archive_days == 0 || is_pinned { return false; }
-    let ref_ms = last_user_message_at_ms.unwrap_or(created_at_ms);
-    let threshold_ms = i64::from(auto_archive_days) * nola_types::presentation::ARCHIVE_DAY_MS;
-    ref_ms > 0 && now_ms().saturating_sub(ref_ms) >= threshold_ms
-}
-
 fn preview_from_session_state(state: Option<&Value>) -> Option<String> {
     let history = state?.get("history")?.as_array()?;
     for msg in history.iter().rev() {
@@ -730,22 +683,25 @@ fn cached_conversation_preview(store: &Store, id: &str, preloaded_stamp: Option<
         if let Ok(guard) = preview_cache().lock() {
             if let Some((cached_stamp, cached_preview)) = guard.get(&key) { if *cached_stamp == stamp { return cached_preview.clone(); } }
         }
-        let prev = conversation_preview(store, id);
-        let computed = prev["messages"].as_array().and_then(|arr| arr.last()).and_then(|m| m.str_non_empty(&["content"]))
-            .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty());
+        let computed = conversation_preview_text(store, id);
         if let Ok(mut guard) = preview_cache().lock() {
             if guard.len() >= 2048 { guard.clear(); }
             guard.insert(key, (stamp, computed.clone()));
         }
         return computed;
     }
+    conversation_preview_text(store, id)
+}
+
+/// The one-line plain text every conversation list shows for its latest message.
+pub(crate) fn conversation_preview_text(store: &Store, id: &str) -> Option<String> {
     let prev = conversation_preview(store, id);
     prev["messages"].as_array().and_then(|arr| arr.last()).and_then(|m| m.str_non_empty(&["content"]))
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty())
 }
 
 pub(crate) fn session_display_title(
-    s: &Session, meta: &Value, bot: &crate::bot_conversation::BotIdentity, has_user_messages: bool,
+    s: &Session, meta: &Value, bot: &BotIdentity, has_user_messages: bool,
     first_title: impl FnOnce() -> Option<String>,
 ) -> String {
     let manual = matches!(meta.str_any(&["titleSource"]), Some("user" | "manual"));
@@ -775,28 +731,24 @@ fn session_header_json_inner(
     s: &Session,
     preloaded_default_profile: Option<PermissionProfile>,
     preloaded_auto_archive_days: Option<u16>,
-    preloaded_meta: Option<Option<&Value>>,
+    preloaded_meta: Option<(&Value, &BotIdentity)>,
     preloaded_knowledge: Option<Option<&Value>>,
     preloaded_session_state: Option<Option<&Value>>,
     preloaded_last_user_ms: Option<Option<i64>>,
     known_message_count: Option<usize>,
     preloaded_stamp: Option<(i64, i64)>,
 ) -> Value {
-    let owned_meta;
-    let empty_obj = json!({});
-    let meta: &Value = match preloaded_meta {
-        Some(Some(v)) => v,
-        Some(None) => &empty_obj,
+    let (owned_meta, owned_bot);
+    let (meta, bot) = match preloaded_meta {
+        Some(pair) => pair,
         None => {
-            owned_meta = store.get_kv(&session_meta_key(&s.id)).ok().flatten().unwrap_or_else(|| json!({}));
-            &owned_meta
+            owned_meta = store.get_kv(&session_meta_key(&s.id)).ok().flatten().unwrap_or_default();
+            owned_bot = BotIdentity::resolve(store, &owned_meta, &Value::Null);
+            (&owned_meta, &owned_bot)
         }
     };
-    let is_pinned = meta.bool_any(&["isPinned"]).unwrap_or(false);
-    let is_archived = meta.bool_any(&["isArchived", "is_archived"]).unwrap_or(false);
     let revision = session_revision(meta);
     let config_rev = meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1);
-    let bot = crate::bot_conversation::BotIdentity::resolve(store, meta, &Value::Null);
     let has_bot = bot.id.is_some();
     let explicit_perm_flag = meta.bool_any(&["permissionProfileExplicit", "permission_profile_explicit"]).unwrap_or(false);
     let explicit_perm = meta.val_any(&["permissionProfile", "permission_profile"]);
@@ -844,7 +796,7 @@ fn session_header_json_inner(
     };
     let last_user_ms = match preloaded_last_user_ms { Some(ts) => ts, None => store.last_user_message_at_ms(&s.id).ok().flatten(), };
     let auto_archive_days = preloaded_auto_archive_days.unwrap_or_else(|| store.get_conversation_auto_archive_days());
-    let is_auto_archived = compute_is_auto_archived(auto_archive_days, is_pinned, last_user_ms, s.created_at_ms);
+    let shelf = ConversationShelf::read(meta, last_user_ms, s.created_at_ms);
     let ws_display_name = workspace_display_name(&s.workspace_root);
     let preview = meta.str_non_empty(&["preview", "lastMessagePreview", "last_message_preview"])
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty()).or_else(|| {
@@ -857,13 +809,14 @@ fn session_header_json_inner(
             cached_conversation_preview(store, &s.id, preloaded_stamp)
         }).unwrap_or_default();
 
-    let display_title = session_display_title(s, meta, &bot, last_user_ms.is_some(), || {
+    let display_title = session_display_title(s, meta, bot, last_user_ms.is_some(), || {
         store.first_user_value(&s.id, |_, payload| {
             Some(nola_engine::conversation_title::message_title(payload))
         }).ok().flatten().flatten()
     });
     let mut out = json!({
-        "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
+        "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": shelf.pinned, "isArchived": shelf.archived,
+        "idleSinceMs": shelf.idle_since_ms, "is_auto_archived": shelf.auto_archived(auto_archive_days, now_ms()),
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
         "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339), "selectedModelSource": s.model_connection.as_deref().unwrap_or(""),
         "selectedModelId": selected_model_id,
@@ -1806,7 +1759,7 @@ fn model_settings_fields(
             "revision": 1
         }));
     }
-    let default_chat_model_resolution = match crate::config::resolve_model_route(&cfg) {
+    let default_chat_model_resolution = match crate::model_control::routing::chat_route(store, &cfg, None, None) {
         Ok(route) => {
             let profile_id = model_profiles.iter().find(|p| p["endpoint"]["id"] == route.connection_id && p["modelName"] == route.model)
                 .and_then(|p| p.str_any(&["id", "profile_id"])).map(str::to_owned)
@@ -1923,6 +1876,18 @@ fn project_store_mcp_server(row: &nola_store::db::McpRecord) -> Value {
 
 use crate::model_control::remote::load_enabled_selection_set;
 
+/// The model's limits and sampling, named as clients edit them.
+fn entry_parameters(m: &crate::config::ModelEntry) -> serde_json::Map<String, Value> {
+    let mut params = serde_json::Map::new();
+    if let Some(t) = m.temperature { params.insert("temperature".into(), json!(t)); }
+    if let Some(p) = m.top_p { params.insert("topP".into(), json!(p)); }
+    if let Some(k) = m.top_k { params.insert("topK".into(), json!(k)); }
+    if let Some(max_out) = m.max_output_tokens { params.insert("maxOutputTokens".into(), json!(max_out)); }
+    if let Some(ctx) = m.context_window { params.insert("maxContextLength".into(), json!(ctx)); }
+    if let Some(ct) = m.compact_threshold_tokens { params.insert("compactThresholdTokens".into(), json!(ct)); }
+    params
+}
+
 pub(crate) fn project_connection_model_profile(
     conn: &crate::config::ConnectionConfig,
     ep_idx: usize,
@@ -1945,13 +1910,7 @@ pub(crate) fn project_connection_model_profile(
         "toolCalls": caps.tool_calls, "imageInput": caps.image_input, "reasoning": caps.reasoning,
         "samplingParameters": caps.sampling_parameters, "samplingRequiresNoReasoning": false, "chatOutputTokenField": "auto"
     });
-    let mut params = serde_json::Map::new();
-    if let Some(t) = m.temperature { params.insert("temperature".into(), json!(t)); }
-    if let Some(p) = m.top_p { params.insert("topP".into(), json!(p)); }
-    if let Some(k) = m.top_k { params.insert("topK".into(), json!(k)); }
-    if let Some(max_out) = m.max_output_tokens { params.insert("maxOutputTokens".into(), json!(max_out)); }
-    if let Some(ctx) = m.context_window { params.insert("maxContextLength".into(), json!(ctx)); }
-    if let Some(ct) = m.compact_threshold_tokens { params.insert("compactThresholdTokens".into(), json!(ct)); }
+    let params = entry_parameters(m);
     let reasoning_obj = if caps.reasoning {
         json!({
             "control": "automatic", "supportedLevels": caps.supported_reasoning_levels, "efforts": caps.supported_reasoning_levels,
@@ -2044,7 +2003,11 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
         if prune_removed && live.get(ep_id.as_str()).is_none_or(|models| active && !models.contains(model_name.as_str())) { continue; }
         if !p.is_object() { continue; }
         p["selected"] = json!(active && default_sel.is_some_and(|d| ep_id == d.connection && model_name == d.model));
-        if let Some(sel_set) = enabled_for(&ep_id) {
+        // The native picker only holds chat models of enabled endpoints. For
+        // anything else the saved switch stays as the user left it.
+        let selectable = p["endpoint"]["enabled"] != false
+            && p["capabilities"].as_array().is_none_or(|items| items.iter().any(|item| item == "chat"));
+        if let Some(sel_set) = enabled_for(&ep_id).filter(|_| selectable) {
             let wire_proto = p.get("protocol").or_else(|| p.pointer("/endpoint/wireProtocol")).and_then(|v| v.as_str())
                 .unwrap_or("chat_completions");
             let wire_proto = crate::model_catalog::wire_protocol(wire_proto);
@@ -2054,6 +2017,13 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
                 obj.insert("enabled".into(), json!(is_en));
                 if !is_en { obj.insert("selected".into(), json!(false)); }
             }
+        }
+        // The catalog entry owns limits and sampling; the saved draft keeps the rest.
+        if let Some(m) = cfg.llm.connections.iter().find(|c| c.id == ep_id).and_then(|c| c.models.iter().find(|m| m.id == model_name)) {
+            let mut params = p["parameters"].as_object().cloned().unwrap_or_default();
+            for key in ["maxContextLength", "compactThresholdTokens", "maxOutputTokens", "temperature", "topP", "topK"] { params.remove(key); }
+            params.extend(entry_parameters(m));
+            p["parameters"] = Value::Object(params);
         }
         if !ep_id.is_empty() && !model_name.is_empty() { seen_pairs.insert((ep_id, model_name)); }
         out.push(p);
@@ -2145,7 +2115,10 @@ fn projected_model_profiles(store: &Store, cfg: &AppliedConfig) -> Vec<Value> {
 }
 
 pub fn build_model_profiles_response(store: &Store) -> Value {
-    let cfg = load_active_config(store); json!({"profiles": projected_model_profiles(store, &cfg), "llm": redacted_llm_config(&cfg.llm)})
+    let cfg = load_active_config(store);
+    let mut llm = redacted_llm_config(&cfg.llm);
+    llm["missing_routing_slots"] = json!(crate::model_control::routing::missing_routing_slots(store, &cfg));
+    json!({"profiles": projected_model_profiles(store, &cfg), "llm": llm})
 }
 
 fn ensure_profile_snake_case_aliases(p: &mut Value) {

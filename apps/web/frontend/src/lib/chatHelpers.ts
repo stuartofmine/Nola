@@ -134,7 +134,7 @@ export function shortenDisplayPath(raw: string): string {
     return parts.length > 2 ? parts.slice(-2).join('/') : (tempMatch?.[1] ? parts.join('/') : normalized || cleaned);
 }
 
-const basenameOf = (raw: string): string => {
+export const basenameOf = (raw: string): string => {
     const shortened = shortenDisplayPath(raw);
     return shortened.split(/[\\/]/).filter(Boolean).pop() || shortened;
 };

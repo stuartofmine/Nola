@@ -234,6 +234,7 @@ struct MacModelConnectionsView: View {
             focusRemoteProfileIfNeeded()
             applyPendingActionIfNeeded()
         }
+        .onCoreChange([.models]) { if refreshOnAppear { reload() } }
         .onChange(of: focusRevision) { _, _ in
             if refreshOnAppear && connections.isEmpty { reload() }
             focusRemoteProfileIfNeeded()

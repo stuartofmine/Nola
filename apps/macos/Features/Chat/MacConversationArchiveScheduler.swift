@@ -30,6 +30,8 @@ final class MacConversationArchiveScheduler {
         revisions[conversationID] == revision
     }
 
+    func hasPending(conversationID: String) -> Bool { tasks[conversationID] != nil }
+
     func cancelPending(conversationID: String) {
         tasks.removeValue(forKey: conversationID)?.cancel()
     }

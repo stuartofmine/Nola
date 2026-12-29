@@ -2,6 +2,8 @@
 //! SQLite WAL + FTS5 unified store with per-scope event retention,
 //! atomic `VACUUM INTO` backup, and generic typed business-module CRUD.
 
+mod changes;
+pub use changes::ChangeSet;
 mod remote;
 pub use remote::ConversationSourceOwner;
 pub mod organization;
@@ -204,6 +206,10 @@ impl StoreSnapshot<'_> {
         self.0.get_kv(key)
     }
 
+    pub fn unanswered_chat_message(&self, scope: &str) -> Result<Option<(Value, Option<Value>)>, StoreError> {
+        self.0.unanswered_chat_message(scope)
+    }
+
     /// Use the store's timestamp for precedence, never a client-provided clock.
     pub fn get_kv_with_timestamp(&self, key: &str) -> Result<Option<(Value, i64)>, StoreError> {
         let row = query_one_opt(
@@ -256,14 +262,17 @@ impl StoreSnapshot<'_> {
                     'botId', json_extract(m.value_json, '$.botId'),
                     'bot_id', json_extract(m.value_json, '$.bot_id'),
                     'botName', coalesce(json_extract(m.value_json, '$.botName'), json_extract(m.value_json, '$.bot_name')),
-                    'titleSource', json_extract(m.value_json, '$.titleSource')),
+                    'titleSource', json_extract(m.value_json, '$.titleSource'),
+                    'isPinned', json(CASE json_type(m.value_json, '$.isPinned') WHEN 'true' THEN 'true' ELSE 'false' END),
+                    'isArchived', json(CASE coalesce(json_type(m.value_json, '$.isArchived'), json_type(m.value_json, '$.is_archived')) WHEN 'true' THEN 'true' ELSE 'false' END),
+                    'archiveChangedAtMs', json_extract(m.value_json, '$.archiveChangedAtMs')),
                 json_object(
                     'botId', json_extract(c.value_json, '$.botId'),
                     'bot_id', json_extract(c.value_json, '$.bot_id'),
                     'botName', coalesce(json_extract(c.value_json, '$.botName'), json_extract(c.value_json, '$.bot_name')),
                     'executionHostBinding', json(CASE WHEN json_type(c.value_json, '$.executionHostBinding') = 'object' THEN '{{}}' END)),
-                json_type(m.value_json, '$.isPinned') = 'true',
-                coalesce(json_type(m.value_json, '$.isArchived'), json_type(m.value_json, '$.is_archived')) = 'true',
+                (SELECT MAX(created_at_ms) FROM events
+                 WHERE scope = page.id AND kind IN ('user_message', 'chat_user', 'messaging_inbound')),
                 CASE WHEN json_type(h.value_json, '$.expires_at_ms') = 'integer' THEN json_extract(h.value_json, '$.expires_at_ms') END
                 FROM (SELECT {SESSION_COLS} FROM sessions WHERE {SESSION_FILTER}
                       AND length(CAST(id AS BLOB)) BETWEEN 1 AND 256
@@ -276,13 +285,12 @@ impl StoreSnapshot<'_> {
                 ORDER BY page.updated_at_ms DESC, page.id"),
             params![limit as i64, true, true, false, offset as i64, crate::conversation_access::HANDOFF_PREFIX],
             |row| Ok((row_to_session(row)?, row.get::<_, String>(7)?, row.get::<_, String>(8)?,
-                      row.get::<_, Option<bool>>(9)?, row.get::<_, Option<bool>>(10)?,
-                      row.get::<_, Option<i64>>(11)?)),
+                      row.get::<_, Option<i64>>(9)?, row.get::<_, Option<i64>>(10)?)),
         )?;
-        rows.into_iter().map(|(session, meta, settings, pinned, archived, expires_at_ms)| {
+        rows.into_iter().map(|(session, meta, settings, last_user_message_at_ms, expires_at_ms)| {
             Ok(HandoffDirectoryEntry {
                 session, meta: serde_json::from_str(&meta)?, settings: serde_json::from_str(&settings)?,
-                pinned: pinned.unwrap_or(false), archived: archived.unwrap_or(false), expires_at_ms,
+                last_user_message_at_ms, expires_at_ms,
             })
         }).collect()
     }
@@ -594,8 +602,7 @@ pub struct HandoffDirectoryEntry {
     pub session: Session,
     pub meta: Value,
     pub settings: Value,
-    pub pinned: bool,
-    pub archived: bool,
+    pub last_user_message_at_ms: Option<i64>,
     pub expires_at_ms: Option<i64>,
 }
 
@@ -844,11 +851,19 @@ fn row_to_code_edge(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeEdgeRow> {
     })
 }
 
+/// Things people set up and later look for in the same place. They are listed newest
+/// first, and changing one does not move it. Upserts keep the row, so its rowid is
+/// the order of creation.
+const KINDS_THAT_KEEP_THEIR_PLACE: [&str; 7] =
+    ["automation", "bot", "data_source", "expert_peer", "messaging_channel", "plugin", "skill"];
+
 fn list_module_records_conn<T: DeserializeOwned>(conn: &Connection, kind: &str) -> Result<Vec<T>, StoreError> {
-    let rows = query_vec(
-        conn, "SELECT id, json FROM module_records WHERE kind = ?1 ORDER BY updated_at_ms DESC",
-        params![kind], row_to_string_pair,
-    )?;
+    let sql = if KINDS_THAT_KEEP_THEIR_PLACE.contains(&kind) {
+        "SELECT id, json FROM module_records WHERE kind = ?1 ORDER BY rowid DESC"
+    } else {
+        "SELECT id, json FROM module_records WHERE kind = ?1 ORDER BY updated_at_ms DESC, id ASC"
+    };
+    let rows = query_vec(conn, sql, params![kind], row_to_string_pair)?;
     Ok(decode_module_records(kind, rows))
 }
 
@@ -1055,6 +1070,26 @@ impl StoreTx<'_> {
     }
 
     /// Only recover into the original, still unanswered transcript tail.
+    /// The last message of a chat when nothing answers it, with the model state
+    /// that was saved after it.
+    pub fn unanswered_chat_message(&self, scope: &str) -> Result<Option<(Value, Option<Value>)>, StoreError> {
+        let message = query_one_opt(
+            self.tx,
+            "SELECT payload_json, created_at_ms FROM events WHERE scope = ?1
+             AND seq = (SELECT MAX(seq) FROM events WHERE scope = ?1 AND kind = 'chat_user')
+             AND NOT EXISTS (SELECT 1 FROM events later WHERE later.scope = ?1 AND later.seq > events.seq
+                 AND later.kind IN ('user_message','assistant_message','chat_assistant','turn_completed','turn_failed',
+                     'run_error','messaging_inbound','messaging_outbound'))",
+            [scope], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        let Some((payload, at)) = message else { return Ok(None) };
+        let state = query_json_opt(
+            self.tx, "SELECT value_json FROM kv WHERE key = ?1 AND updated_at_ms >= ?2",
+            params![format!("session_state:{scope}"), at],
+        )?;
+        Ok(Some((serde_json::from_str(&payload)?, state)))
+    }
+
     pub fn is_unanswered_message(&self, scope: &str, seq: i64, id: &str) -> Result<bool, StoreError> {
         let message = query_json_opt(
             self.tx,
@@ -1459,6 +1494,7 @@ impl Store {
             );
             conn.execute_batch(&schema_batch)?;
         }
+        changes::install(&conn)?;
 
         let read_pool_path = if journal_mode.eq_ignore_ascii_case("wal") {
             conn.path()
@@ -1902,25 +1938,6 @@ impl Store {
         ))
     }
 
-    /// Recent event summaries in transcript order. Read one bounded slice in a
-    /// single WAL snapshot, even if retention has moved the earliest sequence.
-    /// Keep large attachment, tool result and stream payloads out of the projection.
-    pub fn recent_event_previews(&self, scope: &str, limit: usize) -> Result<Vec<(i64, String, String)>, StoreError> {
-        self.with_read_conn(|conn| {
-            let mut rows = query_vec(conn,
-                "SELECT seq, kind, CASE
-                    WHEN json_type(payload_json, '$.text') = 'text' THEN substr(json_extract(payload_json, '$.text'), 1, 81)
-                    WHEN json_type(payload_json, '$.content') = 'text' THEN substr(json_extract(payload_json, '$.content'), 1, 81)
-                    ELSE '' END
-                 FROM events WHERE scope = ?1 ORDER BY seq DESC LIMIT ?2",
-                params![scope, limit.min(50) as i64],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-            rows.reverse();
-            Ok(rows)
-        })
-    }
-
     /// Read an ordered slice of transcript events starting at `from_seq` (inclusive).
     pub fn read_event_range(&self, scope_id: &str, from_seq: i64, limit: usize) -> Result<Vec<StoredEvent>, StoreError> {
         self.with_read_conn(|conn| query_events(
@@ -2183,7 +2200,7 @@ impl Store {
 
     // --- KV Settings / Model Config ---
 
-    fn get_product_setting(&self, name: &str) -> Option<Value> {
+    pub fn get_product_setting(&self, name: &str) -> Option<Value> {
         let raw = self.get_kv(&format!("product_setting:{name}")).ok()??;
         unwrap_product_setting_value(&raw).cloned()
     }
@@ -2723,6 +2740,7 @@ impl Store {
             if has_sessions == 0 {
                 return Err(StoreError::IncompatibleSchema("backup database is missing required 'sessions' table".into()));
             }
+            changes::reset_epoch(&conn)?;
             Ok(())
         })();
         remove_sqlite_sidecars(&tmp_dest);

@@ -1,5 +1,6 @@
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaTextField
 import com.nola.ui.components.dismissImeOnBlankTap
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -48,15 +49,15 @@ internal fun ChatSkillEditorDialog(
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 GithubSkillSourceLink(original)
-                OutlinedTextField(name, { name = it }, enabled = !saving, singleLine = true,
+                NolaTextField(name, { name = it }, enabled = !saving, singleLine = true,
                     label = { Text(stringResource(R.string.chat_skill_name)) },
                     modifier = Modifier.fillMaxWidth().testTag("chat.skill.editor.name"))
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(description, { description = it }, enabled = !saving, maxLines = 3,
+                NolaTextField(description, { description = it }, enabled = !saving, maxLines = 3,
                     label = { Text(stringResource(R.string.chat_skill_description)) },
                     modifier = Modifier.fillMaxWidth().testTag("chat.skill.editor.description"))
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(content, { content = it }, enabled = !saving, minLines = 6, maxLines = 12,
+                NolaTextField(content, { content = it }, enabled = !saving, minLines = 6, maxLines = 12,
                     label = { Text(stringResource(R.string.chat_skill_content)) },
                     modifier = Modifier.fillMaxWidth().testTag("chat.skill.editor.content"))
                 if (failed) {

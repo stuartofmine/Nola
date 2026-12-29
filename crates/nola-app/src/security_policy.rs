@@ -501,7 +501,7 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
                 .str_non_empty(&["name", "title"])
                 .unwrap_or(&id)
                 .to_string();
-            let kind = rec.str_or(&["kind"], "http").to_string();
+            let kind = nola_modules::data_sources::connector_kind(rec.str_or(&["kind"], "http")).to_string();
             let raw_privacy = rec.str_or(&["privacy"], "local-only");
             let privacy = normalize_data_source_privacy(raw_privacy)
                 .unwrap_or("local-only")

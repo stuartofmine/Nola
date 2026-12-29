@@ -45,6 +45,7 @@ struct ScheduledActionsView: View {
             ScheduledActionEditorSheet(source: source) { reloadOverview() }.environmentObject(container)
         }
         .onAppear { reloadOverview() }
+        .onCoreChange([.automations], refresh: reloadOverview)
         .onReceive(NotificationCenter.default.publisher(for: .nolaCustomSourcesUpdated)) { _ in reloadOverview() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaScheduledActionRunsUpdated)) { _ in reloadOverview() }
         .onChange(of: scenePhase) { _, newPhase in
@@ -72,7 +73,7 @@ struct ScheduledActionsView: View {
         let visibleScheduledActions = filteredActions(scheduledActions)
         return NolaPage {
             if !embedded {
-                NolaPageHeader(title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title"))
+                NolaPageHeader(title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automations", comment: "Scheduled actions redesigned page title"))
             }
 
             if let deleteError {
@@ -91,8 +92,7 @@ struct ScheduledActionsView: View {
                 let nextEntry = scheduledActions.first { $0.source.enabled && $0.nextRun != nil }
                 ScheduledActionsHeroCard(
                     enabledCount: enabledCount, totalCount: scheduledActions.count,
-                    nextActionName: nextEntry?.source.name, nextRun: nextEntry?.nextRun,
-                    onCreate: createAutomation
+                    nextActionName: nextEntry?.source.name, nextRun: nextEntry?.nextRun
                 )
             }
 
@@ -169,9 +169,19 @@ struct ScheduledActionsView: View {
                 }
             }
         }
-        .navigationTitle(embedded ? NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title") : "")
+        .navigationTitle(embedded ? NSLocalizedString("scheduled.actions.redesigned.title", value: "Automations", comment: "Scheduled actions redesigned page title") : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            // An empty page has the labelled button instead.
+            if !scheduledActions.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: createAutomation) { Image(systemName: "plus") }
+                        .accessibilityLabel(Text("scheduled.timeline.create"))
+                        .accessibilityIdentifier("scheduled.create")
+                }
+            }
+        }
         .refreshable {
             refreshNonce += 1
             await loadLatestRuns()
@@ -281,7 +291,6 @@ private struct ScheduledActionsHeroCard: View {
     let totalCount: Int
     let nextActionName: String?
     let nextRun: Date?
-    let onCreate: () -> Void
 
     var body: some View {
         NolaCard {
@@ -292,14 +301,6 @@ private struct ScheduledActionsHeroCard: View {
                     heroCopy
                 }
             }
-            HStack {
-                Spacer()
-                Button(action: onCreate) {
-                    Label(NSLocalizedString("scheduled.timeline.create", comment: "Create automation"), systemImage: "plus")
-                        .font(.callout.weight(.semibold))
-                }
-                .buttonStyle(NolaSecondaryButtonStyle()).controlSize(.regular).frame(minHeight: 44)
-            }
         }
     }
 
@@ -308,7 +309,7 @@ private struct ScheduledActionsHeroCard: View {
             .font(.system(size: 18, weight: .semibold))
             .foregroundStyle(DesignTokens.primaryColor)
             .frame(width: 40, height: 40)
-            .background(DesignTokens.primaryColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .background(DesignTokens.primaryColor.opacity(0.11), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
     }
 
     private var heroCopy: some View {
@@ -380,8 +381,8 @@ private struct ScheduledActionsFilterBar: View {
             .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                let selectedForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-                let unselectedForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
+                let selectedForeground = DesignTokens.contentColor
+                let unselectedForeground = DesignTokens.secondaryContentColor
                 HStack(spacing: 8) {
                     ForEach(ScheduledActionFilter.allCases) { filter in
                         let selected = selectedFilter == filter
@@ -420,7 +421,7 @@ private struct ScheduledActionsEmptyCard: View {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 22, weight: .semibold)).foregroundStyle(DesignTokens.contentColor)
                 .frame(width: 52, height: 52)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
                 .accessibilityHidden(true)
 
             VStack(spacing: 8) {
@@ -501,7 +502,7 @@ private struct ScheduledActionSimpleRow: View {
                 Image(systemName: "clock.fill")
                     .font(.system(size: 15, weight: .semibold)).foregroundStyle(iconTint)
                     .frame(width: 36, height: 36)
-                    .background(iconTint.opacity(0.1), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(iconTint.opacity(0.1), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 10) {
                     ViewThatFits(in: .horizontal) {

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_edit_revision_changed">Das Formular wurde geändert. Prüfe deine Änderungen.</string>
-    <string name="ui_preview_unavailable">Diese Änderungen können nicht geprüft werden. Versuche es erneut.</string>
     <string name="ui_preview_failed">Die Prüfung der Änderungen ist fehlgeschlagen.</string>
     <string name="ui_restore_failed">Die ausstehende Übermittlung konnte nicht gelesen werden.</string>
     <string name="ui_receipt_owner_mismatch">Das Übermittlungsergebnis gehört zu einem anderen Formular. Prüfe es erneut.</string>
@@ -25,15 +24,10 @@
     <string name="appearance_dark">Dunkel</string>
     <string name="conversations_search_title">Gesprächstitel durchsuchen</string>
     <string name="activity_title">Aktivität und Ergebnisse</string>
-    <string name="activity_local_scope">Auf diesem Gerät empfangene Ausführungsprotokolle für Gespräche, Agenten und Pläne.</string>
-    <string name="activity_search_title">Aktivität suchen</string>
-    <string name="activity_search">Suche</string>
     <string name="activity_all">Alle</string>
     <string name="activity_agent">Agent</string>
-    <string name="activity_plan">Pläne</string>
     <string name="activity_needs_response">Antwort erforderlich</string>
     <string name="activity_read_failed">Aktivitäten konnten nicht geladen werden. Versuche es erneut.</string>
-    <string name="activity_empty_filter">Keine passenden Aktivitäten.</string>
     <string name="activity_empty">Noch keine Ausführungsprotokolle.</string>
     <string name="activity_load_more">Mehr laden</string>
     <string name="activity_open_source">Quellgespräch öffnen</string>

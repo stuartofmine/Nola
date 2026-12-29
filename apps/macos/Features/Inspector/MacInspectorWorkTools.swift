@@ -6,6 +6,7 @@ import SwiftUI
 struct MacInspectorParticipant: Identifiable {
     let id: String
     let name: String
+    let color: AppleIdentityColor
 }
 
 struct MacInspectorParticipantsView: View {
@@ -15,7 +16,7 @@ struct MacInspectorParticipantsView: View {
             Label("Nola", systemImage: "sparkles")
             ForEach(participants) { participant in
                 HStack(alignment: .top, spacing: 12) {
-                    AppleExpertAvatar(name: participant.name, size: 32)
+                    AppleExpertAvatar(name: participant.name, size: 32, tint: participant.color)
                     Text(participant.name).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -481,7 +482,7 @@ struct MacInspectorReviewView: View {
                         }
                     }
                 }
-                if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+                if let error { Text(error).font(.caption).foregroundStyle(MacDesignColor.danger).textSelection(.enabled) }
                 if let snapshot {
                     MacInspectorGitChangesView(snapshot: snapshot, selected: selected,
                         diff: diff, diffError: diffError, isLoadingDiff: isLoadingDiff,
@@ -611,7 +612,7 @@ struct MacInspectorGitChangesView: View {
                         if isLoadingDiff {
                             ProgressView().controlSize(.small).accessibilityLabel(String(localized: "Loading"))
                         } else if let diffError {
-                            Text(diffError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                            Text(diffError).font(.caption).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                         } else if !diff.isEmpty {
                             MacInspectorDiffPreview(diff: diff)
                         } else {

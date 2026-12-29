@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { externalAgentTone, findExternalAgent } from '../../lib/externalAgents';
     import { tick } from 'svelte';
     import { trackPopoverPosition } from '../../lib/anchoredPopover';
     import PrototypeIcon from '../PrototypeIcon.svelte';
@@ -130,8 +131,9 @@
         return nolaModels.find(m => m.selected)?.displayName ?? t($locale, 'chatSession.autoModel');
     });
 
+    const engineName = $derived(activeExternal?.display_name ?? findExternalAgent(executionBackend)?.name ?? executionBackend);
     const triggerLabel = $derived(isExternal
-        ? `${activeExternal?.display_name ?? executionBackend} · ${activeModelLabel}`
+        ? `${engineName} · ${activeModelLabel}`
         : activeModelLabel);
 
     const matchedExternalModel = $derived(
@@ -157,7 +159,7 @@
     function effortLabel(level: V2ReasoningEffort): string {
         if (level === 'automatic') {
             const base = t($locale, 'chatSession.automatic');
-            return defaultEffortHint ? `${base} (${defaultEffortHint})` : base;
+            return defaultEffortHint ? `${base} (${localizedReasoningEffort($locale, defaultEffortHint)})` : base;
         }
         return localizedReasoningEffort($locale, level);
     }
@@ -180,7 +182,7 @@
 
 <svelte:window onpointerdown={dismissOutside} onfocusin={dismissOutside} onkeydown={handleWindowKeyDown} />
 
-<div class="runtime-picker-wrap" bind:this={containerEl} data-backend={isExternal ? executionBackend : undefined}>
+<div class="runtime-picker-wrap" bind:this={containerEl} data-backend={isExternal ? executionBackend : undefined} style:--runtime-tone={isExternal ? externalAgentTone(executionBackend) : undefined}>
     <button
         type="button" class="runtime-pill-trigger" bind:this={triggerEl}
         data-external={isExternal || undefined} data-open={open || undefined}
@@ -191,7 +193,7 @@
     >
         {#if isExternal}
             <span class="runtime-live-dot" aria-hidden="true"></span>
-            <strong class="runtime-engine-name">{activeExternal?.display_name ?? executionBackend}</strong>
+            <strong class="runtime-engine-name">{engineName}</strong>
             <span class="runtime-sep" aria-hidden="true">·</span>
         {:else}
             <span class="runtime-model-icon" aria-hidden="true"><PrototypeIcon name="models" size={15} /></span>
@@ -200,11 +202,11 @@
         {#if !missingModel && reasoningEffort !== 'automatic'}
             <span class="runtime-effort-badge">{effortLabel(reasoningEffort)}</span>
         {/if}
-        <svg class="runtime-caret" data-open={open || undefined} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        <span class="runtime-caret" data-open={open || undefined}><PrototypeIcon name="chevron-down" size={12} /></span>
     </button>
 
     {#if open}
-        <div class="runtime-popover" bind:this={popoverEl} use:portalToBody data-backend={isExternal ? executionBackend : undefined} role="dialog" aria-label={t($locale, 'chatSession.model')}>
+        <div class="runtime-popover" bind:this={popoverEl} use:portalToBody data-backend={isExternal ? executionBackend : undefined} style:--runtime-tone={isExternal ? externalAgentTone(executionBackend) : undefined} role="dialog" aria-label={t($locale, 'chatSession.model')}>
             {#if externalBackends.length > 0}
                 <div class="runtime-section">
                     <div class="engine-strip" role="group" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
@@ -292,55 +294,20 @@
 
 <style>
     .runtime-picker-wrap { position: relative; display: inline-flex; align-items: center; }
-    .runtime-picker-wrap[data-backend], .runtime-popover[data-backend],
-    .runtime-picker-wrap[data-backend='codex'], .runtime-popover[data-backend='codex'] { --runtime-tone: #0d9488; }
-    .runtime-picker-wrap[data-backend='claude_code'], .runtime-popover[data-backend='claude_code'] { --runtime-tone: #c96442; }
-    .runtime-picker-wrap[data-backend='antigravity'], .runtime-popover[data-backend='antigravity'] { --runtime-tone: #4f46e5; }
-    .runtime-picker-wrap[data-backend='opencode'], .runtime-popover[data-backend='opencode'] { --runtime-tone: #6366f1; }
-    .runtime-picker-wrap[data-backend='dsh'], .runtime-popover[data-backend='dsh'] { --runtime-tone: #4d6bfe; }
-    .runtime-picker-wrap[data-backend='cursor_agent'], .runtime-popover[data-backend='cursor_agent'] { --runtime-tone: #0284c7; }
-    .runtime-picker-wrap[data-backend='kimi_code'], .runtime-popover[data-backend='kimi_code'] { --runtime-tone: #0891b2; }
-    .runtime-picker-wrap[data-backend='qwen_code'], .runtime-popover[data-backend='qwen_code'] { --runtime-tone: #7c3aed; }
-    .runtime-picker-wrap[data-backend='copilot_cli'], .runtime-popover[data-backend='copilot_cli'] { --runtime-tone: #2563eb; }
-    .runtime-picker-wrap[data-backend='goose'], .runtime-popover[data-backend='goose'] { --runtime-tone: #d97706; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend], :global(:root[data-appearance='dark']) .runtime-popover[data-backend],
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='codex'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='codex'] { --runtime-tone: #2dd4bf; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='claude_code'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='claude_code'] { --runtime-tone: #e88b68; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='antigravity'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='antigravity'] { --runtime-tone: #818cf8; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='opencode'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='opencode'] { --runtime-tone: #a5b4fc; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='dsh'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='dsh'] { --runtime-tone: #7c94ff; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='cursor_agent'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='cursor_agent'] { --runtime-tone: #38bdf8; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='kimi_code'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='kimi_code'] { --runtime-tone: #22d3ee; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='qwen_code'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='qwen_code'] { --runtime-tone: #c084fc; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='copilot_cli'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='copilot_cli'] { --runtime-tone: #60a5fa; }
-    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='goose'], :global(:root[data-appearance='dark']) .runtime-popover[data-backend='goose'] { --runtime-tone: #fbbf24; }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend],
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='codex'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='codex'] { --runtime-tone: #2dd4bf; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='claude_code'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='claude_code'] { --runtime-tone: #e88b68; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='antigravity'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='antigravity'] { --runtime-tone: #818cf8; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='opencode'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='opencode'] { --runtime-tone: #a5b4fc; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='dsh'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='dsh'] { --runtime-tone: #7c94ff; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='cursor_agent'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='cursor_agent'] { --runtime-tone: #38bdf8; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='kimi_code'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='kimi_code'] { --runtime-tone: #22d3ee; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='qwen_code'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='qwen_code'] { --runtime-tone: #c084fc; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='copilot_cli'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='copilot_cli'] { --runtime-tone: #60a5fa; }
-        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='goose'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='goose'] { --runtime-tone: #fbbf24; }
-    }
     @media (max-width: 600px) { .runtime-picker-wrap { flex: 1 1 84px; min-width: 0; } }
-    .runtime-pill-trigger { display: inline-flex; align-items: center; gap: 5px; height: 32px; min-height: 32px; max-width: min(280px, 48vw); overflow: hidden; padding: 0 11px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--content); font-size: 13px; font-weight: 550; cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .runtime-pill-trigger { display: inline-flex; align-items: center; gap: 5px; height: 32px; min-height: 32px; max-width: min(280px, 48vw); overflow: hidden; padding: 0 11px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--content); font-size: var(--text-detail); font-weight: 550; cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1); }
     @media (pointer: coarse), (max-width: 760px) { .runtime-pill-trigger { min-width: 44px; min-height: 44px; } }
     .runtime-pill-trigger:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
-    .runtime-pill-trigger[data-external] { border-color: color-mix(in srgb, var(--runtime-tone, #0d9488) 34%, var(--glass-rim)); background: color-mix(in srgb, var(--runtime-tone, #0d9488) 9%, var(--surface)); }
-    .runtime-live-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--runtime-tone, #0d9488); flex: none; animation: runtimePulse 2.4s ease-in-out infinite; }
+    .runtime-pill-trigger[data-external] { border-color: color-mix(in srgb, var(--runtime-tone) 34%, var(--glass-rim)); background: color-mix(in srgb, var(--runtime-tone) 9%, var(--surface)); }
+    .runtime-live-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--runtime-tone); flex: none; animation: runtimePulse 2.4s ease-in-out infinite; }
     .runtime-engine-name, .runtime-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .runtime-engine-name { font-weight: 600; color: var(--runtime-tone, #0d9488); max-width: 96px; }
+    .runtime-engine-name { font-weight: 600; color: var(--runtime-tone); max-width: 96px; }
     .runtime-sep { color: var(--muted); flex: none; }
     .runtime-model-name { max-width: 188px; }
     .runtime-model-icon { display: inline-flex; flex: none; }
     @media (max-width: 460px) { .runtime-model-icon { display: none; } }
     .runtime-effort-badge { font-size: .7rem; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--runtime-tone, var(--accent)) 14%, transparent); color: var(--runtime-tone, var(--accent)); font-weight: 600; white-space: nowrap; }
-    .runtime-caret { flex: none; color: var(--muted); transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .runtime-caret { display: inline-flex; flex: none; color: var(--muted); transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
     .runtime-caret[data-open] { transform: rotate(180deg); }
     .runtime-popover { overflow-y: auto; overscroll-behavior: contain; position: fixed; z-index: 1000; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: 12px; padding: 14px; border-radius: 16px; border: 1px solid var(--glass-rim); background: var(--surface); box-shadow: var(--shadow-float); transform-origin: bottom right; animation: runtimePopoverIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both; }
     .runtime-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
@@ -363,11 +330,11 @@
     .ext-quick-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .opt-meta { font-size: .72rem; color: var(--muted); font-family: var(--font-mono, ui-monospace, monospace); }
     .configure-model { justify-content: flex-start; background: var(--choice-bg); font-weight: 550; }
-    .no-model-matches { padding: 8px; margin: 0; font-size: 14px; }
+    .no-model-matches { padding: 8px; margin: 0; font-size: var(--text-panel); }
     .ext-quick-label > span:last-child { overflow: hidden; text-overflow: ellipsis; }
     .runtime-popover button:focus-visible { outline-offset: -2px; box-shadow: none; }
     @media (pointer: coarse), (max-width: 760px) {
-        .runtime-model-search, .runtime-model-option, .engine-chip, .effort-pill { min-height: 44px; font-size: 14px; }
+        .runtime-model-search, .runtime-model-option, .engine-chip, .effort-pill { min-height: 44px; font-size: var(--text-panel); }
         .runtime-model-search { font-size: 1rem; }
         .effort-pill { min-width: 44px; }
     }

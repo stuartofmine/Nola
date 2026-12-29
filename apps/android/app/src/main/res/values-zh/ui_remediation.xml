@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_edit_revision_changed">表单已更新，请重新确认编辑。</string>
-    <string name="ui_preview_unavailable">无法校验当前编辑，请重试。</string>
     <string name="ui_preview_failed">编辑校验失败。</string>
     <string name="ui_restore_failed">无法恢复待确认的提交。</string>
     <string name="ui_receipt_owner_mismatch">提交结果归属不匹配，请重查。</string>
@@ -25,15 +24,10 @@
     <string name="appearance_dark">深色</string>
     <string name="conversations_search_title">搜索会话标题</string>
     <string name="activity_title">活动与结果</string>
-    <string name="activity_local_scope">仅显示本端已收到的对话、Agent 和计划执行记录。</string>
-    <string name="activity_search_title">搜索活动</string>
-    <string name="activity_search">搜索</string>
     <string name="activity_all">全部</string>
     <string name="activity_agent">Agent</string>
-    <string name="activity_plan">计划</string>
     <string name="activity_needs_response">待回应</string>
     <string name="activity_read_failed">无法读取活动，请重试。</string>
-    <string name="activity_empty_filter">没有符合条件的活动。</string>
     <string name="activity_empty">还没有执行记录。</string>
     <string name="activity_load_more">加载更多</string>
     <string name="activity_open_source">回到来源对话</string>

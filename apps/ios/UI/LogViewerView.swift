@@ -75,8 +75,8 @@ struct LogViewerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             Divider()
-            if let writeError { Text(writeError).font(.caption).foregroundStyle(.red) }
-            if let actionError { Text(actionError).font(.caption).foregroundStyle(.red) }
+            if let writeError { Text(writeError).font(.caption).foregroundStyle(DesignTokens.dangerColor) }
+            if let actionError { Text(actionError).font(.caption).foregroundStyle(DesignTokens.dangerColor) }
             if let readError {
                 ContentUnavailableView { Label(readError, systemImage: "exclamationmark.triangle") }
             } else if !hasLoaded && isLoading {

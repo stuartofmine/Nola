@@ -1096,10 +1096,10 @@ struct MacConnectionsWorkspacePage: View {
             if let failureMessage {
                 Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(bodyFont)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(MacDesignColor.danger)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }
 
             Button {
@@ -1164,7 +1164,7 @@ struct MacConnectionsWorkspacePage: View {
     private func sharingReadyState(info: MacManagedNolaServerInfo, sharing: MacConnectionSharing) -> some View {
         // Active status bar
         HStack(spacing: 12) {
-            Circle().fill(Color.green).frame(width: 9, height: 9)
+            Circle().fill(MacDesignColor.success).frame(width: 9, height: 9)
             Text(relayLabel("connections.share.runningBadge"))
                 .font(labelFont)
                 .foregroundStyle(.primary)
@@ -1191,10 +1191,10 @@ struct MacConnectionsWorkspacePage: View {
             if info.tailcatIngressActive {
                 Text(macHostLocalized("mac.settings.server.tailcat.active", "Tailcat"))
                     .font(metaFont.weight(.medium))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(MacDesignColor.success)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3)
-                    .background(Color.green.opacity(0.12), in: Capsule())
+                    .background(MacDesignColor.success.opacity(0.12), in: Capsule())
             }
             Spacer()
             Button {
@@ -1238,7 +1238,7 @@ struct MacConnectionsWorkspacePage: View {
                 .font(bodyFont)
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         }
 
         if forWorker {
@@ -1543,7 +1543,7 @@ struct MacConnectionsWorkspacePage: View {
                     if relay && model.draft.modelSource == "delegated" {
                         Label(workerLabel("relayModelChoice"), systemImage: "exclamationmark.triangle")
                             .font(bodyFont)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(MacDesignColor.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if model.draft.modelSource != "delegated" {
                         let workerNote = model.draft.os == "windows" ? workerLabel("workerNoteWindows") : workerLabel("workerNote")
@@ -1582,7 +1582,7 @@ struct MacConnectionsWorkspacePage: View {
                 Label(workerLabel("delegatedNote"), systemImage: "exclamationmark.shield")
                     .font(bodyFont)
                     .padding(12)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .background(MacDesignColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
             if model.nameInUse {
                 Label(workerLabel("nameInUse"), systemImage: "exclamationmark.circle").font(bodyFont)
@@ -1936,7 +1936,7 @@ struct MacConnectionsWorkspacePage: View {
                                 HStack(spacing: 8) {
                                     ForEach(relayStatus.relay_health) { node in
                                         HStack(spacing: 6) {
-                                            Circle().fill(node.connected ? Color.green : Color.secondary).frame(width: 7, height: 7)
+                                            Circle().fill(node.connected ? MacDesignColor.success : Color.secondary).frame(width: 7, height: 7)
                                             let health = node.connected ? relayLabel("connected") : relayLabel("offline")
                                             Text(verbatim: "\(node.id.uppercased()) · \(health)")
                                                 .font(metaFont)
@@ -2450,7 +2450,7 @@ struct MacConnectionsWorkspacePage: View {
         case .connected(let report):
             Label("\(report.displayName) · \(report.origin)", systemImage: "checkmark.circle.fill")
                 .font(bodyFont.weight(.medium))
-                .foregroundStyle(.green)
+                .foregroundStyle(MacDesignColor.success)
         case .checking:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -2459,11 +2459,11 @@ struct MacConnectionsWorkspacePage: View {
         case .failed(let message):
             Label(message, systemImage: "exclamationmark.triangle.fill")
                 .font(bodyFont)
-                .foregroundStyle(.red)
+                .foregroundStyle(MacDesignColor.danger)
         case .unverified:
             Label(macHostLocalized("mac.settings.host.status.unverified", "Saved, not verified"), systemImage: "network.badge.shield.half.filled")
                 .font(bodyFont)
-                .foregroundStyle(.orange)
+                .foregroundStyle(MacDesignColor.warning)
         case .notConfigured:
             EmptyView()
         }

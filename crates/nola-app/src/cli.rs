@@ -4,7 +4,6 @@
 //! sessions, TUI, WebHost, and UDS daemon.
 
 use std::collections::{BTreeMap, BTreeSet};
-use crate::daemon::live_journal::format_tool_display_title;
 use std::fs;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,11 +49,14 @@ use crate::tui::TuiLaunchOptions;
 mod agent_cmd;
 mod domain_cmds;
 mod channel_cmd;
+mod help;
 mod mcp_serve_cmd;
 mod model_cmd;
 mod model_import;
 pub(crate) mod model_siwc;
+mod output;
 mod plugin_cmd;
+mod project_cmd;
 mod relay_cmd;
 mod run_turn;
 mod verify_cmd;
@@ -94,6 +96,7 @@ struct CliOptions {
     endpoint: Option<String>,
     reasoning_effort: Option<String>,
     no_tools: bool,
+    read_only: bool,
     output_file: Option<PathBuf>,
     debug: bool,
     lang: Option<String>,
@@ -111,24 +114,13 @@ pub fn run_from_env() -> Result<u8, String> {
     run_with_args(&args)
 }
 
-fn is_known_subcommand(cmd: &str) -> bool {
-    matches!(
-        cmd,
-        "help" | "version" | "config" | "sessions" | "update" | "web" | "tui"
-            | "session" | "server" | "daemon" | "run" | "model" | "worker" | "relay"
-            | "verify" | "nodes" | "agent" | "agents" | "room" | "rooms" | "orch"
-            | "channel" | "channels"
-            | "model-import-bridge" | "model-siwc-bridge" | "memory" | "plugin" | "scheduler"
-            | "mcp-serve"
-    )
-}
-
 const SHARED_VALUE_FLAGS: &[&str] = &[
     "--arg", "--command", "--name", "--url", "--id", "--version", "--entry", "--capability",
     "--to", "--sha256", "--socket", "--parent-pid", "--host", "--port", "--web-root", "--assets",
     "--transport", "--env", "--source", "--feed", "--target", "--objective", "--criteria", "--note",
     "--endpoint", "--model", "--model-name", "--protocol", "--provider", "--api-key",
     "--api-key-env", "--credential-ref", "--path", "--operation", "--op", "--plan-id", "--timeout",
+    "--header",
 ];
 
 fn subcommand_wants_help(cmd: &str, rest: &[String], double_dash_pos: Option<usize>) -> bool {
@@ -166,7 +158,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if args == ["--internal-verification-runner"] {
         return worker_cmd::runner_main();
     }
-    if args.first().map(String::as_str) == Some("worker") {
+    if args.first().is_some_and(|first| help::expand(first) == ["worker"]) {
         let rest = &args[1..];
         if rest.iter().any(|a| a == "--help" || a == "-h") {
             let lang = rest.windows(2).find(|p| p[0] == "--lang").map(|p| p[1].as_str());
@@ -176,28 +168,25 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         return worker_cmd::handle_worker_cmd(rest);
     }
     let opts = parse_args(args)?;
+    if opts.json_mode { output::use_json(); }
 
     if let Some(cmd) = opts.positional.first().map(String::as_str) {
         let rest = &opts.positional[1..];
         if opts.double_dash_pos.is_none() {
             if let Some(result) = crate::web_server::tailcat_client::run_if_requested(&opts.positional) { return result.map(|_| 0); }
         }
-        if opts.double_dash_pos != Some(0) && is_known_subcommand(cmd) && subcommand_wants_help(cmd, rest, opts.double_dash_pos) {
+        if opts.double_dash_pos != Some(0) && help::exists(cmd) && subcommand_wants_help(cmd, rest, opts.double_dash_pos) {
             print_command_help(cmd, opts.lang.as_deref());
             return Ok(0);
         }
         if opts.double_dash_pos.is_none() && rest.len() == 1 && matches!(rest[0].as_str(), "--help" | "-h")
             && cmd.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
         {
-            print_help();
+            print_command_help(cmd, opts.lang.as_deref());
             return Ok(0);
         }
         match cmd {
-            "help" if rest == ["worker"] => {
-                print_command_help("worker", opts.lang.as_deref());
-                return Ok(0);
-            }
-            "help" | "--help" | "-h" => { print_help(); return Ok(0); }
+            "help" | "--help" | "-h" => { print_command_help(rest.first().map_or("", String::as_str), opts.lang.as_deref()); return Ok(0); }
             "version" | "--version" | "-V" => {
                 let ver = env!("CARGO_PKG_VERSION");
                 if opts.json_mode {
@@ -219,6 +208,11 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             }
             "config" if rest.first().map(String::as_str) == Some("example") => { print!("{EXAMPLE_CONFIG_JSONC}"); return Ok(0); }
             "update" => return handle_update_cmd(rest),
+            "completion" => {
+                let shell = rest.first().map_or("", String::as_str);
+                print!("{}", help::completion(shell).ok_or("usage: nola completion <bash | zsh | fish>")?);
+                return Ok(0);
+            }
             _ => {}
         }
     }
@@ -278,6 +272,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         }
     };
     bind_store_vault_path(&store, &default_vault_path(&db_path))?;
+    if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] conversation models were not converted yet: {e}"); }
     let home = Some(default_home_dir());
     let suite = Arc::new(ModulesSuite::new(store.clone(), workspace.clone(), home.clone()));
 
@@ -285,7 +280,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         let rest = &opts.positional[1..];
         return match cmd {
             "config" => handle_config_cmd(&store, &workspace, rest, opts.lang.as_deref()),
-            "sessions" | "session" => handle_sessions_cmd(&store, &suite, rest, opts.json_mode),
+            "sessions" => handle_sessions_cmd(&store, &suite, rest, opts.json_mode),
             "web" => crate::web_server::run_web_server(store, suite, rest, opts.json_mode),
             "tui" => {
                 if !rest.is_empty() {
@@ -294,14 +289,31 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
                 crate::tui::run_tui(store, suite, &workspace, tui_launch_opts(&db_path, &opts))
             }
             "model" => handle_model_cmd(&store, &workspace, rest, TuiLocale::from_env_or_override(opts.lang.as_deref(), None)),
-            "channel" | "channels" => channel_cmd::handle_channel_cmd(&store, &suite, &db_path, &workspace, rest),
+            "channel" => channel_cmd::handle_channel_cmd(&store, &suite, &db_path, &workspace, rest),
             "model-import-bridge" => handle_model_import_bridge_cmd(&store, &suite, rest),
             "model-siwc-bridge" => handle_model_siwc_bridge_cmd(&store, &db_path, rest),
             "memory" => handle_memory_cmd(&store, rest, opts.lang.as_deref()),
             "relay" => relay_cmd::handle_relay_cmd(&store, rest, opts.json_mode),
-            "verify" | "nodes" => verify_cmd::handle_verify_cmd(&store, rest, opts.json_mode),
-            "agent" | "agents" | "room" | "rooms" | "orch" => {
+            "verify" => verify_cmd::handle_verify_cmd(&store, rest, opts.json_mode),
+            "agent" | "room" | "orch" => {
                 agent_cmd::handle_agent_cmd(&store, &suite, &workspace, cmd, rest, opts.json_mode)
+            }
+            "mcp" => {
+                // Everything after `--` is the command of the server.
+                let split = opts.double_dash_pos.map_or(rest.len(), |at| at.saturating_sub(1).min(rest.len()));
+                project_cmd::handle_mcp_cmd(&store, &suite, &db_path, &workspace, &rest[..split], opts.double_dash_pos.map(|_| &rest[split..]))
+            }
+            "doctor" => project_cmd::handle_doctor_cmd(&store, &db_path, &workspace),
+            "review" => {
+                let locale = TuiLocale::from_env_or_override(opts.lang.as_deref(), None);
+                let Some(prompt) = project_cmd::review_request(&workspace, rest, locale)? else {
+                    println!("{}", output::say("No changes."));
+                    return Ok(0);
+                };
+                // Reviews change nothing. A person who picks a permission mode can let one run tests.
+                let mut opts = opts;
+                opts.read_only = resolve_explicit_cli_profile(&opts).is_none();
+                execute_agent_turn(&store, &suite, &db_path, &workspace, &home, &opts, &prompt, None)
             }
             "mcp-serve" => mcp_serve_cmd::handle_mcp_serve_cmd(&suite, &workspace, rest),
             "plugin" => handle_plugin_cmd(&store, &suite, &db_path, rest),
@@ -323,9 +335,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             other if other.starts_with("--") && opts.double_dash_pos != Some(0) => {
                 Err(format!("unknown option '{other}'. Run 'nola --help' for usage."))
             }
-            other => Err(format!(
-                "unknown command '{other}'. Direct prompts from command-line arguments are not supported; run 'nola' to open the interactive TUI, or 'nola --help' for available commands."
-            )),
+            other => Err(help::unknown(other, TuiLocale::from_env_or_override(opts.lang.as_deref(), None))),
         };
     }
 
@@ -362,20 +372,21 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
     while i < args.len() {
         let a = args[i].as_str();
         if end_of_options { opts.positional.push(a.to_string()); i += 1; continue; }
-        let in_non_agent_subcmd = matches!(
-            opts.positional.first().map(String::as_str),
-            Some("config" | "model" | "model-import-bridge" | "model-siwc-bridge" | "memory"
-                | "sessions" | "session" | "plugin" | "update" | "web" | "server" | "daemon"
-                | "relay" | "verify" | "nodes" | "agent" | "agents" | "room" | "rooms" | "orch"
-                | "channel" | "channels")
-        );
+        if opts.positional.is_empty() && !a.starts_with('-') {
+            for word in help::expand(a) {
+                if word == "--resume" { opts.resume = true; } else { opts.positional.push(word.to_owned()); }
+            }
+            i += 1;
+            continue;
+        }
+        let own_options = opts.positional.first().is_some_and(|name| help::has_own_options(name));
         let prev_takes_subcmd_value = opts.positional.last().is_some_and(|p| {
             SHARED_VALUE_FLAGS.contains(&p.as_str())
                 || matches!(p.as_str(), "--archive-incompatible-store" | "--title" | "--content" | "--summary" | "--kind" | "--category" | "--scope" | "--tags" | "--tag")
         });
         if prev_takes_subcmd_value { opts.positional.push(a.to_string()); i += 1; continue; }
         if a == "--" { end_of_options = true; opts.double_dash_pos = Some(opts.positional.len()); i += 1; continue; }
-        if in_non_agent_subcmd {
+        if own_options {
             let (flag, inline_val) = a.split_once('=').map_or((a, None), |(f, v)| (f, Some(v)));
             match flag {
                 "--project" | "-C" => opts.project = Some(PathBuf::from(match inline_val { Some(v) => v.to_string(), None => next_arg(&mut i, "--project requires a directory")? })),
@@ -745,19 +756,19 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
             let path = resolve_default_config_path(workspace);
             if path.exists() {
                 if let Ok(cfg) = validate_config_file(&path) {
-                    println!("{}", serde_json::to_string_pretty(&json!({
+                    output::print_value(&json!({
                         "ok": true, "valid": true, "path": path.display().to_string(),
                         "default_model": cfg.llm.default_model, "connections": cfg.llm.connections.len()
-                    })).unwrap());
+                    }));
                     return Ok(0);
                 }
             }
             let active = load_active_config(store);
             if !active.llm.connections.is_empty() && active.llm.default_model.is_some() {
-                println!("{}", serde_json::to_string_pretty(&json!({
+                output::print_value(&json!({
                     "ok": true, "valid": true, "source": "store",
                     "default_model": active.llm.default_model, "connections": active.llm.connections.len()
-                })).unwrap());
+                }));
                 return Ok(0);
             }
             let force_interactive = std::env::var("NOLA_FORCE_INTERACTIVE_CONFIG").ok().is_some_and(|v| !v.trim().is_empty() && v.trim() != "0");
@@ -769,10 +780,10 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
         Some("check") => {
             let path = args.get(1).map(PathBuf::from).unwrap_or_else(|| resolve_default_config_path(workspace));
             let cfg = validate_config_file(&path)?;
-            println!("{}", serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                 "ok": true, "valid": true, "path": path.display().to_string(),
                 "default_model": cfg.llm.default_model, "connections": cfg.llm.connections.len()
-            })).unwrap());
+            }));
             Ok(0)
         }
         Some("apply") => {
@@ -790,7 +801,7 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
                 "protocol": route.protocol.as_str(), "endpoint": route.endpoint
             });
             if dry_run { out["dry_run"] = json!(true); }
-            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            output::print_value(&out);
             Ok(0)
         }
         Some("edit") => {
@@ -819,42 +830,10 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
     }
 }
 
-const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
-         Interactive & Execution:\n  \
-           nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
-           nola tui [--resume] [--session <id>] [-m <model>] [--lang <locale>]\n  \
-           nola run --prompt <text> [--session <id>] [-m <model>] [--json]\n  \
-           nola sessions [list [--limit N] [-q query] [-w [dir]] [--all] | show <id> | delete <id> | backup <dest>]\n\n\
-         Multi-Agent & Orchestration:\n  \
-           nola agent [status | bots | experts | templates | rooms | room-show <id> | room-create --name <name> | orch | orch-diff <id> | orch-cancel <id>] [--json]\n  \
-           nola room [show <id> | create --name <name>] [--json]\n  \
-           nola orch [runs | diff <work_id> | cancel <run_id>] [--json]\n\n\
-         Cross-Network & Heterogeneous Verify:\n  \
-           nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
-           nola server [--host 127.0.0.1] [--port 5001] [--json]\n  \
-           nola relay [status | account <challenge> | enable [--relays <urls>] | disable | pair [--role mobile|worker] [--os auto|windows|macos|linux] | revoke <id>|--rotate-room | connect --stdin]\n  \
-           nola verify [nodes | runs | show <run_id> | cancel <run_id> | pair [--relay|--lan] [--os auto|windows|macos|linux] [--cap default|gui|headless]] [--json]\n  \
-           nola worker [--relay-stdin | --pair <ip:port> | --host <url> --token <nola_wrk_...>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated] [--share-bot <id>]...\n\n\
-         Platform & Extensions:\n  \
-           nola model [list | connections | discover | configure | import | probe | apply-config | stop | local | acquire]\n  \
-           nola memory [list | create | add | revise | delete]\n  \
-           nola plugin [list | install | enable | disable | remove]\n  \
-           nola channel [list | add <telegram|feishu|weixin> ... | approve <id> <code> | remove <id> | run]\n  \
-           nola scheduler [list | tick | run]\n  \
-           nola mcp-serve\n  \
-           nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
-           nola update [check [manifest_url] | download <dest_dir>]\n  \
-           nola version [--json]\n  \
-           nola help";
-
-fn print_help() { println!("{CLI_USAGE}"); }
-
 fn print_command_help(cmd: &str, lang: Option<&str>) {
-    let prefix = format!("nola {cmd} ");
-    if let Some(line) = CLI_USAGE.lines().map(str::trim).find(|s| s.starts_with(&prefix)) { println!("{line}"); } else { print_help(); }
-    if cmd == "worker" {
-        worker_cmd::print_help(TuiLocale::from_env_or_override(lang, None));
-    }
+    let locale = TuiLocale::from_env_or_override(lang, None);
+    print!("{}", help::command(cmd, locale).unwrap_or_else(|| help::overview(locale)));
+    if cmd == "worker" { worker_cmd::print_help(locale); }
 }
 
 fn resolve_workspace_root(project_opt: Option<&Path>) -> PathBuf {

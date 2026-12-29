@@ -444,6 +444,7 @@ public final class URLFetcherService: ObservableObject {
     // Seeded once during initialization; subsequently owned by persistenceQueue.
     // Advance only from this instance's successful commits, never by silently rebasing.
     private var sourceRevisions: [String: Int64] = [:]
+    @MainActor private var reloadRevision = 0
     private let maxHistoryEntries: Int
     private let userDefaults: UserDefaults
     private let applicationRuntime: IOSApplicationRuntime?
@@ -1294,6 +1295,34 @@ public final class URLFetcherService: ObservableObject {
         let records = (try? applicationRuntime?.listDataSources()) ?? []
         sourceRevisions = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.revision) })
         sources = records.compactMap(\.iosURLSource)
+    }
+
+    /// Follows a change that another module made in Core. An edit made here while
+    /// reading wins: the read is dropped, and that edit announces a new change.
+    @MainActor
+    func reloadCanonicalSources() {
+        guard let applicationRuntime else { return }
+        reloadRevision &+= 1
+        let revision = reloadRevision
+        let shown = sources, shownUsage = usageRecords
+        persistenceQueue.async { [weak self] in
+            guard let records = try? applicationRuntime.listDataSources() else { return }
+            let usage = try? applicationRuntime.listDataSourceUsage(limit: 200).compactMap(\.iosUsageRecord)
+            let latest = records.compactMap(\.iosURLSource)
+            Task { @MainActor [weak self] in
+                guard let self, self.reloadRevision == revision else { return }
+                if let usage, self.usageRecords == shownUsage, usage != shownUsage { self.usageRecords = usage }
+                guard self.sources == shown, latest != shown else { return }
+                self.sources = latest
+                // Queued after the rows changed, so a later edit is checked against the row it was made on.
+                self.persistenceQueue.async { [weak self] in
+                    guard let self else { return }
+                    let revisions = Dictionary(records.map { ($0.id, $0.revision) }, uniquingKeysWith: max)
+                    self.sourceRevisions = revisions.merging(self.sourceRevisions.filter { revisions[$0.key] != nil }, uniquingKeysWith: max)
+                }
+                self.notifySourcesUpdated()
+            }
+        }
     }
 
     private func loadUsageRecords() {

@@ -1,4 +1,5 @@
 package com.nola.data.local
+import com.nola.core.NolaJson
 import com.nola.core.hasValidRunResultStructure
 
 import kotlinx.coroutines.currentCoroutineContext
@@ -57,7 +58,7 @@ class AndroidAssistantJournal(private val execute: (JsonObject) -> JsonElement) 
             put("source_host_id", hostId); put("client_id", clientId); put("conversation_id", conversationId)
             put("run_id", key.runId); put("assistant_message_id", assistantMessageId)
         }).takeUnless { it == JsonNull }?.jsonObject ?: return null
-        return Json.decodeFromJsonElement<com.nola.data.remote.api.RemoteSubmissionIdentity>(receipt).also {
+        return NolaJson.Default.decodeFromJsonElement<com.nola.data.remote.api.RemoteSubmissionIdentity>(receipt).also {
             it.validate()
             require(it.sourceHostId == hostId && it.clientId == clientId && it.conversationId == conversationId &&
                 it.submissionId == key.runId && it.assistantMessageId == assistantMessageId)

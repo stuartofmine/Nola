@@ -1,10 +1,13 @@
 <script lang="ts">
+    import FilePreviewModal from './FilePreviewModal.svelte';
+    import type { InspectorPreviewItem } from '../lib/inspectorPreview';
     import { onMount, tick, untrack } from 'svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import { parseVerifyAssignment } from '../lib/v2Chat';
     import VerifyAssignmentDetails from './VerifyAssignmentDetails.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { api, apiResponse, apiErrorFromPayload, ApiError, errorMessage } from '../lib/api';
     import { isRelayTransportActive } from '../lib/relayTransport';
@@ -201,8 +204,7 @@
     let expandedLogs = $state<Record<string, string>>({});
     let loadingLogId = $state('');
     let logRequest: AbortController | undefined;
-    let lightboxUrl = $state<string | null>(null);
-    let lightboxTitle = $state('');
+    let screenshotPreview = $state<InspectorPreviewItem | null>(null);
 
 
     async function mintRelayWorker() {
@@ -945,9 +947,7 @@
                     {t($locale, !showPair ? 'verifyRuntime.pairWorker' : available && !viewingReceipt ? 'verifyRuntime.toDispatch' : 'verifyRuntime.closePair')}
                 </button>
             {/if}
-            <button type="button" class="v-btn v-btn-ghost" disabled={loading} onclick={() => void refresh()}>
-                {t($locale, 'verifyRuntime.refresh')}
-            </button>
+            <RefreshButton {loading} label={t($locale, 'verifyRuntime.refresh')} refresh={() => void refresh()} />
         </div>
     </header>
 
@@ -1409,7 +1409,7 @@
                                     <button
                                         type="button"
                                         class="screenshot-thumb"
-                                        onclick={() => { lightboxUrl = url; lightboxTitle = `${osDisplay(job.target_os)} · ${img.name}`; }}
+                                        onclick={() => { screenshotPreview = { kind: 'image', title: `${osDisplay(job.target_os)} · ${img.name}`, imageUrl: url }; }}
                                     >
                                         <img src={url} alt={img.name} loading="lazy" />
                                         <span class="thumb-caption">{img.name}</span>
@@ -1501,30 +1501,7 @@
     {/if}
 </section>
 
-{#if lightboxUrl}
-    <div
-        class="verify-lightbox"
-        role="dialog"
-        aria-modal="true"
-        aria-label={lightboxTitle}
-        tabindex="-1"
-        onclick={() => (lightboxUrl = null)}
-        onkeydown={(e) => { if (e.key === 'Escape') lightboxUrl = null; }}
-    >
-        <div
-            class="lightbox-inner"
-            role="presentation"
-            onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => e.stopPropagation()}
-        >
-            <div class="lightbox-bar">
-                <span>{lightboxTitle}</span>
-                <button type="button" class="v-btn v-btn-ghost v-btn-sm" onclick={() => (lightboxUrl = null)}>✕</button>
-            </div>
-            <img src={lightboxUrl} alt={lightboxTitle} />
-        </div>
-    </div>
-{/if}
+<FilePreviewModal item={screenshotPreview} onclose={() => { screenshotPreview = null; }} />
 
 <style>
     .verify-workbench {
@@ -1660,7 +1637,7 @@
         background: var(--group-bg);
     }
     .nodes-strip { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
-    .empty-inline { font-size: 12.5px; color: var(--muted); }
+    .empty-inline { font-size: var(--text-detail); color: var(--muted); }
     .node-pills { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
 
     .node-chip {
@@ -1673,7 +1650,7 @@
         background: var(--control-bg);
         box-shadow: none;
         color: var(--content);
-        font-size: 12px;
+        font-size: var(--text-caption);
         cursor: pointer;
         transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
@@ -1688,7 +1665,7 @@
         gap: 5px;
         padding: 2px 9px;
         border-radius: 999px;
-        font-size: 11px;
+        font-size: var(--text-micro);
         font-weight: 600;
         border: 1px solid var(--hairline);
         background: var(--surface-subtle);
@@ -1705,12 +1682,12 @@
     .node-cap {
         padding: 1px 6px;
         border-radius: 999px;
-        font-size: 11px;
+        font-size: var(--text-micro);
         background: var(--surface-subtle);
         border: 1px solid var(--hairline);
         color: var(--content);
     }
-    .node-slots { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .node-slots { font-size: var(--text-micro); color: var(--muted); font-variant-numeric: tabular-nums; }
 
     .launch-row { display: flex; gap: 8px; align-items: center; }
     .command-input { flex: 1; font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace); }
@@ -1718,7 +1695,7 @@
     .verify-empty {
         padding: 22px;
         text-align: center;
-        font-size: 13px;
+        font-size: var(--text-detail);
         color: var(--muted);
         border-radius: var(--radius-control, 10px);
         border: 1px dashed var(--dashed-border, var(--hairline));
@@ -1735,7 +1712,7 @@
         background: var(--surface-subtle);
         color: var(--content);
         cursor: pointer;
-        font-size: 12px;
+        font-size: var(--text-caption);
         white-space: nowrap;
     }
     .run-tab.active {
@@ -1750,14 +1727,14 @@
         align-items: baseline;
         flex-wrap: wrap;
         gap: 4px 10px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         line-height: 1.45;
         color: var(--muted);
     }
     .task-directory bdi {
         min-width: 0;
         color: var(--content);
-        font: 12px/1.5 var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+        font: var(--text-caption)/1.5 var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
         overflow-wrap: anywhere;
         user-select: text;
     }
@@ -1779,7 +1756,7 @@
         align-items: center;
         padding: 2px 9px;
         border-radius: 999px;
-        font-size: 11.5px;
+        font-size: var(--text-caption);
         font-weight: 600;
     }
     .tone-success { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
@@ -1790,7 +1767,7 @@
     .meta-chip {
         padding: 2px 8px;
         border-radius: 6px;
-        font-size: 11.5px;
+        font-size: var(--text-caption);
         background: var(--surface);
         border: 1px solid var(--hairline);
         color: var(--muted);
@@ -1814,11 +1791,11 @@
     }
     .job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .job-title, .job-status-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
-    .job-assignee { max-width: 100%; font-size: 15px; color: var(--content); }
+    .job-assignee { max-width: 100%; font-size: var(--text-section); color: var(--content); }
     .job-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-    .job-os { font-size: 13.5px; font-weight: 600; color: var(--content); }
+    .job-os { font-size: var(--text-panel); font-weight: 600; color: var(--content); }
     .job-cap, .job-mode {
-        font-size: 11px;
+        font-size: var(--text-micro);
         padding: 2px 7px;
         border-radius: 6px;
         background: var(--surface-subtle);
@@ -1827,7 +1804,7 @@
     }
     .job-summary {
         margin: 0;
-        font-size: 12.5px;
+        font-size: var(--text-detail);
         line-height: 1.45;
         color: var(--content);
         opacity: 0.88;
@@ -1855,7 +1832,7 @@
         object-fit: cover;
         border-radius: 5px;
     }
-    .thumb-caption { font-size: 11px; color: var(--muted); text-align: left; }
+    .thumb-caption { font-size: var(--text-micro); color: var(--muted); text-align: left; }
 
     .job-artifact-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .job-log-pre {
@@ -1866,7 +1843,7 @@
         border: 1px solid rgba(148, 163, 184, 0.16);
         color: #e6edf3;
         font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-        font-size: 11.5px;
+        font-size: var(--text-caption);
         line-height: 1.5;
         max-height: 220px;
         overflow: auto;
@@ -1880,7 +1857,7 @@
         gap: 8px;
         padding: 10px 12px;
         border-radius: 10px;
-        font-size: 13px;
+        font-size: var(--text-detail);
         font-weight: 500;
         background: color-mix(in srgb, var(--success) 9%, transparent);
         border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
@@ -1934,10 +1911,10 @@
         .verify-workbench { gap: 12px; }
         .verify-header { flex-direction: column; align-items: stretch; gap: 10px; }
         .verify-title-row { flex-wrap: wrap; }
-        .verify-title-row h3 { font-size: 16px; }
+        .verify-title-row h3 { font-size: 1rem; }
         .verify-subtitle { font-size: .875rem; line-height: 1.5; }
         .verify-header-actions { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-        .verify-header-actions .v-btn { min-height: 40px; border-radius: 11px; font-size: 13px; }
+        .verify-header-actions .v-btn { min-height: 40px; border-radius: 11px; font-size: var(--text-detail); }
         .verify-header-actions:has(.show-project-check) { display: flex; }
         .verify-header-actions:has(.show-project-check) .v-btn { flex: 1 1 auto; height: auto; white-space: normal; }
 
@@ -1945,7 +1922,7 @@
         .pair-field input, .pair-field select, .command-input, .feedback-input {
             height: 44px;
             border-radius: 11px;
-            font-size: 14px;
+            font-size: var(--text-panel);
         }
         .pair-output { flex-direction: column; align-items: stretch; }
         .pair-output .v-btn { height: 40px; }
@@ -1960,10 +1937,10 @@
         }
         .node-pills::-webkit-scrollbar,
         .runs-tabs::-webkit-scrollbar { display: none; }
-        .node-chip { flex: none; height: 36px; padding: 0 12px; font-size: 12.5px; }
+        .node-chip { flex: none; height: 36px; padding: 0 12px; font-size: var(--text-detail); }
 
         .launch-row { flex-direction: column; align-items: stretch; gap: 8px; }
-        .launch-row .v-btn { height: 44px; border-radius: 11px; font-size: 14px; font-weight: 600; }
+        .launch-row .v-btn { height: 44px; border-radius: 11px; font-size: var(--text-panel); font-weight: 600; }
 
         .runs-tabs { scrollbar-width: none; -webkit-overflow-scrolling: touch; }
         .run-tab { min-height: 44px; padding: 0 12px; border-radius: 10px; }
@@ -1973,38 +1950,14 @@
         .job-card { padding: 13px; border-radius: 12px; }
         .screenshot-thumb { max-width: 100%; width: 100%; }
         .screenshot-thumb img { height: 152px; }
-        .v-btn-sm { height: 36px; padding: 0 12px; font-size: 12.5px; border-radius: 9px; }
+        .v-btn-sm { height: 36px; padding: 0 12px; font-size: var(--text-button); border-radius: var(--button-radius); }
 
         .approval-bar { flex-direction: column; align-items: stretch; gap: 10px; padding-top: 12px; }
         .feedback-input { width: 100%; min-width: 0; }
         .approval-buttons { display: grid; grid-template-columns: 1fr 1.5fr; gap: 8px; width: 100%; }
-        .approval-buttons .v-btn { height: 44px; border-radius: 12px; font-size: 13.5px; font-weight: 600; }
+        .approval-buttons .v-btn { height: 44px; border-radius: 12px; font-size: var(--text-panel); font-weight: 600; }
     }
 
-    .verify-lightbox {
-        position: fixed;
-        inset: 0;
-        z-index: 1200;
-        background: rgba(2, 6, 23, 0.78);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
-    }
-    .lightbox-inner {
-        max-width: min(92vw, 1100px);
-        max-height: 88vh;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding: 12px;
-        border-radius: 12px;
-        background: var(--surface);
-        border: 1px solid var(--hairline);
-        color: var(--content);
-    }
-    .lightbox-bar { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
-    .lightbox-inner img { max-width: 100%; max-height: 76vh; object-fit: contain; border-radius: 8px; }
 
     .pair-card {
         display: grid;
@@ -2113,7 +2066,7 @@
         overflow-wrap: anywhere;
     }
     .invite-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-    .worker-code { font: 650 24px var(--font-code, monospace); letter-spacing: .12em; user-select: all; }
+    .worker-code { font: 650 1.5rem var(--font-code, monospace); letter-spacing: .12em; user-select: all; }
     .pair-address { user-select: all; font-size: 0.90625rem; overflow-wrap: anywhere; }
     .code-clock { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 0.875rem; }
     .invite-line button, .code-clock { margin-inline-start: auto; }
@@ -2131,7 +2084,7 @@
         .pair-form > button { align-self: stretch; }
         .verify-title-group { flex-basis: auto; }
         .invite-next { min-height: 0; }
-        .os-options label { min-height: 44px; font-size: 12px; gap: 3px; padding-inline: 2px; }
+        .os-options label { min-height: 44px; font-size: var(--text-caption); gap: 3px; padding-inline: 2px; }
         .verify-workbench .v-btn { min-height: 44px; }
     }
     .os-options label { transition: background 140ms ease, box-shadow 140ms ease; }
@@ -2139,16 +2092,16 @@
     @keyframes invite-reveal { from { opacity: .6; transform: translateY(3px); } }
     .step-line, .task-types { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .step-line, .nodes-strip { padding-bottom: 12px; border-bottom: 1px solid var(--glass-rim); }
-    .nodes-launch-bar strong { font-size: 13px; }
+    .nodes-launch-bar strong { font-size: var(--text-detail); }
     .nodes-launch-bar .node-pills { width: 100%; flex-wrap: wrap; }
     .node-pills .node-chip { border-radius: 10px; height: auto; flex-wrap: wrap; padding: 10px; max-width: 100%; overflow-wrap: anywhere; }
-    .nodes-launch-bar textarea.command-input { font: inherit; font-size: 13px; resize: vertical; min-height: 58px; padding: 10px; flex: none; }
+    .nodes-launch-bar textarea.command-input { font: inherit; font-size: var(--text-detail); resize: vertical; min-height: 58px; padding: 10px; flex: none; }
     .nodes-launch-bar .command-input { width: 100%; box-sizing: border-box; min-height: 38px; }
     .task-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
     .task-field { min-width: 0; display: grid; gap: 6px; }
     .task-field > span, .launch-note, .reuse-row { font-size: .875rem; color: var(--content); }
     .task-field > span { display: flex; align-items: end; justify-content: space-between; gap: 8px; }
-    .task-field small { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
+    .task-field small { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: var(--text-caption); }
     .task-fields .command-input { height: auto; width: 100%; line-height: 1.5; }
     .task-fields .command-input[aria-invalid="true"] { border-color: var(--danger); }
     .launch-note.invalid { color: var(--danger); }
@@ -2157,12 +2110,12 @@
     .launch-row > .launch-note { flex: 1 1 170px; }
     .verify-header .verify-header-actions button:only-child { grid-column: 1 / -1; }
     .verify-workbench, .results-header { scroll-margin-top: 80px; }
-    .results-header { font-size: 14px; margin: 4px 0 0; line-height: 1.45; }
+    .results-header { font-size: var(--text-panel); margin: 4px 0 0; line-height: 1.45; }
     .reuse-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
     .reuse-row span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     .reuse-row.assigned span { white-space: pre-wrap; overflow-wrap: anywhere; }
     .node-pills .node-chip { text-align: start; justify-content: flex-start; }
-    .node-pills .node-slots { width: 100%; font-size: 12px; line-height: 1.5; }
+    .node-pills .node-slots { width: 100%; font-size: var(--text-caption); line-height: 1.5; }
     .pair-field select { appearance: auto; }
     .nodes-launch-bar { scroll-margin-top: 76px; }
     @container (max-width: 620px) {
@@ -2172,6 +2125,6 @@
         .launch-row button, .node-pills .node-chip { width: 100%; }
         .task-types { width: 100%; }
         .task-types button { flex: 1; }
-        .pair-form .pair-field select { font-size: 14px; }
+        .pair-form .pair-field select { font-size: var(--text-panel); }
     }
 </style>

@@ -116,6 +116,7 @@ struct AppleNotificationCenterView: View {
         }
         .background(MacPageBackground())
         .task { await store.refresh() }
+        .onCoreChange([.notifications]) { Task { await store.refresh() } }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacNotificationsDidChange)) { _ in Task { await store.refresh() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await store.refresh() } }
         .onChange(of: filter) { _, _ in selection = nil; compactDetailIsPresented = false }
@@ -486,7 +487,7 @@ struct AppleNotificationCenterView: View {
                     if let errorMessage = loadError ?? operationError {
                         Section {
                             HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color("NolaWarning"))
                                 Text(errorMessage).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                                 if loadError != nil {
                                     Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry")) {

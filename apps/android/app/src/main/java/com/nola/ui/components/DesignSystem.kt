@@ -1,5 +1,6 @@
 package com.nola.ui.components
 
+import android.text.format.DateUtils
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -13,10 +14,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.mapSaver
@@ -43,59 +40,53 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.nola.R
 import com.nola.ui.theme.NolaContinuousShape
+import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.nolaSurface
 
 // Design Tokens — matching iOS DesignSystem.swift
 val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
 
-internal val nolaAccentColors = linkedMapOf(
-    "red" to Color(0xFFC63746), "orange" to Color(0xFFC05011), "yellow" to Color(0xFF997009),
-    "green" to Color(0xFF178255), "teal" to Color(0xFF0F8080), "blue" to Color(0xFF2563EB),
-    "purple" to Color(0xFF7144C6), "pink" to Color(0xFFBD357D),
-)
-
 /** Keep all tap targets intact and rows balanced as the editor changes width. */
 @Composable
-internal fun NolaAccentPicker(
-    selected: String,
+internal fun NolaIdentityColorPicker(
+    selected: NolaIdentityColor,
     enabled: Boolean,
     tag: String,
-    label: @Composable (String) -> String,
-    onSelect: (String) -> Unit,
+    onSelect: (NolaIdentityColor) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val touch = 48.dp
-        val count = nolaAccentColors.size
+        val count = NolaIdentityColor.entries.size
         val capacity = (maxWidth / touch).toInt().coerceIn(1, count)
         val columns = (capacity downTo 1).first { count % it == 0 }
-        val rows = remember(columns) { nolaAccentColors.entries.chunked(columns) }
+        val rows = remember(columns) { NolaIdentityColor.entries.chunked(columns) }
         Column(Modifier.fillMaxWidth().selectableGroup()) {
             for (row in rows) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    for ((id, color) in row) key(id) {
-                        val name = label(id)
-                        val active = selected == id
+                    for (color in row) key(color) {
+                        val name = stringResource(color.label)
+                        val active = selected == color
                         val interaction = remember { MutableInteractionSource() }
                         val progress by animateFloatAsState(
                             if (active) 1f else 0f, nolaTween(NolaMotion.controlState), label = "accent selection",
                         )
                         Box(
-                            Modifier.size(touch).testTag("$tag.$id").clip(CircleShape)
+                            Modifier.size(touch).testTag("$tag.${color.key}").clip(CircleShape)
                                 .semantics { contentDescription = name }
                                 .selectable(
                                     selected = active, enabled = enabled, role = Role.RadioButton,
                                     interactionSource = interaction, indication = null,
-                                ) { if (!active) onSelect(id) },
+                                ) { if (!active) onSelect(color) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 Modifier.size(38.dp).nolaTactilePress(interaction)
                                     .border(2.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = progress), CircleShape)
-                                    .padding(4.dp).background(color, CircleShape),
+                                    .padding(4.dp).background(color.solid, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    Icons.Filled.Check, null, tint = if (color.luminance() > 0.3f) Color.Black else Color.White,
+                                    NolaIcons.Check, null, tint = Color.White,
                                     modifier = Modifier.size(18.dp).graphicsLayer {
                                         alpha = progress
                                         scaleX = 0.8f + 0.2f * progress
@@ -239,7 +230,7 @@ fun NolaDisclosureChevron(
 ) {
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, disclosureTween(reasoning), label = "reply-disclosure-chevron")
     Icon(
-        Icons.Filled.ExpandMore, contentDescription = contentDescription,
+        NolaIcons.ChevronDown, contentDescription = contentDescription,
         modifier = modifier.graphicsLayer { rotationZ = rotation },
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -251,43 +242,39 @@ fun nolaDisclosureEnter(reasoning: Boolean = false): EnterTransition =
 fun nolaDisclosureExit(reasoning: Boolean = false): ExitTransition =
     fadeOut(disclosureTween(reasoning)) + shrinkVertically(disclosureTween(reasoning), shrinkTowards = Alignment.Top)
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The one header of a page opened from another page: back, title, then what the page can do. "+" is always last. */
 @Composable
 fun NolaTopAppBar(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
-    titleStyle: TextStyle? = null,
-    windowInsets: WindowInsets = WindowInsets(0),
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    TopAppBar(
-        modifier = modifier,
-        windowInsets = windowInsets,
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            titleContentColor = MaterialTheme.colorScheme.onBackground,
-            navigationIconContentColor = MaterialTheme.colorScheme.primary,
-            actionIconContentColor = MaterialTheme.colorScheme.primary,
-        ),
-        title = {
-            Column {
-                Text(title, style = titleStyle ?: MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        },
-        navigationIcon = {
-            if (onBack != null) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(painterResource(R.drawable.nola_back), stringResource(R.string.common_back), modifier = Modifier.size(20.dp))
-                }
-            }
-        },
-        actions = actions,
-    )
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .padding(start = if (onBack == null) nolaPageGutter() else 4.dp, end = nolaPageGutter() - 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onBack != null) IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            Icon(painterResource(R.drawable.nola_back), stringResource(R.string.common_back), Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        actions()
+    }
+}
+
+/** "Just now", then the platform's relative time. */
+@Composable
+internal fun nolaRelativeTime(timestampMs: Long): String {
+    val now = System.currentTimeMillis()
+    return if (now - timestampMs in 0 until DateUtils.MINUTE_IN_MILLIS) stringResource(R.string.host_time_just_now)
+    else DateUtils.getRelativeTimeSpanString(timestampMs, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
 }
 
 @Composable
@@ -340,46 +327,13 @@ fun NolaPage(
 }
 
 @Composable
-fun NolaPageHeader(
-    icon: ImageVector? = null,
-    title: String,
-    subtitle: String? = null,
-    modifier: Modifier = Modifier,
-    compactTrailing: Boolean = false,
-    trailing: @Composable (() -> Unit)? = null,
-) {
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val stackAction = !compactTrailing && trailing != null && (maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.5f)
-        Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (icon != null) {
-                    Box(
-                        Modifier
-                            .size(38.dp)
-                            .nolaSurface(radius = 12.dp, border = NolaColors.hairlineBorder),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface) }
-                    Spacer(Modifier.width(NolaSpacing.md))
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (!stackAction) trailing?.invoke()
-            }
-            if (stackAction) Box(Modifier.align(Alignment.End)) { trailing?.invoke() }
-        }
-    }
-}
-
-@Composable
 fun NolaCard(modifier: Modifier = Modifier, plain: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val cardBorder = if (isDark) Color.White.copy(alpha = 0.105f) else Color.Black.copy(alpha = 0.075f)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .nolaSurface(radius = 20.dp, raised = !plain, border = cardBorder)
+            .nolaSurface(radius = NolaRadius.card, raised = !plain, border = cardBorder)
             .padding(16.dp),
     ) { Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.md), content = content) }
 }
@@ -391,7 +345,7 @@ fun NolaCardCompact(modifier: Modifier = Modifier, content: @Composable ColumnSc
     Box(
         modifier
             .fillMaxWidth()
-            .nolaSurface(radius = 18.dp, border = cardBorder)
+            .nolaSurface(radius = NolaRadius.panel, border = cardBorder)
             .padding(14.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm), content = content)
@@ -438,11 +392,6 @@ fun NolaSectionTitle(icon: ImageVector? = null, title: String, modifier: Modifie
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .background(MaterialTheme.colorScheme.onSurfaceVariant, CircleShape),
-        )
         Text(
             title,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -457,7 +406,7 @@ fun NolaSectionTitle(icon: ImageVector? = null, title: String, modifier: Modifie
 internal fun NolaSetupRow(
     icon: ImageVector, title: String, detail: String?, modifier: Modifier = Modifier,
     trailing: @Composable () -> Unit = {
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(NolaIcons.Chevron, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     },
 ) {
     Row(
@@ -487,7 +436,7 @@ internal fun NolaEmptyAction(
 ) {
     val interaction = remember { MutableInteractionSource() }
     Button(
-        onClick = onClick, enabled = enabled, interactionSource = interaction, shape = CircleShape,
+        onClick = onClick, enabled = enabled, interactionSource = interaction, shape = NolaDialogTokens.buttonShape,
         border = nolaPrimaryButtonBorder(enabled), colors = nolaPrimaryButtonColors(), elevation = nolaFlatButtonElevation(),
         modifier = modifier.heightIn(min = 48.dp).nolaTactilePress(interaction, NolaMotion.tactileRowScale),
     ) {
@@ -575,7 +524,7 @@ fun NolaHeroCard(
 fun NolaPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val interactionSource = remember { MutableInteractionSource() }
     Button(
-        onClick = onClick, enabled = enabled, interactionSource = interactionSource, shape = CircleShape,
+        onClick = onClick, enabled = enabled, interactionSource = interactionSource, shape = NolaDialogTokens.buttonShape,
         border = nolaPrimaryButtonBorder(enabled), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
         colors = nolaPrimaryButtonColors(), elevation = nolaFlatButtonElevation(),
         modifier = modifier.fillMaxWidth().nolaTactilePress(interactionSource, NolaMotion.tactileRowScale).heightIn(min = 48.dp),
@@ -584,9 +533,9 @@ fun NolaPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Mo
 
 // Liquid Obsidian & Porcelain Dialog / Popup / Button System
 object NolaDialogTokens {
-    val shape = RoundedCornerShape(20.dp)
-    val buttonShape = RoundedCornerShape(12.dp)
-    val optionShape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(NolaRadius.card)
+    val buttonShape = RoundedCornerShape(NolaRadius.md)
+    val optionShape = RoundedCornerShape(NolaRadius.md)
     val sheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     val containerColor: Color @Composable get() = MaterialTheme.colorScheme.surface
     val borderColor: Color @Composable get() = MaterialTheme.colorScheme.outlineVariant
@@ -637,17 +586,6 @@ fun nolaChoiceChipBorder(enabled: Boolean = true, selected: Boolean = false) = F
     enabled = enabled, selected = selected, borderColor = NolaColors.glassBorder,
     selectedBorderColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.24f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
     borderWidth = 1.dp, selectedBorderWidth = 1.dp,
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun nolaSegmentedButtonColors() = SegmentedButtonDefaults.colors(
-    activeContainerColor = if (NolaColors.isDark) Color(0xFF2C2C2E) else MaterialTheme.colorScheme.primaryContainer,
-    activeContentColor = if (NolaColors.isDark) Color(0xFFF5F5F7) else MaterialTheme.colorScheme.onPrimaryContainer,
-    activeBorderColor = if (NolaColors.isDark) Color.White.copy(alpha = 0.20f) else MaterialTheme.colorScheme.outlineVariant,
-    inactiveContainerColor = if (NolaColors.isDark) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
-    inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
 )
 
 @Composable

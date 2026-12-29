@@ -13,10 +13,11 @@
     let cachedPluginHooksEnabled = false;
     let cachedExternalAgentMcpBridgeEnabled = true;
     let cachedHooksCount = 0;
-    let cachedAppVersion = '2.0.0';
+    let cachedAppVersion = '';
 </script>
 
 <script lang="ts">
+    import { externalAgents } from '../lib/externalAgents';
     import { appearance, readingFont, uiFont } from '../lib/appearance';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -33,7 +34,8 @@
     const hostedInWorkspace = Boolean(pageLocation.key);
     $effect(() => { if (pageLocation.active()) untrack(resize); });
     import { onMount, untrack, tick } from 'svelte';
-    import { settingsCategories as categories, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
+    import { workspaceDestinations } from '../lib/workspaceDestinations';
+    import { settingsCategories as categories, settingsCategoryIcons as categoryIcons, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
@@ -47,6 +49,7 @@
     import { readWebPreferences, writeWebPreferences, type FontScale, type SendShortcutMode } from '../lib/webPreferences';
     import type { V2ReasoningEffort } from '../lib/v2Chat';
     import { autoCompactPresets as BASE_AUTO_COMPACT_OPTIONS, autoArchivePresets as BASE_AUTO_ARCHIVE_OPTIONS } from '../lib/corePresentationPolicy';
+    import { onCoreChange } from '../lib/changes';
     import { refreshCorePreferences, saveCorePreference } from '../lib/corePreferences';
     let webPrefs = $state(readWebPreferences());
     let generalPrefError = $state('');
@@ -208,42 +211,54 @@
             if (!disposed) externalAgentMcpBridgeBusy = false;
         }
     }
+    const agentKeys = ['autoCompactTriggerPercent', 'defaultExecutionBackend', 'defaultReasoningEffort'] as const;
+    const generalKeys = ['conversationAutoArchiveDays', 'groupConversationsByWorkspace'] as const;
     function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
-        if (key === 'autoCompactTriggerPercent' && typeof value === 'number') {
+        const agentKey = agentKeys.find(item => item === key), generalKey = generalKeys.find(item => item === key);
+        if (agentKey) {
             agentPrefError = '';
-            void saveCorePreference('autoCompactTriggerPercent', value).catch(() => {
+            void saveCorePreference(agentKey, value as never).catch(() => {
                 if (!disposed) agentPrefError = t($locale, 'settings.writeFailed');
             });
-        } else if (key === 'conversationAutoArchiveDays' && typeof value === 'number') {
+        } else if (generalKey) {
             generalPrefError = '';
-            void saveCorePreference('conversationAutoArchiveDays', value).catch(() => {
-                if (!disposed) generalPrefError = t($locale, 'settings.writeFailed');
-            });
-        } else if (key === 'groupConversationsByWorkspace' && typeof value === 'boolean') {
-            generalPrefError = '';
-            void saveCorePreference('groupConversationsByWorkspace', value).catch(() => {
+            void saveCorePreference(generalKey, value as never).catch(() => {
                 if (!disposed) generalPrefError = t($locale, 'settings.writeFailed');
             });
         } else {
             webPrefs = writeWebPreferences({ [key]: value });
         }
     }
+    async function loadAgentSettings() {
+        // An edit made during this read wins over its answer.
+        hookSettingsChanged = hookListChanged = bridgeChanged = false;
+        const res = await api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; external_agent_mcp_bridge_enabled?: boolean; hooks_count?: number }>('/api/agent/settings');
+        if (disposed || !res) return;
+        if (!hookSettingsChanged) {
+            if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
+            if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
+        }
+        if (!bridgeChanged && typeof res.external_agent_mcp_bridge_enabled === 'boolean') {
+            externalAgentMcpBridgeEnabled = res.external_agent_mcp_bridge_enabled;
+            cachedExternalAgentMcpBridgeEnabled = externalAgentMcpBridgeEnabled;
+        }
+        if (!hookListChanged && typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
+    }
+    onCoreChange(['settings'], loadAgentSettings, () => hooksBusy || externalAgentMcpBridgeBusy);
     let confirmation: ConfirmationDialog;
     let disposed = false;
     let appVersion = $state(cachedAppVersion);
     const platformLabel = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
         ? (navigator.userAgent.includes('Windows') ? 'Windows' : navigator.userAgent.includes('Mac') ? 'macOS' : 'Desktop')
         : 'Web';
-    const categoryIcons = {
-        general: 'settings', providers: 'models', agent: 'person', hooks: 'link',
-        permissions: 'shield', messaging: 'chat', connections: 'host', diagnostics: 'execution', about: 'info',
-    } as const satisfies Record<Category, string>;
     const settingsGroups: ReadonlyArray<{ id: string; titleKey: string; items: readonly Category[]; pinnedBottom?: boolean }> = [
         { id: 'application', titleKey: 'settings.category.general', items: ['general'] },
         { id: 'intelligence', titleKey: 'models.title', items: ['providers', 'agent', 'hooks'] },
         { id: 'workspace', titleKey: 'settings.group.workspace', items: ['permissions', 'messaging', 'connections'] },
         { id: 'system', titleKey: 'settings.group.system', items: ['diagnostics', 'about'], pinnedBottom: true },
     ];
+    // On a phone, models and data have tabs of their own.
+    const managedHere = ['/bots', '/capabilities', '/automations'];
     let selected = $state<Category>('general');
     const mobileCategories = categories.filter(category => category !== 'providers' && category !== 'connections');
     let narrow = $state(window.innerWidth <= 760);
@@ -334,7 +349,7 @@
         });
         const onPrefsChanged = () => { webPrefs = readWebPreferences(); };
         window.addEventListener('nola:preferences-changed', onPrefsChanged);
-        void refreshCorePreferences('compaction').catch(() => {
+        void Promise.all([refreshCorePreferences('compaction'), refreshCorePreferences('assistant')]).catch(() => {
             if (!disposed && !agentPrefError) agentPrefError = t($locale, 'settings.readFailed');
         });
         void loadUserHooks();
@@ -346,20 +361,7 @@
                 }
             })
             .catch(() => {});
-        void api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; external_agent_mcp_bridge_enabled?: boolean; hooks_count?: number }>('/api/agent/settings')
-            .then(res => {
-                if (disposed || !res) return;
-                if (!hookSettingsChanged) {
-                    if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
-                    if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
-                }
-                if (!bridgeChanged && typeof res.external_agent_mcp_bridge_enabled === 'boolean') {
-                    externalAgentMcpBridgeEnabled = res.external_agent_mcp_bridge_enabled;
-                    cachedExternalAgentMcpBridgeEnabled = externalAgentMcpBridgeEnabled;
-                }
-                if (!hookListChanged && typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
-            })
-            .catch(() => { if (!disposed && !agentPrefError) agentPrefError = t($locale, 'settings.readFailed'); });
+        void loadAgentSettings().catch(() => { if (!disposed && !agentPrefError) agentPrefError = t($locale, 'settings.readFailed'); });
         void refreshCorePreferences('conversations').catch(() => {
             if (!disposed && !generalPrefError) generalPrefError = t($locale, 'settings.readFailed');
         });
@@ -374,7 +376,7 @@
 <svelte:window onresize={resize} onpopstate={restoreSection} />
 <ConfirmationDialog bind:this={confirmation} />
 <div class="settings-container">
-{#if narrow && !overview}<div class="settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
+{#if narrow && !overview}<div class="mobile-back settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
 {#if !hostedInWorkspace || narrow}
 <header class="page-header" class:mobile-root-heading={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
 {:else}
@@ -387,14 +389,14 @@
             {#each mobileCategories as category (category)}
                 <a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}>
                     <PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span>
-                    <span class="settings-chevron" aria-hidden="true">›</span>
+                    <span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                 </a>
             {/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
-            <a href="/bots"><PrototypeIcon name="person" /><span><strong>{t($locale, 'shell.nav.bots')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
-            <a href="/capabilities"><PrototypeIcon name="puzzle" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
-            <a href="/scheduled-actions"><PrototypeIcon name="automation" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            {#each workspaceDestinations.filter(item => managedHere.includes(item.path)) as { path, aliases, icon, labelKey } (path)}
+                <a href={aliases?.find(alias => alias === '/scheduled-actions') ?? path}><PrototypeIcon name={icon} /><span><strong>{t($locale, labelKey)}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
+            {/each}
         </nav>
     </div>
     {/if}
@@ -471,7 +473,8 @@
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
                 <label>{t($locale, 'settings.agentDefaults.executionBackend')}
                     <select value={webPrefs.defaultExecutionBackend} onchange={e => updateWebPref('defaultExecutionBackend', e.currentTarget.value)}>
-                        {#each ([['nola', 'Nola'], ['codex', 'Codex'], ['claude_code', 'Claude Code'], ['antigravity', 'Antigravity CLI'], ['opencode', 'OpenCode'], ['dsh', 'DeepSeek Harness'], ['cursor_agent', 'Cursor Agent'], ['kimi_code', 'Kimi Code'], ['qwen_code', 'Qwen Code'], ['copilot_cli', 'GitHub Copilot CLI'], ['goose', 'Goose']] as const) as [val, label]}<option value={val}>{label}</option>{/each}
+                        <option value="nola">Nola</option>
+                        {#each externalAgents as { id, name } (id)}<option value={id}>{name}</option>{/each}
                     </select>
                 </label>
                 <label class="preference-switch-row">
@@ -614,7 +617,7 @@
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .settings-layout.hosted-in-workspace { padding-top: 16px; }
     .settings-panels {
-        width: 100%; max-width: 820px; min-width: 0; justify-self: center; align-self: stretch;
+        width: 100%; min-width: 0; align-self: stretch;
         display: flex; flex-direction: column;
     }
     .settings-panels .section-title {
@@ -623,6 +626,9 @@
         font-size: 1.0625rem; font-weight: 600; line-height: 1.4;
     }
     .settings-panels .section-title :global(svg) { color: var(--muted); }
+    /* One text scale for every group: rows, then headings, then explanations. */
+    .settings-panels :global(.card :is(h2, h3)) { font-size: var(--text-section); font-weight: 600; line-height: 1.4; }
+    .settings-panels :global(.card p) { font-size: var(--text-panel); }
     .settings-panels > .settings-grouped :global(.card) {
         background: var(--group-bg); border: 0; border-radius: var(--panel-radius);
         box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
@@ -645,7 +651,7 @@
         margin: -2px 0 10px; font-size: var(--text-panel); line-height: 1.45;
     }
     .preference-hint {
-        color: var(--content); margin: 0 0 12px; line-height: 1.5;
+        color: var(--muted); margin: 0 0 12px; line-height: 1.5;
         font-size: var(--text-panel); text-wrap: pretty; overflow-wrap: anywhere;
     }
     .preferences-card > :global(label select) {
@@ -667,7 +673,7 @@
         }
     }
     .settings-notifications :global(.card) { padding: 16px; gap: 10px; }
-    .settings-notifications :global(label:not(.num-field)) { min-height: 44px; padding-block: 4px; border-top: 1px solid var(--row-divider); }
+    .settings-notifications :global(label:not(.num-field)) { min-height: 44px; padding: 4px 0; border-radius: 0; border-top: 1px solid var(--row-divider); }
     .settings-notifications :global(.actions) { justify-content: flex-start; gap: 10px; padding-top: 4px; }
     .settings-notifications :global(.core-policy) { gap: 4px; padding-top: 14px; border-top: 1px solid var(--hairline); }
     .settings-notifications :global(.core-policy .rate-grid) { margin-top: 8px; gap: 12px; }
@@ -677,22 +683,22 @@
     .hooks-list{list-style:none;margin:4px 0 8px;padding:0;display:grid;gap:6px}
     .hook-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;background:color-mix(in srgb,var(--content) 4%,transparent)}
     .hook-item-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
-    .hook-badge{font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--accent-subtle);color:var(--content)}
-    .hook-matcher,.hook-cmd{font-family:var(--font-code,monospace);font-size:12px;word-break:break-all}
-    .danger-link{border:0;border-radius:6px;background:transparent;color:var(--danger-button-text, var(--danger));font-size:12.5px;padding:4px 8px;cursor:pointer;transition:background-color var(--motion-fast) ease}
+    .hook-badge{font-size:var(--text-micro);font-weight:600;padding:2px 7px;border-radius:999px;background:var(--accent-subtle);color:var(--content)}
+    .hook-matcher,.hook-cmd{font-family:var(--font-code,monospace);font-size:var(--text-caption);word-break:break-all}
+    .danger-link{border:0;border-radius:6px;background:transparent;color:var(--danger-button-text, var(--danger));font-size:var(--text-detail);padding:4px 8px;cursor:pointer;transition:background-color var(--motion-fast) ease}
     .danger-link:hover:not(:disabled){background:var(--danger-hover-bg, var(--danger-bg))}
-    .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-top:12px;display:grid;gap:10px}
+    .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-block:12px;display:grid;gap:10px}
     .hook-add-form label:not(.preference-switch-row){display:grid;gap:6px}
-    .hook-add-form label.preference-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding-block:4px}
+    .hook-add-form label.preference-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding:4px 0}
     .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
     .about-card,.about-me-card{padding:16px 18px !important}
     .about-dl{margin:0;display:grid;grid-template-columns:minmax(min-content,auto) minmax(0,1fr);gap:12px 16px;align-items:center}
-    .about-dl dt{color:var(--muted);font-size:13.5px}
+    .about-dl dt{color:var(--muted);font-size:var(--text-panel)}
     .about-dl dd{margin:0;font-size:var(--text-panel);overflow-wrap:anywhere}
     .about-dl a{color:var(--accent);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:3px}
     .about-dl a:hover{text-decoration-color:var(--accent)}
-    .about-creator{margin:8px 0 2px;font-size:14.5px;color:var(--content)}
-    .about-poem{margin-top:auto;padding:32px 4px 8px;background:transparent;text-align:center;color:var(--muted);opacity:0.88;font-size:13px;line-height:1.9;letter-spacing:0.02em}
+    .about-creator{margin:8px 0 2px;font-size:var(--text-section);color:var(--content)}
+    .about-poem{margin-top:auto;padding:32px 4px 8px;background:transparent;text-align:center;color:var(--muted);opacity:0.88;font-size:var(--text-detail);line-height:1.9;letter-spacing:0.02em}
     .about-poem p{margin:0}
     @media (pointer: coarse), (max-width: 760px) {
         .preferences-card > :global(label select), .danger-link { min-height: 44px; }
@@ -706,7 +712,7 @@
     }
     .settings-sidebar { position: sticky; top: 16px; min-width: 0; }
     .settings-sidebar [role=tablist] {
-        display: flex; flex-direction: column; gap: 18px; min-height: min(620px, calc(100dvh - 110px));
+        display: flex; flex-direction: column; gap: 18px; min-height: calc(100dvh - 110px);
     }
     .settings-group { display: flex; flex-direction: column; gap: 2px; }
     .settings-group.pinned-bottom { margin-top: auto; }
@@ -734,10 +740,8 @@
     .settings-overview a + a::before { content: ''; position: absolute; inset: 0 0 auto 48px; height: 1px; background: var(--row-divider); }
     .settings-overview a > span:not(.settings-chevron) { flex: 1; min-width: 0; display: grid; gap: 4px; }
     .settings-overview a:hover { background: var(--row-hover); }
-    .settings-overview strong { font-size: 16px; line-height: 22px; font-weight: 550; }
-    .settings-chevron { flex: none; color: var(--ink-muted, var(--muted)); font-size: 20px; line-height: 1; font-weight: 400; }
-    .settings-back { padding: 4px 16px 0; }
-    .settings-back button { min-height: 44px; padding: 4px; background: transparent; box-shadow: none; border: 0; display: flex; gap: 8px; align-items: center; }
+    .settings-overview strong { font-size: 1rem; line-height: 1.375rem; font-weight: 550; }
+    .settings-chevron { display: inline-flex; flex: none; color: var(--ink-muted); }
     @container settings (max-width: 720px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
         .settings-sidebar { position: static; }

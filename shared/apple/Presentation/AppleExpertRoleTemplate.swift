@@ -63,16 +63,20 @@ nonisolated struct AppleExpertRoleTemplate: Codable, Equatable, Identifiable, Se
     let prompt: String
     let toolPack: ToolPack
     let skills: [Skill]
+    var color: String? = nil
     enum CodingKeys: String, CodingKey {
-        case id, roleID = "role_id", name, description, prompt, toolPack = "tool_pack", skills
+        case id, roleID = "role_id", name, description, prompt, toolPack = "tool_pack", skills, color
     }
+    var identityColor: AppleIdentityColor { .init(core: color) }
     func localizedName(locale: Locale = .current) -> String { Self.localized(name, locale: locale) }
     func localizedDescription(locale: Locale = .current) -> String { Self.localized(description, locale: locale) }
 
-    fileprivate static func localized(_ values: [String: String], locale: Locale) -> String {
+    static func localized(_ values: [String: String], locale: Locale) -> String {
         let preferred = locale.identifier.replacingOccurrences(of: "_", with: "-")
         if let exact = values[preferred] { return exact }
         let language = preferred.split(separator: "-").first.map(String.init) ?? preferred
+        // "zh" alone is Simplified, so zh-TW and zh-HK have to be told apart first.
+        if language == "zh", locale.language.maximalIdentifier.contains("Hant"), let traditional = values["zh-Hant"] { return traditional }
         if let direct = values[language] { return direct }
         if let key = values.keys.sorted().first(where: { $0.split(separator: "-").first.map(String.init) == language }) {
             return values[key] ?? ""

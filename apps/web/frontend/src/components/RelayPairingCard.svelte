@@ -4,6 +4,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
     import { disconnectRelayTransport, isRelayTransportActive } from '../lib/relayTransport';
+    import RefreshButton from './RefreshButton.svelte';
 
     interface RelayNodeHealth {
         id: string;
@@ -226,7 +227,7 @@
 <section class="card relay-card" id="relay-pairing" aria-busy={loading || busy}>
     <div class="row between">
         <h2>{t($locale, 'settings.relay.title')}</h2>
-        <button type="button" disabled={loading || busy} onclick={load}>{t($locale, 'models.reload')}</button>
+        <RefreshButton {loading} disabled={busy} refresh={load} />
     </div>
     <p class="muted">{t($locale, 'settings.relay.subtitle')}</p>
 

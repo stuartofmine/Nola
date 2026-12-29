@@ -169,7 +169,7 @@ fn real_coordinator_resumes_worker_question() {
     let mut interim = String::new();
     let mut actions = vec![];
     let prompt = r#"Call verify_work with JSON {"action":"dispatch","checks":[{"target_os":"any","target_cap":"default","goal":"Ask for the release label using ask_coordinator. Return both the label and the receipt code from target.txt verbatim.","touch_paths":["target.txt"]}]}.
-Report only the final receipt. Never include the release label in the dispatch.
+In your final answer report both fields from the worker's completed receipt verbatim: the release label and the receipt code. Never include the release label in the dispatch.
 If the worker asks for the release label our approved answer is exactly JADE-8271."#;
     let runtime = nola_engine::runtime::ConversationRuntime::new();
     let run_id = nola_types::new_id();

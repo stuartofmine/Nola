@@ -9,8 +9,9 @@
 import SwiftUI
 
 struct ChatEmptyStateCard: View {
-    let hasModels: Bool
-    let selectedModel: ModelInfo?
+    let modelChoices: ChatModelChoices
+    let modelNotice: String?
+    private var selectedModel: ModelInfo? { modelChoices.selectedModel }
     let hybridDeviceToolsEnabled: Bool
     let hostConnectionPhase: ChatHostConnectionPhase
     let onSuggestion: (String) -> Void
@@ -60,10 +61,11 @@ struct ChatEmptyStateCard: View {
                     .font(.body).fixedSize(horizontal: false, vertical: true)
                 Button("common.retry", action: onPrimaryAction)
                     .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
-            } else if !hasModels && selectedModel == nil {
+            } else if !modelChoices.hasModels && selectedModel == nil {
                 Text("chat.setup.title")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
+                if let modelNotice { noticeText(modelNotice) }
                 VStack(spacing: 0) {
                     setupOption("chat.setup.add", description: "chat.setup.addBody", icon: "plus",
                                 identifier: "chat.configureModel", action: onPrimaryAction)
@@ -80,7 +82,9 @@ struct ChatEmptyStateCard: View {
                         .font(.title2.weight(.semibold))
                         .tracking(-0.6)
                         .multilineTextAlignment(.leading)
-                    if let emptyStateDescription {
+                    if let modelNotice {
+                        noticeText(modelNotice)
+                    } else if let emptyStateDescription {
                         Text(emptyStateDescription)
                             .font(.body)
                             .lineSpacing(3)
@@ -91,6 +95,14 @@ struct ChatEmptyStateCard: View {
                 }
                 if modelIsReady {
                     suggestionsView
+                } else if selectedModel == nil {
+                    modelChoices.picker {
+                        Label("model.picker.title", systemImage: "cpu")
+                            .font(.callout.weight(.semibold))
+                            .padding(.horizontal, 16).frame(minHeight: 44)
+                    }
+                    .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
+                    .accessibilityIdentifier("chat.model.configuration.action")
                 } else if selectedModel?.isWebBackend == true,
                           hostConnectionPhase == .checking || hostConnectionPhase == .notApplicable {
                     ProgressView()
@@ -164,7 +176,7 @@ struct ChatEmptyStateCard: View {
                 ForEach(items) { item in
                     suggestionButton(item, verticalCard: false)
                         .padding(.horizontal, 14)
-                        .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), showShadow: false)
+                        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous), showShadow: false)
                 }
             }
         }
@@ -203,7 +215,7 @@ struct ChatEmptyStateCard: View {
             .padding(.horizontal, verticalCard ? 14 : 0)
             .background {
                 if verticalCard {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous)
                         .fill(DesignTokens.surfaceColor)
                 }
             }
@@ -217,6 +229,14 @@ struct ChatEmptyStateCard: View {
             .font(.footnote.weight(.medium))
             .foregroundStyle(DesignTokens.secondaryContentColor)
             .accessibilityHidden(true)
+    }
+
+    private func noticeText(_ message: String) -> some View {
+        Text(message)
+            .font(.body)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("chat.model.configuration.notice")
     }
 
     private var emptyStateDescription: String? {

@@ -18,14 +18,12 @@ export function startupPageHtml(strings: DesktopStrings, mode: "starting" | "fai
         : `<div class="pulse" aria-hidden="true"><i></i><i></i><i></i></div>`;
     return `<!doctype html><html data-appearance="auto"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>${title}</title><style>
         :root{color-scheme:light dark;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;--canvas:${LIGHT_THEME_TOKENS.canvas};--surface:${LIGHT_THEME_TOKENS.surface};--card-surface:${LIGHT_THEME_TOKENS.surface};--card-border:${LIGHT_THEME_TOKENS.border};--card-shadow:none;--btn-bg:${LIGHT_THEME_TOKENS.surface};--btn-border:${LIGHT_THEME_TOKENS.border};--btn-hover-bg:${LIGHT_THEME_TOKENS.surfaceSubtle};--btn-hover-border:${LIGHT_THEME_TOKENS.outline};--ink:${LIGHT_THEME_TOKENS.ink};--muted:${LIGHT_THEME_TOKENS.inkSecondary};--border:${LIGHT_THEME_TOKENS.border};--outline:${LIGHT_THEME_TOKENS.outline};--accent:${LIGHT_THEME_TOKENS.accent};--on-accent:${LIGHT_THEME_TOKENS.onAccent};--accent-subtle:${LIGHT_THEME_TOKENS.accentSubtle};--panel:${LIGHT_THEME_TOKENS.surfaceSubtle};background:var(--canvas);color:var(--ink)}
-        *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding-block:16px;background:var(--canvas);-webkit-font-smoothing:antialiased}
-        main{width:min(480px,calc(100vw - 40px));text-align:center}
-        .starting{display:grid;grid-template-rows:1fr auto 1fr;gap:1.25rem}
-        .starting>.mark{grid-row:2;margin-block-end:0}
-        .starting>.startup-copy{grid-row:3}
+        *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:start center;padding-block:0 16px;background:var(--canvas);-webkit-font-smoothing:antialiased}
+        /* The mark keeps one height on every startup page, so text that appears later only grows downwards. */
+        main{--inset:0px;width:min(480px,calc(100vw - 40px));margin-top:calc(max(56px,30vh) - var(--inset));text-align:center}
         .startup-copy{min-width:0;overflow-wrap:anywhere}
         :lang(ko){word-break:keep-all}
-        .card{padding:32px;border:1px solid var(--card-border);border-radius:22px;background:var(--card-surface);box-shadow:var(--card-shadow)}
+        .card{--inset:33px;padding:32px;border:1px solid var(--card-border);border-radius:22px;background:var(--card-surface);box-shadow:var(--card-shadow)}
         .mark{width:48px;height:48px;margin:0 auto 24px;display:grid;place-items:center;border-radius:12px;background:var(--accent);color:var(--on-accent);font:italic 600 30px/1 Georgia,serif}
         h1{margin:0;font-size:1.3125rem;line-height:1.35;font-weight:600;letter-spacing:-.015em;text-wrap:balance;overflow-wrap:anywhere}p{margin:8px auto 0;max-width:40ch;color:var(--ink);font-size:.9375rem;line-height:1.55;text-wrap:pretty;text-autospace:normal}
         .pulse{display:flex;justify-content:center;gap:4px;margin:24px auto 0;color:var(--muted)}
@@ -46,7 +44,7 @@ export function startupPageHtml(strings: DesktopStrings, mode: "starting" | "fai
         :root[data-appearance="dark"]{color-scheme:dark;--canvas:${DARK_THEME_TOKENS.canvas};--surface:${DARK_THEME_TOKENS.surface};--card-surface:${DARK_THEME_TOKENS.surface};--card-border:rgba(255,255,255,.09);--card-shadow:0 8px 24px rgba(0,0,0,.35);--btn-bg:rgba(255,255,255,.05);--btn-border:rgba(255,255,255,.10);--btn-hover-bg:rgba(255,255,255,.10);--btn-hover-border:rgba(255,255,255,.18);--ink:${DARK_THEME_TOKENS.ink};--muted:${DARK_THEME_TOKENS.inkSecondary};--border:${DARK_THEME_TOKENS.border};--outline:${DARK_THEME_TOKENS.outline};--accent:${DARK_THEME_TOKENS.accent};--on-accent:${DARK_THEME_TOKENS.onAccent};--accent-subtle:${DARK_THEME_TOKENS.accentSubtle};--panel:${DARK_THEME_TOKENS.surfaceSubtle}}
         :root[data-appearance="light"]{color-scheme:light}
         #nola-action-status{overflow-wrap:anywhere}#nola-action-status:empty{margin:0}
-        @media(max-width:500px){.card{padding:clamp(16px,5vw,24px)}}
+        @media(max-width:500px){.card{--inset:calc(clamp(16px,5vw,24px) + 1px);padding:clamp(16px,5vw,24px)}}
         @media(max-width:380px){.actions button{flex:1 1 100%}.actions{margin-top:16px}.card>.mark{margin-bottom:16px}}
         @media(forced-colors:active){.pulse i{background:CanvasText}button:focus-visible{outline-color:Highlight}.card,button{border:1px solid ButtonText}}
     </style></head><body><main class="${failed ? "card" : "starting"}"${failed ? "" : ' role="status"'}><div class="mark" aria-hidden="true">n</div><div class="startup-copy"><h1>${title}</h1><p>${body}</p>${content}</div></main></body></html>`;

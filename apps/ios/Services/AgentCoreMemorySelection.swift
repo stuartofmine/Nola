@@ -24,6 +24,9 @@ nonisolated public enum CoreMemoryTokenAccounting: String, Codable, Sendable {
 
 nonisolated public enum CoreMemoryKind: String, Codable, Sendable {
     case preference, identity, decision, project, feedback, reference, other
+
+    /// Core knows more kinds than this projection. One of them must not fail a whole search.
+    public init(from decoder: Decoder) throws { self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other }
 }
 
 nonisolated public enum CoreMemoryProvenanceKind: String, Codable, Sendable {
@@ -31,6 +34,8 @@ nonisolated public enum CoreMemoryProvenanceKind: String, Codable, Sendable {
     case agentInference = "agent_inference"
     case toolResult = "tool_result"
     case imported, synced, other
+
+    public init(from decoder: Decoder) throws { self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other }
 }
 
 nonisolated public enum CoreMemoryNamespace: Codable, Equatable, Sendable {

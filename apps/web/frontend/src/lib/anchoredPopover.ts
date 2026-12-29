@@ -25,7 +25,8 @@ export function trackPopoverPosition(place: () => void, contents?: HTMLElement) 
 }
 
 /** Keep a details-owned action popup in the viewport and above content paint layers without 1-frame position jumps. */
-export function anchoredPopover(node: HTMLElement, preferredWidth = 320) {
+export function anchoredPopover(node: HTMLElement, size: number | { width?: number; height?: number } = {}) {
+    const { width: preferredWidth = 320, height: tallest = 280 } = typeof size === 'number' ? { width: size } : size;
     const owner = node.closest('details');
     const anchor = owner?.querySelector('summary');
     if (!owner || !anchor) return {};
@@ -49,10 +50,10 @@ export function anchoredPopover(node: HTMLElement, preferredWidth = 320) {
         const below = Math.max(0, edge - rect.bottom - 16);
         const above = Math.max(0, rect.top - top - 16);
         node.style.width = `${Math.min(preferredWidth, right - left - 24)}px`;
-        const needed = Math.min(280, node.scrollHeight + node.offsetHeight - node.clientHeight);
+        const needed = Math.min(tallest, node.scrollHeight + node.offsetHeight - node.clientHeight);
         const upward = below < needed && above > below;
         node.dataset.placement = upward ? 'top' : 'bottom';
-        node.style.maxHeight = `${Math.max(44, Math.min(280, upward ? above : below))}px`;
+        node.style.maxHeight = `${Math.max(44, Math.min(tallest, upward ? above : below))}px`;
         const x = Math.min(rect.right - node.offsetWidth, right - node.offsetWidth - 12);
         const y = upward ? rect.top - node.offsetHeight - 6 : rect.bottom + 6;
         node.style.left = `${Math.max(left + 12, x)}px`;

@@ -43,6 +43,7 @@ use nola_modules::{
 };
 use nola_store::{EventPage, Store, Vault};
 use nola_tools::{ BrowserManager, NativeBrowserBridge, PtyManager, ShellExecutionPipeline, ToolContext, };
+use nola_types::presentation::ConversationShelf;
 use nola_types::{
     new_id, now_ms, sha256_hex, HostCapabilities, PermissionProfile,
     PluginRecord, Session,
@@ -252,6 +253,7 @@ use tailcat::*;
 
 const MAX_CONCURRENT_SSE_REQUESTS: usize = 32;
 const MAX_CONCURRENT_API_REQUESTS: usize = 64;
+const MAX_CONCURRENT_FEED_REQUESTS: usize = 64;
 const MAX_CONCURRENT_CONTROL_REQUESTS: usize = 32;
 
 struct WebServerState {
@@ -286,6 +288,7 @@ struct WebServerState {
 enum RequestPool {
     Control,
     Sse,
+    Feed,
     Api,
 }
 
@@ -298,6 +301,8 @@ fn classify_request_pool(method: &Method, url: &str, accept_header: Option<&str>
     || (path.starts_with("/api/chat/conversations/") && (path.ends_with("/runtime-state") || path.ends_with("/runtime-snapshot") || path.ends_with("/handoff")
     || path.ends_with("/permission") || path.ends_with("/user-input") || path.ends_with("/device-tool")
     || path.contains("/approvals/") || path.contains("/questions/"))) { return RequestPool::Control; }
+    // Every open client parks one request here. It must never starve chat streams or reads.
+    if path == "/api/changes" { return RequestPool::Feed; }
     let accepts_sse = accept_header.is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
     let is_chat_turn_post = *method == Method::Post
         && path.starts_with("/api/chat/conversations/")
@@ -310,6 +315,7 @@ struct RequestLimiter {
     sse: AtomicUsize,
     api: AtomicUsize,
     control: AtomicUsize,
+    feed: AtomicUsize,
     max_sse: usize,
     max_api: usize,
     max_control: usize,
@@ -317,7 +323,7 @@ struct RequestLimiter {
 
 impl RequestLimiter {
     fn new(max_sse: usize, max_api: usize, max_control: usize) -> Arc<Self> {
-        Arc::new(Self { sse: AtomicUsize::new(0), api: AtomicUsize::new(0), control: AtomicUsize::new(0), max_sse, max_api, max_control, })
+        Arc::new(Self { sse: AtomicUsize::new(0), api: AtomicUsize::new(0), control: AtomicUsize::new(0), feed: AtomicUsize::new(0), max_sse, max_api, max_control, })
     }
 
     fn default_limits() -> Arc<Self> { Self::new(MAX_CONCURRENT_SSE_REQUESTS, MAX_CONCURRENT_API_REQUESTS, MAX_CONCURRENT_CONTROL_REQUESTS) }
@@ -325,6 +331,7 @@ impl RequestLimiter {
     fn counter_and_limit(&self, pool: RequestPool) -> (&AtomicUsize, usize) {
         match pool {
             RequestPool::Sse => (&self.sse, self.max_sse),
+            RequestPool::Feed => (&self.feed, MAX_CONCURRENT_FEED_REQUESTS),
             RequestPool::Api => (&self.api, self.max_api),
             RequestPool::Control => (&self.control, self.max_control),
         }
@@ -627,7 +634,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
         if let Some(ip) = advertised_ip {
             let announcement = crate::lan_discovery::LanHostAnnouncement {
                 host_id: host_id.clone(), name: crate::lan_discovery::local_host_display_name(), ip, port: bound_port,
-                version: "2.0.0".to_string(), tailcat: tailcat.ingress,
+                version: env!("CARGO_PKG_VERSION").to_string(), tailcat: tailcat.ingress,
             };
             let self_host = announcement.to_discovered_host();
             let advertiser = crate::lan_discovery::LanDiscoveryAdvertiser::start(announcement);
@@ -639,6 +646,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     if reconciled_runs > 0 || reconciled_tasks > 0 {
         eprintln!("[nola-web] INFO reconciled {reconciled_runs} orphaned run(s) and {reconciled_tasks} task(s) on startup");
     }
+    crate::continuity::finish_interrupted_turns(&store);
     let reconciled_orphans = reconcile_orphaned_paired_workers(&store);
     if reconciled_orphans > 0 {
         eprintln!("[nola-web] INFO reconciled {reconciled_orphans} orphaned paired run(s) from previous host process");
@@ -1047,7 +1055,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     match (method.clone(), path) {
         // --- Health, Session, Auth & Software Update ---
         (Method::Get, "/api/health") => reply(req, 200, &json!({
-            "ok": true, "version": "2.0.0", "service": "nola-v2", "mode": "web",
+            "ok": true, "version": env!("CARGO_PKG_VERSION"), "service": "nola-v2", "mode": "web",
             "host": { "id": host_id, "permissionProtocolVersion": 1 }
         })),
         (Method::Get, "/api/lan/hosts") => {
@@ -1058,7 +1066,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"ok": true, "hosts": hosts}));
         }
         (Method::Get, "/api/me") => reply(req, 200, &json!({
-            "authenticated": local_trust || req_authenticated, "hostId": host_id, "version": "2.0.0",
+            "authenticated": local_trust || req_authenticated, "hostId": host_id, "version": env!("CARGO_PKG_VERSION"),
             "workspaceRoot": suite.workspace_root.display().to_string()
         })),
         (Method::Get, "/api/web/session") => {
@@ -1070,7 +1078,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 "sessionAuthenticated": session_auth, "bearerAuthenticated": bearer_auth,
                 "localTrust": local_trust, "tailcatAvailable": tailcat.is_available(),
                 "transportIngress": if is_relay_ingress { "relay" } else if tailcat.ingress { "tailcat" } else { "direct" },
-                "desktopPlatform": desktop_platform, "hostId": host_id, "version": "2.0.0"
+                "desktopPlatform": desktop_platform, "hostId": host_id, "version": env!("CARGO_PKG_VERSION")
             }));
         }
         (Method::Get, "/api/relay/status") => {
@@ -1287,6 +1295,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
 
         // --- Dashboard, Home, Today, Activity, Results ---
+        (Method::Get, "/api/changes") => {
+            let cursor = parse_query_str(query, "cursor").map(|raw| percent_decode_path(&raw));
+            let wait_ms = parse_query_i64(query, "wait_ms").unwrap_or(0).clamp(0, crate::change_feed::MAX_HTTP_WAIT_MS as i64) as u64;
+            match crate::change_feed::wait(&store, &conversation_runtime, cursor.as_deref(), wait_ms) {
+                Ok(set) => reply(req, 200, &json!(set)),
+                Err(error) => reply(req, 500, &json!({"error": "change_feed_unavailable", "message": error.to_string()})),
+            }
+        }
         (Method::Get, "/api/home") => reply(req, 200, &build_dashboard_snapshot(&suite)),
         (Method::Get, "/api/workspace/today") => {
             let offset = parse_query_i64(query, "offset").unwrap_or(0).max(0) as usize;
@@ -1754,7 +1770,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/configuration") => {
             let id = conv_path_id(p, "/configuration");
             let paired_q = parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
-            match store.get_session(&id) {
+            match crate::runtime_state::get_session_case_insensitive(&store, &id) {
                 Ok(Some(sess)) => {
                     let conv = if !paired_q && parse_query_str(query, "header_only").as_deref() == Some("true") {
                         crate::web_api::session_header_json(&store, &sess)
@@ -1783,17 +1799,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let Some(key) = value.as_str().filter(|k| !k.is_empty() && k.len() <= 256) else {
                         return reply_err(req, 400, "invalid_pin_ids", crypto_tok);
                     };
-                    match store.get_session(key) {
+                    let created = match store.get_session(key) {
                         Ok(None) => continue,
-                        Ok(Some(_)) => {}
+                        Ok(Some(session)) => session.created_at_ms,
                         Err(_) => return reply_err(req, 500, "storage_error", crypto_tok),
-                    }
-                    let Ok(meta) = store.get_kv(&session_meta_key(key)) else {
+                    };
+                    let (Ok(meta), Ok(last_user)) = (store.get_kv(&session_meta_key(key)), store.last_user_message_at_ms(key)) else {
                         return reply_err(req, 500, "storage_error", crypto_tok);
                     };
                     let meta = meta.unwrap_or(Value::Null);
+                    let shelf = ConversationShelf::read(&meta, last_user, created);
                     pins.insert(key.to_string(), json!({
-                        "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
+                        "isPinned": shelf.pinned, "isArchived": shelf.archived, "idleSinceMs": shelf.idle_since_ms,
                         "configurationRevision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1)
                     }));
                 }
@@ -1803,7 +1820,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let apply_selection = |sess: &mut Session, sel: Option<&Value>| -> Value {
                     let Some(sel_obj) = sel.and_then(Value::as_object) else { return Value::Null; };
                     if sel_obj.str_or(&["kind"], "inherit") == "model" { if let Some(pid) = sel_obj.str_non_empty(&["profile_id"]) {
-                    if let Some((ep, m)) = pid.split_once(':') { sess.model_connection = Some(ep.to_string());
+                    if let Some((ep, m)) = crate::conversation_model::Selections::default().route(&store, pid) {
+                        sess.model_connection = Some(ep); sess.model_id = Some(m);
+                    } else if let Some((ep, m)) = pid.split_once(':') { sess.model_connection = Some(ep.to_string());
                     sess.model_id = Some(m.to_string()); } else { sess.model_id = Some(pid.to_string()); }
                     return json!(format!("configured:{pid}")); } } sess.model_connection = None; sess.model_id = None; Value::Null
                 };
@@ -1929,8 +1948,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match crate::runtime_state::configure_session(&store, conversation_runtime, &id, &config, create) {
                 Ok((sess, next_cfg_rev)) => {
                     let snapshot = conversation_configuration_json(&store, &sess);
-                    let resp_val = if paired && body.get("isPinned").is_some() {
-                        wrap_paired_result(&store, host_id, &body, json!({"conversation_id": id, "configurationRevision": next_cfg_rev, "isPinned": snapshot["isPinned"]}))
+                    let resp_val = if paired && (body.get("isPinned").is_some() || body.get("isArchived").is_some()) {
+                        wrap_paired_result(&store, host_id, &body, json!({"conversation_id": id, "configurationRevision": next_cfg_rev,
+                            "isPinned": snapshot["isPinned"], "isArchived": snapshot["isArchived"], "idleSinceMs": snapshot["idleSinceMs"]}))
                     } else if paired {
                         let perm = snapshot.str_or(&["permissionProfile"], "workspace_auto");
                         wrap_paired_result(&store, host_id, &body, paired_inactive_perm_cfg(&id, next_cfg_rev, perm, build_agent_settings_snapshot(&store, &suite)))
@@ -2159,25 +2179,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mobile_only = mobile_header
                 || parse_query_str(query, "mobile_only").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
             let tag = parse_query_str(query, "tag");
-            core_command(req, "bots_list", json!({"mobile_only": mobile_only, "tag": tag}));
+            core_command(req, "bots_list", json!({"mobile_only": mobile_only, "tag": tag, "web_client": true}));
         }
         (Method::Post, "/api/bots") => {
             if req_authenticated && (is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some()) {
                 return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
             }
-            core_err_msg(req, "bot_upsert", body);
+            core_err_msg(req, "bot_upsert", with_body_field(&body, "web_client", json!(true)));
         }
         (Method::Get, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
             let mobile_client = is_mobile_bot_client(&req, is_relay_ingress);
             let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
-            core_command(req, "bot_get", json!({"bot_id": bid, "mobile_client": mobile_client}));
+            core_command(req, "bot_get", json!({"bot_id": bid, "mobile_client": mobile_client, "web_client": true}));
         }
         (Method::Put | Method::Patch, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
             if req_authenticated && (is_relay_ingress || header_value(&req, "x-nola-mobile-auth").is_some()) {
                 return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
             }
             let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
-            let merged = with_body_field(&body, "id", json!(bid));
+            let merged = with_body_field(&with_body_field(&body, "id", json!(bid)), "web_client", json!(true));
             core_err_msg(req, "bot_upsert", merged);
         }
         (Method::Delete, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
@@ -2700,11 +2720,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace") => {
             let conv_id = conv_path_id(p, "/workspace");
-            let Some(mut sess) = store.get_session(&conv_id).ok().flatten() else {
-                return reply_err_msg(req, 404, "conversation_not_found", "Conversation not found", crypto_tok);
-            };
+            let paired = has_expected_host_id(&body);
+            if paired && body.str_any(&["expected_host_id"]) != Some(host_id) {
+                return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
+            }
             let raw_ws = body.str_any(&["workspace_root", "workspaceRoot", "path"]).map(str::trim).unwrap_or("");
-            let resolved = if raw_ws.is_empty() || raw_ws.eq_ignore_ascii_case("default") {
+            let reset = raw_ws.is_empty() || raw_ws.eq_ignore_ascii_case("default");
+            let resolved = if reset {
                 crate::web_api::host_effective_default_workspace(&store, &suite)
             } else {
                 match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
@@ -2712,14 +2734,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Err((code, message)) => return reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
                 }
             };
-            sess.workspace_root = resolved.display().to_string();
-            sess.updated_at_ms = now_ms();
-            if let Err(e) = store.upsert_session(&sess) {
-                return reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
-            }
-            crate::daemon::projection::append_projection_event(&store, "__conversations__", json!({"type": "invalidate_projection"}));
+            let sess = match crate::runtime_state::assign_workspace(
+                &store, &conv_id, resolved.display().to_string(), paired && !reset && handoff_key.is_none(),
+            ) {
+                Ok(sess) => sess,
+                Err((code, msg)) => return reply_err_msg(req, code_http_status(code), code, msg, crypto_tok),
+            };
             reply(req, 200, &json!({
-                "ok": true, "conversation_id": conv_id, "workspace_root": sess.workspace_root,
+                "ok": true, "conversation_id": sess.id, "workspace_root": sess.workspace_root,
                 "is_scratch_workspace": crate::web_api::is_scratch_workspace_path(&resolved)
             }));
         }
@@ -3554,6 +3576,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(_) => reply_err(req, 500, "storage_error", crypto_tok),
             }
         }
+        (Method::Get, "/api/settings/assistant") => core_command(req, "assistant_defaults", json!({})),
+        (Method::Patch, "/api/settings/assistant") => core_err_msg(req, "assistant_defaults_set", body),
         (Method::Get, "/api/settings/hooks") => {
             let user_hooks = nola_engine::hooks::read_user_hooks(suite.user_home.as_deref());
             let ws_root = crate::web_api::host_effective_default_workspace(&store, &suite);
@@ -4379,7 +4403,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
             }
-            match crate::daemon::rooms::directory_records(&store, &suite) {
+            match crate::daemon::rooms::directory_records(&store, &suite, true) {
                 Ok((rooms, experts)) => {
                     response["rooms"] = json!(rooms);
                     response["experts"] = Value::Array(experts);

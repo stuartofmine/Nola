@@ -52,43 +52,8 @@ nonisolated enum MacMarkdownTableSyntax {
 }
 
 enum MacMarkdownInlinePreprocessor {
-    private static let unparsedStrongRegex = try! NSRegularExpression(pattern: #"(?<!\\)\*\*(\S(?:[^\n]*?\S)?)\*\*"#)
     private static let autolinkProtectedRegex = try! NSRegularExpression(pattern: #"(`+)[\s\S]*?\1|\[[^\]\n]*\]\([^\n]*?\)|<[^>\n]*>"#)
     private static let autolinkURLRegex = try! NSRegularExpression(pattern: #"(?<!\]\()https?://[^\s<>`\[\]。，；：！？）》」』]+"#)
-
-    /// Foundation leaves some CJK-adjacent strong spans literal when their
-    /// closing punctuation is followed immediately by a Han character. Repair
-    /// only unparsed text runs; code examples and existing attributes survive.
-    static func repairUnparsedStrongEmphasis(_ parsed: AttributedString, source: String) -> AttributedString {
-        // Parsing removes escape provenance. Leave explicitly escaped stars
-        // alone rather than guessing whether their literal glyphs are markup.
-        guard source.contains("**"), !source.contains(#"\*"#) else { return parsed }
-        let expression = unparsedStrongRegex
-        var output = AttributedString()
-        for run in parsed.runs {
-            let text = String(parsed[run.range].characters)
-            guard run.inlinePresentationIntent?.contains(.code) != true else {
-                output.append(AttributedString(parsed[run.range]))
-                continue
-            }
-            var end = text.startIndex
-            for match in expression.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                guard let whole = Range(match.range, in: text), let body = Range(match.range(at: 1), in: text) else { continue }
-                var prefix = AttributedString(text[end..<whole.lowerBound])
-                prefix.setAttributes(run.attributes)
-                output.append(prefix)
-                var strong = AttributedString(text[body])
-                strong.setAttributes(run.attributes)
-                strong.inlinePresentationIntent = (run.inlinePresentationIntent ?? []).union(.stronglyEmphasized)
-                output.append(strong)
-                end = whole.upperBound
-            }
-            var suffix = AttributedString(text[end...])
-            suffix.setAttributes(run.attributes)
-            output.append(suffix)
-        }
-        return output
-    }
 
     private static let inlineCodeSpanRegex = try! NSRegularExpression(pattern: #"(`+)[\s\S]*?\1"#)
     private static let htmlBreakRegex = try! NSRegularExpression(pattern: #"(?i)<br\s*/?>"#)

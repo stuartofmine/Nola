@@ -7,12 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		9A6601F72EC92397002AC09C /* OpenAI in Frameworks */ = {isa = PBXBuildFile; productRef = 9A6601F62EC92397002AC09C /* OpenAI */; };
 		9AC100032EF03C1000B71A10 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = 9AC100022EF03C1000B71A10 /* SwiftMath */; };
 		9AE33D412EC5189200F0BDBD /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D402EC5189200F0BDBD /* MLX */; };
-		9AE33D432EC5189200F0BDBD /* MLXFFT in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D422EC5189200F0BDBD /* MLXFFT */; };
-		9AE33D452EC5189200F0BDBD /* MLXFast in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D442EC5189200F0BDBD /* MLXFast */; };
-		9AE33D472EC5189200F0BDBD /* MLXLinalg in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D462EC5189200F0BDBD /* MLXLinalg */; };
 		9AE33D492EC5189200F0BDBD /* MLXNN in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D482EC5189200F0BDBD /* MLXNN */; };
 		9AE33D4B2EC5189200F0BDBD /* MLXRandom in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D5E2EC5627500F0BDBD /* MLXRandom */; };
 		9AE33D652EC5644100F0BDBD /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D642EC5644100F0BDBD /* MLXLMCommon */; };
@@ -223,16 +219,12 @@
 			files = (
 				F10000000000000000000001 /* NolaCore.framework in Frameworks */,
 				9AE33D6B2EC564C100F0BDBD /* MLXLLM in Frameworks */,
-				9AE33D452EC5189200F0BDBD /* MLXFast in Frameworks */,
-				9AE33D472EC5189200F0BDBD /* MLXLinalg in Frameworks */,
 				9AE33D412EC5189200F0BDBD /* MLX in Frameworks */,
 				9AE33D492EC5189200F0BDBD /* MLXNN in Frameworks */,
 				9AE33D4B2EC5189200F0BDBD /* MLXRandom in Frameworks */,
 				9AE33D652EC5644100F0BDBD /* MLXLMCommon in Frameworks */,
 				9AE33D6D2EC564C600F0BDBD /* MLXVLM in Frameworks */,
 				9AC100032EF03C1000B71A10 /* SwiftMath in Frameworks */,
-				9A6601F72EC92397002AC09C /* OpenAI in Frameworks */,
-				9AE33D432EC5189200F0BDBD /* MLXFFT in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -374,17 +366,6 @@
 			);
 			dependencies = (
 				F10000000000000000000009 /* PBXTargetDependency */,
-				9A6601F52EC9238D002AC09C /* PBXTargetDependency */,
-				9AE33D692EC564B600F0BDBD /* PBXTargetDependency */,
-				9AE33D672EC564AF00F0BDBD /* PBXTargetDependency */,
-				9AE33D622EC5643900F0BDBD /* PBXTargetDependency */,
-				9AE33D532EC5627500F0BDBD /* PBXTargetDependency */,
-				9AE33D552EC5627500F0BDBD /* PBXTargetDependency */,
-				9AE33D572EC5627500F0BDBD /* PBXTargetDependency */,
-				9AE33D592EC5627500F0BDBD /* PBXTargetDependency */,
-				9AE33D5B2EC5627500F0BDBD /* PBXTargetDependency */,
-				9AE33D5D2EC5627500F0BDBD /* PBXTargetDependency */,
-				9AE33D5F2EC5627500F0BDBD /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				9A9F768E2EBD3711004F68FB /* apps/ios */,
@@ -394,15 +375,11 @@
 			name = Nola;
 			packageProductDependencies = (
 				9AE33D402EC5189200F0BDBD /* MLX */,
-				9AE33D422EC5189200F0BDBD /* MLXFFT */,
-				9AE33D442EC5189200F0BDBD /* MLXFast */,
-				9AE33D462EC5189200F0BDBD /* MLXLinalg */,
 				9AE33D482EC5189200F0BDBD /* MLXNN */,
 				9AE33D5E2EC5627500F0BDBD /* MLXRandom */,
 				9AE33D642EC5644100F0BDBD /* MLXLMCommon */,
 				9AE33D6A2EC564C100F0BDBD /* MLXLLM */,
 				9AE33D6C2EC564C600F0BDBD /* MLXVLM */,
-				9A6601F62EC92397002AC09C /* OpenAI */,
 				9AC100022EF03C1000B71A10 /* SwiftMath */,
 			);
 			productName = Nola;
@@ -588,7 +565,6 @@
 				A91000000000000000000001 /* XCRemoteSwiftPackageReference "swift-markdown" */,
 				9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */,
 				9AE33D602EC5642E00F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift-lm" */,
-				9A6601F32EC9237D002AC09C /* XCRemoteSwiftPackageReference "OpenAI" */,
 				9AC100012EF03C1000B71A10 /* XCRemoteSwiftPackageReference "SwiftMath" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -852,10 +828,6 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		9A6601F52EC9238D002AC09C /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9A6601F42EC9238D002AC09C /* OpenAI */;
-		};
 		9A9F76A02EBD3713004F68FB /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 9A9F768B2EBD3711004F68FB /* Nola */;
@@ -865,46 +837,6 @@
 			isa = PBXTargetDependency;
 			target = 9A9F768B2EBD3711004F68FB /* Nola */;
 			targetProxy = 9A9F76A92EBD3713004F68FB /* PBXContainerItemProxy */;
-		};
-		9AE33D532EC5627500F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D522EC5627500F0BDBD /* MLX */;
-		};
-		9AE33D552EC5627500F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D542EC5627500F0BDBD /* MLXFFT */;
-		};
-		9AE33D572EC5627500F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D562EC5627500F0BDBD /* MLXFast */;
-		};
-		9AE33D592EC5627500F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D582EC5627500F0BDBD /* MLXLinalg */;
-		};
-		9AE33D5B2EC5627500F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D5A2EC5627500F0BDBD /* MLXNN */;
-		};
-		9AE33D5D2EC5627500F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D5C2EC5627500F0BDBD /* MLXOptimizers */;
-		};
-		9AE33D5F2EC5627500F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D5E2EC5627500F0BDBD /* MLXRandom */;
-		};
-		9AE33D622EC5643900F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D612EC5643900F0BDBD /* MLXLMCommon */;
-		};
-		9AE33D672EC564AF00F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D662EC564AF00F0BDBD /* MLXLLM */;
-		};
-		9AE33D692EC564B600F0BDBD /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			productRef = 9AE33D682EC564B600F0BDBD /* MLXVLM */;
 		};
 		D5000000000000000000000B /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -1670,14 +1602,6 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		9A6601F32EC9237D002AC09C /* XCRemoteSwiftPackageReference "OpenAI" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/MacPaw/OpenAI";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.4.7;
-			};
-		};
 		9AC100012EF03C1000B71A10 /* XCRemoteSwiftPackageReference "SwiftMath" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/mgriebling/SwiftMath.git";
@@ -1713,16 +1637,6 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		9A6601F42EC9238D002AC09C /* OpenAI */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9A6601F32EC9237D002AC09C /* XCRemoteSwiftPackageReference "OpenAI" */;
-			productName = OpenAI;
-		};
-		9A6601F62EC92397002AC09C /* OpenAI */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9A6601F32EC9237D002AC09C /* XCRemoteSwiftPackageReference "OpenAI" */;
-			productName = OpenAI;
-		};
 		9AC100022EF03C1000B71A10 /* SwiftMath */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 9AC100012EF03C1000B71A10 /* XCRemoteSwiftPackageReference "SwiftMath" */;
@@ -1733,80 +1647,20 @@
 			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
 			productName = MLX;
 		};
-		9AE33D422EC5189200F0BDBD /* MLXFFT */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXFFT;
-		};
-		9AE33D442EC5189200F0BDBD /* MLXFast */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXFast;
-		};
-		9AE33D462EC5189200F0BDBD /* MLXLinalg */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXLinalg;
-		};
 		9AE33D482EC5189200F0BDBD /* MLXNN */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
 			productName = MLXNN;
-		};
-		9AE33D522EC5627500F0BDBD /* MLX */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLX;
-		};
-		9AE33D542EC5627500F0BDBD /* MLXFFT */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXFFT;
-		};
-		9AE33D562EC5627500F0BDBD /* MLXFast */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXFast;
-		};
-		9AE33D582EC5627500F0BDBD /* MLXLinalg */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXLinalg;
-		};
-		9AE33D5A2EC5627500F0BDBD /* MLXNN */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXNN;
-		};
-		9AE33D5C2EC5627500F0BDBD /* MLXOptimizers */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
-			productName = MLXOptimizers;
 		};
 		9AE33D5E2EC5627500F0BDBD /* MLXRandom */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */;
 			productName = MLXRandom;
 		};
-		9AE33D612EC5643900F0BDBD /* MLXLMCommon */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D602EC5642E00F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
-			productName = MLXLMCommon;
-		};
 		9AE33D642EC5644100F0BDBD /* MLXLMCommon */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 9AE33D602EC5642E00F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
 			productName = MLXLMCommon;
-		};
-		9AE33D662EC564AF00F0BDBD /* MLXLLM */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D602EC5642E00F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
-			productName = MLXLLM;
-		};
-		9AE33D682EC564B600F0BDBD /* MLXVLM */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AE33D602EC5642E00F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
-			productName = MLXVLM;
 		};
 		9AE33D6A2EC564C100F0BDBD /* MLXLLM */ = {
 			isa = XCSwiftPackageProductDependency;

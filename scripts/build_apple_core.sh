@@ -21,7 +21,6 @@ if [[ -z "$CARGO_BIN" || ! -x "$CARGO_BIN" ]]; then
   echo "error: cargo not found; install rustup or set CARGO" >&2
   exit 127
 fi
-nola_rust_build_cache_init "$CARGO_BIN"
 
 export CARGO_TARGET_DIR="${NOLA_CORE_CARGO_TARGET_DIR:-${CARGO_TARGET_DIR:-$ROOT/target}}"
 PROFILE="${NOLA_CARGO_PROFILE:-}"
@@ -31,6 +30,7 @@ if [[ -z "$PROFILE" ]]; then
     *) PROFILE="dev" ;;
   esac
 fi
+nola_rust_build_cache_init "$CARGO_BIN" "$PROFILE"
 OUTPUT_PROFILE="$PROFILE"
 [[ "$OUTPUT_PROFILE" == "dev" ]] && OUTPUT_PROFILE="debug"
 
@@ -53,27 +53,32 @@ OUT_LIB="$OUT_DIR/libnola_core.a"
 
 ARCH_LIST="${ARCHS:-$(uname -m)}"
 BUILT_LIBS=()
+DEP_INFO=()
+# macOS also builds the nola executable. Keep its library invocation identical
+# to Cargo's --bin path so both targets can share a single nola-app build.
+CARGO_ARGS=(build --lib)
+if [[ "$PROFILE" == dev && "${PLATFORM_NAME:-macosx}" == iphone* ]]; then
+  CARGO_ARGS=(rustc --lib --crate-type=staticlib)
+fi
 for arch in $ARCH_LIST; do
   TRIPLE="$(resolve_target_triple "$arch")"
   if [[ "$PROFILE" == "release" ]]; then
     export CARGO_INCREMENTAL=0
   fi
-  nola_cargo build \
+  nola_cargo "${CARGO_ARGS[@]}" \
     --locked \
     --manifest-path "$ROOT/Cargo.toml" \
     --profile "$PROFILE" \
     --target "$TRIPLE" \
-    -p nola-app \
-    --lib
+    -p nola-app
   LIB_PATH="$CARGO_TARGET_DIR/$TRIPLE/$OUTPUT_PROFILE/libnola_app.a"
   [[ -f "$LIB_PATH" ]] || { echo "error: missing $LIB_PATH" >&2; exit 2; }
   BUILT_LIBS+=("$LIB_PATH")
+  DEP_INFO+=("${LIB_PATH%.a}.d")
 done
 
 if [[ "${#BUILT_LIBS[@]}" -eq 1 ]]; then
-  if [[ ! -f "$OUT_LIB" ]] || ! cmp -s "${BUILT_LIBS[0]}" "$OUT_LIB"; then
-    cp -f "${BUILT_LIBS[0]}" "$OUT_LIB"
-  fi
+  nola_install_rust_archive "${BUILT_LIBS[0]}" "$OUT_LIB"
 else
   TMP_LIB="$OUT_DIR/libnola_core.a.tmp"
   lipo -create "${BUILT_LIBS[@]}" -output "$TMP_LIB"
@@ -83,17 +88,7 @@ else
     rm -f "$TMP_LIB"
   fi
 fi
-printf '%s\n' "$PROFILE" > "$OUT_DIR/cargo-profile"
-
-if [[ -n "${NOLA_DEPENDENCY_FILE:-}" ]]; then
-  mkdir -p "$(dirname "$NOLA_DEPENDENCY_FILE")"
-  {
-    printf '%s:' "$(printf '%s' "$OUT_LIB" | sed 's/[\\ #]/\\&/g')"
-    {
-      find "$ROOT/crates" -type f \( -name '*.rs' -o -name '*.h' -o -name 'Cargo.toml' \) -print
-      printf '%s\n' "$ROOT/apps/web/native_browser/extension/page-state.js" "$ROOT/apps/web/native_browser/extension/scroll.js"
-      printf '%s\n' "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" "$ROOT/rust-toolchain.toml" "$ROOT/scripts/build_apple_core.sh"
-    } | LC_ALL=C sort -u | sed 's/[\\ #]/\\&/g' | awk '{ printf " %s", $0 }'
-    printf '\n'
-  } > "$NOLA_DEPENDENCY_FILE"
+if [[ ! -f "$OUT_DIR/cargo-profile" || "$(cat "$OUT_DIR/cargo-profile")" != "$PROFILE" ]]; then
+  printf '%s\n' "$PROFILE" > "$OUT_DIR/cargo-profile"
 fi
+nola_write_apple_rust_dependencies "$ROOT" "$OUT_LIB" "${DEP_INFO[@]}"

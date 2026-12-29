@@ -210,7 +210,7 @@ struct ModelDownloadView: View {
             VStack(alignment: .leading, spacing: 4) {
                 switch downloader.state {
                 case .notDownloaded:
-                    Label(L10n.modelStatusNotDownloaded, systemImage: "arrow.down.circle").foregroundColor(.orange)
+                    Label(L10n.modelStatusNotDownloaded, systemImage: "arrow.down.circle").foregroundColor(DesignTokens.warningColor)
                 case .downloading(let progress):
                     VStack(alignment: .leading, spacing: 8) {
                         Label(downloader.activeModel.map { "\(L10n.modelStatusDownloading) · \($0.displayName)" } ?? L10n.modelStatusDownloading, systemImage: "arrow.down.circle.fill")
@@ -230,10 +230,10 @@ struct ModelDownloadView: View {
                         }
                     }
                 case .downloaded:
-                    Label(String(format: L10n.modelDownloadedCount.localized(), downloader.downloadedModels.count), systemImage: "checkmark.circle.fill").foregroundColor(.green)
+                    Label(String(format: L10n.modelDownloadedCount.localized(), downloader.downloadedModels.count), systemImage: "checkmark.circle.fill").foregroundColor(DesignTokens.successColor)
                 case .failed(let error):
                     VStack(alignment: .leading) {
-                        Label(L10n.modelStatusDownloadFailed, systemImage: "exclamationmark.triangle").foregroundColor(.red)
+                        Label(L10n.modelStatusDownloadFailed, systemImage: "exclamationmark.triangle").foregroundColor(DesignTokens.dangerColor)
                         Text(error).font(.caption).foregroundColor(.secondary)
                     }
                 case .paused:
@@ -320,7 +320,7 @@ struct ModelDownloadView: View {
         Section(header: Text(L10n.modelLocalTestTitle)) {
             NavigationLink { MLXTestView().environmentObject(container) } label: {
                 HStack {
-                    Image(systemName: "play.circle.fill").foregroundColor(.green).accessibilityHidden(true)
+                    Image(systemName: "play.circle.fill").foregroundColor(DesignTokens.successColor).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L10n.modelLocalTestTitle).fontWeight(.medium)
                         Text(L10n.modelLocalTestDesc).font(.caption).foregroundColor(.secondary)
@@ -449,9 +449,9 @@ struct ModelRow: View {
                 Label(String(format: L10n.modelDownloadProgressFormat, Int(progress * 100)), systemImage: "arrow.down.circle.fill")
                     .font(.caption.weight(.medium)).foregroundStyle(DesignTokens.primaryColor).monospacedDigit()
             } else if downloader.isModelDownloaded(model) {
-                Label(L10n.modelDownloadAvailableOffline, systemImage: "checkmark.circle.fill").font(.caption).foregroundColor(.green)
+                Label(L10n.modelDownloadAvailableOffline, systemImage: "checkmark.circle.fill").font(.caption).foregroundColor(DesignTokens.successColor)
             } else if hasIncompleteDirectory {
-                Label(L10n.modelDownloadIncomplete, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundColor(.orange)
+                Label(L10n.modelDownloadIncomplete, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundColor(DesignTokens.warningColor)
             }
         }
         .padding(.vertical, 4)

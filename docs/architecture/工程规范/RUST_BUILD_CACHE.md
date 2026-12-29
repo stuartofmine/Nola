@@ -2,7 +2,7 @@
 
 # Rust 共享编译缓存
 
-更新：2026-12-17。当前构建入口位于根目录 `scripts/`；统一 Host/CLI 使用 `nola-app` crate，Apple/Android 原生构建也从该 workspace 选择对应目标。普通 Host/CLI 使用 mr-boxington（`mbx`）；原生静态库优先使用可用的 sccache。两者分别选择，不叠加，不改变 Cargo 的依赖图与目标平台。
+更新于 2026-12-29。Host、CLI 与原生客户端共用 `nola-app`。构建脚本按 Cargo profile 选择一种缓存后端，保留调用者显式指定的编译器包装器。
 构建仍由 Cargo 决定，mbx 在编译边界缓存
 符合条件的 action；跨 checkout 的路径归一化允许共享结果。
 依据：[官方工作原理](https://mr-boxington.jdx.dev/how-it-works)。
@@ -13,7 +13,7 @@
 
 | 配置 | 行为 |
 | --- | --- |
-| `NOLA_RUST_BUILD_CACHE=auto`（默认） | 静态库入口优先使用已安装的 sccache，其余使用 mbx；缺失时回退，显式 wrapper 始终保留 |
+| `NOLA_RUST_BUILD_CACHE=auto`（默认） | `dev` 优先使用已安装的 sccache，其他 profile 优先使用 mbx。首选工具缺失时直接调用 Cargo。显式设置 `NOLA_MBX_BIN` 可在开发构建中选用 mbx |
 | `NOLA_RUST_BUILD_CACHE=off` | 不启用本仓库的缓存包装；保留调用者自己的 Cargo/wrapper 配置 |
 | `NOLA_RUST_BUILD_CACHE=mbx` 或 `required` | mbx 缺失或与显式 compiler wrapper 冲突时直接失败 |
 | `NOLA_RUST_BUILD_CACHE=sccache` | 明确要求 sccache；缺失或与显式 wrapper 冲突时失败 |
@@ -37,13 +37,15 @@ CLI 与 Mac 内嵌 runtime 默认共用 workspace `target`，保留显式覆盖�
 [官方安装](https://mr-boxington.jdx.dev/installation)、
 [setup 行为](https://mr-boxington.jdx.dev/setup)。
 
-默认 dev/test/release 均使用 `debug=0`、`strip="debuginfo"`，关闭 split debuginfo
-和 Cargo incremental；bench 继承 release。保留普通链接符号及 dev/test 的断言和溢出检查，
-但默认 Rust 回溯不再提供源码行号，LLDB 不提供局部变量调试。
+dev/test/release 均使用 `debug=0` 并关闭 split debuginfo。dev/test 使用 `strip="debuginfo"`，
+保留普通链接符号、断言和溢出检查。release 使用 `strip="symbols"`。
+只有 dev 下的 `nola-app` 默认开启 Cargo 增量编译。mbx 的配置可能关闭增量编译，
+因此日常开发默认让 Cargo 管理这个包的本地缓存，sccache 复用其余可缓存的依赖。
 Cargo 指纹仍复用未变化的依赖与产物，不会每次全量重编。
 配置变更在下次构建生效，不自动清理现有产物。
 
-完整调试使用 `cargo build --profile dev-debug`。共享 launcher 也默认关闭 mbx
+需要源码行号和局部变量时可用 `CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_DEV_STRIP=none cargo build -p nola-app`。
+共享 launcher 默认关闭 mbx
 learned/eager incremental，调用者显式的 `MBX_*` 覆盖仍被保留。
 仅关闭 Cargo incremental 不会关闭 mbx 自动学习的私有增量状态。
 若调用者特意设置`MBX_INCREMENTAL=1`，Cargo的私有增量产物会旁路共享action缓存。
@@ -79,8 +81,8 @@ APFS 实测可用空间增加约 39.4 GiB，不能把逻辑清理量与物理释
 Mac 构建取消必须包含 wrapper 的编译子孙：为本次构建建立独立进程组，
 在启动 Cargo 前确认组长身份，退出时只向仍可核验的本组发信号。
 禁止按进程名称清理，也不能仅杀 mbx 的一个直接子进程。
-Xcode的Core和Runtime两阶段显式将缓存辅助脚本列为输入，生成的dependency file
-也包含它；仅修改辅助模块时不能复用旧的已完成phase。
+Xcode 的 Core 和 Runtime 两个阶段均显式将缓存辅助脚本列为输入。
+每个阶段还从 Cargo 生成的依赖文件读取实际参与构建的源码和嵌入资源。
 mbx编译子进程遇到超过60字节的`TMPDIR`时使用短`/tmp`，避免其安全随机目录加
 Unix socket文件名超出macOS上限；不改调用方环境，直接Cargo和非编译操作不变。
 Runtime及Embed使用声明的精确目标文件复制，不使用会创建随机同级临时文件的
@@ -153,7 +155,10 @@ fixture不调用真实Cargo，不能代替上述真实项目构建验收。
 显式指定target，不能只依靠构建脚本的保护。
 
 
-## 2026-11：构建范围和产物存储
+## 2026-11 的历史构建策略
+
+本节记录切换到 8 个 crate 之前的旧工作区。当前构建参数和实测见
+[Rust 构建性能](RUST_BUILD_PERFORMANCE.md)。
 
 - 过滤单元测试使用 `bash scripts/test_rust.sh <package> <filter>`，默认限制
   `--lib`。集成测试明确传 `--test <target>`。单独使用测试名称过滤器不会阻止
@@ -164,8 +169,8 @@ fixture不调用真实Cargo，不能代替上述真实项目构建验收。
 - Xcode 脚本调用 Cargo 校验传递依赖，不用归档修改时间绕过 JSON、配置和工具链
   变更。依赖路径批量转义，避免为每个源文件启动一个 sed 进程。复制前比较内容，
   避免未变化的静态库触发 Swift/JNI 重新链接。
-- iOS 开发继续复用 release profile，保留运行时需要的优化；不使用曾导致
-  初始化故障的 opt-level=0，也不新增一套重复的开发 profile / SDK 依赖缓存。
+- 当时的 `nola_mobile_bindings` 在 `opt-level=0` 下出现过初始化故障，因此 iOS 开发使用了 release。
+  当前 `nola-app` 的 Debug 和 Test 使用 dev，实际发布使用 release。
 - `python3 scripts/maintain_build_storage.py` 默认只预览。确认范围后添加
   `--apply`，只移除当前 checkout Debug 中具有匹配 Cargo fingerprint 的过期集成
   测试可执行文件；每个包保留最新 8 个。依赖库、应用、Release、日志及会话不在范围。

@@ -14,8 +14,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +42,7 @@ import com.nola.core.AgentPermissionInstruction
 import com.nola.core.normalizedPermissionInstruction
 import com.nola.ui.screen.chat.MessageCopyAction
 import com.nola.ui.screen.chat.reviewedCommand
+import com.nola.ui.theme.NolaIcons
 import com.nola.util.hostToolContainsSensitiveData
 import com.nola.util.httpToolUriOrNull
 import com.nola.util.redactHostToolText
@@ -307,9 +306,9 @@ fun HostToolCard(
     val visualKind = resolveHostToolVisualKind(status, error)
     val tint = hostToolTint(status, error)
     val icon = when (visualKind) {
-        HostToolVisualKind.Failed -> Icons.Filled.Error
-        HostToolVisualKind.PermissionRequired -> Icons.Filled.Warning
-        HostToolVisualKind.Completed -> Icons.Filled.CheckCircle
+        HostToolVisualKind.Failed -> NolaIcons.Error
+        HostToolVisualKind.PermissionRequired -> NolaIcons.Warning
+        HostToolVisualKind.Completed -> NolaIcons.CheckCircle
         HostToolVisualKind.Neutral, HostToolVisualKind.Running -> hostToolIcon(toolName)
     }
     val iconGap = 8.dp
@@ -391,7 +390,7 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
     val content = if (showInput) input else output
     val labels = listOf(stringResource(R.string.chat_host_tool_result), stringResource(R.string.chat_host_tool_parameters))
     val ink = MaterialTheme.colorScheme.onSurface
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.045f)).padding(horizontal = 12.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.md)).background(ink.copy(alpha = 0.045f)).padding(horizontal = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 labels.forEachIndexed { index, label ->
@@ -413,7 +412,7 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        Icons.Filled.OpenInFull,
+                        NolaIcons.Expand,
                         contentDescription = stringResource(R.string.canonical_reader_open),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -438,11 +437,11 @@ internal fun ToolPayloadPanel(output: String, input: String, failed: Boolean, on
 internal fun hostToolIcon(toolName: String): ImageVector {
     val n = toolName.trim().lowercase().replace(HOST_TOOL_NAME_SEPARATOR_REGEX, "_")
     return when {
-        n == "pty_screenshot" -> Icons.Filled.PhotoCamera
-        n.startsWith("pty_") -> Icons.Filled.Terminal
-        hostToolIsBrowserTool(toolName) || n.contains("search") || n.contains("web") -> Icons.Filled.Public
-        n.contains("file") || n.contains("read") || n.contains("write") -> Icons.Filled.Description
-        else -> Icons.Filled.Computer
+        n == "pty_screenshot" -> NolaIcons.Camera
+        n.startsWith("pty_") -> NolaIcons.Execution
+        hostToolIsBrowserTool(toolName) || n.contains("search") || n.contains("web") -> NolaIcons.Globe
+        n.contains("file") || n.contains("read") || n.contains("write") -> NolaIcons.File
+        else -> NolaIcons.Host
     }
 }
 
@@ -613,20 +612,20 @@ fun PermissionDialog(
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(shape = RoundedCornerShape(8.dp), color = accentColor.copy(alpha = 0.12f), modifier = Modifier.size(28.dp)) {
-                    Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Warning, null, Modifier.size(16.dp), tint = accentColor) }
+                Surface(shape = RoundedCornerShape(NolaRadius.sm), color = accentColor.copy(alpha = 0.12f), modifier = Modifier.size(28.dp)) {
+                    Box(contentAlignment = Alignment.Center) { Icon(NolaIcons.Warning, null, Modifier.size(16.dp), tint = accentColor) }
                 }
                 Text(stringResource(R.string.permission_required_title, displayName), style = MaterialTheme.typography.titleSmall,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (isHighRisk) {
-                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                    Surface(shape = RoundedCornerShape(NolaRadius.pill), color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))) {
                         Text(stringResource(R.string.permission_high_risk_badge), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                     }
                 }
                 if (pendingCount > 1) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Surface(shape = RoundedCornerShape(NolaRadius.xs), color = MaterialTheme.colorScheme.surfaceVariant) {
                         Text(stringResource(R.string.permission_queue_pending, pendingCount), style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
                     }
@@ -646,7 +645,7 @@ fun PermissionDialog(
             if (!previewText.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Surface(
-                    shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(NolaRadius.control), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)), modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
@@ -688,7 +687,7 @@ fun PermissionDialog(
             if (onProvideInstruction != null) {
                 if (historyFull) Text(stringResource(R.string.permission_instruction_history_full))
                 if (editingInstruction) {
-                    OutlinedTextField(
+                    NolaTextField(
                         value = instruction, onValueChange = { instruction = it },
                         label = { Text(stringResource(R.string.permission_instruction_label)) },
                         supportingText = { Text(stringResource(if (historyFull) R.string.permission_instruction_history_full else R.string.permission_instruction_limit)) },
@@ -770,7 +769,9 @@ fun NolaSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, modifier
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange?.let { cb -> { next -> haptics.selection(); cb(next) } },
-        modifier = modifier, enabled = enabled,
+        // The Mac size. The layout, and so the touch target, stays full size.
+        modifier = modifier.graphicsLayer { scaleX = 0.82f; scaleY = 0.82f; transformOrigin = TransformOrigin(1f, 0.5f) },
+        enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedThumbColor = if (isDark) Color(0xFF0A2E1A) else Color.White,
             checkedTrackColor = NolaColors.success,
@@ -792,9 +793,9 @@ private fun NolaBarContainer(
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(NolaRadius.control))
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.control))
             .clickable(enabled = enabled, role = role, onClickLabel = stringResource(if (expanded) R.string.common_collapse else R.string.common_expand), onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -860,11 +861,12 @@ fun NolaModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    grouped: Boolean = false, // `NolaGroup` panels sit on the canvas, as on a settings page.
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
         modifier = modifier.dismissImeOnBlankTap(), onDismissRequest = onDismissRequest,
-        containerColor = NolaDialogTokens.containerColor, tonalElevation = 0.dp,
+        containerColor = if (grouped) MaterialTheme.colorScheme.background else NolaDialogTokens.containerColor, tonalElevation = 0.dp,
         shape = NolaDialogTokens.sheetShape, contentWindowInsets = { WindowInsets(0) },
         sheetState = sheetState, content = content,
     )

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -11,18 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import com.nola.ui.components.rememberWorkerPairingStrings
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -50,6 +40,7 @@ import com.nola.data.remote.dto.VerifyDecision
 import com.nola.data.remote.dto.VerifyNodes
 import com.nola.data.remote.dto.VerifyRun
 import com.nola.data.remote.dto.VerifyRunSummary
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -64,9 +55,9 @@ internal fun verifyOsName(os: String) = when (os.lowercase()) {
 }
 
 private fun verifyOsIcon(os: String): ImageVector = when (os.lowercase()) {
-    "windows" -> Icons.Filled.GridView
-    "linux" -> Icons.Filled.Terminal
-    else -> Icons.Filled.Computer
+    "windows" -> NolaIcons.Grid
+    "linux" -> NolaIcons.Execution
+    else -> NolaIcons.Host
 }
 
 @StringRes
@@ -222,7 +213,7 @@ internal fun VerifyNodesStatusIndicator(
         Row(Modifier.defaultMinSize(minWidth = 38.dp).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                Icon(if (nodeFailed) Icons.Filled.Warning else Icons.Filled.Hub, null, Modifier.size(16.dp))
+                Icon(if (nodeFailed) NolaIcons.Warning else NolaIcons.Nodes, null, Modifier.size(16.dp))
                 if (active) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(24.dp).clearAndSetSemantics { },
@@ -309,7 +300,7 @@ internal fun VerifyNodesStatusIndicator(
                 enabled = !loading && !actionBusy,
                 modifier = Modifier.testTag("chat.verify.refresh"),
             ) {
-                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.verify_refresh))
+                Icon(NolaIcons.Refresh, contentDescription = stringResource(R.string.verify_refresh))
             }
             TextButton(onClick = ::close, enabled = !actionBusy) { Text(stringResource(R.string.common_done)) }
         }
@@ -354,7 +345,7 @@ internal fun VerifyNodesStatusIndicator(
                         modifier = Modifier.fillMaxWidth().testTag("worker.pair.open"),
                         enabled = !actionBusy,
                     ) {
-                        Icon(Icons.Filled.Hub, null, Modifier.size(18.dp))
+                        Icon(NolaIcons.Nodes, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(copy("deviceSetup"))
                     }
@@ -453,7 +444,7 @@ internal fun WorkerCoordinatorNotice() {
             .semantics { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Filled.Schedule, null, Modifier.padding(top = 2.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(NolaIcons.Clock, null, Modifier.padding(top = 2.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
         Text(
             stringResource(R.string.verify_waiting_for_coordinator_hint),
             style = MaterialTheme.typography.bodyMedium,
@@ -468,7 +459,7 @@ private fun CheckCard(modifier: Modifier = Modifier, content: @Composable Column
         modifier = modifier.fillMaxWidth(),
         color = if (NolaColors.isDark) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, NolaColors.hairlineBorder),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(NolaRadius.panel),
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp), content = content)
     }
@@ -483,7 +474,7 @@ private fun HostCard(host: VerifyNodes.Host) {
                 Text(stringResource(R.string.verify_host) + " · " + verifyOsName(host.os), style = MaterialTheme.typography.titleSmall)
                 SecondaryCopy(if (host.invoked) stringResource(R.string.verify_active, host.activeRuns) else stringResource(R.string.verify_host_idle))
             }
-            if (host.invoked) Icon(Icons.Filled.Bolt, null, tint = MaterialTheme.colorScheme.primary)
+            if (host.invoked) Icon(NolaIcons.Bolt, null, tint = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -587,12 +578,12 @@ internal fun VerifyRunCard(
                         ) {
                             Text(workerCopy("results"))
                             Spacer(Modifier.weight(1f))
-                            Icon(if (showing) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+                            Icon(if (showing) NolaIcons.ChevronUp else NolaIcons.ChevronDown, contentDescription = null)
                         }
                         if (showing) MessageCopyAction(job.summary, compact = true)
                     }
                     if (showing) Surface(
-                        color = NolaColors.chrome, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                        color = NolaColors.chrome, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.md),
                     ) {
                         SelectionContainer {
                             Text(

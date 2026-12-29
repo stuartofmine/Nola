@@ -6,7 +6,7 @@ nonisolated struct SelectConversationExecutionCommand<JSON: Codable & Sendable>:
     enum Selection: Encodable, Sendable {
         case inherit
         case location(executionHost: String)
-        case model(id: String, parameters: [String: JSON], presentation: [String: JSON])
+        case model(id: String, parameters: [String: JSON]? = nil, presentation: [String: JSON]? = nil)
         case host(binding: [String: JSON], parameters: [String: JSON], presentation: [String: JSON])
         private enum CodingKeys: String, CodingKey { case kind, model_id, binding, parameters, presentation, execution_host }
         func encode(to encoder: Encoder) throws {
@@ -20,8 +20,10 @@ nonisolated struct SelectConversationExecutionCommand<JSON: Codable & Sendable>:
             case .model(let id, let parameters, let presentation):
                 try values.encode("model", forKey: .kind)
                 try values.encode(id, forKey: .model_id)
-                try values.encode(parameters, forKey: .parameters)
-                try values.encode(presentation, forKey: .presentation)
+                // Omission keeps that profile's saved overrides. An explicit
+                // empty map clears them.
+                try values.encodeIfPresent(parameters, forKey: .parameters)
+                try values.encodeIfPresent(presentation, forKey: .presentation)
             case .host(let binding, let parameters, let presentation):
                 try values.encode("host", forKey: .kind)
                 try values.encode(binding, forKey: .binding)
@@ -36,6 +38,7 @@ nonisolated struct SelectConversationExecutionCommand<JSON: Codable & Sendable>:
         let selection: Selection
         let updated_at_ms: Int64
         var execution_host: String? = nil
+        var patch: [String: JSON]? = nil
     }
     let type = "select_conversation_execution"
     let input: Input

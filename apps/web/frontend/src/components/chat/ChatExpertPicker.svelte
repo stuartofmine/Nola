@@ -1,32 +1,25 @@
 <script lang="ts">
     import { fly } from 'svelte/transition';
     import { locale, t } from '../../lib/i18n';
-    import { expertDisplay, type V2Expert, type ExpertLabels } from '../../lib/v2Chat';
+    import { identityAccent } from '../../lib/identityColors';
+    import { expertDisplay, type V2Expert } from '../../lib/v2Chat';
 
     let {
         experts,
-        labels,
         hasFilter,
         loading,
         failed,
         highlightIdx,
-        resolveAccent,
         popupEl = $bindable(),
         onselect,
         onrefresh,
         onmanage,
     }: {
         experts: V2Expert[];
-        labels: ExpertLabels;
         hasFilter: boolean;
         loading: boolean;
         failed: boolean;
         highlightIdx: number;
-        resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => {
-            accent: string;
-            light: string;
-            dark: string;
-        };
         popupEl?: HTMLDivElement;
         onselect: (expert: V2Expert) => void;
         onrefresh: () => void;
@@ -35,7 +28,7 @@
 </script>
 
 <div bind:this={popupEl} class="expert-popup" role="listbox" aria-label={t($locale, 'rooms.experts')} aria-busy={loading} transition:fly={{ y: 6, duration: 150 }}>
-    {#if loading && (!experts.length || !labels.size)}
+    {#if loading && !experts.length}
         <p class="expert-popup-empty">{t($locale, 'rooms.loading')}</p>
     {:else if failed}
         <p class="expert-popup-empty">{t($locale, 'rooms.expertCatalogUnavailable')}</p>
@@ -44,8 +37,7 @@
         <p class="expert-popup-empty">{t($locale, hasFilter ? 'capability.noMatches' : 'rooms.noExperts')}</p>
     {:else}
         {#each experts as exp, idx (exp.id)}
-            {@const display = expertDisplay(exp, labels, $locale)}
-            {@const expPalette = resolveAccent(exp.id, exp.name, exp.color)}
+            {@const display = expertDisplay(exp, $locale)}
             <button
                 type="button"
                 role="option"
@@ -53,7 +45,7 @@
                 disabled={loading}
                 class:highlighted={idx === highlightIdx}
                 aria-selected={idx === highlightIdx}
-                style:--expert-accent={expPalette.accent}
+                style:--expert-accent={identityAccent(exp.color)}
                 onclick={() => onselect(exp)}
             >
                 <span class="expert-option-avatar" aria-hidden="true">
@@ -105,7 +97,7 @@
     .expert-popup-empty {
         margin: 0;
         padding: 8px 10px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
     .expert-option {
@@ -135,11 +127,11 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 12px;
+        font-size: var(--text-caption);
         font-weight: 650;
-        color: var(--expert-accent, var(--info));
-        background: color-mix(in srgb, var(--expert-accent, var(--info)) 14%, transparent);
-        border: 1px solid color-mix(in srgb, var(--expert-accent, var(--info)) 28%, transparent);
+        color: var(--expert-accent);
+        background: color-mix(in srgb, var(--expert-accent) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--expert-accent) 28%, transparent);
     }
     .expert-option-body {
         display: flex;
@@ -167,14 +159,14 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        font-size: 13px;
+        font-size: var(--text-detail);
         font-weight: 600;
         flex-wrap: wrap;
     }
     .expert-backend-pill {
         padding: 1px 6px;
         border-radius: 999px;
-        font-size: 10.5px;
+        font-size: var(--text-micro);
         font-weight: 500;
         color: var(--muted);
         background: var(--canvas);
@@ -190,7 +182,7 @@
         min-height: 32px;
         padding: 4px 10px;
         border-radius: 7px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         text-align: center;
     }
     .muted {

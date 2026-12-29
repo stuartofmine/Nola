@@ -101,6 +101,14 @@ pub struct BotRecord {
     pub updated_at_ms: i64,
 }
 
+impl BotRecord {
+    /// A Bot without a chosen colour gets the one that belongs to its id.
+    fn with_color(mut self) -> Self {
+        self.avatar_color = Some(nola_types::identity_color::identity_color(self.avatar_color.as_deref(), &self.id).into());
+        self
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -500,18 +508,17 @@ pub fn try_list_bots_filtered(
     store: &Store, mobile_only: bool, tag: Option<&str>,
 ) -> Result<Vec<BotRecord>, nola_store::StoreError> {
     let tag_filter = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
-    let mut bots: Vec<BotRecord> = store
+    Ok(store
         .list_module_records::<BotRecord>(KIND_BOT)?
         .into_iter()
+        .map(BotRecord::with_color)
         .filter(|b| !mobile_only || (b.enabled && b.mobile_accessible))
         .filter(|b| {
             tag_filter
                 .as_ref()
                 .is_none_or(|needle| b.tags.iter().any(|t| t.to_ascii_lowercase() == *needle))
         })
-        .collect();
-    bots.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.name.cmp(&b.name)));
-    Ok(bots)
+        .collect())
 }
 
 /// The durable binding lives in conversation metadata. Settings alone must
@@ -527,7 +534,7 @@ pub fn get_bot(store: &Store, bot_id: &str) -> Option<BotRecord> {
 }
 
 pub fn try_get_bot(store: &Store, bot_id: &str) -> Result<Option<BotRecord>, nola_store::StoreError> {
-    store.get_module_record(KIND_BOT, bot_id)
+    Ok(store.get_module_record(KIND_BOT, bot_id)?.map(BotRecord::with_color))
 }
 
 pub fn upsert_bot(
@@ -561,6 +568,7 @@ pub fn upsert_bot_from_snapshot(
         return Err("bot name must not be empty".into());
     }
     record.name = trimmed_name;
+    record = record.with_color();
     if let Some(profile) = &record.permission_profile {
         record.permission_profile = Some(nola_types::PermissionProfile::parse_strict(profile)?.as_str().into());
     }
@@ -615,7 +623,7 @@ pub fn upsert_bot_from_snapshot(
     }
     let docs = try_read_bot_workspace_docs(&ws_path)?;
     let written = store.with_write_tx(|tx| {
-        let current = tx.get_module_record::<BotRecord>(KIND_BOT, &record.id)?;
+        let current = tx.get_module_record(KIND_BOT, &record.id)?.map(BotRecord::with_color);
         if current.as_ref() != previous { return Ok(false); }
         tx.put_module_record(KIND_BOT, &record.id, &record)?;
         Ok(true)
@@ -713,8 +721,11 @@ impl ToolHandler for BotMemoryWriteTool {
                 Some(bot) => PathBuf::from(bot.workspace_path),
                 None => return err_tool("bot_not_found", format!("Bot '{bot_id}' not found.")),
             }
-        } else {
+        } else if list_bots(&self.suite.store).iter().any(|bot| Path::new(&bot.workspace_path) == ctx.workspace_root) {
             ctx.workspace_root.clone()
+        } else {
+            // An ordinary project is not a Bot: never leave a memory.md in it.
+            return err_tool("bot_required", "This conversation has no Bot. Use memory_save for long-term memory.");
         };
 
         match action.as_str() {

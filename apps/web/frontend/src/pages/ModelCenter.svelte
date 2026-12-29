@@ -1,14 +1,17 @@
 <script module lang="ts">
+    import { externalAgentTone } from '../lib/externalAgents';
     import type { EngineSetupState, LocalEngine, ModelDownload } from '../lib/modelAcquisition';
     import type { V2ExecutionBackendUsageItem, V2ModelChoice } from '../lib/v2Chat';
 
     type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
-    type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
+    type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; runningContextTokens?: number | null; restartRequired?: boolean; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
     type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { slideTabs } from '../lib/slideTabs';
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { untrack, setContext } from 'svelte';
     import { innerWidth } from 'svelte/reactivity/window';
     setContext('nola.modelCenterToolbar', true);
@@ -40,6 +43,8 @@
     import { latestRequest } from '../lib/latestRequest';
     import LocalEngineSetup from '../components/LocalEngineSetup.svelte';
     import LocalModelSearch from '../components/LocalModelSearch.svelte';
+    import PageAction from '../components/PageAction.svelte';
+    import RefreshButton from '../components/RefreshButton.svelte';
     import {
         downloadActive, downloadSucceeded, engineName, sourceName, modelByteSize, modelMemorySize,
         defaultModelSource, friendlyRuntimeLabel, formatUnifiedGb, cleanModelName, formatEta,
@@ -50,7 +55,8 @@
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { getV2ExecutionBackendsUsage, listV2ModelChoices } from '../lib/v2Chat';
-    import { readWebPreferences, writeWebPreferences, type ExternalAgentDefault } from '../lib/webPreferences';
+    import { readWebPreferences, type ExternalAgentDefault } from '../lib/webPreferences';
+    import { saveExternalAgentDefault } from '../lib/corePreferences';
     const MAX_VISIBLE_EXTERNAL_MODELS = 60;
     let confirmation: ConfirmationHandle;
     const externalReads = latestRequest<V2ExecutionBackendUsageItem[]>();
@@ -62,35 +68,19 @@
     let expandedExternalAgentIds = $state<Record<string, boolean>>({});
     let externalAgentDefaults = $state<Record<string, ExternalAgentDefault>>(readWebPreferences().externalAgentDefaults ?? {});
     let externalModelSearch = $state<Record<string, string>>({});
-    function updateExternalAgentDefault(agentId: string, patch: Partial<ExternalAgentDefault>) {
-        const current = externalAgentDefaults[agentId] ?? {};
-        const nextEntry: ExternalAgentDefault = { ...current, ...patch };
-        if (patch.modelId && !patch.enabledModelIds) {
-            const existing = nextEntry.enabledModelIds ?? [];
-            if (!existing.includes(patch.modelId)) nextEntry.enabledModelIds = [...existing, patch.modelId];
-        }
-        const next: Record<string, ExternalAgentDefault> = {
-            ...externalAgentDefaults,
-            [agentId]: nextEntry,
-        };
-        externalAgentDefaults = next;
-        writeWebPreferences({ externalAgentDefaults: next });
+    function updateExternalAgentDefault(agentId: string, patch: ExternalAgentDefault) {
+        externalAgentError = '';
+        void saveExternalAgentDefault(agentId, patch).catch(() => { if (!disposed) externalAgentError = t($locale, 'settings.writeFailed'); });
     }
 
+    // Core keeps the default among the enabled models.
     function toggleExternalAgentModel(agentId: string, modelId: string, fallbackActiveId?: string) {
-        const current = externalAgentDefaults[agentId] ?? {};
-        let enabled = [...(current.enabledModelIds ?? [])];
-        if (enabled.length === 0 && fallbackActiveId && fallbackActiveId !== modelId) {
-            enabled.push(fallbackActiveId);
-        }
-        const idx = enabled.indexOf(modelId);
-        if (idx >= 0) {
-            enabled.splice(idx, 1);
-            const nextModelId = current.modelId === modelId ? enabled[0] : current.modelId;
-            updateExternalAgentDefault(agentId, { enabledModelIds: enabled, modelId: nextModelId });
+        const enabled = externalAgentDefaults[agentId]?.enabledModelIds ?? [];
+        if (enabled.includes(modelId)) {
+            updateExternalAgentDefault(agentId, { enabledModelIds: enabled.filter(id => id !== modelId) });
         } else {
-            enabled.push(modelId);
-            updateExternalAgentDefault(agentId, { enabledModelIds: enabled, modelId });
+            const current = enabled.length || !fallbackActiveId || fallbackActiveId === modelId ? enabled : [fallbackActiveId];
+            updateExternalAgentDefault(agentId, { enabledModelIds: [...current, modelId], modelId });
         }
     }
     const toggleExternalAgentModels = (agentId: string) => {
@@ -197,7 +187,7 @@
     }
     function externalAgentSummary(item: { available?: boolean; usage_quota?: { summary?: string | null } | null }): string {
         const raw = item.usage_quota?.summary?.trim();
-        if (!raw) return item.available ? t($locale, 'chatInspector.localCli') : '—';
+        if (!raw) return item.available ? t($locale, 'chatInspector.localCli') : '';
         if (raw.toLowerCase() === 'local cli') return t($locale, 'chatInspector.localCli');
         return raw;
     }
@@ -462,7 +452,9 @@
         { key: 'threads', label: 'models.threads', min: 0, max: 256, step: 1 },
         { key: 'gpuLayers', label: 'models.gpu', min: 0, max: 999, step: 1 },
     ];
-    async function refresh() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function refresh(quiet = false) {
         if (disposed || !pageLocation.active()) return;
         clearTimeout(timer);
         try {
@@ -470,7 +462,8 @@
             if (disposed || !result) return;
             recordDownloadSpeeds(result.downloads ?? (result.acquisition ? [result.acquisition] : []));
             catalog = result;
-            error = '';
+            if (!quiet || readFailed) error = '';
+            readFailed = false;
             if (tab === 'local' && linkedModelId) {
                 const linked = result.models.find(model => model.id === linkedModelId && model.installed);
                 if (linked) {
@@ -478,12 +471,13 @@
                     configure(linked);
                 }
             }
-            if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(result)) timer = setTimeout(refresh, 1000);
+            if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(result)) timer = setTimeout(() => void refresh(true), 1000);
             return result;
         } catch (cause) {
             if (!disposed) {
+                readFailed = true;
                 error = errorMessage(cause);
-                if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(catalog)) timer = setTimeout(refresh, 3000);
+                if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(catalog)) timer = setTimeout(() => void refresh(true), 3000);
             }
         }
     }
@@ -587,6 +581,7 @@
         } else resume();
     }
     let desktopRuntime = $state('');
+    onCoreChange(['models'], () => Promise.all([loadModelChoices(), tab === 'local' ? refresh(true) : undefined]), () => !!busy || defaultModelSaving);
     onMount(() => {
         try {
             if (localStorage.getItem('nola.localModel.engine') === 'vllm') engine = 'vllm';
@@ -741,7 +736,7 @@
     </div>
     {#if canTestModel}
         <div class="models-header-actions">
-            <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
+            <PageAction labelled icon="play" href={tab === 'local' ? '/model-test?target=local' : '/model-test'} label={t($locale, 'modelTest.title')} />
         </div>
     {/if}
 </header>
@@ -782,19 +777,17 @@
                 </label>
             {/if}
             {#if (hostedInWorkspace || mobileSection) && canTestModel}
-                <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
+                <PageAction labelled icon="play" href={tab === 'local' ? '/model-test?target=local' : '/model-test'} label={t($locale, 'modelTest.title')} />
             {/if}
             {#if tab === 'api' && hasEndpoints}
-                <button type="button" class="primary" data-testid="model-new-endpoint" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
+                <PageAction primary labelled data-testid="model-new-endpoint" onclick={() => { requestedEndpointName = '__new__'; }} label={t($locale, 'remote.add_endpoint_model')} />
             {:else if tab === 'external' && !externalReadFailed}
-                <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
-                    {t($locale, 'models.reload')}
-                </button>
+                <RefreshButton loading={externalAgentUsageLoading} refresh={() => void loadExternalAgentUsage(true)} />
             {/if}
         </div>
     </div>
     <div id="panel-local" role="tabpanel" aria-labelledby="tab-local" hidden={tab !== 'local'}>
-        {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={refresh} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
+        {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={() => void refresh()} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
         {#if actionError}<div class="notice error" role="alert"><strong>{actionError.name}</strong> {actionError.message}</div>{/if}
         {#if !catalog}{#if !error}<p class="initial-load-status" role="status">{t($locale, 'models.loading')}</p>{/if}
         {:else}
@@ -895,6 +888,7 @@
                                         {#if model.estimatedRuntimeBytes}<span>{t($locale, 'local.runtime')} · {formatUnifiedGb(model.estimatedRuntimeBytes, $locale)}</span>{/if}
                                         <span>{engineName(modelEngine)}</span>
                                     </p>
+                                    {#if model.running && model.restartRequired}<p class="restart-hint" role="status">{t($locale, 'local.restartForContext', { size: formatContext(model.runningContextTokens ?? undefined) })}</p>{/if}
                                     {#if isModelDownloadActive(model.download?.status)}
                                         <progress aria-label={t($locale, 'models.downloadProgress')} value={(model.download?.totalBytes ?? 0) > 0 ? model.download?.downloadedBytes : undefined} max={model.download?.totalBytes || undefined}></progress>
                                     {/if}
@@ -984,6 +978,7 @@
                     <article
                         class="external-agent-card"
                         data-agent={item.id}
+                        style:--agent-tone={externalAgentTone(item.id)}
                         data-available={item.available || undefined}
                         style:--stagger={idx}
                     >
@@ -996,11 +991,11 @@
                                         <span class="version-pill">v{item.version}</span>
                                     {/if}
                                 </div>
-                                <span class="muted">{externalAgentSummary(item)}</span>
+                                {#if externalAgentSummary(item)}<span class="muted">{externalAgentSummary(item)}</span>{/if}
                             </div>
                             <span class="status-pill agent-status-pill" data-running={item.available || undefined}>
                                 {#if item.available}<span class="live-dot" aria-hidden="true"></span>{/if}
-                                {t($locale, item.available ? 'rooms.roomActive' : 'rooms.inactive')}
+                                {t($locale, item.available ? 'local.setup.statusReady' : 'local.setup.statusNotInstalled')}
                             </span>
                         </div>
 
@@ -1039,9 +1034,9 @@
                                     onclick={() => void copyInstallCommand(item.id, primaryInstall.command)}
                                 >
                                     {#if copiedInstallId === item.id}
-                                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.25 8.5 6.5 11.75 12.75 4.75"/></svg>
+                                        <PrototypeIcon name="check" size={14} />
                                     {:else}
-                                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.6"/><path d="M10.5 5.5V4.1A1.6 1.6 0 0 0 8.9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1v4.8a1.6 1.6 0 0 0 1.6 1.6h1.4"/></svg>
+                                        <PrototypeIcon name="copy" size={14} />
                                     {/if}
                                 </button>
                             </div>
@@ -1076,7 +1071,7 @@
                                         onclick={() => toggleExternalAgentModels(item.id)}
                                     >
                                         <span>{t($locale, 'models.title')} · {allItemModels.length}</span>
-                                        <span class="toggle-chevron" data-open={isExpanded || undefined} aria-hidden="true">›</span>
+                                        <span class="toggle-chevron" data-open={isExpanded || undefined} aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                                     </button>
                                 {/if}
                             </div>
@@ -1138,7 +1133,7 @@
                                 aria-label={`${item.display_name || item.id} · ${t($locale, 'models.cliTitle')}`}
                                 onclick={() => toggleExternalAgentProfile(item.id)}>
                                 <span>{t($locale, 'models.cliTitle')}</span>
-                                <span class="toggle-chevron" data-open={profileOpen || undefined} aria-hidden="true">›</span>
+                                <span class="toggle-chevron" data-open={profileOpen || undefined} aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                             </button>
                         </div>
                         {#if profileOpen}
@@ -1225,22 +1220,20 @@
     {/if}
 </dialog>
 <style>
-    .models-header { max-width: 1180px; margin-inline: auto; border-bottom: 0; padding: 24px 24px 16px; align-items: start; }
+    .models-header { max-width: var(--page-width); margin-inline: auto; border-bottom: 0; padding: 24px 24px 16px; align-items: start; }
     .models-header h1 { font-size: 1.75rem; letter-spacing: -.025em; }
     .models-header p { margin-top: 8px; }
     .models-content {
-        max-width: 1180px; padding: 0 24px 40px; gap: 20px;
+        max-width: var(--page-width); padding: 0 24px 40px; gap: 20px;
         grid-template-columns: minmax(0, 1fr);
     }
-    .models-content.hosted-in-workspace { padding-top: 12px; }
+    .models-content.hosted-in-workspace { padding-top: 16px; gap: 16px; }
     .models-toolbar {
         display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
-        gap: 10px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--row-divider);
+        gap: 10px 16px; padding-bottom: 4px;
     }
     .models-toolbar-actions, .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
     .models-toolbar > .tabs { min-width: 0; }
-    .models-toolbar-actions :is(button, a.button), .models-header-actions :is(button, a.button) { min-height: 32px; font-size: var(--text-detail); }
-    .models-api-panel { width: min(100%, 940px); margin-inline: auto; }
     .installed-section { display: grid; gap: 12px; margin-bottom: 20px; }
     .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
     .downloads-list, .models { display: grid; gap: 10px; }
@@ -1266,12 +1259,13 @@
     .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
+    .restart-hint { margin: 6px 0 0; font-size: .8125rem; color: var(--warning); }
     .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .storage-card h2 { font-size: .875rem; }
     .storage-card p { overflow-wrap: anywhere; }
     .check { width: auto; }
-    dialog { max-width: 720px; padding: 32px; }
-    dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
+    dialog { max-width: 720px; }
+    dialog form > div:first-child h2 { overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
     .default-model-picker {
         max-width: 100%; min-width: 0; display: inline-flex; align-items: center;
@@ -1287,23 +1281,12 @@
     :global([role="alert"]) + .external-agents-grid { margin-block-start: 12px; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
     .external-agent-card {
-        --agent-tone: #0d9488;
         display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%;
         overflow: hidden; padding: 16px; border-radius: var(--panel-radius); background: var(--group-bg);
         animation: agentCardEnter var(--motion-base) ease-out both; animation-delay: min(120ms, calc(var(--stagger, 0) * 20ms));
     }
-    .external-agent-card[data-agent='codex'] { --agent-tone: #0d9488; }
-    .external-agent-card[data-agent='claude_code'] { --agent-tone: #c96442; }
-    .external-agent-card[data-agent='antigravity'] { --agent-tone: #4f46e5; }
-    .external-agent-card[data-agent='opencode'] { --agent-tone: #6366f1; }
-    .external-agent-card[data-agent='dsh'] { --agent-tone: #4d6bfe; }
-    .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #0284c7; }
-    .external-agent-card[data-agent='kimi_code'] { --agent-tone: #0891b2; }
-    .external-agent-card[data-agent='qwen_code'] { --agent-tone: #7c3aed; }
-    .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #2563eb; }
-    .external-agent-card[data-agent='goose'] { --agent-tone: #d97706; }
     .external-agent-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
-    .agent-monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none; background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent); color: var(--agent-tone, #0d9488); border: 1px solid color-mix(in srgb, var(--agent-tone, #0d9488) 22%, transparent); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .agent-monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none; background: color-mix(in srgb, var(--agent-tone) 14%, transparent); color: var(--agent-tone); border: 1px solid color-mix(in srgb, var(--agent-tone) 22%, transparent); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
     .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
     .external-agent-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
     .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; overflow-wrap: anywhere; min-width: 0; }
@@ -1318,10 +1301,10 @@
     .quota-buckets { display: flex; flex-wrap: wrap; gap: 4px; }
     .bucket-pill { font-size: .7rem; padding: 1px 7px; border-radius: 999px; color: var(--muted); background: color-mix(in srgb, var(--border) 38%, transparent); }
     .external-agent-usage-bar { height: 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 65%, transparent); overflow: hidden; }
-    .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone, #0d9488)), color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone)), color-mix(in srgb, var(--quota-fill, var(--agent-tone)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
     .external-agent-install {
         display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 12px;
-        border-radius: var(--field-radius); background: var(--input-bg);
+        border-radius: var(--field-radius); background: var(--surface-subtle);
     }
     .external-agent-install code {
         flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -1341,11 +1324,12 @@
     }
     .effort-chip:hover:not([data-active]) { background: var(--row-hover); color: var(--content); }
     .effort-chip[data-active] { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
-    .models-toggle-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; min-height: 32px; font-size: var(--text-detail); color: var(--content); background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
+    .models-toggle-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; min-height: 32px; font-size: var(--text-button); color: var(--content); background: transparent; border: 1px solid transparent; border-radius: var(--button-radius); cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
     .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); border-color: transparent; color: var(--content); }
-    .toggle-chevron { display: inline-block; font-size: .95rem; line-height: 1; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .toggle-chevron { display: inline-flex; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
     .toggle-chevron[data-open] { transform: rotate(90deg); }
     .external-models-drawer { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
+    .external-models-drawer:not([data-open]) { margin-top: -14px; }
     .external-models-drawer[data-open] { grid-template-rows: 1fr; opacity: 1; }
     .external-models-drawer-inner { overflow: hidden; }
     .external-models-search { padding: 8px 0 2px; }
@@ -1357,19 +1341,19 @@
     .external-model-btn { display: grid; gap: 2px; width: 100%; padding: 7px 10px; border: 0; border-radius: inherit; background: transparent; box-shadow: none; color: inherit; text-align: start; cursor: pointer; }
     .external-model-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .external-model-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-    .external-model-check { color: var(--agent-tone, #0d9488); font-size: .78rem; font-weight: 700; flex: none; }
+    .external-model-check { color: var(--agent-tone); font-size: .78rem; font-weight: 700; flex: none; }
     .external-model-main strong { font-size: .8125rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .external-model-btn[data-selected] .external-model-main strong { font-weight: 600; color: var(--content); }
     .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); flex: none; }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
     .external-models-count { margin: 6px 2px 0; font-size: .72rem; }
     .external-profile-bar { border-top: 1px solid var(--row-divider); padding-top: 4px; }
-    .external-profile-bar button { width: 100%; justify-content: space-between; font-size: 14px; min-height: 36px; }
+    .external-profile-bar button { width: 100%; justify-content: space-between; font-size: var(--text-panel); min-height: 36px; }
     .external-profile-editor, .external-profile-editor fieldset { display: grid; min-width: 0; gap: 12px; padding: 0; border: 0; margin: 0; }
-    .external-profile-editor p { margin: 0; line-height: 1.5; font-size: 14px; }
-    .external-profile-editor label { display: grid; gap: 6px; font-size: 14px; font-weight: 500; color: var(--content); }
+    .external-profile-editor p { margin: 0; line-height: 1.5; font-size: var(--text-panel); }
+    .external-profile-editor label { display: grid; gap: 6px; font-size: var(--text-panel); font-weight: 500; color: var(--content); }
     .external-profile-editor input, .external-profile-editor textarea {
-        width: 100%; min-width: 0; font: 13px/1.5 var(--font-code, monospace); min-height: 38px;
+        width: 100%; min-width: 0; font: var(--text-detail)/1.5 var(--font-code, monospace); min-height: 38px;
         background: var(--input-bg); border-radius: var(--field-radius); resize: vertical;
     }
     /* Keep one argument / variable per visual line while editing. */
@@ -1384,40 +1368,18 @@
     .external-profile-actions [role=status] { color: var(--success); font-weight: 500; }
     @media (max-width: 760px), (pointer: coarse) {
         .external-profile-bar button, .external-profile-editor button, .external-profile-editor input { min-height: 44px; }
-        .external-profile-editor input, .external-profile-editor textarea { font-size: 16px; }
+        .external-profile-editor input, .external-profile-editor textarea { font-size: max(16px, 1rem); }
         .external-profile-editor { scroll-margin-block-end: var(--mobile-navigation-clearance, 8px); }
-    }
-    :global(:root[data-appearance='dark']) .external-agent-card, :global(:root[data-appearance='dark']) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='dsh'] { --agent-tone: #7c94ff; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #38bdf8; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='kimi_code'] { --agent-tone: #22d3ee; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='qwen_code'] { --agent-tone: #c084fc; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #60a5fa; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='goose'] { --agent-tone: #fbbf24; }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .external-agent-card, :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='dsh'] { --agent-tone: #7c94ff; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #38bdf8; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='kimi_code'] { --agent-tone: #22d3ee; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='qwen_code'] { --agent-tone: #c084fc; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #60a5fa; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='goose'] { --agent-tone: #fbbf24; }
     }
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
-    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
-    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn, .models-toolbar-actions :is(button, a.button), .models-header-actions a.button, .effort-chip, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
+    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .models-toolbar-actions { width: 100%; } .default-model-picker { flex: 1 1 200px; padding-inline: 0; } .models-toolbar-actions:has(> :global(:nth-child(3))) .default-model-picker { flex-basis: 100%; } .models-toolbar-actions:has(> :global(:nth-child(3))) > :global(.page-action) { flex: 1 1 auto; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
+    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn, .effort-chip, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     .models-content.mobile-section {
         padding-inline: var(--mobile-gutter, 16px); gap: 16px;
     }
-    .mobile-section .models-toolbar { padding-bottom: 0; border-bottom: 0; }
+    .mobile-section .models-toolbar { padding-bottom: 0; }
     .mobile-section .models-toolbar-actions:empty { display: none; }
     .mobile-section .models-toolbar > .tabs {
         width: 100%; gap: 0; border-radius: 0; border: none; border-bottom: 1px solid var(--hairline);

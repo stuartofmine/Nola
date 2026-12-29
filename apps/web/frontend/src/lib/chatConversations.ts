@@ -33,7 +33,10 @@ export interface ChatConversation {
     expertContextOwner?: {roomId:string;participantId:string;agentId:string;agentRevision:number|null;isCurrent:boolean};
     expertParentConversationId?: string;
     isPinned: boolean;
-    isAutoArchived?: boolean;
+    /** Filed away by someone. Core takes it back when a new message is sent. */
+    isArchived?: boolean;
+    /** Automatic archiving counts from here. Older Hosts leave it out. */
+    idleSinceMs?: number;
     conversationId: string; title: string; createdAt: string; updatedAt: string;
     lastUserMessageAt?: string;
     selectedModelSource: string; selectedModelId: string; executionBackend: string;
@@ -54,19 +57,18 @@ export function workspaceDisplayName(workspaceRoot: string | undefined, defaultL
     const parts = cleaned.split(/[\\/]/).filter(Boolean);
     return parts[parts.length - 1] || cleaned;
 }
-export function isConversationAutoArchived(
-    conversation: Pick<ChatConversation, 'conversationId' | 'isPinned' | 'isAutoArchived' | 'lastUserMessageAt' | 'createdAt' | 'updatedAt'>,
+export function isConversationArchived(
+    conversation: Pick<ChatConversation, 'conversationId' | 'isPinned' | 'isArchived' | 'idleSinceMs' | 'lastUserMessageAt' | 'createdAt' | 'updatedAt'>,
     autoArchiveDays: number,
     activeId: string | null,
     nowMs = Date.now(),
 ): boolean {
-    if (!Number.isFinite(autoArchiveDays) || autoArchiveDays <= 0) return false;
     if (conversation.isPinned) return false;
+    if (conversation.isArchived) return true;
+    if (!Number.isFinite(autoArchiveDays) || autoArchiveDays <= 0) return false;
     if (activeId && conversation.conversationId === activeId) return false;
     // The threshold can change while the cached directory remains visible.
-    const refIso = conversation.lastUserMessageAt || conversation.createdAt || conversation.updatedAt;
-    const refMs = Date.parse(refIso);
-    if (!Number.isFinite(refMs)) return conversation.isAutoArchived === true;
+    const refMs = conversation.idleSinceMs ?? Date.parse(conversation.lastUserMessageAt || conversation.createdAt || conversation.updatedAt);
     return refMs > 0 && nowMs - refMs >= Math.min(autoArchiveDays, autoArchiveMax) * archiveDayMs;
 }
 export interface ConversationOperationOwner { conversationId: string | null; generation: number }
@@ -143,12 +145,7 @@ export function parseChatConversation(value: unknown): ChatConversation {
         : typeof object.bot_enabled === 'boolean'
           ? object.bot_enabled
           : undefined;
-    const rawAutoArchived = typeof object.is_auto_archived === 'boolean'
-        ? object.is_auto_archived
-        : typeof object.isAutoArchived === 'boolean'
-          ? object.isAutoArchived
-          : undefined;
-    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawBotReasoningEffort ? { botReasoningEffort: rawBotReasoningEffort } : {}), ...(rawBotEnabled !== undefined ? { botEnabled: rawBotEnabled } : {}), ...(rawAutoArchived !== undefined ? { isAutoArchived: rawAutoArchived } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
+    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawBotReasoningEffort ? { botReasoningEffort: rawBotReasoningEffort } : {}), ...(rawBotEnabled !== undefined ? { botEnabled: rawBotEnabled } : {}), isArchived: object.isArchived === true, ...(Number.isSafeInteger(object.idleSinceMs) ? { idleSinceMs: Number(object.idleSinceMs) } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
         handoff: parseHandoffBadge(object.handoff),
         permissionProfile: isPermissionProfile(object.permissionProfile) ? object.permissionProfile : undefined,
         revision: object.revision as number, configurationRevision: object.configurationRevision as number };
@@ -158,14 +155,17 @@ function parseHandoffBadge(value: unknown): ChatConversation['handoff'] {
     if (typeof badge?.active === 'boolean' && typeof badge.expires_at_ms === 'number')
         return { active: badge.active, expires_at_ms: badge.expires_at_ms };
 }
-export function conversationPinRequest(configuration: unknown, expectedPinned: boolean): { expectedRevision: number; isPinned: boolean } {
-    const value = configuration as { configurationRevision?: unknown; isPinned?: unknown };
-    if (!Number.isSafeInteger(value?.configurationRevision) || Number(value.configurationRevision) < 1 || Number(value.configurationRevision) >= Number.MAX_SAFE_INTEGER || value.isPinned !== expectedPinned) throw new Error('chatConversations.pinChanged');
-    return { expectedRevision: Number(value.configurationRevision), isPinned: !expectedPinned };
+/** Core keeps pinned and archived apart, so one of them is enough. */
+export type ConversationShelfChange = { isPinned: boolean } | { isArchived: boolean };
+export function conversationShelfRequest(configuration: unknown, change: ConversationShelfChange): ConversationShelfChange & { expectedRevision: number } {
+    const revision = Number((configuration as { configurationRevision?: unknown })?.configurationRevision);
+    if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('chatConversations.invalidResponse');
+    return { expectedRevision: revision, ...change };
 }
-export function conversationPinConfirmed(value: unknown, request: { expectedRevision: number; isPinned: boolean }): boolean {
-    const receipt = value as { configurationRevision?: unknown; isPinned?: unknown };
-    return receipt?.configurationRevision === request.expectedRevision + 1 && receipt.isPinned === request.isPinned;
+export function conversationShelfConfirmed(value: unknown, request: ConversationShelfChange & { expectedRevision: number }): boolean {
+    const receipt = value as { configurationRevision?: unknown; isPinned?: unknown; isArchived?: unknown };
+    return receipt?.configurationRevision === request.expectedRevision + 1
+        && ('isPinned' in request ? receipt.isPinned === request.isPinned : (receipt.isArchived === true) === request.isArchived);
 }
 export function parseChatConversations(value: unknown): ChatConversation[] {
     const values = (value as { conversations?: unknown })?.conversations;

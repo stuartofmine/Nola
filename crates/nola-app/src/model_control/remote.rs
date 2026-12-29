@@ -125,6 +125,30 @@ fn profile_endpoint_valid(endpoint: &str) -> bool {
     })
 }
 
+/// A native client can own an endpoint and its credentials without adding
+/// a Core connection. Its declared limits still govern the context meter.
+/// This projection cannot be used to send a request.
+pub(crate) fn native_budget(store: &Store, name: &str) -> Option<nola_types::ModelRouteConfig> {
+    let id = name.strip_prefix("configured:").unwrap_or(name);
+    let row = store.get_module_record::<Value>("model", id).ok()??;
+    if row["runtime"] != "remote" || row["enabled"] == false || !row["deleted_at_ms"].is_null() { return None; }
+    let mut source: Value = serde_json::from_str(row["source_json"].as_str()?).ok()?;
+    if source.str_non_empty(&["connectionID"]).is_some() || source["endpointEnabled"] != true
+        || source["modelEnabled"] != true || !active_chat_profile(&source) { return None; }
+    let model = row.str_non_empty(&["model_name"])?;
+    source["parameters"] = serde_json::from_str(row["parameters_json"].as_str().unwrap_or("{}")).ok()?;
+    let connection = ConnectionConfig {
+        id: format!("configured:{id}"),
+        endpoint: source.str_non_empty(&["baseURL"]).filter(|url| profile_endpoint_valid(url))?.to_owned(),
+        protocol: source.str_non_empty(&["wireProtocol"]).map(str::to_owned),
+        models: vec![catalog_entry(&source, model)],
+        ..Default::default()
+    };
+    let mut route = connection.declared_route(model, false);
+    route.endpoint.clear();
+    Some(route)
+}
+
 /// Replace only editable endpoints. The revision map covers removals as well as edits.
 pub fn replace_remote_catalog(
     store: &Store, body: &Value,
@@ -157,6 +181,7 @@ pub fn replace_remote_catalog(
     let (mut preserved, manual): (Vec<_>, Vec<_>) = std::mem::take(&mut cfg.llm.connections)
         .into_iter().partition(|c| super::connections::is_managed(c, managed.contains(&c.id)));
     let mut previous: BTreeMap<_, _> = manual.into_iter().map(|c| (c.id.clone(), c)).collect();
+    let mut changed_models = Vec::new();
     let mut profiles = Vec::new();
     let mut profile_ids = HashSet::new();
     let mut best = None;
@@ -177,7 +202,7 @@ pub fn replace_remote_catalog(
             .map_err(|code| (400, json!({"error":code})))?;
         conn.endpoint = endpoint.into();
         conn.protocol = Some(protocol.as_str().into());
-        conn.models.clear();
+        let before = std::mem::take(&mut conn.models);
         let name = ep.str_non_empty(&["name"]).unwrap_or(id);
         cfg.connection_extras.entry(id.into()).or_default().name = (name != id).then(|| name.to_owned());
         let enabled = ep.bool_any(&["enabled"]).unwrap_or(true);
@@ -208,6 +233,9 @@ pub fn replace_remote_catalog(
             }
             profiles.push(p);
         }
+        changed_models.push((conn.id.clone(), conn.models.iter()
+            .filter(|m| before.iter().any(|old| old.id == m.id && json!(old) != json!(m)))
+            .map(|m| m.id.clone()).collect::<Vec<_>>()));
         cfg.llm.connections.push(conn);
     }
     let removed = previous.into_keys().collect::<Vec<_>>();
@@ -248,6 +276,7 @@ pub fn replace_remote_catalog(
                 "selected_model_id":selected,"updated_at_ms":now,
                 "revision":previous["revision"].as_u64().unwrap_or(1).saturating_add(1)}))?;
         }
+        for (id, models) in &changed_models { super::profiles::touch_profiles(tx, id, models, now)?; }
         for id in &removed {
             super::profiles::remove_connection(tx, id, now)?;
             super::edit::bump_credential_revision(tx, id)?;

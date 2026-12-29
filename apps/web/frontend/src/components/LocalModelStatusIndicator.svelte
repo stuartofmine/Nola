@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount } from 'svelte';
     import { api, errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
@@ -85,6 +86,8 @@
             // Non-fatal background status poll.
         }
     }
+
+    onCoreChange(['models'], refresh, () => stopping);
 
     async function stopActiveModel() {
         if (!activeModel || stopping) return;
@@ -276,7 +279,7 @@
         border: 1px solid var(--border);
         background: var(--surface);
         color: var(--content);
-        font-size: 12px;
+        font-size: var(--text-caption);
         font-weight: 500;
         cursor: pointer;
         white-space: nowrap;
@@ -355,13 +358,13 @@
     }
 
     .popover-model-name {
-        font-size: 13px;
+        font-size: var(--text-detail);
         font-weight: 600;
         overflow-wrap: anywhere;
     }
 
     .popover-status-text {
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
 
@@ -372,7 +375,7 @@
         padding: 10px 0;
         border-top: 1px solid var(--border);
         border-bottom: 1px solid var(--border);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
 
     .popover-meta div {
@@ -398,7 +401,7 @@
 
     .popover-error {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--danger);
         overflow-wrap: anywhere;
     }
@@ -415,7 +418,7 @@
         border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
         background: color-mix(in srgb, var(--danger) 10%, transparent);
         color: var(--danger-button-text, var(--danger));
-        font-size: 12.5px;
+        font-size: var(--text-detail);
         font-weight: 600;
         cursor: pointer;
     }
@@ -430,7 +433,7 @@
         justify-content: center;
         min-height: 32px;
         border-radius: 9px;
-        font-size: 12.5px;
+        font-size: var(--text-detail);
         color: var(--muted);
         text-decoration: none;
     }

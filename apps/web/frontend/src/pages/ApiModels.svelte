@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import type { RemoteProfile } from '../lib/modelProfiles';
     import InlineError from '../components/InlineError.svelte';
     import { workspacePageApi } from '../lib/workspacePageLocation';
@@ -40,6 +41,7 @@
         }
     }
 
+    onCoreChange(['models'], load);
     onMount(() => { void load(); return () => loadController?.abort(); });
 
     function applySelectionSnapshot(snapshot: RemoteProfile[]) {

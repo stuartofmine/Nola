@@ -9,7 +9,7 @@ import Foundation
 import Observation
 import Security
 
-struct MacCodeSigningIdentitySnapshot: Sendable, Equatable {
+nonisolated struct MacCodeSigningIdentitySnapshot: Sendable, Equatable {
     let bundleIdentifier: String
     let signingIdentifier, teamIdentifier, designatedRequirement: String?
 
@@ -43,7 +43,7 @@ enum MacCodeSigningIdentityProbe {
     }
 }
 
-struct MacAccessibilityPermissionSnapshot: Sendable, Equatable {
+nonisolated struct MacAccessibilityPermissionSnapshot: Sendable, Equatable {
     let systemTrusted, eventPostingAuthorized, systemWideReadable, focusedElementReadable, treeReadable, runtimeObserved: Bool
 
     init(systemTrusted: Bool, eventPostingAuthorized: Bool = false, systemWideReadable: Bool,
@@ -62,14 +62,14 @@ struct MacAccessibilityPermissionSnapshot: Sendable, Equatable {
     }
 }
 
-struct MacScreenRecordingPermissionSnapshot: Sendable, Equatable {
+nonisolated struct MacScreenRecordingPermissionSnapshot: Sendable, Equatable {
     let systemPreflight, runtimeCaptureSucceeded: Bool
     var isAuthorized: Bool { systemPreflight || runtimeCaptureSucceeded }
 }
 
 enum MacAccessibilityTargetState: Sendable, Equatable { case readable, permissionRequired, targetUnavailable }
 
-struct MacAccessibilityElementProbe: Sendable, Equatable {
+nonisolated struct MacAccessibilityElementProbe: Sendable, Equatable {
     let result: AXError
     let attributeCount: Int
     let valueProbeSucceeded: Bool
@@ -78,7 +78,7 @@ struct MacAccessibilityElementProbe: Sendable, Equatable {
     }
 }
 
-enum MacAccessibilityApplicationResolver {
+nonisolated enum MacAccessibilityApplicationResolver {
     static func matchingApplication(_ requested: String) -> NSRunningApplication? {
         let normalized = requested.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return nil }

@@ -336,7 +336,9 @@ extension ChatManager {
         if let ctx = effectiveContextManager,
            let observed = restoredCoreContextUsageEvidence(conversationId: resolvedId), observed.hasCommittedTokenTotals {
             do {
-                breakdown = try await ctx.estimateContextUsage(for: resolvedId, maxTokens: observed.limitTokens)
+                let budget = AgentCoreContextPrepareBudget(contextWindowTokens: observed.contextWindowTokens,
+                                                           promptTokenLimit: observed.limitTokens)
+                breakdown = try await ctx.estimateContextUsage(for: resolvedId, budget: budget)
             } catch {
                 logger.log(.warn, "ChatManager", "Context breakdown unavailable; committed totals are preserved", metadata: ["error": error.localizedDescription])
             }
@@ -369,6 +371,7 @@ extension ChatManager {
             cacheDiagnosticRequestID: exact.cacheDiagnosticRequestID,
             cacheDiagnosticAttemptID: exact.cacheDiagnosticAttemptID
         )
+        result.contextWindowTokens = exact.contextWindowTokens
         result.coreBreakdown = exact.breakdown
         return result
     }

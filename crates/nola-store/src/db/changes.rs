@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Core-owned change feed.
+//!
+//! Triggers record *which kind* of durable data changed inside the very
+//! transaction that changed it, so a commit from any surface (CLI, daemon, Web
+//! Host, embedded mobile Core, a background worker or an older Nola binary) is
+//! visible to every client. Clients re-read the owning projection for a topic;
+//! the feed never carries values, identifiers or credentials.
+
+use nola_types::ChangeTopic;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+
+use super::{Store, StoreError};
+
+/// Changes a client has not observed yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangeSet {
+    /// Opaque position to send with the next request.
+    pub cursor: String,
+    /// The position cannot be continued (first read, or a restored database):
+    /// every cached projection must be read again.
+    pub reset: bool,
+    pub topics: Vec<ChangeTopic>,
+}
+
+/// Bump when a trigger body changes. Older generations are dropped on open.
+const GENERATION: &str = "change_feed_v2_";
+
+/// (table, source expression over the row alias, unchanged-row guard)
+const WATCHED: &[(&str, &str, &str)] = &[
+    ("sessions", "'sessions'", "NEW.title IS NOT OLD.title OR NEW.workspace_root IS NOT OLD.workspace_root OR NEW.model_connection IS NOT OLD.model_connection OR NEW.model_id IS NOT OLD.model_id OR NEW.updated_at_ms IS NOT OLD.updated_at_ms"),
+    ("memory_items", "'memory_items'", "NEW.namespace IS NOT OLD.namespace OR NEW.title IS NOT OLD.title OR NEW.content IS NOT OLD.content OR NEW.tags_json IS NOT OLD.tags_json"),
+    ("mcp_servers", "'mcp_servers'", "NEW.json IS NOT OLD.json"),
+    ("module_records", "'record:' || ROW.kind", "NEW.json IS NOT OLD.json"),
+    // Keep the public name of the chat default so a change also invalidates
+    // inherited models. Never publish arbitrary suffixes (account/session IDs).
+    ("kv", "'kv:' || CASE WHEN ROW.key = 'product_setting:chat.default_model' THEN 'chat.default_model'
+        WHEN instr(ROW.key, ':') = 0 THEN ROW.key ELSE substr(ROW.key, 1, instr(ROW.key, ':') - 1) END",
+        "NEW.value_json IS NOT OLD.value_json"),
+];
+
+fn bump(source: &str) -> String {
+    format!(
+        "INSERT INTO change_feed (source, revision)
+         VALUES ({source}, (SELECT COALESCE(MAX(revision), 0) + 1 FROM change_feed))
+         ON CONFLICT(source) DO UPDATE SET revision = excluded.revision;"
+    )
+}
+
+/// Install the additive feed objects. They are derived data: no user row is
+/// read or rewritten, and an earlier 2.x binary keeps working with them present.
+pub(super) fn install(conn: &Connection) -> Result<(), StoreError> {
+    let expected = (WATCHED.len() * 3) as i64;
+    let installed: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, ?1) = ?2",
+        params![GENERATION.len() as i64, GENERATION], |row| row.get(0),
+    )?;
+    if installed == expected {
+        return Ok(());
+    }
+    let stale: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB 'change_feed_v*'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut sql = String::from(
+        "BEGIN IMMEDIATE;
+         CREATE TABLE IF NOT EXISTS change_feed (source TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_change_feed_revision ON change_feed (revision);
+         CREATE TABLE IF NOT EXISTS change_feed_epoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL);
+         INSERT OR IGNORE INTO change_feed_epoch (id, epoch) VALUES (1, lower(hex(randomblob(8))));",
+    );
+    for name in stale {
+        // Names come from the fixed generation prefix above, never from user data.
+        sql.push_str(&format!("DROP TRIGGER IF EXISTS \"{}\";", name.replace('"', "\"\"")));
+    }
+    for (table, source, changed) in WATCHED {
+        for (event, row, guard) in [("INSERT", "NEW", String::new()), ("UPDATE", "NEW", format!("WHEN {changed}")), ("DELETE", "OLD", String::new())] {
+            let body = bump(&source.replace("ROW", row));
+            sql.push_str(&format!(
+                "CREATE TRIGGER IF NOT EXISTS {GENERATION}{table}_{event} AFTER {event} ON {table} {guard} BEGIN {body} END;",
+            ));
+        }
+    }
+    sql.push_str("COMMIT;");
+    if let Err(error) = conn.execute_batch(&sql) {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// A restored file starts a new epoch, otherwise a client could continue a
+/// position that belonged to the replaced database.
+pub(super) fn reset_epoch(conn: &Connection) -> Result<(), StoreError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'change_feed_epoch')", [], |row| row.get(0),
+    )?;
+    if exists {
+        conn.execute("UPDATE change_feed_epoch SET epoch = lower(hex(randomblob(8)))", [])?;
+    }
+    Ok(())
+}
+
+impl Store {
+    /// Topics committed after `cursor`. A missing, foreign or future cursor resets.
+    pub fn changes_since(&self, cursor: Option<&str>) -> Result<ChangeSet, StoreError> {
+        self.with_read_conn(|conn| {
+            // One snapshot: the head must cover exactly the rows that were read.
+            let tx = conn.transaction()?;
+            let epoch: Option<String> = tx
+                .query_row("SELECT epoch FROM change_feed_epoch WHERE id = 1", [], |row| row.get(0))
+                .optional()?;
+            let epoch = epoch.unwrap_or_default();
+            let head: i64 = tx.query_row("SELECT COALESCE(MAX(revision), 0) FROM change_feed", [], |row| row.get(0))?;
+            let after = cursor
+                .and_then(|raw| raw.rsplit_once('.'))
+                .filter(|(owner, _)| *owner == epoch)
+                .and_then(|(_, seq)| seq.parse::<i64>().ok())
+                .filter(|seq| (0..=head).contains(seq));
+            let mut topics = std::collections::BTreeSet::new();
+            if let Some(after) = after.filter(|after| *after < head) {
+                let mut stmt = tx.prepare_cached("SELECT source FROM change_feed WHERE revision > ?1")?;
+                let mut rows = stmt.query(params![after])?;
+                while let Some(row) = rows.next()? {
+                    topics.extend(ChangeTopic::for_source(&row.get::<_, String>(0)?));
+                }
+            }
+            Ok(ChangeSet { cursor: format!("{epoch}.{head}"), reset: after.is_none(), topics: topics.into_iter().collect() })
+        })
+    }
+}

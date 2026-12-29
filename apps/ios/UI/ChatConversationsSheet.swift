@@ -83,8 +83,7 @@ nonisolated struct IOSConversationListPreview: Sendable {
             return result
         }
         do {
-            let window = try runtime.loadConversationProjectionWindowV1(id: entry.canonicalID, beforeOrdinal: nil, limit: 2, contentByteLimit: 4096)
-            result.message = Self.flattenMarkdownPreview(Self.extractLastPreviewText(from: window.projection))
+            result.message = try runtime.conversationPreview(id: entry.canonicalID)
             result.hasCurrentMessage = true
         } catch {
             result.message = previous?.message ?? ""
@@ -93,25 +92,9 @@ nonisolated struct IOSConversationListPreview: Sendable {
         return result
     }
 
-    private static func extractLastPreviewText(from projection: IOSConversationProjectionV1) -> String {
-        let byID = Dictionary(projection.messages.map { ($0.messageID, $0) }, uniquingKeysWith: { _, latest in latest })
-        var seen = Set<String>()
-        let orderedIDs = (projection.surface.committedMessageIDs + [projection.surface.liveMessageID].compactMap { $0 } + projection.messages.map(\.messageID))
-            .filter { seen.insert($0).inserted }
-        for id in orderedIDs.reversed() {
-            guard let message = byID[id], message.role != .system else { continue }
-            let joined = message.parts.compactMap { part -> String? in
-                if case .text(let value) = part, value.isDisclosed { return value.markdown }
-                return nil
-            }.joined(separator: "\n")
-            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return joined }
-        }
-        return ""
-    }
-
     static func flattenMarkdownPreview(_ text: String) -> String {
         String(text.prefix(320))
-            .replacingOccurrences(of: #"(?m)^[ \t]*(?:#{1,6}|>|[-+*])[ \t]+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^[ \t]*(?:#{1,6}|>|[-+*]|\d+[.)])[ \t]+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: CorePresentationPolicy.excerptLinkPattern, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"(\*\*|`+|~~)(.+?)\1"#, with: "$2", options: .regularExpression)
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -119,12 +102,18 @@ nonisolated struct IOSConversationListPreview: Sendable {
 }
 
 nonisolated enum IOSConversationOrganizationStore {
-    static let archivedKey = "nola.ios.archivedConversations"
     static let autoArchiveDaysKey = "nola.ios.conversationAutoArchiveDays"
+    /// Archived chats that earlier versions remembered on this iPhone only.
+    private static let localArchiveKey = "nola.ios.archivedConversations"
 
     static func normalizedKey(for id: UUID) -> String { id.uuidString.lowercased() }
-    static func loadArchived(defaults: UserDefaults = .standard) -> Set<String> { Set((defaults.stringArray(forKey: archivedKey) ?? []).map { $0.lowercased() }) }
-    static func saveArchived(_ ids: Set<String>, defaults: UserDefaults = .standard) { defaults.set(Array(ids).sorted(), forKey: archivedKey) }
+    static var localArchive: Set<String> {
+        get { Set((UserDefaults.standard.stringArray(forKey: localArchiveKey) ?? []).map { $0.lowercased() }) }
+        set {
+            if newValue.isEmpty { UserDefaults.standard.removeObject(forKey: localArchiveKey) }
+            else { UserDefaults.standard.set(newValue.sorted(), forKey: localArchiveKey) }
+        }
+    }
 
     static func workspaceDisplayName(for path: String?) -> String {
         let trimmed = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -134,14 +123,6 @@ nonisolated enum IOSConversationOrganizationStore {
         let clean = trimmed.hasSuffix("/") && trimmed.count > 1 ? String(trimmed.dropLast()) : trimmed
         let last = URL(fileURLWithPath: clean).lastPathComponent
         return last.isEmpty ? clean : last
-    }
-
-    static func isAutoArchived(_ row: IOSConversationDirectoryEntry, autoArchiveDays: Int, activeConversationID: UUID? = nil, now: Date = Date()) -> Bool {
-        CorePresentationPolicy.isAutoArchived(
-            days: autoArchiveDays, pinned: row.isPinned, active: row.id == activeConversationID,
-            reference: (row.lastUserMessageAt ?? row.createdAt ?? row.lastActiveAt).timeIntervalSince1970,
-            now: now.timeIntervalSince1970
-        )
     }
 }
 
@@ -190,7 +171,8 @@ struct ChatConversationsList: View {
     @State private var pinReadFailure: (host: String, retryAfter: ContinuousClock.Instant)?
     @State private var hostPins: [String: WebAgentProvider.ConversationPin] = [:]
     @State private var writingIDs: Set<UUID> = []
-    @State private var archivedIDs: Set<String> = IOSConversationOrganizationStore.loadArchived()
+    /// Archived here by an earlier version and not yet handed to Core.
+    @State private var unmovedArchive = IOSConversationOrganizationStore.localArchive
     @State private var isArchivedSectionExpanded = false
     @State private var isFilteredArchiveExpanded = true
 
@@ -220,12 +202,14 @@ struct ChatConversationsList: View {
         return hostCatalog.matching(query).filter { !localIDs.contains($0.id.lowercased()) }
     }
 
-    private func isPinned(_ row: IOSConversationDirectoryEntry) -> Bool {
-        row.hostBaseURL == nil ? row.isPinned : (hostPins[row.canonicalID]?.isPinned ?? row.isPinned)
+    private func shelf(_ row: IOSConversationDirectoryEntry) -> AppleConversationShelf {
+        row.hostBaseURL == nil ? row.shelf : (hostPins[row.canonicalID]?.shelf(for: row.shelf) ?? row.shelf)
     }
 
+    /// Filed away by someone, or quiet for longer than the setting allows.
     private func isArchived(_ row: IOSConversationDirectoryEntry) -> Bool {
-        !isPinned(row) && archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id))
+        shelf(row).isFiled(days: autoArchiveDays, active: row.id == container.chatManager.currentConversationId)
+            || (!shelf(row).isPinned && unmovedArchive.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id)))
     }
 
     private func pairedProvider(for row: IOSConversationDirectoryEntry) -> WebAgentProvider? {
@@ -236,37 +220,32 @@ struct ChatConversationsList: View {
         return WebAgentProvider(config: .init(baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedCertificateSHA256, expectedHostId: identity))
     }
 
-    private func setPin(_ row: IOSConversationDirectoryEntry, pinned: Bool) async throws {
+    private func setShelf(_ row: IOSConversationDirectoryEntry, _ change: AppleConversationShelf.Change) async throws {
         let id = row.canonicalID
         if row.hostBaseURL != nil {
             guard let provider = pairedProvider(for: row), let pin = hostPins[id] else { throw IOSApplicationRuntimeError.invalidResponse }
-            try await provider.setConversationPin(id, pinned: pinned, expectedRevision: pin.configurationRevision)
+            try await provider.setConversationShelf(id, change, expectedRevision: pin.configurationRevision)
         } else {
             guard let revision = row.configurationRevision else { throw IOSApplicationRuntimeError.invalidResponse }
             let runtime = container.applicationRuntime
             try await Task.detached {
-                let patch = String(decoding: try AppleJSONCodec.encoder.encode(["isPinned": pinned]), as: UTF8.self)
+                let patch = String(decoding: try AppleJSONCodec.encoder.encode(change.patch), as: UTF8.self)
                 let result = try runtime.patchConversationConfiguration(id: id, expectedRevision: revision, patchJSON: patch, updatedAtMs: Int64(Date.now.timeIntervalSince1970 * 1000))
                 try result.requireCommitted()
-                guard result.snapshot?["isPinned"] == .bool(pinned) else { throw IOSApplicationRuntimeError.invalidResponse }
+                guard change.patch.allSatisfy({ result.snapshot?[$0.key] == .bool($0.value) }) else { throw IOSApplicationRuntimeError.invalidResponse }
             }.value
         }
     }
 
-    private func togglePin(_ id: UUID) { organize(id, archive: false) }
-    private func toggleArchive(_ id: UUID) { organize(id, archive: true) }
-
-    private func organize(_ id: UUID, archive: Bool) {
-        guard let row = conversations.first(where: { $0.id == id }), writingIDs.insert(id).inserted else { return }
-        let key = IOSConversationOrganizationStore.normalizedKey(for: id)
-        let wasPinned = isPinned(row)
-        let willArchive = archive && !isArchived(row)
+    private func organize(_ row: IOSConversationDirectoryEntry, _ change: AppleConversationShelf.Change) {
+        guard writingIDs.insert(row.id).inserted else { return }
         Task {
-            defer { writingIDs.remove(id) }
+            defer { writingIDs.remove(row.id) }
             do {
-                if !archive || (willArchive && wasPinned) { try await setPin(row, pinned: !archive && !wasPinned) }
-                if willArchive { archivedIDs.insert(key) } else { archivedIDs.remove(key) }
-                IOSConversationOrganizationStore.saveArchived(archivedIDs)
+                try await setShelf(row, change)
+                if unmovedArchive.remove(IOSConversationOrganizationStore.normalizedKey(for: row.id)) != nil {
+                    IOSConversationOrganizationStore.localArchive = unmovedArchive
+                }
                 NolaHaptics.selection()
                 await refresh()
             } catch {
@@ -276,25 +255,37 @@ struct ChatConversationsList: View {
         }
     }
 
-    private func removeOrganizationState(for id: UUID) {
-        if archivedIDs.remove(IOSConversationOrganizationStore.normalizedKey(for: id)) != nil {
-            IOSConversationOrganizationStore.saveArchived(archivedIDs)
+    /// Hands the chats archived on this iPhone alone to Core, once each. A chat
+    /// on a computer that is out of reach waits for the next visit.
+    private func moveLocalArchiveToCore() async {
+        var waiting = IOSConversationOrganizationStore.localArchive
+        guard !waiting.isEmpty, directorySnapshot != nil, loadError == nil else { return }
+        let known = Set(conversations.map { IOSConversationOrganizationStore.normalizedKey(for: $0.id) })
+        waiting.formIntersection(known)
+        var moved = false
+        for row in conversations {
+            let key = IOSConversationOrganizationStore.normalizedKey(for: row.id)
+            guard waiting.contains(key), !Task.isCancelled else { continue }
+            if !shelf(row).isArchived, !shelf(row).isPinned {
+                guard (try? await setShelf(row, .archived(true))) != nil else { continue }
+                moved = true
+            }
+            waiting.remove(key)
         }
+        IOSConversationOrganizationStore.localArchive = waiting
+        unmovedArchive = waiting
+        if moved { await refresh() }
     }
 
     private func sections() -> (pinned: [IOSConversationDirectoryEntry], regular: [IOSConversationDirectoryEntry], archived: [IOSConversationDirectoryEntry]) {
         let term = query
-        let now = Date()
-        let activeConversationID = container.chatManager.currentConversationId
         var pinned = [IOSConversationDirectoryEntry](), regular = [IOSConversationDirectoryEntry](), archived = [IOSConversationDirectoryEntry]()
         for row in conversations {
             if needsResponseOnly && !waiting(row.id) { continue }
             guard term.isEmpty || title(row).localizedStandardContains(term) || previews[row.id]?.matches(term) == true || (row.workspaceRoot?.localizedStandardContains(term) == true) else { continue }
-            if isPinned(row) { pinned.append(row) }
-            else if archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id))
-                || IOSConversationOrganizationStore.isAutoArchived(row, autoArchiveDays: autoArchiveDays, activeConversationID: activeConversationID, now: now) {
-                archived.append(row)
-            } else { regular.append(row) }
+            if shelf(row).isPinned { pinned.append(row) }
+            else if isArchived(row) { archived.append(row) }
+            else { regular.append(row) }
         }
         // Mobile displays a flat conversation list without workspace grouping.
         return (pinned, regular, archived)
@@ -354,7 +345,7 @@ struct ChatConversationsList: View {
                     } header: {
                         IOSHubSectionHeader(
                             title: String(localized: "chat.conversations.section.pinned", defaultValue: "Pinned"),
-                            dotColor: IOSHubPalette.amberDot
+                            dotColor: DesignTokens.warningColor
                         )
                         .textCase(nil)
                     }
@@ -425,6 +416,7 @@ struct ChatConversationsList: View {
         }
         .task {
             await refresh(automatic: true)
+            await moveLocalArchiveToCore()
             await refreshHostDirectory()
         }
         .onAppear {
@@ -437,6 +429,7 @@ struct ChatConversationsList: View {
         .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRenamed).receive(on: RunLoop.main)) { _ in
             Task { await refresh(automatic: true) }
         }
+        .onCoreChange([.conversations, .agents]) { Task { await refresh(automatic: true) } }
         .task(id: previewRefreshRevision) { await observeQuestions() }
         .onChange(of: query) { _, _ in isFilteredArchiveExpanded = true }
         .onChange(of: needsResponseOnly) { _, _ in isFilteredArchiveExpanded = true }
@@ -464,7 +457,6 @@ struct ChatConversationsList: View {
                 Task {
                     do {
                         try await container.chatManager.clearConversation(conversation.id)
-                        removeOrganizationState(for: conversation.id)
                         await refresh()
                     } catch {
                         await refresh()
@@ -806,11 +798,11 @@ struct ChatConversationsList: View {
     private func conversationRow(_ conversation: IOSConversationDirectoryEntry) -> some View {
         let isActive = container.chatManager.currentConversationId == conversation.id
         let isLocalCanonical = conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame
-        let pinned = isPinned(conversation)
+        let pinned = shelf(conversation).isPinned
         let archived = isArchived(conversation)
         let pinLabel = pinned ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin") : String(localized: "chat.conversations.pin", defaultValue: "Pin")
         let pinIcon = pinned ? "pin.slash" : "pin"
-        let archiveLabel = archived ? String(localized: "chat.conversations.unarchive", defaultValue: "Unarchive") : String(localized: "chat.conversations.archive", defaultValue: "Archive")
+        let archiveLabel = archived ? String(localized: "chat.conversations.unarchive", defaultValue: "Move out of archive") : String(localized: "chat.conversations.archive", defaultValue: "Archive")
         let archiveIcon = archived ? "tray.and.arrow.up" : "archivebox"
         let isRunning = container.chatManager.conversationExecutions[conversation.id]?.processingState.blocksInput == true
         return VStack(alignment: .leading, spacing: 0) {
@@ -832,8 +824,8 @@ struct ChatConversationsList: View {
                     if query.isEmpty { await loadPreview(conversation) }
                 }
                 .contextMenu {
-                    Button(pinLabel, systemImage: pinIcon) { togglePin(conversation.id) }
-                    Button(archiveLabel, systemImage: archiveIcon) { toggleArchive(conversation.id) }
+                    Button(pinLabel, systemImage: pinIcon) { organize(conversation, .pinned(!pinned)) }
+                    Button(archiveLabel, systemImage: archiveIcon) { organize(conversation, .archived(!archived)) }
                     if isLocalCanonical {
                         Button(String(localized: "chat.conversations.rename", defaultValue: "Rename"), systemImage: "pencil") {
                             let current = title(conversation)
@@ -874,7 +866,7 @@ struct ChatConversationsList: View {
         )
         .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button { togglePin(conversation.id) } label: { Label(pinLabel, systemImage: pinIcon) }
+            Button { organize(conversation, .pinned(!pinned)) } label: { Label(pinLabel, systemImage: pinIcon) }
                 .tint(.orange)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -890,7 +882,7 @@ struct ChatConversationsList: View {
                 }
                 .tint(Color(red: 72 / 255, green: 72 / 255, blue: 78 / 255))
             }
-            Button { toggleArchive(conversation.id) } label: { Label(archiveLabel, systemImage: archiveIcon) }.tint(.indigo)
+            Button { organize(conversation, .archived(!archived)) } label: { Label(archiveLabel, systemImage: archiveIcon) }.tint(.indigo)
         }
     }
 

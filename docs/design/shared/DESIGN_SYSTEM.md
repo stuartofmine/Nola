@@ -66,7 +66,21 @@ CLI 只呈现相同的内容、执行及权限事实，不模拟图形窗口或�
 - **行内代码视觉字号对齐**：等宽字体视觉偏宽偏重，行内 `code` 统一缩至正文 `0.865×` 并辅以柔和底色，与正文 x 字高及版面灰度保持一致。
 - **中英混排、断行与零 FOUT**：Web 端将 `'Nola Inter'`（配 `Nola Inter Fallback` 度量校准）置于 CJK 字体之前，在首屏前同步还原 `reading_font`/`ui_font`，正文启用 `text-autospace: normal`（代码块与输入框显式关闭 `no-autospace`），标题采用 `text-wrap: balance`（Android `LineBreak.Heading`），正文采用 `text-wrap: pretty`（Android `LineBreak.Paragraph` / `BREAK_STRATEGY_HIGH_QUALITY`）。
 
+### Android 分组页面
+
+设置类页面使用 `NolaGroup` 分组面板，行内控件使用 `NolaToggleRow`、`NolaChoiceRow`，切换使用 `NolaSlidingTabs`，输入使用 `NolaTextField`。含分组面板的底部弹层传入 `grouped = true`，以页面底色衬托面板。圆角取自 `NolaRadius`，不写数值。
+
 ## 图标语义与入口归属原则（每个 Icon 为什么放这里）
+
+图标只有一个来源：`assets/icons/*.svg`。修改后运行 `python3 scripts/generate_ui_icons.py` 生成各平台资源，用 `--check` 核对。平台目录中的派生文件不要手工修改。
+
+哪个概念用哪个图标，写在 `assets/icons/concepts.json`（例如 `bots → bot`、`permissions → shield`）。同一个脚本会生成 Web 的 `conceptIcons`、Swift 的 `NolaConcept` 和 Kotlin 的 `NolaConcepts`。界面引用概念，不直接写图标名。
+
+用词：Nola 的 Bot 在中文和日文里写作“Bot”，词条在 `shared/localization/bot-editor.json`；“机器人”只指飞书、Telegram 等平台自己的机器人。
+
+外部智能体（Codex、Claude Code 等）的名称、别名和颜色写在 `crates/nola-types/src/external_agents.rs`，由 `scripts/generate_external_agents.py` 生成到 Web、Apple 和 Android。
+
+Web 的字号写成 `var(--text-*)` 或 `rem`。写成 px 的字不会跟随“字体大小”设置，`scripts/check_design_tokens.py` 会拦下。触屏上的输入框用 `max(16px, 1rem)`，避免 iOS 自动放大页面。
 
 功能为 UI 服务：每个图标与入口必须落在用户意图自然产生的位置，避免“猜图标”与双层重复工具栏。
 
@@ -88,6 +102,8 @@ CLI 只呈现相同的内容、执行及权限事实，不模拟图形窗口或�
 
 | 组件 | 当前约束 | 实现入口 |
 | --- | --- | --- |
+| Web 列表搜索框 | 胶囊外形，左侧搜索图标，聚焦时整体描边。各列表页共用同一组件，不再单独定义样式。 | `components/SearchField.svelte` |
+| Web 列表行操作 | 行内只留主操作和开关，其余收进 `•••` 菜单。自动化卡片右上角为状态和开关，待审批时开关打开授权窗口。 | `components/ActionDisclosure.svelte` |
 | 边框与焦点 | 使用主题语义色，不硬编码蓝色；焦点与选中态分开 | Apple `DesignTokens`/`MacDesignColor`，Android `NolaSurface`，Web `theme.css` |
 | 桌面按钮 | 浅/深色均有悬停和按压反馈，尺寸不变；图标动作有可访问名称 | `MacPageChrome.swift` 与 `NolaControlHover/Pressed` 资源 |
 | 回答复制 | 无常驻边框/背景；移动端不依赖悬停才发现 | `MacMessageView`、`MessageCopyAction`、`ChatMessageActions.svelte` |

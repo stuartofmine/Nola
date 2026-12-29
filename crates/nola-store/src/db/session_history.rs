@@ -382,6 +382,16 @@ impl Store {
     }
 
     /// Capture both the requested edit point and the latest user sequence for a stale-edit check.
+    /// What the user wrote last in any chat, newest first.
+    pub fn recent_user_texts(&self, limit: usize) -> Result<Vec<String>, StoreError> {
+        self.with_read_conn(|conn| super::query_vec(conn,
+            &format!("WITH recent AS (SELECT id FROM sessions WHERE {SESSION_FILTER} ORDER BY updated_at_ms DESC LIMIT 40)
+                 SELECT COALESCE(json_extract(payload_json,'$.content'),json_extract(payload_json,'$.text'),'')
+                 FROM recent JOIN events ON events.scope=recent.id AND events.kind IN ('chat_user','user_message')
+                 ORDER BY events.created_at_ms DESC, events.seq DESC LIMIT ?1", SESSION_FILTER = super::SESSION_FILTER),
+            params![limit as i64, true, true, false], |row| row.get::<_, String>(0)))
+    }
+
     pub fn user_turn_for_edit(&self, scope: &str, seq: Option<i64>) -> Result<Option<(i64, i64, String)>, StoreError> {
         self.with_conn(|conn| {
             Ok(conn.query_row(

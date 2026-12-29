@@ -722,17 +722,17 @@ extension AppleRoomWorkspace {
         } catch { if owner == mainConversationID { directoryError = error.localizedDescription } }
     }
     @discardableResult
-    func createAgent(name: String, description: String, defaults: MacCanonicalJSONValue) async -> String? {
+    func createAgent(name: String, description: String, color: AppleIdentityColor, defaults: MacCanonicalJSONValue) async -> String? {
         let id = UUID().uuidString.lowercased()
         do {
-            let updated = try await runService { try $0.createAgent(id: id, name: name, description: description, defaults: defaults, directory: $0.directory()) }
+            let updated = try await runService { try $0.createAgent(id: id, name: name, description: description, color: color, defaults: defaults, directory: $0.directory()) }
             directory = updated.agents; directoryError = nil; return id
         } catch { directoryError = error.localizedDescription; return nil }
     }
-    func updateAgent(_ agent: MacPersistentAgent, name: String, description: String, isEnabled: Bool, defaults: MacCanonicalJSONValue? = nil) async {
+    func updateAgent(_ agent: MacPersistentAgent, name: String, description: String, color: AppleIdentityColor? = nil, isEnabled: Bool, defaults: MacCanonicalJSONValue? = nil) async {
         do {
             let updated = try await runService {
-                try $0.updateAgent(agent, name: name, description: description, availability: isEnabled ? "active" : "archived", directory: $0.directory(), defaults: defaults)
+                try $0.updateAgent(agent, name: name, description: description, color: color, availability: isEnabled ? "active" : "archived", directory: $0.directory(), defaults: defaults)
             }
             directory = updated.agents; directoryError = nil
         } catch { directoryError = error.localizedDescription }

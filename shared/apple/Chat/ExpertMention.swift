@@ -94,7 +94,7 @@ struct ExpertMentionPanel: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    if let error { Text(error).font(.callout).foregroundStyle(.red).padding() }
+                    if let error { Text(error).font(.callout).foregroundStyle(Color("NolaDanger")).padding() }
                     else if candidates.isEmpty { Text("chat.mention.no_matches").font(.callout).foregroundStyle(secondaryInk).padding() }
                     ForEach(candidates) { candidate in
                         let isSelected = highlightedID == candidate.id
@@ -204,57 +204,122 @@ struct AppleSlashCommandPanel: View {
 
     private static func symbol(for command: ComposerCommand) -> String {
         switch command {
-        case .btw: return "bubble.left.and.text.bubble.right"
-        case .help, .command: return "questionmark.circle"
-        case .status: return "gauge.with.dots.needle.33percent"
-        case .new, .clear: return "plus.bubble"
-        case .compact: return "arrow.down.right.and.arrow.up.left"
+        case .new: return "plus.bubble"
         case .continue: return "arrow.forward.circle"
-        case .history: return "clock.arrow.circlepath"
-        case .config: return "slider.horizontal.3"
+        case .fork: return "arrow.triangle.branch"
+        case .rename: return "pencil"
+        case .archive: return "archivebox"
+        case .btw: return "bubble.left.and.text.bubble.right"
+        case .compact: return "arrow.down.right.and.arrow.up.left"
         case .search: return "magnifyingglass"
+        case .status: return "gauge.with.dots.needle.33percent"
+        case .help: return "questionmark.circle"
         case .model: return "cpu"
         case .thinking: return "brain.head.profile"
-        case .allow, .permissions: return "shield.lefthalf.filled"
+        case .permissions: return "shield.lefthalf.filled"
         case .plan: return "list.bullet.clipboard"
-        case .stop: return "stop.circle"
-        case .now: return "bolt.fill"
         case .guide: return "signpost.right"
-        case .tasks, .jobs: return "checklist"
-        case .experts, .agent: return "person.crop.circle"
+        case .now: return "bolt.fill"
+        case .stop: return "stop.circle"
+        case .tasks: return "checklist"
+        case .review: return "text.magnifyingglass"
+        case .`init`: return "doc.badge.plus"
+        case .diff: return "plus.forwardslash.minus"
+        case .checkpoints: return "flag.checkered"
+        case .experts: return "person.crop.circle"
         case .rooms: return "person.2"
-        case .goal, .goals: return "target"
+        case .goal: return "target"
         case .resources: return "folder"
         case .sources: return "tray.full"
         case .mcp: return "point.3.connected.trianglepath.dotted"
         case .memory: return "brain"
         case .skills: return "puzzlepiece.extension"
         case .tools: return "wrench.and.screwdriver"
-        case .diff: return "doc.text.magnifyingglass"
-        case .checkpoints: return "flag.checkered"
         }
     }
 
-    private static func argumentHint(for command: ComposerCommand, locale: Locale) -> String? {
-        let copy = AppleContinuityText(locale)
-        switch command {
-        case .btw: return copy("slashArg.btw")
-        case .search: return copy("slashArg.search")
-        case .model: return copy("slashArg.model")
-        case .allow: return copy("slashArg.allow")
-        case .history: return "[1-50]"
-        case .continue: return copy("slashArg.continue")
-        case .thinking: return copy("slashArg.thinking")
-        case .plan: return copy("slashArg.plan")
-        case .now: return copy("slashArg.now")
-        case .guide: return copy("slashArg.guide")
-        case .agent: return copy("slashArg.agent")
-        case .goal: return copy("slashArg.goal")
-        case .memory: return copy("slashArg.memory")
-        case .tools: return copy("slashArg.tools")
-        case .diff: return copy("slashArg.diff")
-        default: return nil
+    private func commandRow(_ cmd: ComposerCommand, copy: AppleContinuityText) -> some View {
+        let isSelected = highlightedID == cmd.rawValue
+        let isHovered = hoveredID == cmd.rawValue
+        let actionText = cmd == .btw
+            ? copy("slashActionOpen")
+            : (cmd.needsArgument ? copy("slashActionTab") : copy("slashActionRun"))
+        return Button { select(cmd.rawValue) } label: {
+            HStack(spacing: 9) {
+                Image(systemName: Self.symbol(for: cmd))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isSelected ? Color.accentColor : secondaryInk)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        isSelected
+                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14)
+                            : subtleFill,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                Text(verbatim: "/" + cmd.rawValue)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(primaryInk)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let usage = cmd.usage {
+                    Text(verbatim: usage)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .foregroundStyle(isSelected ? Color.accentColor : secondaryInk)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            isSelected
+                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10)
+                                : subtleFill,
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                }
+                Text(cmd.title)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(isSelected ? primaryInk.opacity(0.86) : secondaryInk)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if isSelected {
+                    Text(actionText)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.11),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 38)
+            .contentShape(Rectangle())
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.19 : 0.10)
+                            : (isHovered ? subtleFill : .clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.36 : 0.24) : .clear, lineWidth: 1)
+            )
         }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                hoveredID = hovering ? cmd.rawValue : (hoveredID == cmd.rawValue ? nil : hoveredID)
+            }
+        }
+        .accessibilityIdentifier(identifierPrefix + cmd.rawValue)
+        .id(cmd.rawValue)
     }
 
     var body: some View {
@@ -288,87 +353,7 @@ struct AppleSlashCommandPanel: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(commands) { cmd in
-                            let isSelected = highlightedID == cmd.rawValue
-                            let isHovered = hoveredID == cmd.rawValue
-                            let argHint = Self.argumentHint(for: cmd, locale: locale)
-                            let actionText = cmd == .btw
-                                ? copy("slashActionOpen")
-                                : (cmd.acceptsArgument ? copy("slashActionTab") : copy("slashActionRun"))
-                            Button { select(cmd.rawValue) } label: {
-                                HStack(spacing: 9) {
-                                    Image(systemName: Self.symbol(for: cmd))
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(isSelected ? Color.accentColor : secondaryInk)
-                                        .frame(width: 26, height: 26)
-                                        .background(
-                                            isSelected
-                                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.14)
-                                                : subtleFill,
-                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        )
-                                    Text(verbatim: "/" + cmd.rawValue)
-                                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(primaryInk)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    if let argHint {
-                                        Text(verbatim: argHint)
-                                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(isSelected ? Color.accentColor : secondaryInk)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(
-                                                isSelected
-                                                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10)
-                                                    : subtleFill,
-                                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            )
-                                            .fixedSize(horizontal: true, vertical: false)
-                                    }
-                                    Text(cmd.title)
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(isSelected ? primaryInk.opacity(0.86) : secondaryInk)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Spacer(minLength: 8)
-                                    if isSelected {
-                                        Text(actionText)
-                                            .font(.system(size: 10.5, weight: .medium))
-                                            .foregroundStyle(Color.accentColor)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2.5)
-                                            .background(
-                                                Color.accentColor.opacity(colorScheme == .dark ? 0.20 : 0.11),
-                                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            )
-                                            .fixedSize(horizontal: true, vertical: false)
-                                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: 38)
-                                .contentShape(Rectangle())
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(
-                                            isSelected
-                                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.19 : 0.10)
-                                                : (isHovered ? subtleFill : .clear)
-                                        )
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.36 : 0.24) : .clear, lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { hovering in
-                                withAnimation(.easeOut(duration: 0.12)) {
-                                    hoveredID = hovering ? cmd.rawValue : (hoveredID == cmd.rawValue ? nil : hoveredID)
-                                }
-                            }
-                            .accessibilityIdentifier(identifierPrefix + cmd.rawValue)
-                            .id(cmd.rawValue)
+                            commandRow(cmd, copy: copy)
                         }
                     }
                     .padding(6)

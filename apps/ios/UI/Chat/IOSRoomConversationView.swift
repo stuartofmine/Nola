@@ -44,7 +44,7 @@ struct IOSRoomConversationView: View {
                     if let error = submission.errors[room.room.id] {
                         Text(error).font(.footnote).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled)
                     }
-                    let mentionForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+                    let mentionForeground = DesignTokens.contentColor
                     if let id = submission.draft.participantID {
                         let member = room.room.participants.first { $0.id == id }
                         Button { submission.removeMention() } label: {

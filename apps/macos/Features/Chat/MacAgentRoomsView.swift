@@ -8,11 +8,10 @@ struct MacRoomCanonicalMessage: View {
     let contextID: String
     let isCurrentOwner: () -> Bool
     let participantName: String
-    let senderIdentity: String
+    let color: AppleIdentityColor
     let showsSender: Bool
     let width: CGFloat
     @State private var journalResidency = MacJournalPresentationResidency()
-    @AppStorage(AppleExpertAppearance.storageKey) private var appearance = Data()
     @Environment(\.colorScheme) private var scheme
     @ScaledMetric(relativeTo: .caption) private var identityColumnWidth: CGFloat = 48
     var isExpert = true
@@ -22,7 +21,7 @@ struct MacRoomCanonicalMessage: View {
         HStack(alignment: .top, spacing: 12) {
             if usesExpertIdentity {
                 AppleExpertIdentityColumn(
-                    name: participantName, avatarSize: 32,
+                    name: participantName, color: color, avatarSize: 32,
                     columnWidth: identityColumnWidth, showsSender: showsSender, topPadding: 3
                 )
             }
@@ -51,7 +50,7 @@ struct MacRoomCanonicalMessage: View {
                     },
                     canControlTasks: resolvedTaskRunID != nil,
                     showsRoleAvatar: !isExpert,
-                    assistantBubbleFill: isExpert ? AppleExpertAppearance.selected(appearance, agentID: senderIdentity).fill(scheme) : nil,
+                    assistantBubbleFill: isExpert ? color.fill(scheme) : nil,
                     journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) })
                 }
             }
@@ -253,7 +252,7 @@ struct MacUnifiedExpertTranscript: View {
             roomErrorSection
             resumableExpertSection
             if let error = workspace.expertResumeError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(MacDesignColor.danger)
             }
             Color.clear.frame(height: 1).background { MacTranscriptLatestAnchor(controller: scrollController) }
         }
@@ -313,7 +312,7 @@ struct MacUnifiedExpertTranscript: View {
                         && (row.name == nil || workspace.executionService?.owners[row.context] === owner)
                 },
                 participantName: row.name ?? "Nola",
-                senderIdentity: row.agentID ?? "nola",
+                color: .init(core: row.color),
                 showsSender: index == 0 || transcriptRows[index - 1].context != row.context || transcriptRows[index - 1].message.role != message.role,
                 width: min(720, width),
                 isExpert: row.name != nil,
@@ -328,12 +327,12 @@ struct MacUnifiedExpertTranscript: View {
     private var roomErrorSection: some View {
         if let association = workspace.conversationAssociation {
             if let error = workspace.errors[association.roomID] {
-                Text(error).foregroundStyle(.red).textSelection(.enabled)
+                Text(error).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                     .accessibilityIdentifier("chat.expert-execution-error")
             }
             ForEach(workspace.pending[association.roomID] ?? []) { item in
                 if let failure = item.failure {
-                    Text(failure).foregroundStyle(.red)
+                    Text(failure).foregroundStyle(MacDesignColor.danger)
                     Button("Retry expert reply") { workspace.retry(item) }
                 }
             }
@@ -397,9 +396,8 @@ struct MacExpertDirectoryManagementView: View {
     var onUnsavedChangesChanged: ((Bool) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var builtinPreview: AppleExpertRoleTemplate?
-    @State private var draftBubbleColor: AppleExpertBubbleColor = .blue
+    @State private var draftBubbleColor: AppleIdentityColor = .blue
     @State private var hasChosenEditor = false
     @State private var selected: MacPersistentAgent?
     @State private var name = ""
@@ -449,8 +447,8 @@ struct MacExpertDirectoryManagementView: View {
     }
 
     /// The persisted bubble color for the edited expert; the draft only persists on Save.
-    private var savedBubbleColor: AppleExpertBubbleColor {
-        selected.map { AppleExpertAppearance.selected(appearanceData, agentID: $0.id) } ?? .blue
+    private var savedBubbleColor: AppleIdentityColor {
+        selected?.identityColor ?? .blue
     }
 
     var body: some View {
@@ -499,7 +497,7 @@ struct MacExpertDirectoryManagementView: View {
                                 let roleName = role.localizedName(locale: locale)
                                 let roleDesc = role.localizedDescription(locale: locale)
                                 let isSelected = builtinPreview?.id == role.id
-                                let roleTint = AppleExpertBubbleColor.deterministic(for: role.id)
+                                let roleTint = role.identityColor
                                 Button { requestNavigation(.preview(role)) } label: {
                                     HStack(spacing: 10) {
                                         AppleExpertAvatar(name: roleName, size: 28, tint: roleTint)
@@ -564,17 +562,17 @@ struct MacExpertDirectoryManagementView: View {
                             }
                             ForEach(filteredCustomAgents, id: \.id) { agent in
                                 let isSelected = builtinPreview == nil && selected?.id == agent.id
-                                let agentTint = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
+                                let agentTint = agent.identityColor
                                 Button { requestNavigation(.select(agent)) } label: {
                                     HStack(spacing: 10) {
-                                        AppleExpertAvatar(name: agent.name, size: 28, tint: agentTint)
+                                        AppleExpertAvatar(name: agent.displayName, size: 28, tint: agentTint)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(agent.name)
+                                            Text(agent.displayName)
                                                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
                                             if !agent.description.isEmpty {
-                                                Text(agent.description)
+                                                Text(agent.displayDescription)
                                                     .font(.system(size: 11))
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
@@ -700,10 +698,10 @@ struct MacExpertDirectoryManagementView: View {
                         Divider()
                         VStack(alignment: .leading, spacing: 8) {
                             if let error = workspace.directoryError {
-                                Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                                Text(error).font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                             }
                             if let configurationError {
-                                Text(configurationError).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                                Text(configurationError).font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                             }
                             HStack(spacing: 10) {
                                 if selected != nil {
@@ -718,7 +716,7 @@ struct MacExpertDirectoryManagementView: View {
                                 if hasUnsavedChanges && !isSaving {
                                     HStack(spacing: 5) {
                                         Circle()
-                                            .fill(Color.orange)
+                                            .fill(MacDesignColor.warning)
                                             .frame(width: 6, height: 6)
                                         Text(String(localized: "Unsaved changes", table: "ExpertLibrary"))
                                             .font(.caption)
@@ -839,6 +837,7 @@ struct MacExpertDirectoryManagementView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in refreshModelOptions() }
+            .onCoreChange([.models]) { refreshModelOptions() }
             .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in
                 if configuration.modelID.isEmpty { refreshReasoningEfforts() }
             }
@@ -859,7 +858,7 @@ struct MacExpertDirectoryManagementView: View {
 
     private func builtinDetail(_ role: AppleExpertRoleTemplate) -> some View {
         let roleName = role.localizedName(locale: locale)
-        let roleTint = AppleExpertBubbleColor.deterministic(for: role.id)
+        let roleTint = role.identityColor
         return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top, spacing: 14) {
@@ -893,7 +892,6 @@ struct MacExpertDirectoryManagementView: View {
                     Spacer(minLength: 8)
                     Button(String(localized: "Customize a copy", table: "ExpertLibrary")) {
                         edit(nil)
-                        draftBubbleColor = roleTint
                         previewRoleID = role.id
                         applyPreviewRole()
                     }
@@ -1060,6 +1058,7 @@ struct MacExpertDirectoryManagementView: View {
     private func applyPreviewRole() {
         guard let role = roleTemplates.first(where: { $0.id == previewRoleID }) else { return }
         AppleExpertDraftHelpers.applyRole(role, locale: locale, configuration: &configuration, name: &name, description: &responsibilities)
+        if selected == nil { draftBubbleColor = role.identityColor }
         showsTemplateOverride = false
     }
 
@@ -1072,7 +1071,7 @@ struct MacExpertDirectoryManagementView: View {
         hasChosenEditor = true
         builtinPreview = nil
         selected = agent; name = agent?.name ?? ""; responsibilities = agent?.description ?? ""
-        draftBubbleColor = agent.map { AppleExpertAppearance.selected(appearanceData, agentID: $0.id) } ?? .blue
+        draftBubbleColor = agent?.identityColor ?? .blue
         showsTemplateOverride = false
         isEnabled = agent?.availability == "active" || agent == nil
         do {
@@ -1131,9 +1130,9 @@ struct MacExpertDirectoryManagementView: View {
             let savedID: String?
             if let original {
                 savedID = original.id
-                await workspace.updateAgent(original, name: editedName, description: description, isEnabled: isEnabled, defaults: defaults)
+                await workspace.updateAgent(original, name: editedName, description: description, color: draftBubbleColor, isEnabled: isEnabled, defaults: defaults)
             } else {
-                savedID = await workspace.createAgent(name: editedName, description: description, defaults: defaults)
+                savedID = await workspace.createAgent(name: editedName, description: description, color: draftBubbleColor, defaults: defaults)
                 // A new expert honors the Enabled toggle: createAgent always yields an active agent.
                 if !isEnabled, let savedID, workspace.directoryError == nil,
                    let created = workspace.directory.first(where: { $0.id == savedID }) {
@@ -1142,10 +1141,6 @@ struct MacExpertDirectoryManagementView: View {
             }
             isSaving = false
             if workspace.directoryError == nil {
-                if let savedID,
-                   let updated = AppleExpertAppearance.saving(draftBubbleColor, agentID: savedID, in: appearanceData) {
-                    appearanceData = updated
-                }
                 edit(workspace.directory.first { $0.id == savedID })
             }
         }
@@ -1164,7 +1159,7 @@ extension Notification.Name {
 private struct MacBotSettingsDraft: Equatable {
     var name = ""
     var description = ""
-    var color: AppleExpertBubbleColor = .blue
+    var color: AppleIdentityColor = .blue
     var avatarImage: String?
     var workspace = ""
     var backend = ""
@@ -1181,7 +1176,7 @@ private struct MacBotSettingsDraft: Equatable {
         guard let bot else { return }
         name = bot.name
         description = bot.description
-        color = bot.avatar_color.flatMap(AppleExpertBubbleColor.init(rawValue:)) ?? .deterministic(for: bot.id)
+        color = .init(core: bot.avatar_color)
         avatarImage = bot.avatar_image
         workspace = bot.workspace_path
         backend = bot.execution_backend ?? ""
@@ -1358,7 +1353,7 @@ private struct MacBotDirectory: View {
                     }
                     ForEach(visibleBots) { bot in
                         let isSelected = !isCreating && selectedID == bot.id
-                        let tint = bot.avatar_color.flatMap(AppleExpertBubbleColor.init(rawValue:)) ?? AppleExpertBubbleColor.deterministic(for: bot.id)
+                        let tint = AppleIdentityColor(core: bot.avatar_color)
                         Button { onSelect(bot.id) } label: {
                             HStack(spacing: 10) {
                                 AppleBotAvatarBadge(
@@ -1379,7 +1374,7 @@ private struct MacBotDirectory: View {
                                         if bot.isMobileAccessible {
                                             Image(systemName: "iphone")
                                                 .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(Color.green)
+                                                .foregroundStyle(MacDesignColor.success)
                                         }
                                     }
                                     Text(bot.description.isEmpty ? bot.workspace_path : bot.description)
@@ -1443,6 +1438,7 @@ struct MacBotsCenterView: View {
     private var botCopy: AppleBotText { AppleBotText(locale) }
     @State private var nameFocusRequest = 0
     @State private var bots: [MacBotRecord] = []
+    @State private var models: [AppleCanonicalModelProfile] = []
     private enum Destination { case create, existing(String), start, conversation(String) }
     private struct DocumentChange: Identifiable {
         let doc: AppleBotWorkspaceDocs.Document
@@ -1521,10 +1517,10 @@ struct MacBotsCenterView: View {
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
                                         .background(
-                                            (bot.isMobileAccessible ? Color.green : Color.secondary).opacity(0.16),
+                                            (bot.isMobileAccessible ? MacDesignColor.success : Color.secondary).opacity(0.16),
                                             in: Capsule()
                                         )
-                                        .foregroundStyle(bot.isMobileAccessible ? Color.green : .secondary)
+                                        .foregroundStyle(bot.isMobileAccessible ? MacDesignColor.success : .secondary)
                                     if conversationCount > 0 {
                                         Text(botCopy("chatsCount", ["n": String(conversationCount)]))
                                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
@@ -1641,29 +1637,7 @@ struct MacBotsCenterView: View {
                                                         .buttonStyle(MacActionButtonStyle())
                                                     }
                                                 }
-                                                AppleBadgeFlowLayout(spacing: 4) {
-                                                    ForEach(AppleExpertBubbleColor.allCases) { swatch in
-                                                        let isSelected = form.color == swatch
-                                                        let swatchAccent = swatch.accent(colorScheme)
-                                                        Button { form.color = swatch } label: {
-                                                            Circle()
-                                                                .fill(swatchAccent.opacity(colorScheme == .dark ? 0.85 : 0.88))
-                                                                .frame(width: 20, height: 20)
-                                                                .padding(3)
-                                                                .overlay(Circle().stroke(isSelected ? swatchAccent : Color.clear, lineWidth: 2))
-                                                                .overlay {
-                                                                    if isSelected {
-                                                                        Image(systemName: "checkmark")
-                                                                            .font(.system(size: 8.5, weight: .bold))
-                                                                            .foregroundStyle(Color.white)
-                                                                    }
-                                                                }
-                                                                .frame(width: 26, height: 26)
-                                                                .contentShape(Circle())
-                                                        }
-                                                        .buttonStyle(.plain)
-                                                    }
-                                                }
+                                                AppleIdentityColorPicker(selection: $form.color, identifier: "bots.color.")
                                             }
                                         }
                                     }
@@ -1717,10 +1691,14 @@ struct MacBotsCenterView: View {
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.primary)
                                             Spacer()
-                                            Text(botCopy("botAdvancedSummary"))
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
+                                            if selectedModelMissing && !showsBotAdvanced {
+                                                missingModelWarning
+                                            } else {
+                                                Text(botCopy("botAdvancedSummary"))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                         .padding(.vertical, 2)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1785,16 +1763,7 @@ struct MacBotsCenterView: View {
                                                     .foregroundStyle(.primary)
                                                 Picker(botCopy("executionEngine"), selection: $form.backend) {
                                                     Text("Nola (Default)").tag("")
-                                                    Text(verbatim: "Codex").tag("codex")
-                                                    Text(verbatim: "Claude Code").tag("claude_code")
-                                                    Text(verbatim: "Antigravity CLI").tag("antigravity")
-                                                    Text(verbatim: "OpenCode").tag("opencode")
-                                                    Text(verbatim: "DeepSeek Harness").tag("dsh")
-                                                    Text(verbatim: "Cursor Agent").tag("cursor_agent")
-                                                    Text(verbatim: "Kimi Code").tag("kimi_code")
-                                                    Text(verbatim: "Qwen Code").tag("qwen_code")
-                                                    Text(verbatim: "GitHub Copilot CLI").tag("copilot_cli")
-                                                    Text(verbatim: "Goose").tag("goose")
+                                                    ForEach(NolaExternalAgent.all) { Text(verbatim: $0.name).tag($0.id) }
                                                 }
                                                 .labelsHidden()
                                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1804,10 +1773,14 @@ struct MacBotsCenterView: View {
                                                 Text(botCopy("modelOverride"))
                                                     .font(.callout.weight(.medium))
                                                     .foregroundStyle(.primary)
-                                                MacBotAppKitTextField(
-                                                    text: $form.model,
-                                                    placeholder: botCopy("modelPlaceholder")
-                                                )
+                                                if form.backend.isEmpty {
+                                                    modelPicker
+                                                } else {
+                                                    MacBotAppKitTextField(
+                                                        text: $form.model,
+                                                        placeholder: botCopy("modelPlaceholder")
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -1886,7 +1859,7 @@ struct MacBotsCenterView: View {
                             if activeDocDirty {
                                 Text(botCopy("unsaved"))
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(Color.orange)
+                                    .foregroundStyle(MacDesignColor.warning)
                                 Button(botCopy("revert")) {
                                     confirmRevert = true
                                 }
@@ -1965,6 +1938,8 @@ struct MacBotsCenterView: View {
             Text(botCopy("removeConfirmMessage"))
         }
         .task { if selectedBot == nil && !isCreating { loadBots() } }
+        .task { await loadModels() }
+        .onCoreChange([.agents, .models]) { followCore() }
     }
 
     private func requestDestination(_ destination: Destination) {
@@ -2033,6 +2008,68 @@ struct MacBotsCenterView: View {
         }
     }
 
+    /// The same catalog a conversation chooses from. A removed choice stays visible.
+    private var modelPicker: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Picker(botCopy("modelOverride"), selection: $form.model) {
+                Text(botCopy("followDefault")).tag("")
+                if !form.model.isEmpty, !models.contains(where: { $0.id == form.model }) {
+                    Text(verbatim: form.model).tag(form.model)
+                }
+                ForEach(models, id: \.id) { model in
+                    Text(verbatim: model.displayName).tag(model.id)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if selectedModelMissing { missingModelWarning }
+        }
+    }
+
+    private var selectedModelMissing: Bool {
+        guard let selectedBot, let current = bots.first(where: { $0.id == selectedBot.id }) else { return false }
+        return current.model_missing == true && form.model == current.model_override
+    }
+
+    private var missingModelWarning: some View {
+        Label(botCopy("missingModel"), systemImage: "exclamationmark.triangle")
+            .font(.callout)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func loadModels() async {
+        let loaded = await Task.detached(priority: .userInitiated) { try? port.listModelProfiles() }.value
+        guard let loaded, !Task.isCancelled else { return }
+        models = loaded.filter { $0.enabled && $0.deletedAtMs == nil }
+    }
+
+    /// Another module changed a Bot or a model. Update the list in place and the
+    /// open Bot only while it has no edits to keep.
+    private func followCore() {
+        let version = selectionVersion
+        let openID = selectedBot?.id
+        Task {
+            await loadModels()
+            let latest = await Task.detached(priority: .userInitiated) { () -> ([MacBotRecord], MacBotDetailResponse?)? in
+                guard let list = try? port.botsList() else { return nil }
+                guard let openID, list.contains(where: { $0.id == openID }) else { return (list, nil) }
+                return (list, try? port.botGet(botID: openID))
+            }.value
+            guard let latest else { return }
+            bots = latest.0
+            guard let detail = latest.1, version == selectionVersion, !isBusy, !isCreating,
+                  selectedBot?.id == openID, !hasSettingsEdits, !hasDocEdits else { return }
+            selectedBot = detail.bot
+            docs = detail.docs
+            docDrafts = detail.docs
+            recentConversations = detail.recent_conversations ?? []
+            conversationCount = detail.conversation_count ?? recentConversations.count
+            form = MacBotSettingsDraft(detail.bot)
+            savedForm = form
+        }
+    }
+
     private func selectBot(_ id: String) {
         selectionVersion &+= 1
         isBusy = true
@@ -2054,7 +2091,7 @@ struct MacBotsCenterView: View {
                 conversationCount = detail.conversation_count ?? recentConversations.count
                 form = MacBotSettingsDraft(detail.bot)
                 savedForm = form
-                showsBotAdvanced = false
+                showsBotAdvanced = detail.bot.model_missing == true
                 notice = nil
             } catch {
                 guard version == selectionVersion else { return }
@@ -2117,7 +2154,7 @@ struct MacBotsCenterView: View {
 
     @ViewBuilder
     private func recentConversationsCard(for bot: MacBotRecord) -> some View {
-        let botAccent = (bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal).accent(colorScheme)
+        let botAccent = AppleIdentityColor(core: bot.avatar_color).accent(colorScheme)
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(botCopy("recentConversations"))

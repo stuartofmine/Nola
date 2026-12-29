@@ -863,6 +863,14 @@ struct MacChatWorkspaceView: View {
             MacAssistantPreferences.invalidateCache()
             model.reloadPersistentData()
         }
+        .onCoreChange([.models, .agents, .settings]) {
+            MacAssistantPreferences.invalidateCache()
+            model.refreshModelConfiguration()
+        }
+        .onCoreChange([.settings]) { Task { await MacConversationPreferences.shared.refresh() } }
+        .onCoreChange([.conversations]) { Task { await model.followConversationDirectory() } }
+        .onCoreChange([.models, .conversationState]) { model.refreshSelectedContextUsage() }
+        .onCoreChange([.agents]) { Task { await roomWorkspace.refreshExpertDirectory() } }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             model.refreshModelConfiguration()
             Task { await refreshRemoteHostConnection() }
@@ -1179,7 +1187,7 @@ struct MacChatWorkspaceView: View {
     private var inspectorParticipants: [MacInspectorParticipant] {
         guard let association = roomWorkspace.conversationAssociation,
               association.conversationID == model.selectedConversationID else { return [] }
-        return association.room.room.participants.map { MacInspectorParticipant(id: $0.id, name: $0.displayName) }
+        return association.room.room.participants.map { MacInspectorParticipant(id: $0.id, name: $0.displayName, color: .init(core: $0.color)) }
     }
 
     @ViewBuilder
@@ -1443,7 +1451,6 @@ struct MacChatWorkspaceView: View {
                         onCommand: { command, argument in
                             let trimmedArgument = argument.trimmingCharacters(in: .whitespacesAndNewlines)
                             switch command {
-                            case .command: showsCommandPalette = true
                             case .experts: showsAgentRooms = true
                             case .resources:
                                 inspectorNavigation.selectedTab = .artifacts
@@ -2165,7 +2172,7 @@ struct MacChatWorkspaceView: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isOnline ? Color.green : pillTint)
+            .foregroundStyle(isOnline ? MacDesignColor.success : pillTint)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(pillTint.opacity(0.12), in: Capsule(style: .continuous))
@@ -2215,7 +2222,7 @@ struct MacChatWorkspaceView: View {
                     Text(hostSelectorTitle).lineLimit(1).truncationMode(.tail).frame(maxWidth: 108, alignment: .leading)
                     Text("·").foregroundStyle(.secondary)
                     Image(systemName: "folder").font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(effectiveRemoteWorkspaceIsScratch ? Color.orange : MacDesignColor.brand).accessibilityHidden(true)
+                        .foregroundStyle(effectiveRemoteWorkspaceIsScratch ? MacDesignColor.warning : MacDesignColor.brand).accessibilityHidden(true)
                     Text(shortRemoteWorkspaceLabel).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .leading)
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                 }
@@ -2322,7 +2329,7 @@ struct MacChatWorkspaceView: View {
             if !usesNolaModelBackend, let summary = activeExecutionBackendDescriptor?.usageQuota?.summary, !summary.isEmpty {
                 Button { MacModelCenterNavigationState.shared.showExternalAgents(); selectedSection = .models } label: {
                     HStack(spacing: 4) {
-                        Circle().fill(activeExecutionBackendDescriptor?.usageQuota?.limitReached == true ? Color.orange : Color.teal).frame(width: 6, height: 6)
+                        Circle().fill(activeExecutionBackendDescriptor?.usageQuota?.limitReached == true ? MacDesignColor.warning : Color.teal).frame(width: 6, height: 6)
                         Text(verbatim: summary).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.tail).frame(maxWidth: 120)
                     }
@@ -2743,7 +2750,7 @@ struct MacChatWorkspaceView: View {
                         HStack(spacing: 8) {
                             if isSelected {
                                 Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(MacDesignColor.brand).frame(width: 14)
-                            } else { Circle().fill(Color.green.opacity(0.85)).frame(width: 7, height: 7).frame(width: 14) }
+                            } else { Circle().fill(MacDesignColor.success.opacity(0.85)).frame(width: 7, height: 7).frame(width: 14) }
                             Text(host.displayName).font(.callout.weight(isSelected ? .semibold : .regular))
                                 .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary).lineLimit(1)
                             Spacer()
@@ -2779,12 +2786,12 @@ struct MacChatWorkspaceView: View {
             }
             if isScratch {
                 HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(MacDesignColor.warning)
                     Text(String(localized: "Sandbox directory notice: temporary sandbox files are not synced across hosts."))
-                        .font(.caption2).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .font(.caption2).foregroundStyle(MacDesignColor.warning).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                .background(MacDesignColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
             }
             Divider()
             HStack(spacing: 8) {

@@ -357,9 +357,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MODULEMAP_FILE = "$(SRCROOT)/module.modulemap";
 				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu17 gnu++14";
-				"NOLA_CARGO_PROFILE[sdk=iphoneos*]" = release;
-				"NOLA_CARGO_PROFILE[sdk=iphonesimulator*]" = release;
-				"NOLA_CARGO_PROFILE[sdk=macosx*]" = dev;
+				NOLA_CARGO_PROFILE = dev;
 				OTHER_LIBTOOLFLAGS = "$(DERIVED_FILE_DIR)/nola_core/libnola_core.a -no_warning_for_no_symbols";
 				PRODUCT_BUNDLE_IDENTIFIER = com.gaojc.NolaCore;
 				PRODUCT_MODULE_NAME = NolaCore;
@@ -386,9 +384,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MODULEMAP_FILE = "$(SRCROOT)/module.modulemap";
 				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu17 gnu++14";
-				"NOLA_CARGO_PROFILE[sdk=iphoneos*]" = release;
-				"NOLA_CARGO_PROFILE[sdk=iphonesimulator*]" = release;
-				"NOLA_CARGO_PROFILE[sdk=macosx*]" = dev;
+				NOLA_CARGO_PROFILE = dev;
 				OTHER_LIBTOOLFLAGS = "$(DERIVED_FILE_DIR)/nola_core/libnola_core.a -no_warning_for_no_symbols";
 				PRODUCT_BUNDLE_IDENTIFIER = com.gaojc.NolaCore;
 				PRODUCT_MODULE_NAME = NolaCore;

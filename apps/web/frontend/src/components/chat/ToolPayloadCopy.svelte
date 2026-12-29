@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from '../PrototypeIcon.svelte';
     import { onDestroy } from 'svelte';
     import { copyTextToClipboard } from '../../lib/clipboard';
     import { locale, t } from '../../lib/i18n';
@@ -26,7 +27,7 @@
 </script>
 
 <button type="button" class="tool-copy-btn" class:copied aria-label={label} title={label} onclick={copy}>
-    <svg viewBox="0 0 24 24" aria-hidden="true">{#if copied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+    <PrototypeIcon name={copied ? 'check' : 'copy'} size={16} />
 </button>
 
 <style>
@@ -48,7 +49,6 @@
     }
     .tool-copy-btn:hover, .tool-copy-btn:focus-visible { background: var(--composer-pill-hover-bg); }
     .tool-copy-btn.copied { color: var(--success); }
-    .tool-copy-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
     @media (pointer: coarse), (max-width: 760px) {
         .tool-copy-btn { min-inline-size: 44px; min-block-size: 44px; }
     }

@@ -107,6 +107,11 @@ incremental = false
 [profile.dev.package."*"]
 codegen-units = 16
 
+# Keep the incremental cache local to the large CLI/FFI crate. Each SDK
+# otherwise gets its own copy of every workspace crate's incremental state.
+[profile.dev.package.nola-app]
+incremental = true
+
 [profile.test.package."*"]
 codegen-units = 16
 

@@ -761,6 +761,8 @@ fn derive_canonical_error_from_http(
     // refine category/retryability/recovery_action from the HTTP status code.
     if ce.category == ErrorCategory::Internal && status != 500 {
         let (cat, retryable, action) = match status {
+            // Paused is a setting, not a sign-in problem.
+            403 if raw_code == "bot_paused" => (ErrorCategory::Conflict, false, RecoveryAction::RefreshState),
             400 | 422 => (ErrorCategory::Validation, false, RecoveryAction::EditAndRetry),
             401 | 403 => (ErrorCategory::Auth, false, RecoveryAction::Reauthenticate),
             404 => (ErrorCategory::NotFound, false, RecoveryAction::RefreshState),

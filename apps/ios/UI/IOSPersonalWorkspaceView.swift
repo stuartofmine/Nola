@@ -17,6 +17,7 @@ enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sources: NSLocalizedString("data_sources.title", value: "Data Sources", comment: "Information destination")
         case .memory: NSLocalizedString("information.memory", value: "Long-term memory", comment: "Information destination")
+        case .plans: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automations", comment: "Information destination")
         case .records: NSLocalizedString("information.activity", value: "Activity", comment: "Information destination")
         default: title
         }
@@ -31,11 +32,16 @@ enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
         default: ""
         }
     }
-    var iconAsset: String {
-        switch self { case .knowledge: "nola-file"; case .sources: "nola-folder"; case .memory: "nola-person"; case .plans: "nola-calendar"; case .records: "nola-clock"; case .models: "nola-models"; case .settings: "nola-settings" }
-    }
-    var symbol: String {
-        switch self { case .knowledge: "lightbulb"; case .sources: "folder"; case .memory: "brain"; case .plans: "calendar"; case .records: "bell"; case .models: "cpu"; case .settings: "gearshape" }
+    var concept: NolaConcept {
+        switch self {
+        case .knowledge: .knowledge
+        case .sources: .sources
+        case .memory: .memory
+        case .plans: .schedule
+        case .records: .activity
+        case .models: .models
+        case .settings: .settings
+        }
     }
 }
 
@@ -115,14 +121,8 @@ enum IOSHubPalette {
     static func tagFill(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
     }
-    static let greenDot = Color(red: 34 / 255, green: 197 / 255, blue: 94 / 255)
-    static let amberDot = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)
-    static let redDot = Color(red: 239 / 255, green: 68 / 255, blue: 68 / 255)
-    static func amberText(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255) : Color(red: 180 / 255, green: 83 / 255, blue: 9 / 255)
-    }
     static func amberBorder(_ scheme: ColorScheme) -> Color {
-        amberDot.opacity(scheme == .dark ? 0.34 : 0.38)
+        DesignTokens.warningColor.opacity(scheme == .dark ? 0.34 : 0.38)
     }
 }
 
@@ -138,7 +138,7 @@ struct IOSHubGlassModifier<S: InsettableShape>: ViewModifier {
         if reduceTransparency {
             content
                 .background {
-                    shape.fill(colorScheme == .dark ? Color(red: 22 / 255, green: 22 / 255, blue: 26 / 255) : Color.white)
+                    shape.fill(DesignTokens.surfaceColor)
                 }
                 .overlay { shape.strokeBorder(border, lineWidth: 0.75).allowsHitTesting(false) }
         } else {
@@ -516,7 +516,7 @@ struct IOSInformationView: View {
 
                     if let directoryError {
                         HStack(spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSHubPalette.redDot)
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.dangerColor)
                             Text(directoryError).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                             Spacer()
                             Button("common.retry") { Task { await loadSummary(force: true) } }
@@ -524,7 +524,7 @@ struct IOSInformationView: View {
                                 .foregroundStyle(DesignTokens.contentColor)
                         }
                         .padding(14)
-                        .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), accentBorder: IOSHubPalette.redDot.opacity(0.35), showShadow: false)
+                        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous), accentBorder: DesignTokens.dangerColor.opacity(0.35), showShadow: false)
                     }
 
                     if !trimmedQuery.isEmpty {
@@ -533,7 +533,7 @@ struct IOSInformationView: View {
                         if summary.attentionSourceCount > 0 {
                             Button { activeRequest = nil; path.append(.sources) } label: {
                                 HStack(spacing: 10) {
-                                    Circle().fill(IOSHubPalette.amberDot).frame(width: 7, height: 7)
+                                    Circle().fill(DesignTokens.warningColor).frame(width: 7, height: 7)
                                     Text(String(format: String(localized: "information.hero.attentionSources"), summary.attentionSourceCount))
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(DesignTokens.contentColor)
@@ -542,7 +542,7 @@ struct IOSInformationView: View {
                                     Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 12)
-                                .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), accentBorder: IOSHubPalette.amberBorder(colorScheme), showShadow: false)
+                                .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous), accentBorder: IOSHubPalette.amberBorder(colorScheme), showShadow: false)
                             }
                             .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier("information.hero.attention")
@@ -591,6 +591,7 @@ struct IOSInformationView: View {
             refreshPairedHost()
             await loadSummary(force: false)
         }
+        .onCoreChange([.dataSources, .memory, .conversations, .capabilities]) { Task { await loadSummary(force: true) } }
         .refreshable {
             refreshPairedHost()
             await loadSummary(force: true)
@@ -632,11 +633,12 @@ struct IOSInformationView: View {
     private var dataSourcesHeroCard: some View {
         let totalConnected = summary.connectedSourceCount
         let displayedSources = Array(sources.prefix(4))
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 0) {
             Button { activeRequest = nil; path.append(.sources) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "display")
-                        .font(.subheadline)
+                HStack(spacing: 10) {
+                    Image("nola-link").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 18, height: 18)
+                        .frame(width: 24)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .accessibilityHidden(true)
                     Text(IOSHubL10n.sourcesAndConnections)
@@ -649,7 +651,7 @@ struct IOSInformationView: View {
                             .foregroundStyle(DesignTokens.secondaryContentColor)
                     }
                     Image(systemName: "chevron.forward")
-                        .font(.footnote.weight(.semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.mutedContentColor)
                         .accessibilityHidden(true)
                 }
@@ -659,15 +661,15 @@ struct IOSInformationView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("information.sources")
 
-            // Paired Host Row
+            Divider().padding(.leading, 34)
             Button {
                 activeRequest = nil
                 NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host,
                                                 userInfo: ["connectionsTab": true])
             } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "desktopcomputer")
-                        .font(.system(size: 17, weight: .regular))
+                HStack(spacing: 10) {
+                    NolaConcept.computers.image
+                        .frame(width: 19, height: 19)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(width: 24, height: 24)
                         .accessibilityHidden(true)
@@ -683,41 +685,35 @@ struct IOSInformationView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.mutedContentColor)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(IOSHubPalette.nestedFill(colorScheme))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(IOSHubPalette.nestedBorder(colorScheme), lineWidth: 0.6)
-                )
+                .padding(.vertical, 11)
                 .contentShape(Rectangle())
             }
             .buttonStyle(NolaPressableButtonStyle())
             .accessibilityIdentifier("information.host")
 
-            // Compact Single-line Data Source Rows
+            Divider().padding(.leading, 34)
             VStack(spacing: 0) {
                 if displayedSources.isEmpty {
                     Button { activeRequest = nil; path.append(.sources) } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: "plus.circle")
+                            Image("nola-plus").renderingMode(.template).resizable().scaledToFit()
+                                .frame(width: 18, height: 18)
+                                .frame(width: 24)
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
                                 .accessibilityHidden(true)
                             Text(IOSHubL10n.addDataSource)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(DesignTokens.contentColor)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(DesignTokens.mutedContentColor)
                         }
-                        .padding(.horizontal, 14)
                         .frame(minHeight: 46)
                         .contentShape(Rectangle())
                     }
@@ -729,6 +725,7 @@ struct IOSInformationView: View {
                                 Circle()
                                     .fill(sourceDotColor(for: source))
                                     .frame(width: 7, height: 7)
+                                    .frame(width: 24)
                                 Text(source.name)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(DesignTokens.contentColor)
@@ -736,13 +733,12 @@ struct IOSInformationView: View {
                                 Spacer(minLength: 8)
                                 Text(sourceStatusLabel(for: source))
                                     .font(.caption.weight(source.needsAttention ? .medium : .regular))
-                                    .foregroundStyle(source.needsAttention ? IOSHubPalette.amberText(colorScheme) : DesignTokens.secondaryContentColor)
+                                    .foregroundStyle(source.needsAttention ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
                                     .lineLimit(1)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(DesignTokens.mutedContentColor)
                             }
-                            .padding(.horizontal, 14)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -751,23 +747,16 @@ struct IOSInformationView: View {
                             Rectangle()
                                 .fill(IOSHubPalette.hairline(colorScheme))
                                 .frame(height: 0.5)
-                                .padding(.leading, 31)
+                                .padding(.leading, 34)
                                 .accessibilityHidden(true)
                         }
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(IOSHubPalette.nestedFill(colorScheme))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(IOSHubPalette.nestedBorder(colorScheme), lineWidth: 0.6)
-            )
         }
-        .padding(16)
-        .hubGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
     }
 
     private var compactStatCardsRow: some View {
@@ -781,19 +770,19 @@ struct IOSInformationView: View {
 
     @ViewBuilder
     private func statCards(inline: Bool) -> some View {
-        statCard(destination: .memory, icon: "person", count: summary.memoryCount,
+        statCard(destination: .memory, count: summary.memoryCount,
                  identifier: "information.memory", inline: inline)
-        statCard(destination: .knowledge, icon: "doc.text", count: summary.knowledgeCount,
+        statCard(destination: .knowledge, count: summary.knowledgeCount,
                  identifier: "information.knowledge", inline: inline)
     }
 
-    private func statCard(destination: IOSWorkspaceDestination, icon: String, count: Int, identifier: String, inline: Bool) -> some View {
+    private func statCard(destination: IOSWorkspaceDestination, count: Int, identifier: String, inline: Bool) -> some View {
         let layout = inline ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
         return Button { activeRequest = nil; path.append(destination) } label: {
             layout {
                 HStack(spacing: 7) {
-                    Image(systemName: icon)
-                        .font(.subheadline)
+                    destination.concept.image
+                        .frame(width: 17, height: 17)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .accessibilityHidden(true)
                     Text(verbatim: destination.informationTitle)
@@ -817,7 +806,7 @@ struct IOSInformationView: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .hubGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(NolaPressableButtonStyle())
@@ -861,7 +850,7 @@ struct IOSInformationView: View {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
                     Text(highlight.title)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(DesignTokens.contentColor)
@@ -877,7 +866,7 @@ struct IOSInformationView: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 48)
-                .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
                 .contentShape(Rectangle())
             }
             .buttonStyle(NolaPressableButtonStyle())
@@ -903,7 +892,7 @@ struct IOSInformationView: View {
                                     Circle().fill(sourceDotColor(for: source)).frame(width: 7, height: 7)
                                     Text(source.name).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                     Spacer(minLength: 8)
-                                    Text(sourceStatusLabel(for: source)).font(.caption).foregroundStyle(source.needsAttention ? IOSHubPalette.amberText(colorScheme) : DesignTokens.secondaryContentColor)
+                                    Text(sourceStatusLabel(for: source)).font(.caption).foregroundStyle(source.needsAttention ? DesignTokens.warningColor : DesignTokens.secondaryContentColor)
                                     Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
                                 }
                                 .padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
@@ -924,7 +913,7 @@ struct IOSInformationView: View {
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(DesignTokens.secondaryContentColor)
                                         .padding(.horizontal, 6).padding(.vertical, 2)
-                                        .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.title).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                         if !item.snippet.isEmpty && item.snippet != item.title {
@@ -957,7 +946,7 @@ struct IOSInformationView: View {
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(DesignTokens.secondaryContentColor)
                                         .padding(.horizontal, 6).padding(.vertical, 2)
-                                        .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(displayTitle).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
                                         Text(verbatim: conv.knowledgePreview).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
@@ -985,7 +974,7 @@ struct IOSInformationView: View {
                 .foregroundStyle(DesignTokens.secondaryContentColor)
                 .padding(.horizontal, 4)
             VStack(spacing: 0) { content() }
-                .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), showShadow: false)
+                .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous), showShadow: false)
         }
     }
 
@@ -1007,9 +996,9 @@ struct IOSInformationView: View {
     }
 
     private func sourceDotColor(for source: IOSHubSourceItem) -> Color {
-        if source.needsAttention { return IOSHubPalette.amberDot }
-        if source.isEnabled && source.isSynced { return IOSHubPalette.greenDot }
-        if source.isEnabled { return IOSHubPalette.greenDot.opacity(0.65) }
+        if source.needsAttention { return DesignTokens.warningColor }
+        if source.isEnabled && source.isSynced { return DesignTokens.successColor }
+        if source.isEnabled { return DesignTokens.successColor.opacity(0.65) }
         return DesignTokens.mutedContentColor
     }
 
@@ -1228,6 +1217,7 @@ private struct IOSKnowledgePointsView: View {
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .searchable(text: $searchText, prompt: Text(NSLocalizedString("information.knowledge.search", value: "Search knowledge points", comment: "Search knowledge points")))
         .task { await reload() }
+        .onCoreChange([.conversations]) { Task { await reload() } }
         .refreshable { await reload() }
         .accessibilityIdentifier("information.knowledge.list")
     }
@@ -1427,7 +1417,7 @@ struct IOSConversationActivityView: View {
 
             if let loadError {
                 HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSHubPalette.redDot)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.dangerColor)
                     Text(loadError).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                     Spacer()
                     Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry")) {
@@ -1438,21 +1428,21 @@ struct IOSConversationActivityView: View {
                     .accessibilityIdentifier("activity.retry")
                 }
                 .padding(12)
-                .hubGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), accentBorder: IOSHubPalette.redDot.opacity(0.35), showShadow: false)
+                .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous), accentBorder: DesignTokens.dangerColor.opacity(0.35), showShadow: false)
                 .padding(.horizontal, pageInset).padding(.bottom, 8)
             }
 
             if let actionError {
                 HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSHubPalette.redDot)
-                    Text(actionError).font(.footnote).foregroundStyle(IOSHubPalette.redDot).frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.dangerColor)
+                    Text(actionError).font(.footnote).foregroundStyle(DesignTokens.dangerColor).frame(maxWidth: .infinity, alignment: .leading)
                     Button { self.actionError = nil } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(DesignTokens.secondaryContentColor)
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(12)
-                .hubGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), accentBorder: IOSHubPalette.redDot.opacity(0.35), showShadow: false)
+                .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous), accentBorder: DesignTokens.dangerColor.opacity(0.35), showShadow: false)
                 .padding(.horizontal, pageInset).padding(.bottom, 8)
             }
 
@@ -1479,7 +1469,7 @@ struct IOSConversationActivityView: View {
                                 .frame(maxWidth: .infinity, minHeight: 42)
                         }
                         .buttonStyle(NolaPressableButtonStyle())
-                        .hubGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), showShadow: false)
+                        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous), showShadow: false)
                         .disabled(isLoading || isLoadingMore)
                         .accessibilityIdentifier("activity.loadMore")
                     }
@@ -1552,7 +1542,7 @@ struct IOSConversationActivityView: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("workspace.plans"))
+            .accessibilityLabel(Text(verbatim: IOSWorkspaceDestination.plans.informationTitle))
             .accessibilityIdentifier("activity.plans")
 
             Button { Task { await reloadAll(force: true) } } label: {
@@ -1605,7 +1595,7 @@ struct IOSConversationActivityView: View {
     private func attentionSection(_ items: [AppleActivityEntry]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                Circle().fill(IOSHubPalette.amberDot).frame(width: 7, height: 7)
+                Circle().fill(DesignTokens.warningColor).frame(width: 7, height: 7)
                 Text(IOSHubL10n.sectionNeedsAttention)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DesignTokens.secondaryContentColor)
@@ -1626,7 +1616,7 @@ struct IOSConversationActivityView: View {
     private func attentionCard(_ entry: AppleActivityEntry) -> some View {
         let canJump = canOpenConversation(entry.conversation_id)
         let isFailed = entry.status == "failed" || entry.status == "error"
-        let borderColor = isFailed ? IOSHubPalette.redDot.opacity(0.40) : IOSHubPalette.amberBorder(colorScheme)
+        let borderColor = isFailed ? DesignTokens.dangerColor.opacity(0.40) : IOSHubPalette.amberBorder(colorScheme)
         return VStack(alignment: .leading, spacing: 12) {
             Button { selectedEntry = entry } label: {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1673,14 +1663,14 @@ struct IOSConversationActivityView: View {
                                     .font(.subheadline.weight(isPrimary ? .semibold : .medium))
                                     .foregroundStyle(
                                         isPrimary
-                                            ? (colorScheme == .dark ? Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255) : Color.white)
-                                            : (isDestructive ? IOSHubPalette.redDot : DesignTokens.contentColor)
+                                            ? DesignTokens.onActionColor
+                                            : (isDestructive ? DesignTokens.dangerColor : DesignTokens.contentColor)
                                     )
                                     .padding(.horizontal, isPrimary ? 18 : 14)
                                     .frame(minHeight: 36)
                                     .background {
                                         if isPrimary {
-                                            Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255))
+                                            Capsule().fill(DesignTokens.actionColor)
                                         } else {
                                             Capsule()
                                                 .fill(IOSHubPalette.tagFill(colorScheme))
@@ -1698,10 +1688,10 @@ struct IOSConversationActivityView: View {
                     } label: {
                         Text(IOSHubL10n.reviewButton)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(colorScheme == .dark ? Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255) : Color.white)
+                            .foregroundStyleDesignTokens.onActionColor
                             .padding(.horizontal, 18)
                             .frame(minHeight: 36)
-                            .background(Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)))
+                            .background(Capsule().fill(DesignTokens.actionColor))
                     }
                     .buttonStyle(NolaPressableButtonStyle())
 
@@ -1723,7 +1713,7 @@ struct IOSConversationActivityView: View {
             }
         }
         .padding(16)
-        .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), accentBorder: borderColor)
+        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), accentBorder: borderColor)
         .accessibilityIdentifier("activity.run.\(entry.run_id)")
     }
 
@@ -1740,7 +1730,7 @@ struct IOSConversationActivityView: View {
     private func runningSection(_ items: [AppleActivityEntry]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                Circle().fill(IOSHubPalette.greenDot).frame(width: 7, height: 7)
+                Circle().fill(DesignTokens.successColor).frame(width: 7, height: 7)
                 Text(IOSHubL10n.sectionRunning)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DesignTokens.secondaryContentColor)
@@ -1760,8 +1750,8 @@ struct IOSConversationActivityView: View {
                 } label: {
                     HStack(spacing: 12) {
                         ZStack {
-                            Circle().fill(IOSHubPalette.greenDot.opacity(0.22)).frame(width: 18, height: 18)
-                            Circle().fill(IOSHubPalette.greenDot).frame(width: 8, height: 8)
+                            Circle().fill(DesignTokens.successColor.opacity(0.22)).frame(width: 18, height: 18)
+                            Circle().fill(DesignTokens.successColor).frame(width: 8, height: 8)
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
@@ -1785,7 +1775,7 @@ struct IOSConversationActivityView: View {
                             .foregroundStyle(DesignTokens.mutedContentColor)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 14)
-                    .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(NolaPressableButtonStyle())
@@ -1828,7 +1818,7 @@ struct IOSConversationActivityView: View {
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(DesignTokens.secondaryContentColor)
                                 .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
                                 .padding(.top, 1)
 
                             VStack(alignment: .leading, spacing: 4) {
@@ -1869,7 +1859,7 @@ struct IOSConversationActivityView: View {
                     }
                 }
             }
-            .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous))
         }
     }
 
@@ -1940,7 +1930,7 @@ struct IOSConversationActivityView: View {
                         }
                     }
                 }
-                .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous))
             }
         }
     }

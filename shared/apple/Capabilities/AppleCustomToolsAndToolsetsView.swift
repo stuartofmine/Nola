@@ -46,6 +46,7 @@ struct AppleCustomToolsAndToolsetsView: View {
 
     var body: some View {
         platformContent.disabled(isMutating).task { await reloadAll() }
+            .onCoreChange([.capabilities]) { if !isMutating { Task { await reloadAll() } } }
             #if os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("macDesktopPluginsChanged"))) { _ in
                 Task { @MainActor in await reloadAll() }
@@ -432,7 +433,7 @@ extension AppleCustomToolsAndToolsetsView {
 
     private func badgePill(_ text: String, tint: Color) -> some View {
         Text(text).font(.caption2.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 2.5)
-            .foregroundStyle(colorScheme == .dark ? tint.opacity(0.95) : tint)
+            .foregroundStyle(platformContentColor)
             .background(tint.opacity(colorScheme == .dark ? 0.22 : 0.12), in: Capsule())
     }
     private func driverTint(_ kind: AppleCustomToolDriverKind) -> Color {

@@ -247,102 +247,87 @@ enum MacAssistantPreferences {
         set(section.isEmpty ? "chat" : section, for: MacProductSettingKeys.initialSection, in: store)
     }
 
-    private static func externalModelDefaultsKey(for backendID: String) -> String {
-        let normalized = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "nola.mac.external_backend.model.\(normalized)"
+    /// The models and effort chosen for one external agent. Core owns them, so
+    /// Web, phones, Bots and the command line start from the same choice.
+    nonisolated struct ExternalAgentDefaults: Codable, Sendable {
+        var modelID: String?
+        var enabledModelIDs: [String]?
+        var reasoningEffort: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case modelID = "default_model_id", enabledModelIDs = "enabled_model_ids", reasoningEffort = "default_reasoning_effort"
+        }
     }
 
-    private static func externalEnabledModelsKey(for backendID: String) -> String {
-        let normalized = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "nola.mac.external_backend.enabled_models.\(normalized)"
+    nonisolated private struct AssistantDefaults: Decodable, Sendable {
+        let externalAgents: [String: ExternalAgentDefaults]
+        private enum CodingKeys: String, CodingKey { case externalAgents = "external_agents" }
     }
 
-    private static func externalReasoningEffortDefaultsKey(for backendID: String) -> String {
-        let normalized = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "nola.mac.external_backend.reasoning_effort.\(normalized)"
+    private static var externalAgents: [String: ExternalAgentDefaults]?
+
+    private static func externalAgentDefaults(for backendID: String) -> ExternalAgentDefaults? {
+        if externalAgents == nil {
+            do {
+                let saved: AssistantDefaults = try MacApplicationPort.shared.executeCommand(AppleDynamicRPCCommand(type: "assistant_defaults"))
+                externalAgents = saved.externalAgents
+                moveExternalAgentsToCore(known: saved.externalAgents)
+            } catch {
+                Logger.shared.log(.error, "MacAssistantPreferences", "Failed to read external agent choices", metadata: ["error": error.localizedDescription])
+            }
+        }
+        return externalAgents?[backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
+
+    /// Core keeps the default among the enabled models. Its answer replaces the
+    /// local copy. An empty value clears that choice; a missing one keeps it.
+    static func setExternalAgentDefaults(_ choice: ExternalAgentDefaults, for backendID: String) {
+        let id = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !id.isEmpty else { return }
+        do {
+            let saved: AssistantDefaults = try MacApplicationPort.shared.executeCommand(
+                AppleDynamicRPCCommand(type: "assistant_defaults_set", ["external_agents": [id: choice]])
+            )
+            externalAgents = saved.externalAgents
+        } catch {
+            Logger.shared.log(.error, "MacAssistantPreferences", "Failed to save external agent choices", metadata: [
+                "backend": id, "error": error.localizedDescription,
+            ])
+        }
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    /// Earlier versions kept these in UserDefaults. Hand them to Core once,
+    /// unless something was already chosen there.
+    private static func moveExternalAgentsToCore(known: [String: ExternalAgentDefaults]) {
+        let defaults = UserDefaults.standard, prefix = "nola.mac.external_backend."
+        for agent in NolaExternalAgent.all {
+            let keys = ["model", "enabled_models", "reasoning_effort"].map { "\(prefix)\($0).\(agent.id)" }
+            let choice = ExternalAgentDefaults(
+                modelID: defaults.string(forKey: keys[0]), enabledModelIDs: defaults.stringArray(forKey: keys[1]),
+                reasoningEffort: defaults.string(forKey: keys[2])
+            )
+            guard choice.modelID != nil || choice.enabledModelIDs != nil || choice.reasoningEffort != nil else { continue }
+            if known[agent.id] == nil {
+                guard let saved: AssistantDefaults = try? MacApplicationPort.shared.executeCommand(
+                    AppleDynamicRPCCommand(type: "assistant_defaults_set", ["external_agents": [agent.id: choice]])
+                ) else { continue }
+                externalAgents = saved.externalAgents
+            }
+            for key in keys { defaults.removeObject(forKey: key) }
+        }
     }
 
     static func enabledExternalModelIDs(for backendID: String) -> [String] {
-        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBackend.isEmpty else { return [] }
-        let stored = UserDefaults.standard.stringArray(forKey: externalEnabledModelsKey(for: trimmedBackend)) ?? []
-        var seen = Set<String>()
-        return stored.compactMap { raw in
-            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, seen.insert(id).inserted else { return nil }
-            return id
-        }
-    }
-
-    static func setEnabledExternalModelIDs(_ modelIDs: [String], for backendID: String) {
-        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBackend.isEmpty else { return }
-        var seen = Set<String>()
-        let cleaned = modelIDs.compactMap { raw -> String? in
-            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, seen.insert(id).inserted else { return nil }
-            return id
-        }
-        let key = externalEnabledModelsKey(for: trimmedBackend)
-        if cleaned.isEmpty {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            UserDefaults.standard.set(cleaned, forKey: key)
-        }
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+        externalAgentDefaults(for: backendID)?.enabledModelIDs ?? []
     }
 
     static func preferredExternalModelID(for backendID: String) -> String? {
-        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBackend.isEmpty else { return nil }
-        guard let stored = UserDefaults.standard.string(forKey: externalModelDefaultsKey(for: trimmedBackend))?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !stored.isEmpty else {
-            return nil
-        }
-        return stored
-    }
-
-    static func setPreferredExternalModelID(_ modelID: String?, for backendID: String) {
-        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBackend.isEmpty else { return }
-        let key = externalModelDefaultsKey(for: trimmedBackend)
-        let normalized = modelID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if normalized.isEmpty {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            UserDefaults.standard.set(normalized, forKey: key)
-            var enabled = enabledExternalModelIDs(for: trimmedBackend)
-            if !enabled.contains(normalized) {
-                enabled.append(normalized)
-                UserDefaults.standard.set(enabled, forKey: externalEnabledModelsKey(for: trimmedBackend))
-            }
-        }
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+        externalAgentDefaults(for: backendID)?.modelID
     }
 
     static func preferredExternalReasoningEffort(for backendID: String) -> String? {
-        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBackend.isEmpty else { return nil }
-        guard let stored = UserDefaults.standard.string(forKey: externalReasoningEffortDefaultsKey(for: trimmedBackend))?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !stored.isEmpty else {
-            return nil
-        }
-        return stored
-    }
-
-    static func setPreferredExternalReasoningEffort(_ effort: String?, for backendID: String) {
-        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBackend.isEmpty else { return }
-        let key = externalReasoningEffortDefaultsKey(for: trimmedBackend)
-        let normalized = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if normalized.isEmpty {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            UserDefaults.standard.set(normalized, forKey: key)
-        }
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+        externalAgentDefaults(for: backendID)?.reasoningEffort
     }
 
     nonisolated private final class Cache: @unchecked Sendable {
@@ -385,8 +370,9 @@ enum MacAssistantPreferences {
 
     nonisolated private static let sharedCache = Cache()
 
-    nonisolated static func invalidateCache() {
+    static func invalidateCache() {
         sharedCache.invalidateAll()
+        externalAgents = nil
     }
 
     nonisolated private static func value<Value: Codable>(

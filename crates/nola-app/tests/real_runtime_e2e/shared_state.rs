@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! One model setting, seen from every place that shows it: a real Web Host and
+//! the native command surface work on the same store at the same time.
+use super::{isolated_conversation_web, ChildGuard};
+use nola_store::Store;
+use reqwest::{blocking::Client, Method};
+use serde_json::{json, Value};
+
+struct App { _process: ChildGuard, http: Client, base: String, store: Store, suite: std::sync::Arc<nola_modules::ModulesSuite>, _root: tempfile::TempDir }
+
+impl App {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let (ws, db) = (home.join("work"), home.join("chat.db"));
+        std::fs::create_dir(&ws).unwrap();
+        let store = Store::open(&db).unwrap();
+        nola_app::config::bind_store_vault_path(&store, &home.join("vault.json")).unwrap();
+        nola_app::config::save_applied_config(&store, &Default::default()).unwrap();
+        let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws.clone(), Some(home.clone())));
+        let (process, http, base) = isolated_conversation_web(&home, &db, &ws);
+        Self { _process: process, http, base, store, suite, _root: root }
+    }
+    fn web(&self, method: Method, path: &str, body: Value) -> Value {
+        let mut request = self.http.request(method.clone(), format!("{}{path}", self.base));
+        if method != Method::GET { request = request.header("Origin", &self.base).json(&body); }
+        let response = request.send().unwrap();
+        let (status, text) = (response.status(), response.text().unwrap());
+        assert!(status.is_success(), "{method} {path}: {status} {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+    fn native(&self, command: &str, args: Value) -> Value {
+        nola_app::daemon::dispatch_command(&self.store, &self.suite, command, &args).unwrap_or_else(|e| panic!("{command}: {e:?}"))
+    }
+    fn models(&self, limits: [u64; 2]) {
+        let current = self.web(Method::GET, "/api/model-profiles", Value::Null);
+        let revisions: serde_json::Map<String, Value> = current["profiles"].as_array().unwrap().iter()
+            .map(|p| (p["id"].as_str().unwrap().to_owned(), p["revision"].clone())).collect();
+        let model = |id: &str, name: &str, limit: u64| json!({"id": id, "modelName": name, "priority": 10, "parameters": {"maxContextLength": limit}});
+        self.web(Method::POST, "/api/model-profiles/catalog/replace", json!({"expectedRevisions": revisions, "endpoints": [{
+            "id": "shared", "name": "Shared", "baseURL": "http://127.0.0.1:9/v1", "wireProtocol": "chat_completions",
+            "models": [model("draft-a", "model-a", limits[0]), model("draft-b", "model-b", limits[1])],
+        }]}));
+    }
+    fn profile(&self, name: &str) -> Value {
+        let listed = self.native("model", json!({"command": {"type": "list_profiles"}}));
+        let rows = listed["profiles"].as_array().or_else(|| listed["items"].as_array()).unwrap_or_else(|| panic!("{listed}"));
+        rows.iter().find(|p| p["model_name"] == name).unwrap_or_else(|| panic!("{name} in {listed}")).clone()
+    }
+    fn native_bot(&self, id: &str) -> Value { self.native("bot_get", json!({"id": id}))["bot"].clone() }
+    fn web_bot(&self, id: &str) -> Value { self.web(Method::GET, &format!("/api/bots/{id}"), Value::Null)["bot"].clone() }
+    fn settings(&self, conversation: &str) -> Value {
+        let loaded = self.native("load_conversation", json!({"conversation_id": conversation, "header_only": true}));
+        let raw = loaded["settings_json"].as_str().or_else(|| loaded["conversation"]["settings_json"].as_str()).unwrap_or_else(|| panic!("{loaded}"));
+        serde_json::from_str(raw).unwrap()
+    }
+    fn cursor(&self) -> Value { self.native("changes_since", json!({}))["cursor"].clone() }
+    fn topics(&self, cursor: &Value) -> String { self.native("changes_since", json!({"cursor": cursor}))["topics"].to_string() }
+}
+
+/// Web lists its saved drafts, native pickers list catalog profiles. Each must see
+/// the model the other one chose, and the conversations of the Bot must follow.
+#[test]
+fn real_bot_model_is_shared_by_web_and_native_e2e() {
+    let app = App::new();
+    app.models([32_000, 64_000]);
+    let (a, b) = (app.profile("model-a")["id"].clone(), app.profile("model-b")["id"].clone());
+
+    let created = app.web(Method::POST, "/api/bots", json!({"name": "Shared", "model_override": "draft-b"}))["bot"].clone();
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created["model_override"], "draft-b");
+    assert_eq!(app.native_bot(id)["model_override"], b);
+    let conversation = app.native("bot_conversation_create", json!({"bot_id": id}))["conversation_id"].as_str().unwrap().to_owned();
+    let settings = app.settings(&conversation);
+    assert_eq!(settings["modelSelectionID"], format!("configured:{}", b.as_str().unwrap()));
+    assert_eq!(settings["botModelOverride"], b);
+
+    let before = app.cursor();
+    let saved = app.native("bot_upsert", json!({"id": id, "model_override": a}));
+    assert_eq!(saved["bot"]["model_override"], a);
+    assert_eq!(app.web_bot(id)["model_override"], "draft-a");
+    assert_eq!(app.settings(&conversation)["modelSelectionID"], format!("configured:{}", a.as_str().unwrap()));
+    assert!(app.topics(&before).contains("agents"), "{}", app.topics(&before));
+
+    // A model that is gone stays named, and every client is told.
+    app.native("bot_upsert", json!({"id": id, "model_override": "gone"}));
+    for bot in [app.native_bot(id), app.web_bot(id)] {
+        assert_eq!((&bot["model_override"], &bot["model_missing"]), (&json!("gone"), &json!(true)));
+    }
+}
+
+/// A context limit has one owner. Changing it on Web is what native reads next,
+/// and open clients are told.
+#[test]
+fn real_context_limit_change_reaches_native_and_change_feed_e2e() {
+    let app = App::new();
+    app.models([32_000, 64_000]);
+    let limit = || app.profile("model-a")["parameters_json"].as_str()
+        .map(|raw| serde_json::from_str::<Value>(raw).unwrap()["maxContextLength"].clone()).unwrap();
+    assert_eq!(limit(), 32_000);
+    let before = app.cursor();
+    app.models([48_000, 64_000]);
+    assert_eq!(limit(), 48_000);
+    assert!(app.topics(&before).contains("models"), "{}", app.topics(&before));
+}
+
+/// The model a subagent uses is edited on Web and on native settings pages.
+/// Each reads the other's choice and is told about it.
+#[test]
+fn real_subagent_routing_is_shared_by_web_and_native_e2e() {
+    let app = App::new();
+    app.models([32_000, 64_000]);
+    let native = || app.native("get_product_setting", json!({"key": "chat.subagent_routing"}))["value_json"].to_string();
+    let before = app.cursor();
+    app.web(Method::POST, "/api/models/config", json!({"fastModel": "model-a"}));
+    assert!(native().contains("model-a"), "{}", native());
+    let from_web = app.topics(&before);
+    let before = app.cursor();
+    app.native("put_product_setting", json!({
+        "key": "chat.subagent_routing", "value_json": json!({"fastModel": "model-b"}).to_string(), "updated_at_ms": 1,
+    }));
+    let shown = app.web(Method::GET, "/api/models/config", Value::Null)["llm"].clone();
+    assert!(shown["fastModel"] == "model-b" || shown["fast_model"] == "model-b", "{shown}");
+    let from_native = app.topics(&before);
+    assert!(from_web.contains("\"settings\"") && from_native.contains("\"settings\""), "web {from_web}, native {from_native}");
+}
+
+/// Every page names the same running version, and a source keeps one type name.
+#[test]
+fn real_version_and_source_kind_have_one_name_e2e() {
+    let app = App::new();
+    let running = env!("CARGO_PKG_VERSION");
+    assert_eq!(app.web(Method::GET, "/api/health", Value::Null)["version"], running);
+    assert_eq!(app.native("health", json!({}))["version"], running);
+    let folder = app.suite.workspace_root.join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.md"), "First note").unwrap();
+    let saved = app.web(Method::POST, "/api/data-sources", json!({
+        "id": "notes", "name": "Notes", "kind": "localFolder", "location": folder, "accessPolicy": "defaultEnabled",
+    }));
+    assert_ne!(saved["ok"], false, "{saved}");
+    let listed = app.web(Method::GET, "/api/data-sources", Value::Null)["data_sources"][0]["kind"].clone();
+    let policy = app.web(Method::GET, "/api/security/policy", Value::Null)["data_boundary"]["data_sources"][0]["kind"].clone();
+    assert_eq!((listed, policy), (json!("localFolder"), json!("localFolder")));
+}
+
+/// Settings written outside the page that shows them, by the CLI or another
+/// client, must reach that page as well.
+#[test]
+fn real_settings_from_elsewhere_announce_themselves_e2e() {
+    let app = App::new();
+    let expect = |topic: &str, change: &dyn Fn()| {
+        let before = app.cursor();
+        change();
+        assert!(app.topics(&before).contains(&format!("\"{topic}\"")), "{topic} in {}", app.topics(&before));
+    };
+    expect("models", &|| {
+        let mut config = nola_app::config::load_active_config(&app.store);
+        let mut connection = config.llm.connections.first().cloned().unwrap_or_default();
+        connection.id = "from-cli".into();
+        config.llm.connections.push(connection);
+        nola_app::config::save_applied_config(&app.store, &config).unwrap();
+    });
+    expect("notifications", &|| { app.native("notifications_preferences_patch", json!({"patch": {"cooldown_secs": 90}})); });
+    expect("devices", &|| {
+        app.web(Method::POST, "/api/relay/config", json!({"relays": ["wss://relay.example.com/ws"]}));
+    });
+    expect("permissions", &|| {
+        nola_app::security_policy::patch_security_policy(&app.store, &json!({"domain_policies": {"network": "deny"}})).unwrap();
+    });
+}
+
+/// A file added by one client, or a skill saved by it, reaches the pages other
+/// clients already have open.
+#[test]
+fn real_files_and_skills_announce_themselves_e2e() {
+    let app = App::new();
+    let conversation = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Files"}));
+    let id = conversation["conversation_id"].as_str().or_else(|| conversation["conversationId"].as_str())
+        .or_else(|| conversation["id"].as_str()).unwrap_or_else(|| panic!("{conversation}")).to_owned();
+    let before = app.cursor();
+    app.web(Method::POST, &format!("/api/chat/conversations/{id}/resources"), json!({
+        "resourceId": "notes", "displayName": "notes.txt", "mimeType": "text/plain", "dataBase64": "bm90ZXM=",
+    }));
+    assert_eq!(app.topics(&before), r#"["conversation_state"]"#);
+
+    let before = app.cursor();
+    app.suite.store.with_write_tx(|tx| nola_modules::skills::write_skill(tx, &json!({
+        "id": "team-style", "display_name": "Team style", "enabled": true, "content": "Be brief.",
+    }))).unwrap();
+    assert_eq!(app.topics(&before), r#"["capabilities"]"#);
+}
+
+/// The agent's tool and a native client write automations in different shapes. Each
+/// must read the other's schedule, or a task made in a chat never runs on a phone.
+#[test]
+fn real_automation_schedule_is_shared_by_agent_and_native_e2e() {
+    let app = App::new();
+    let registry = app.suite.tool_registry();
+    let context = nola_tools::ToolContext::new(app._root.path().join("work"));
+    let tool = |args: Value| {
+        let result = registry.get("automation_manage").unwrap().execute(&context, args);
+        assert!(!result.is_error, "{result:?}");
+        result.payload.to_model_value()
+    };
+    let native = |command: Value| app.native("automation", json!({"command": {"type": "definition", "command": command}}));
+    let listed = |id: &str| native(json!({"type": "list"}))["definitions"].as_array().unwrap().iter()
+        .find(|item| item["id"] == id).unwrap_or_else(|| panic!("{id}")).clone();
+
+    let before = app.cursor();
+    let created = tool(json!({"action": "create", "id": "drink", "name": "Drink", "delay_seconds": 3600, "prompt": "Remind me to drink"}));
+    assert!(app.topics(&before).contains("automations"), "{}", app.topics(&before));
+    let view = listed("drink")["view"].clone();
+    assert_eq!((&view["frequency"], &view["run_at_ms"], &view["userPrompt"], &view["timezone"]),
+        (&json!("once"), &created["run_at_ms"], &json!("Remind me to drink"), &json!("UTC")), "{view}");
+
+    // The shape a phone writes: its own execution binding plus the schedule in Core fields.
+    let spec = json!({"kind": "agent", "spec": {"prompt": "Review", "execution_scope": {"kind": "device_local", "host_id": "phone"}}});
+    native(json!({"type": "upsert", "input": {
+        "id": "review", "name": "Review", "enabled": true, "execution_spec": spec, "metadata_json": "{}",
+        "userPrompt": "Review", "format": "agent", "frequency": "weekly", "weekday": 2, "time": "08:30", "timezone": "Asia/Shanghai",
+    }}));
+    let items = tool(json!({"action": "list"}));
+    let review = items["automations"].as_array().unwrap().iter().find(|item| item["id"] == "review").unwrap();
+    assert_eq!((&review["prompt"], &review["schedule"], &review["timezone"]), (&json!("Review"), &json!("30 8 * * 1"), &json!("Asia/Shanghai")), "{review}");
+
+    tool(json!({"action": "disable", "id": "review"}));
+    let paused = listed("review");
+    assert_eq!((&paused["enabled"], &paused["execution_spec"]), (&json!(false), &spec), "{paused}");
+    tool(json!({"action": "delete", "id": "review"}));
+    assert!(native(json!({"type": "list"}))["definitions"].as_array().unwrap().iter().all(|item| item["id"] != "review"));
+}
+
+/// A memory the agent saved is recalled in chats, so the profile page of a phone must
+/// list it once, in the right section, and be able to edit and remove it.
+#[test]
+fn real_agent_memory_reaches_native_profile_e2e() {
+    let app = App::new();
+    let registry = app.suite.tool_registry();
+    let context = nola_tools::ToolContext::new(app._root.path().join("work"));
+    let save = |content: &str, kind: &str| {
+        let result = registry.get("memory_save").unwrap().execute(&context, json!({"content": content, "kind": kind, "scope": "global"}));
+        assert!(!result.is_error, "{result:?}");
+    };
+    save("Lives in Kyoto", "fact");
+    save("Prefers oolong tea", "preference");
+    let memory = |command: Value| app.native("memory", json!({"command": command}));
+    let list = || memory(json!({"type": "list", "limit": 100}))["records"].as_array().unwrap().clone();
+    let section = |rows: &[Value], text: &str| rows.iter().find(|row| row["record"]["content"] == text).map(|row| row["profile_section"].clone());
+    let rows = list();
+    assert_eq!(section(&rows, "Lives in Kyoto"), Some(json!("long_term")), "{rows:?}");
+    assert_eq!(section(&rows, "Prefers oolong tea"), Some(json!("user_preferences")), "{rows:?}");
+    let found = memory(json!({"type": "recall", "input": {"query": "oolong", "limit": 50}}));
+    assert_eq!(found["records"].as_array().unwrap().iter().filter(|row| row["record"]["content"] == "Prefers oolong tea").count(), 1, "{found}");
+
+    // The page saves everything it read, without the entry the user removed.
+    let kept: Vec<_> = rows.iter().filter(|row| row["record"]["content"] != "Lives in Kyoto").map(|row| json!({"record": row["record"]})).collect();
+    memory(json!({"type": "replace", "expected": rows, "candidates": kept, "intent": "explicit_user"}));
+    let rows = list();
+    assert_eq!((section(&rows, "Lives in Kyoto"), section(&rows, "Prefers oolong tea")), (None, Some(json!("user_preferences"))), "{rows:?}");
+}
+
+/// Built-in experts read in the user's language in every client, until the user writes
+/// their own text. The saved name, which mentions use, never changes by itself, and an
+/// edited expert stays where it was in the list.
+#[test]
+fn real_builtin_expert_translations_reach_web_and_native_e2e() {
+    let app = App::new();
+    const ID: &str = "33333333-3333-4333-8333-333333333303";
+    let native = |command: Value| app.native("agent_room", json!({"command": command}));
+    let directory = || native(json!({"type": "directory"}));
+    let find = |rows: &Value| rows.as_array().unwrap().iter().find(|row| row["id"] == ID).unwrap().clone();
+    let phone = |payload: &Value| find(&payload["agents"]);
+    let web = || find(&app.web(Method::GET, "/api/agent-rooms", Value::Null)["experts"]);
+
+    let order = || {
+        let ids = |rows: &Value| rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        (ids(&directory()["agents"]), ids(&app.web(Method::GET, "/api/agent-rooms", Value::Null)["experts"]))
+    };
+
+    let before = directory();
+    let (seen, page) = (phone(&before), web());
+    let placed = order();
+    assert!(placed.0 == placed.1 && placed.0.is_sorted(), "{placed:?}");
+    let chinese = seen["localized"]["name"]["zh-Hans"].as_str().unwrap_or_else(|| panic!("{seen}"));
+    assert_ne!(chinese, seen["name"].as_str().unwrap(), "{seen}");
+    assert_eq!((&seen["name"], &seen["localized"]), (&page["name"], &page["localized"]));
+
+    native(json!({"type": "configure_agent", "input": {
+        "id": ID, "name": "Lin", "description": seen["description"], "availability": "active", "defaults": seen["defaults"],
+        "expected_directory_revision": before["revision"], "expected_agent_revision": seen["revision"], "updated_at_ms": 1,
+    }}));
+    for expert in [phone(&directory()), web()] {
+        assert_eq!(expert["name"], "Lin", "{expert}");
+        assert!(expert["localized"]["name"].is_null() && expert["localized"]["description"].is_object(), "{expert}");
+    }
+    assert_eq!(order(), placed);
+}
+
+/// Built-in skill summaries are translated once, in Core. Text the user wrote is never replaced,
+/// and an edited skill stays where it was in the list.
+#[test]
+fn real_builtin_skill_summaries_come_from_core_e2e() {
+    let app = App::new();
+    let phone = || app.native("skill", json!({"command": {"type": "list_editors"}}))["skills"].as_array().unwrap().iter()
+        .map(|row| row["record"].clone()).find(|row| row["display_name"] == "debugging").unwrap();
+    let web = || app.web(Method::GET, "/api/agent/settings?view=capabilities", Value::Null)["skills"].as_array().unwrap().iter()
+        .find(|row| row["name"] == "debugging").unwrap().clone();
+
+    let order = || app.native("skill", json!({"command": {"type": "list_editors"}}))["skills"].as_array().unwrap().iter()
+        .map(|row| row["record"]["id"].clone()).collect::<Vec<_>>();
+
+    let placed = order();
+    let (seen, page) = (phone(), web());
+    let chinese = seen["localized"]["summary"]["zh-Hans"].as_str().unwrap_or_else(|| panic!("{seen}"));
+    assert_ne!(chinese, seen["summary"].as_str().unwrap(), "{seen}");
+    assert_eq!(seen["localized"], page["localized"], "{page}");
+
+    let mut edited = seen.clone();
+    edited["summary"] = json!("How we debug here");
+    app.native("skill", json!({"command": {"type": "upsert", "record": edited}}));
+    let (seen, page) = (phone(), web());
+    assert_eq!((&seen["summary"], &page["description"]), (&json!("How we debug here"), &json!("How we debug here")));
+    assert!(seen["localized"].is_null() && page["localized"].is_null(), "{seen}\n{page}");
+    assert_eq!(order(), placed);
+}
+
+/// The Mac app ships Skills of its own. It hands Core their translations once, and a phone
+/// or browser connected to that Mac reads the same names. A user's own text drops them.
+#[test]
+fn real_app_supplied_skill_names_reach_every_client_e2e() {
+    let app = App::new();
+    let texts: Value = serde_json::from_str(include_str!("../../../../apps/macos/Resources/NolaBuiltInSkills.bundle/localized.json")).unwrap();
+    const ID: &str = "nature-polishing";
+    let input = json!({"id": ID, "source": "built_in", "version": "v1", "display_name": ID, "summary": "Polish academic prose",
+        "category": "knowledge-research", "instructions_ref": "file:///skills/nature-polishing/SKILL.md", "instructions_text": "Polish it.",
+        "required_tools": [], "default_mode": "inline", "enabled": true, "created_at_ms": 1, "updated_at_ms": 1, "localized": texts[ID]});
+    app.native("skill", json!({"command": {"type": "synchronize_built_ins", "inputs": [input]}}));
+    let phone = || app.native("skill", json!({"command": {"type": "list_editors"}}))["skills"].as_array().unwrap().iter()
+        .map(|row| row["record"].clone()).find(|row| row["id"] == ID).unwrap();
+    let web = || app.web(Method::GET, "/api/agent/settings?view=capabilities", Value::Null)["skills"].as_array().unwrap().iter()
+        .find(|row| row["id"] == ID).unwrap().clone();
+    let (seen, page) = (phone(), web());
+    assert_eq!((&seen["localized"], &page["localized"]), (&texts[ID], &texts[ID]), "{page}");
+    assert_eq!((&seen["display_name"], &page["name"]), (&json!(ID), &json!(ID)));
+
+    let mut edited = seen;
+    edited["summary"] = json!("Our house style");
+    app.native("skill", json!({"command": {"type": "upsert", "record": edited}}));
+    assert!(phone()["localized"].is_null() && web()["localized"].is_null(), "{}", phone());
+}
+
+/// Archiving on one device files the conversation away on all of them.
+#[test]
+fn real_archive_is_shared_by_web_native_and_phone_e2e() {
+    const DAY: i64 = 86_400_000;
+    let app = App::new();
+    let id = "7c1f0a52-3f0e-4d7e-9a53-2f4f5f2c9b10";
+    let old = nola_types::now_ms() - 30 * DAY;
+    app.store.upsert_session(&nola_types::Session {
+        id: id.into(), title: "Trip notes".into(), workspace_root: String::new(),
+        model_connection: None, model_id: None, created_at_ms: old, updated_at_ms: old,
+    }).unwrap();
+    let path = format!("/api/chat/conversations/{id}/configuration");
+    let web = || app.web(Method::GET, &path, Value::Null);
+    let native = || {
+        let rows = app.native("list_root_conversations", json!({"query": {"directory_only": true}}));
+        rows["conversations"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone()
+    };
+    let host = app.store.get_kv("host_id").unwrap().unwrap();
+    let phone = |fields: Value| {
+        let mut body = json!({"expected_host_id": host, "client_id": "phone", "conversation_id": id});
+        for (key, value) in fields.as_object().unwrap() { body[key] = value.clone(); }
+        app.web(Method::POST, &path, body)["result"].clone()
+    };
+    let shelf = |row: &Value| (row["isPinned"].as_bool().unwrap(), row["isArchived"].as_bool().unwrap());
+    let seen = || {
+        let page = phone(json!({"operation": "read", "pin_ids": [id]}));
+        let all = [shelf(&web()), shelf(&native()), shelf(&page["pins"][id])];
+        assert!(all.iter().all(|one| *one == all[0]), "clients disagree: {all:?}");
+        all[0]
+    };
+    let edit = |row: Value| row["configurationRevision"].clone();
+
+    // It went quiet long ago, so every list folds it away without being told to.
+    assert_eq!((seen(), web()["is_auto_archived"].clone()), ((false, false), json!(true)));
+
+    // Taking it out must hold: the waiting period starts again from now.
+    let before = native()["updated_at_ms"].clone();
+    let taken = app.native("patch_conversation_configuration", json!({"input": {"conversation_id": id,
+        "expected_revision": edit(web()), "patch_json": "{\"isArchived\":false}"}}));
+    assert_eq!((seen(), web()["is_auto_archived"].clone()), ((false, false), json!(false)));
+    assert!(native()["idleSinceMs"].as_i64().unwrap() > old + 29 * DAY);
+
+    // The Mac shows this answer, and its list carries the same fields.
+    let list = app.native("projection_snapshot", json!({"scope": {"type": "root_conversations"}}));
+    let row = &list["records"].as_array().unwrap().iter().find(|r| r["entity_id"] == id).unwrap()["payload"];
+    for field in ["isPinned", "isArchived", "idleSinceMs", "configurationRevision"] {
+        assert!(!row[field].is_null(), "{field} missing: {row}");
+        assert_eq!(row[field], taken["snapshot"][field], "{field}: {taken}");
+    }
+
+    // A phone files it away, a pin takes it back, and neither reorders the list.
+    let cursor = app.cursor();
+    let saved = phone(json!({"operation": "patch", "expected_revision": edit(web()), "isArchived": true}));
+    assert_eq!((shelf(&saved), seen()), ((false, true), (false, true)));
+    assert!(app.topics(&cursor).contains("conversations"));
+    app.web(Method::PATCH, &path, json!({"expectedRevision": edit(web()), "isPinned": true}));
+    assert_eq!(seen(), (true, false));
+    app.web(Method::PATCH, &path, json!({"expectedRevision": edit(web()), "isArchived": true}));
+    assert_eq!(seen(), (false, true));
+    assert_eq!(native()["updated_at_ms"], before);
+
+    // Writing in it again brings it back.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    app.store.append_event(id, "user_message", json!({"text": "hello"}), 100).unwrap();
+    assert_eq!(seen(), (false, false));
+}
+
+/// Core chooses the colour of a Bot and of an expert, so every device shows the same one.
+#[test]
+fn real_identity_colors_come_from_core_e2e() {
+    let app = App::new();
+    let known = |color: &Value| nola_types::identity_color::IDENTITY_COLORS.iter().any(|name| color == name);
+
+    let bot = app.web(Method::POST, "/api/bots", json!({"name": "Colourless"}))["bot"].clone();
+    let id = bot["id"].as_str().unwrap();
+    assert!(known(&bot["avatar_color"]), "{bot}");
+    assert_eq!(app.native_bot(id)["avatar_color"], bot["avatar_color"]);
+    let conversation = app.native("bot_conversation_create", json!({"bot_id": id}))["conversation_id"].as_str().unwrap().to_owned();
+    assert_eq!(app.settings(&conversation)["botAvatarColor"], bot["avatar_color"]);
+    // A name from an earlier version of the Web app.
+    app.native("bot_upsert", json!({"id": id, "avatar_color": "rose"}));
+    assert_eq!(app.web_bot(id)["avatar_color"], "pink");
+
+    let native = || app.native("agent_room", json!({"command": {"type": "directory"}}))["agents"].clone();
+    let web = || app.web(Method::GET, "/api/agent-rooms", Value::Null)["experts"].clone();
+    let of = |rows: Value, id: &Value| rows.as_array().unwrap().iter().find(|row| row["id"] == *id).unwrap()["color"].clone();
+    let (seeded, before) = (native(), app.cursor());
+    let expert = seeded[0].clone();
+    assert!(seeded.as_array().unwrap().iter().all(|row| known(&row["color"])), "{seeded}");
+    assert_eq!(of(web(), &expert["id"]), expert["color"]);
+    let changed = if expert["color"] == "pink" { "teal" } else { "pink" };
+    let room = app.native("agent_room", json!({"command": {"type": "create", "title": "Colours", "at_ms": 1}}));
+    let joined = app.native("agent_room", json!({"command": {"type": "join", "input": {
+        "room_id": room["room"]["id"], "expected_room_revision": room["revision"], "agent_id": expert["id"],
+        "expected_agent_revision": expert["revision"], "at_ms": 2,
+    }}}));
+    assert_eq!(joined["room"]["participants"][0]["color"], expert["color"], "{joined}");
+    app.web(Method::POST, "/api/agent-rooms", json!({"command": {"type": "configure_agent", "input": {
+        "id": expert["id"], "expected_agent_revision": expert["revision"], "name": expert["name"],
+        "defaults": expert["defaults"], "color": changed,
+    }}}));
+    assert_eq!(of(native(), &expert["id"]), changed);
+    let read = app.native("agent_room", json!({"command": {"type": "read", "room_id": room["room"]["id"]}}));
+    assert_eq!(read["room"]["participants"][0]["color"], changed, "{read}");
+    assert!(app.topics(&before).contains("agents"), "{}", app.topics(&before));
+}

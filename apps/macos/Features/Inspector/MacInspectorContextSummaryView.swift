@@ -9,90 +9,15 @@ import SwiftUI
 struct MacInspectorContextSummaryView: View {
     @Bindable var model: MacWorkspaceModel
 
-    private struct RingSegment: Identifiable {
-        let id: String
-        let label: String
-        let tokens: Int
-        let color: Color
-        let startFraction: Double
-        let endFraction: Double
-    }
-
-    private var breakdown: MacWorkspaceModel.MacInspectorContextBreakdown {
-        model.contextStructureBreakdown
-    }
-
-    private var ringSegments: [RingSegment] {
-        let window = Double(max(breakdown.contextWindowTokens, 1))
-        let raw: [(id: String, label: String, tokens: Int, color: Color)] = [
-            (
-                "system",
-                String(localized: "inspector.context.category.system", defaultValue: "System"),
-                breakdown.systemTokens,
-                Color.indigo
-            ),
-            (
-                "tools",
-                String(localized: "inspector.context.category.tools", defaultValue: "Tools"),
-                breakdown.toolsTokens,
-                Color.orange
-            ),
-            (
-                "memory",
-                String(localized: "inspector.context.category.memory", defaultValue: "Memory"),
-                breakdown.memoryTokens,
-                Color.teal
-            ),
-            (
-                "history",
-                String(localized: "inspector.context.category.history", defaultValue: "History"),
-                breakdown.historyTokens,
-                Color.cyan
-            ),
-        ]
-
-        var cursor = 0.0
-        var segments: [RingSegment] = []
-        for item in raw {
-            let fraction = min(max(0, Double(item.tokens) / window), max(0, 1.0 - cursor))
-            let start = cursor
-            let end = min(1.0, cursor + fraction)
-            cursor = end
-            segments.append(
-                RingSegment(
-                    id: item.id,
-                    label: item.label,
-                    tokens: item.tokens,
-                    color: item.color,
-                    startFraction: start,
-                    endFraction: end
-                )
-            )
-        }
-        return segments
-    }
-
-    private var usagePercentText: String {
-        guard model.contextUsageIsAvailable else { return "--" }
-        let percent = Int((model.contextUsageFraction * 100.0).rounded())
-        return "\(min(100, max(0, percent)))%"
-    }
-
-    private var compactTokenRatioText: String {
-        guard model.contextUsageIsAvailable else { return "-- / --" }
-        let prefix = model.contextUsageIsEstimated ? "~" : ""
-        return "\(prefix)\(model.formattedCompactTokens(model.contextUsed)) / \(model.formattedCompactTokens(model.contextWindowTokens))"
-    }
-
     private var cacheHitRateColor: Color {
         guard let rate = model.cacheHitRateValue else {
             return Color.secondary.opacity(0.55)
         }
         if rate >= 0.70 {
-            return Color.green
+            return MacDesignColor.success
         }
         if rate >= 0.30 {
-            return Color.orange
+            return MacDesignColor.warning
         }
         return Color.secondary.opacity(0.75)
     }
@@ -113,8 +38,8 @@ struct MacInspectorContextSummaryView: View {
                 localized: "inspector.context.cache_hit_input",
                 defaultValue: "Hit %@ / Input %@"
             ),
-            model.formattedCompactTokens(Int(clamping: read)),
-            model.formattedCompactTokens(Int(clamping: input))
+            ApplePromptUsage.tokens(Int(clamping: read)),
+            ApplePromptUsage.tokens(Int(clamping: input))
         )
     }
 
@@ -126,62 +51,30 @@ struct MacInspectorContextSummaryView: View {
                     .foregroundStyle(.secondary)
                 Text(String(localized: "inspector.context_usage", table: "ConversationInspector"))
                     .font(.system(size: MacDesignTokens.Typography.inspectorBody, weight: .semibold))
-                Spacer()
-                if model.contextUsageIsAvailable {
+                Spacer(minLength: 4)
+            }
+            if model.contextUsageIsAvailable {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(model.contextUsageIsEstimated
                         ? String(localized: "Estimated next request", table: "Permissions")
                         : String(localized: "Measured request context", table: "Permissions"))
-                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(verbatim: model.promptUsage.ratio)
+                        .monospacedDigit().fixedSize()
+                        .accessibilityIdentifier("mac-inspector-context-tokens")
                 }
+                .font(.subheadline)
+                ApplePromptUsageChart(usage: model.promptUsage, breakdown: model.contextStructureBreakdown)
+            } else {
+                Text(String(localized: "Context not measured")).font(.subheadline).foregroundStyle(.secondary)
             }
-
-            HStack(alignment: .center, spacing: 14) {
-                contextRingChart
-                    .frame(width: 96, height: 96)
-
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), spacing: 8, alignment: .leading),
-                        GridItem(.flexible(), spacing: 8, alignment: .leading),
-                    ],
-                    alignment: .leading,
-                    spacing: 8
-                ) {
-                    ForEach(ringSegments) { segment in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(segment.color)
-                                    .frame(width: 7, height: 7)
-                                Text(segment.label)
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Text(model.contextUsageIsAvailable ? model.formattedCompactTokens(segment.tokens) : "--")
-                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                                .padding(.leading, 12)
-                                .contentTransition(.numericText())
-                        }
-                    }
-                }
-            }
-            .padding(.vertical, 2)
 
             cacheHitRateCard
 
             HStack(spacing: 6) {
                 if MacExecutionBackendPolicy.requiresNolaModel(model.executionBackend.id) {
                     Text(String(localized: "Window"))
-                    Text("·")
-                    let pct = Int((model.contextUsageFraction * 100.0).rounded())
-                    Text("\(pct)%")
-                        .fontDesign(.monospaced)
-                        .foregroundStyle(pct >= 85 ? MacDesignColor.danger : pct >= 75 ? MacDesignColor.warning : .secondary)
                     Spacer(minLength: 8)
                     Text(
                         model.contextUsageIsAvailable
@@ -231,58 +124,6 @@ struct MacInspectorContextSummaryView: View {
         .accessibilityLabel(String(localized: "Context"))
         .accessibilityValue(model.contextUsageText)
         .accessibilityIdentifier("mac-inspector-context-summary")
-    }
-
-    private var contextRingChart: some View {
-        let strokeWidth: CGFloat = 10.5
-        let nonZeroCount = ringSegments.filter { $0.endFraction > $0.startFraction }.count
-        let segmentGap = nonZeroCount > 1 ? 0.008 : 0.0
-
-        return ZStack {
-            Circle()
-                .stroke(
-                    Color.primary.opacity(0.08),
-                    style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round)
-                )
-
-            if model.contextUsageIsAvailable {
-                ForEach(ringSegments) { segment in
-                    let span = segment.endFraction - segment.startFraction
-                    if span > 0.0005 {
-                        let inset = span > segmentGap * 2.2 ? segmentGap / 2.0 : 0.0
-                        let from = segment.startFraction + inset
-                        let to = max(from + 0.002, segment.endFraction - inset)
-                        Circle()
-                            .trim(from: from, to: to)
-                            .stroke(
-                                segment.color,
-                                style: StrokeStyle(
-                                    lineWidth: strokeWidth,
-                                    lineCap: span >= 0.03 ? .round : .butt
-                                )
-                            )
-                            .rotationEffect(.degrees(-90))
-                    }
-                }
-            }
-
-            VStack(spacing: 1) {
-                Text(usagePercentText)
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-                    .contentTransition(.numericText())
-                Text(compactTokenRatioText)
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .padding(.horizontal, 12)
-        }
-        .padding(strokeWidth / 2)
-        .animation(.easeInOut(duration: 0.25), value: breakdown)
     }
 
     private var cacheHitRateCard: some View {

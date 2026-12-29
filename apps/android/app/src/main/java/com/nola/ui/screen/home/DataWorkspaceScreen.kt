@@ -1,6 +1,5 @@
 package com.nola.ui.screen.home
 
-import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
@@ -8,14 +7,9 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -27,9 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -45,6 +37,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.data.health.*
+import com.nola.data.local.OnCoreChange
 import com.nola.domain.model.*
 import com.nola.ui.components.*
 import com.nola.ui.screen.activity.ActivityScreen
@@ -52,12 +45,9 @@ import com.nola.ui.screen.activity.ActivityViewModel
 import com.nola.ui.screen.intelligence.IntelligenceScreen
 import com.nola.ui.screen.intelligence.IntelligenceSection
 import com.nola.ui.screen.scheduled.ScheduledActionsScreen
-import com.nola.ui.theme.NolaContinuousShape
-import com.nola.ui.theme.nolaSurface
-import java.text.DateFormat
+import com.nola.ui.theme.NolaConcepts
+import com.nola.ui.theme.NolaIcons
 import java.text.NumberFormat
-import java.time.Instant
-import java.util.Date
 
 internal fun dataWorkspacePageTitle(page: Int): Int = when (page) {
     1 -> R.string.workspace_memory
@@ -79,7 +69,8 @@ internal fun DataWorkspaceScreen(
 ) {
     var page by rememberSaveable(initialPage) { mutableIntStateOf(initialPage) }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("data.workspace")) {
-        if (onBack != null && page != 2 && page != 4) NolaTopAppBar(stringResource(dataWorkspacePageTitle(page)), onBack = onBack)
+        // Automations, knowledge and data sources have actions of their own in the title bar.
+        if (onBack != null && page in listOf(1, 3)) NolaTopAppBar(stringResource(dataWorkspacePageTitle(page)), onBack = onBack)
         if (showSwitcher) WorkspaceSwitcher(
             selected = page, onSelected = { page = it },
             modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth().align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -100,7 +91,7 @@ internal fun DataWorkspaceScreen(
                 3 -> if (activityViewModel != null) ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle, viewModel = activityViewModel)
                 else ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle)
                 4 -> ConversationKnowledgeScreen(onOpenConversation = onOpenConversation, onBack = onBack)
-                else -> DataSourcesScreen(showHeaderTitle = showHeaderTitle)
+                else -> DataSourcesScreen(onBack)
             }
         }
     }
@@ -148,6 +139,7 @@ internal fun InformationOverview(
     }
 
     LifecycleResumeEffect(Unit) { viewModel.refresh(); onPauseOrDispose { } }
+    OnCoreChange("data_sources", "memory", "conversations") { viewModel.refresh() }
 
     Column(
         Modifier
@@ -184,61 +176,52 @@ internal fun InformationOverview(
                 if (!hasAnyMatch) {
                     item(key = "info_search_empty", contentType = "search_empty") {
                         NolaEmptyState(
-                            icon = Icons.Filled.Search,
+                            icon = NolaIcons.Search,
                             title = stringResource(R.string.information_search_empty),
                         )
                     }
                 } else {
                     if (matchedSources.isNotEmpty()) {
-                        item(key = "search_sec_sources", contentType = "search_header") {
-                            InformationHubSectionLabel(stringResource(R.string.data_sources_screen_title))
-                        }
                         item(key = "search_card_sources", contentType = "search_group") {
-                            InformationGlassCard {
+                            NolaGroup(stringResource(R.string.data_sources_screen_title)) {
                                 matchedSources.take(5).forEachIndexed { index, source ->
                                     InformationDataSourceRow(source = source, onClick = { onOpen(0) })
                                     if (index != matchedSources.take(5).lastIndex) {
-                                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 24.dp))
+                                        NolaGroupDivider()
                                     }
                                 }
                             }
                         }
                     }
                     if (matchedMemories.isNotEmpty()) {
-                        item(key = "search_sec_memories", contentType = "search_header") {
-                            InformationHubSectionLabel(stringResource(R.string.workspace_memory))
-                        }
                         item(key = "search_card_memories", contentType = "search_group") {
-                            InformationGlassCard {
+                            NolaGroup(stringResource(R.string.workspace_memory)) {
                                 matchedMemories.take(5).forEachIndexed { index, memory ->
                                     InformationCompactTextRow(
                                         tag = stringResource(R.string.information_tag_memory),
                                         title = memory.content.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: memory.content.trim(),
-                                        timeLabel = relativeTime(Instant.ofEpochMilli(maxOf(memory.updatedAt, memory.createdAt))),
+                                        timeLabel = nolaRelativeTime(maxOf(memory.updatedAt, memory.createdAt)),
                                         onClick = { onOpen(1) },
                                     )
                                     if (index != matchedMemories.take(5).lastIndex) {
-                                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+                                        NolaGroupDivider()
                                     }
                                 }
                             }
                         }
                     }
                     if (matchedKnowledge.isNotEmpty()) {
-                        item(key = "search_sec_knowledge", contentType = "search_header") {
-                            InformationHubSectionLabel(stringResource(R.string.workspace_knowledge))
-                        }
                         item(key = "search_card_knowledge", contentType = "search_group") {
-                            InformationGlassCard {
+                            NolaGroup(stringResource(R.string.workspace_knowledge)) {
                                 matchedKnowledge.take(5).forEachIndexed { index, item ->
                                     InformationCompactTextRow(
                                         tag = stringResource(R.string.information_tag_knowledge),
                                         title = item.title.ifBlank { untitledLabel },
-                                        timeLabel = relativeTime(Instant.ofEpochMilli(item.updatedAtMs)),
+                                        timeLabel = nolaRelativeTime(item.updatedAtMs),
                                         onClick = { onOpenConversation?.invoke(item.id) ?: onOpen(4) },
                                     )
                                     if (index != matchedKnowledge.take(5).lastIndex) {
-                                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+                                        NolaGroupDivider()
                                     }
                                 }
                             }
@@ -246,150 +229,63 @@ internal fun InformationOverview(
                     }
                 }
             } else {
-                // Primary Hero Card: Data Sources & Connections
                 item(key = "info_sources_hero", contentType = "sources_hero") {
-                    InformationGlassCard {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("information.category.0")
-                                .clickable(role = Role.Button) { onOpen(0) }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.nola_folder),
-                                contentDescription = null,
-                                modifier = Modifier.size(19.dp),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = stringResource(R.string.information_sources_and_connections),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (overview.connectedSourceCount > 0) Text(
-                                text = stringResource(R.string.information_connected_count, overview.connectedSourceCount),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    NolaGroup {
+                        NolaValueRow(
+                            stringResource(R.string.information_sources_and_connections),
+                            if (overview.connectedSourceCount > 0) stringResource(R.string.information_connected_count, overview.connectedSourceCount) else "",
+                            { onOpen(0) }, Modifier.testTag("information.category.0"), icon = NolaConcepts.Sources, opensPage = true,
+                        )
+                        overview.dataSources.take(5).forEach { source ->
+                            NolaGroupDivider(inset = INFORMATION_TEXT_INSET)
+                            InformationDataSourceRow(source = source, onClick = { onOpen(0) }, inset = INFORMATION_TEXT_INSET)
                         }
-
-                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
-
-                        // Paired Host Row
                         val host = pairing?.displayName
-                        val hostStatusLabel = when {
-                            pairing == null -> ""
-                            host == null -> stringResource(R.string.information_host_connect_hint)
-                            pairing?.defaultForNewChats == true -> stringResource(R.string.host_roster_active_badge)
-                            else -> stringResource(R.string.information_host_paired)
-                        }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp).testTag("information.host")
-                                .clickable(role = Role.Button) { onOpenHost?.invoke() ?: onOpen(0) }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.nola_host),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = host ?: stringResource(if (pairing == null) R.string.models_web_host else R.string.information_host_unpaired),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (hostStatusLabel.isNotEmpty()) Text(
-                                    text = hostStatusLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        // Real Data Sources compact single-line rows
-                        val visibleSources = overview.dataSources.take(5)
-                        visibleSources.forEach { source ->
-                            HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 17.dp))
-                            InformationDataSourceRow(source = source, onClick = { onOpen(0) })
-                        }
+                        NolaGroupDivider(inset = INFORMATION_TEXT_INSET)
+                        NolaValueRow(
+                            host ?: stringResource(if (pairing == null) R.string.models_web_host else R.string.information_host_unpaired),
+                            when {
+                                pairing == null -> ""
+                                host == null -> stringResource(R.string.information_host_connect_hint)
+                                pairing?.defaultForNewChats == true -> stringResource(R.string.host_roster_active_badge)
+                                else -> stringResource(R.string.information_host_paired)
+                            },
+                            { onOpenHost?.invoke() ?: onOpen(0) }, Modifier.testTag("information.host"), icon = NolaConcepts.Computers, opensPage = true,
+                        )
                     }
                 }
 
-                // Compact 2-column counter cards: Long-Term Memory & Conversation Knowledge (NO detail previews)
                 item(key = "info_counter_grid", contentType = "counter_grid") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        InformationCounterCard(
-                            iconRes = R.drawable.nola_person,
-                            title = stringResource(R.string.workspace_memory),
-                            count = overview.memoryCount,
-                            testTag = "information.category.1",
-                            onClick = { onOpen(1) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        InformationCounterCard(
-                            iconRes = R.drawable.nola_file,
-                            title = stringResource(R.string.workspace_knowledge),
-                            count = overview.knowledgeCount,
-                            testTag = "information.category.4",
-                            onClick = { onOpen(4) },
-                            modifier = Modifier.weight(1f),
-                        )
+                    NolaGroup {
+                        NolaValueRow(stringResource(R.string.workspace_memory), overview.memoryCount.toString(), { onOpen(1) },
+                            Modifier.testTag("information.category.1"), icon = NolaConcepts.Memory, opensPage = true)
+                        NolaGroupDivider(inset = INFORMATION_TEXT_INSET)
+                        NolaValueRow(stringResource(R.string.workspace_knowledge), overview.knowledgeCount.toString(), { onOpen(4) },
+                            Modifier.testTag("information.category.4"), icon = NolaConcepts.Knowledge, opensPage = true)
                     }
                 }
 
                 // Single-row "Recent Highlights" (hidden when empty)
                 overview.recentHighlight?.let { highlight ->
                     item(key = "info_recent_highlight", contentType = "recent_highlight") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            InformationHubSectionLabel(stringResource(R.string.information_recent_highlights))
-                            InformationGlassCard {
-                                val tagLabel = when (highlight.kind) {
-                                    InformationHighlightKind.MEMORY -> stringResource(R.string.information_tag_memory)
-                                    InformationHighlightKind.KNOWLEDGE -> stringResource(R.string.information_tag_knowledge)
-                                    InformationHighlightKind.DATA_SOURCE -> stringResource(R.string.information_tag_source)
-                                }
-                                InformationCompactTextRow(
-                                    tag = tagLabel,
-                                    title = highlight.title.ifBlank { untitledLabel },
-                                    timeLabel = relativeTime(Instant.ofEpochMilli(highlight.timestampMs)),
-                                    onClick = {
-                                        if (highlight.conversationId != null && onOpenConversation != null) {
-                                            onOpenConversation(highlight.conversationId)
-                                        } else {
-                                            onOpen(highlight.targetPage)
-                                        }
-                                    },
-                                )
+                        NolaGroup(stringResource(R.string.information_recent_highlights)) {
+                            val tagLabel = when (highlight.kind) {
+                                InformationHighlightKind.MEMORY -> stringResource(R.string.information_tag_memory)
+                                InformationHighlightKind.KNOWLEDGE -> stringResource(R.string.information_tag_knowledge)
+                                InformationHighlightKind.DATA_SOURCE -> stringResource(R.string.information_tag_source)
                             }
+                            InformationCompactTextRow(
+                                tag = tagLabel,
+                                title = highlight.title.ifBlank { untitledLabel },
+                                timeLabel = nolaRelativeTime(highlight.timestampMs),
+                                onClick = {
+                                    if (highlight.conversationId != null && onOpenConversation != null) {
+                                        onOpenConversation(highlight.conversationId)
+                                    } else {
+                                        onOpen(highlight.targetPage)
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -398,37 +294,14 @@ internal fun InformationOverview(
     }
 }
 
-@Composable
-private fun InformationGlassCard(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val cardShape = NolaContinuousShape(20.dp)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(NolaColors.glassBrush, cardShape)
-            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        content = content,
-    )
-}
-
-@Composable
-private fun InformationHubSectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp),
-    )
-}
+/** Where the text of a row with a 20 dp icon starts. */
+private val INFORMATION_TEXT_INSET = 48.dp
 
 @Composable
 private fun InformationDataSourceRow(
     source: CustomDataSourceConfig,
     onClick: () -> Unit,
+    inset: Dp = NolaSpacing.lg,
 ) {
     val needsAttention = source.needsAttention
     val isConnected = source.connectionState == UnifiedDataSourceConnectionState.Ready
@@ -438,25 +311,22 @@ private fun InformationDataSourceRow(
         else -> NolaColors.inkMuted.copy(alpha = 0.45f)
     }
     val statusText = when {
-        source.connectionState == UnifiedDataSourceConnectionState.Disabled -> stringResource(R.string.data_sources_status_disabled)
-        source.connectionState == UnifiedDataSourceConnectionState.NeedsPermission -> stringResource(R.string.data_sources_status_access_needed)
-        needsAttention -> stringResource(R.string.information_source_needs_attention)
-        source.lastSuccessfulReadAt != null -> relativeTime(Instant.ofEpochMilli(source.lastSuccessfulReadAt))
-        else -> stringResource(R.string.information_source_synced)
+        isConnected && source.lastSuccessfulReadAt != null -> nolaRelativeTime(source.lastSuccessfulReadAt)
+        else -> sourceStatusLabel(source.visualState)
     }
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 8.dp),
+            .heightIn(min = NolaSize.rowCompact)
+            .padding(start = inset, end = NolaSpacing.lg, top = NolaSpacing.sm, bottom = NolaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.size(7.dp).background(dotColor, CircleShape))
         Text(
             text = source.name,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -464,81 +334,16 @@ private fun InformationDataSourceRow(
         )
         Text(
             text = statusText,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = if (needsAttention) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            NolaIcons.Chevron,
             contentDescription = null,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(14.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-@Composable
-private fun InformationCounterCard(
-    iconRes: Int,
-    title: String,
-    count: Int,
-    testTag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val cardShape = NolaContinuousShape(20.dp)
-    Column(
-        modifier = modifier
-            .fillMaxHeight()
-            .clip(cardShape)
-            .background(NolaColors.glassBrush, cardShape)
-            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .testTag(testTag)
-            .padding(horizontal = 14.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                painterResource(iconRes),
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontSize = 28.sp,
-                    lineHeight = 32.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 
@@ -552,9 +357,9 @@ private fun InformationCompactTextRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 8.dp),
+            .heightIn(min = NolaSize.rowCompact)
+            .padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
@@ -564,12 +369,12 @@ private fun InformationCompactTextRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             modifier = Modifier
-                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), RoundedCornerShape(NolaRadius.xs))
                 .padding(horizontal = 7.dp, vertical = 2.dp),
         )
         Text(
             text = title,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -577,14 +382,14 @@ private fun InformationCompactTextRow(
         )
         Text(
             text = timeLabel,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
         Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            NolaIcons.Chevron,
             contentDescription = null,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(14.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -596,7 +401,7 @@ internal fun WorkspaceSwitcher(selected: Int, onSelected: (Int) -> Unit, modifie
     val sections = listOf(4 to R.string.workspace_knowledge, 0 to R.string.data_sources_screen_title,
         1 to R.string.workspace_memory, 2 to R.string.workspace_plans, 3 to R.string.workspace_records)
     LaunchedEffect(selected) { scrollState.animateScrollToItem(sections.indexOfFirst { it.first == selected }.coerceAtLeast(0)) }
-    Surface(modifier, shape = RoundedCornerShape(999.dp), color = NolaColors.segmentTrack, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
+    Surface(modifier, shape = RoundedCornerShape(NolaRadius.pill), color = NolaColors.segmentTrack, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
         LazyRow(state = scrollState, modifier = Modifier.padding(3.dp)) {
             itemsIndexed(sections, key = { _, (page, _) -> page }, contentType = { _, _ -> "workspace_segment" }) { _, (page, label) ->
                 WorkspaceSegment(stringResource(label), "workspace.section.$page", selected == page, { onSelected(page) })
@@ -611,9 +416,9 @@ internal fun WorkspaceSegment(title: String, testTag: String, selected: Boolean,
     val bg by animateColorAsState(if (selected) NolaColors.segmentSelected else Color.Transparent, nolaTween(NolaMotion.fast), label = "workspace-segment-background")
     val fg by animateColorAsState(if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, nolaTween(NolaMotion.fast), label = "workspace-segment-content")
     Surface(
-        modifier = modifier.testTag(testTag).heightIn(min = 42.dp).clip(RoundedCornerShape(999.dp))
+        modifier = modifier.testTag(testTag).heightIn(min = 42.dp).clip(RoundedCornerShape(NolaRadius.pill))
             .selectable(selected, role = Role.Tab) { if (!selected) haptics.selection(); onClick() },
-        shape = RoundedCornerShape(999.dp), color = bg,
+        shape = RoundedCornerShape(NolaRadius.pill), color = bg,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(title, maxLines = 1, modifier = Modifier.width(IntrinsicSize.Max).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -623,12 +428,13 @@ internal fun WorkspaceSegment(title: String, testTag: String, selected: Boolean,
 }
 
 @Composable
-internal fun DataSourcesScreen(showHeaderTitle: Boolean = true, viewModel: DataSourcesViewModel = hiltViewModel()) {
+internal fun DataSourcesScreen(onBack: (() -> Unit)?, viewModel: DataSourcesViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val permissionLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { viewModel.refresh() }
+    OnCoreChange("data_sources") { viewModel.reload() }
     DataSourcesContent(
-        state = state, showHeaderTitle = showHeaderTitle, onRefresh = viewModel::refresh,
+        state = state, onBack = onBack, onRefresh = viewModel::refresh,
         onRequestHealthPermission = {
             runCatching { permissionLauncher.launch(AndroidHealthDataSource.readPermissions) }
                 .onFailure { viewModel.reportOperationError(context.getString(R.string.data_health_unavailable)) }
@@ -648,7 +454,7 @@ internal fun DataSourcesContent(
     onSetEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onIndex: (String, (Boolean) -> Unit) -> Unit = { _, completion -> completion(false) },
     onClearError: () -> Unit = {},
-    showHeaderTitle: Boolean = true,
+    onBack: (() -> Unit)? = null,
 ) {
     var editingSourceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
@@ -656,33 +462,26 @@ internal fun DataSourcesContent(
     var showIndexSuccess by rememberSaveable { mutableStateOf(false) }
     val editingSource = editingSourceId?.let { id -> state.customSources.firstOrNull { it.id == id } }
     val healthState = remember(state.health, state.isRefreshing) { healthVisualState(state) }
-    val readyCount = listOf(
-        healthState == SourceVisualState.Ready || healthState == SourceVisualState.Partial,
-        state.enabledDocumentCount > 0, state.enabledToolCount > 0 || state.enabledSkillCount > 0,
-    ).count { it }
-    val attentionCount = if (healthState in setOf(SourceVisualState.NeedsPermission, SourceVisualState.Error, SourceVisualState.Unavailable)) 1 else 0
+    val addSource = { onClearError(); editingSourceId = null; showEditor = true }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        NolaTopAppBar(stringResource(R.string.data_sources_screen_title), Modifier.widthIn(max = 840.dp), onBack = onBack) {
+            NolaIconButton(stringResource(R.string.data_sources_action_refresh), onRefresh, enabled = !state.isRefreshing) {
+                if (state.isRefreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(NolaIcons.Refresh, stringResource(R.string.data_sources_action_refresh), Modifier.size(20.dp))
+            }
+            NolaIconButton(stringResource(R.string.data_sources_action_add), addSource, Modifier.testTag("data.sources.add")) {
+                Icon(NolaIcons.Plus, stringResource(R.string.data_sources_action_add), Modifier.size(20.dp))
+            }
+        }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().widthIn(max = 840.dp).testTag("data.sources"),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(start = nolaPageGutter(), end = nolaPageGutter(), top = 6.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(NolaSpacing.xl),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (showHeaderTitle) Text(stringResource(R.string.data_sources_screen_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(stringResource(R.string.data_sources_screen_subtitle), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = onRefresh, enabled = !state.isRefreshing, modifier = Modifier.heightIn(min = 48.dp)) {
-                            if (state.isRefreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            else Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
-                            Spacer(Modifier.size(7.dp))
-                            Text(stringResource(R.string.data_sources_action_refresh))
-                        }
-                        AddDataSourceButton({ onClearError(); editingSourceId = null; showEditor = true }, Modifier.testTag("data.sources.add").heightIn(min = 48.dp))
-                    }
-                }
+                Text(stringResource(R.string.data_sources_screen_subtitle), Modifier.padding(start = NolaSpacing.xs),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!state.hasLoaded) {
                 item(key = "source_loading") {
@@ -699,40 +498,15 @@ internal fun DataSourcesContent(
                 }
                 return@LazyColumn
             }
-            item {
-                DataReadinessHero(
-                    readyCount = readyCount + state.customSources.count { it.connectionState == UnifiedDataSourceConnectionState.Ready },
-                    attentionCount = attentionCount + state.customSources.count { it.needsAttention },
-                    lastReadAt = state.lastSuccessfulReadAt,
-                )
-            }
-            item { SectionLabel(stringResource(R.string.data_sources_section_device)) }
-            item {
-                DataSourceCard(
-                    modifier = Modifier.testTag("data.health.card"), icon = Icons.Filled.Favorite,
-                    title = stringResource(R.string.data_sources_health_title), detail = healthDetail(state, healthState),
-                    state = healthState, accessPolicy = DataSourceAccessPolicy.ConversationOptIn,
-                    actionLabel = when (healthState) {
-                        SourceVisualState.NeedsPermission -> stringResource(R.string.data_sources_action_allow)
-                        SourceVisualState.Ready, SourceVisualState.Partial, SourceVisualState.Error -> stringResource(R.string.data_sources_action_refresh)
-                        else -> null
-                    },
-                    onAction = when (healthState) {
-                        SourceVisualState.NeedsPermission -> onRequestHealthPermission
-                        SourceVisualState.Ready, SourceVisualState.Partial, SourceVisualState.Error -> onRefresh
-                        else -> null
-                    },
-                )
-            }
             state.operationError?.let { error -> item { DataSourceValidationErrorBanner(error, onDismiss = onClearError) } }
             if (showValidationSuccess || showIndexSuccess) {
                 item {
                     Surface(
-                        onClick = { showValidationSuccess = false; showIndexSuccess = false }, shape = RoundedCornerShape(20.dp),
+                        onClick = { showValidationSuccess = false; showIndexSuccess = false }, shape = RoundedCornerShape(NolaRadius.card),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f), border = BorderStroke(1.dp, NolaColors.glassBorder),
                     ) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Filled.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Icon(NolaIcons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                             Text(stringResource(if (showIndexSuccess) R.string.data_sources_success_indexed else R.string.data_sources_validation_success),
                                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Text(stringResource(R.string.data_sources_action_dismiss), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -740,16 +514,19 @@ internal fun DataSourcesContent(
                     }
                 }
             }
-            item { SectionLabel(stringResource(R.string.data_sources_section_readable)) }
-            if (state.customSources.isEmpty()) {
-                item { EmptyCustomSourcesCard { onClearError(); editingSourceId = null; showEditor = true } }
-            } else {
-                DataSourceAccessPolicy.entries.forEach { policy ->
-                    val matching = state.customSources.filter { it.accessPolicy == policy }
-                    if (matching.isNotEmpty()) {
-                        item(key = "policy-${policy.name}", contentType = "policy_header") { DataSourcePolicyHeader(policy, matching.size) }
-                        items(matching, key = { it.id }, contentType = { "custom_source_card" }) { source ->
-                            CustomDataSourceCard(
+            if (state.customSources.isEmpty()) item {
+                NolaGroup(stringResource(R.string.data_sources_section_readable)) {
+                    NolaCompactEmptyState(NolaConcepts.Sources, stringResource(R.string.data_sources_empty_title), stringResource(R.string.data_sources_empty_detail)) {
+                        NolaActionButton(addSource, Modifier.testTag("data.sources.empty.add")) { Text(stringResource(R.string.data_sources_action_add)) }
+                    }
+                }
+            } else DataSourceAccessPolicy.entries.forEach { policy ->
+                val matching = state.customSources.filter { it.accessPolicy == policy }
+                if (matching.isNotEmpty()) item(key = "policy-${policy.name}", contentType = "policy") {
+                    NolaGroup(policyLabel(policy), Modifier.testTag("data.sources.policy.${policy.name}")) {
+                        matching.forEachIndexed { index, source ->
+                            if (index > 0) NolaGroupDivider(SOURCE_ROW_INSET)
+                            CustomDataSourceRow(
                                 source = source, validating = state.validatingSourceId == source.id,
                                 indexing = state.indexingSourceId == source.id, busy = source.id in state.busySourceIds,
                                 onOpen = { onClearError(); editingSourceId = source.id; showEditor = true },
@@ -758,31 +535,46 @@ internal fun DataSourcesContent(
                             )
                         }
                     }
+                    Text(policyDetail(policy), Modifier.padding(start = NolaSpacing.xs, top = NolaSpacing.sm),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                item(key = "policy_guide", contentType = "policy_guide") { DataSourcePolicyGuide() }
             }
-            item(key = "section_knowledge", contentType = "section_label") { SectionLabel(stringResource(R.string.data_sources_section_knowledge)) }
-            item(key = "card_documents", contentType = "summary_card") {
-                DataSourceCard(
-                    icon = Icons.Filled.Description, title = stringResource(R.string.data_sources_documents_title),
-                    detail = if (state.enabledDocumentCount > 0) stringResource(R.string.data_sources_documents_ready_detail, state.enabledDocumentCount, NumberFormat.getIntegerInstance().format(state.documentCharacterCount))
-                    else stringResource(R.string.data_sources_documents_empty_detail),
-                    state = if (state.enabledDocumentCount > 0) SourceVisualState.Ready else SourceVisualState.Empty,
-                )
+            item(key = "device", contentType = "device") {
+                NolaGroup(stringResource(R.string.data_sources_section_device)) {
+                    SourceRow(
+                        NolaIcons.Heart, stringResource(R.string.data_sources_health_title), healthDetail(state, healthState), Modifier.testTag("data.health.card"),
+                        detailColor = if (healthState == SourceVisualState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    ) {
+                        if (healthState == SourceVisualState.NeedsPermission) TextButton(onRequestHealthPermission) { Text(stringResource(R.string.data_sources_action_allow)) }
+                    }
+                    NolaGroupDivider(SOURCE_ROW_INSET)
+                    SourceRow(
+                        NolaIcons.File, stringResource(R.string.data_sources_documents_title),
+                        if (state.enabledDocumentCount > 0) stringResource(R.string.data_sources_documents_ready_detail, state.enabledDocumentCount, NumberFormat.getIntegerInstance().format(state.documentCharacterCount))
+                        else stringResource(R.string.data_sources_documents_empty_detail),
+                    )
+                    NolaGroupDivider(SOURCE_ROW_INSET)
+                    SourceRow(
+                        NolaIcons.Data, stringResource(R.string.data_sources_tools_title),
+                        if (state.enabledToolCount > 0 || state.enabledSkillCount > 0) stringResource(R.string.data_sources_tools_ready_detail, state.enabledToolCount, state.enabledSkillCount)
+                        else stringResource(R.string.data_sources_tools_empty_detail),
+                    )
+                }
             }
-            item(key = "section_capabilities", contentType = "section_label") { SectionLabel(stringResource(R.string.data_sources_section_capabilities)) }
-            item(key = "card_capabilities", contentType = "summary_card") {
-                val hasCaps = state.enabledToolCount > 0 || state.enabledSkillCount > 0
-                DataSourceCard(
-                    icon = Icons.Filled.Storage, title = stringResource(R.string.data_sources_tools_title),
-                    detail = if (hasCaps) stringResource(R.string.data_sources_tools_ready_detail, state.enabledToolCount, state.enabledSkillCount)
-                    else stringResource(R.string.data_sources_tools_empty_detail),
-                    state = if (hasCaps) SourceVisualState.Ready else SourceVisualState.Empty,
-                )
-            }
-            if (state.recentUsage.isNotEmpty()) {
-                item(key = "section_recent_usage", contentType = "section_label") { SectionLabel(stringResource(R.string.data_sources_section_recent_usage)) }
-                items(state.recentUsage.take(8), key = { it.id }, contentType = { "usage_row" }) { DataSourceUsageRow(it) }
+            if (state.recentUsage.isNotEmpty()) item(key = "recent_usage", contentType = "usage") {
+                NolaGroup(stringResource(R.string.data_sources_section_recent_usage)) {
+                    state.recentUsage.take(8).forEachIndexed { index, record ->
+                        if (index > 0) NolaGroupDivider(SOURCE_ROW_INSET)
+                        SourceRow(
+                            if (record.disclosedToCloud) NolaIcons.Cloud else NolaIcons.Offline, record.sourceTitle,
+                            stringResource(R.string.data_sources_usage_detail, record.consumer, nolaRelativeTime(record.usedAt)),
+                            Modifier.testTag("data.sources.usage.${record.id}"),
+                        ) {
+                            Text(stringResource(if (record.disclosedToCloud) R.string.data_sources_usage_cloud else R.string.data_sources_usage_local),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
         }
     }
@@ -799,26 +591,6 @@ internal fun DataSourcesContent(
 }
 
 @Composable
-private fun DataSourcePolicyHeader(policy: DataSourceAccessPolicy, count: Int) {
-    Row(Modifier.fillMaxWidth().testTag("data.sources.policy.${policy.name}"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(policyLabel(policy), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f), border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-            Text(count.toString(), Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun AddDataSourceButton(onClick: () -> Unit, modifier: Modifier = Modifier, iconSize: Dp = 18.dp) {
-    Button(
-        onClick = onClick, modifier = modifier, shape = CircleShape, contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-        colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(), elevation = nolaFlatButtonElevation(),
-    ) {
-        Icon(Icons.Filled.Add, null, Modifier.size(iconSize)); Spacer(Modifier.size(7.dp)); Text(stringResource(R.string.data_sources_action_add))
-    }
-}
-
-@Composable
 private fun DataSourceValidationErrorBanner(error: String, modifier: Modifier = Modifier, onDismiss: (() -> Unit)? = null) {
     val content: @Composable () -> Unit = {
         Column(Modifier.padding(horizontal = if (onDismiss == null) 12.dp else 14.dp, vertical = if (onDismiss == null) 10.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(if (onDismiss == null) 2.dp else 4.dp)) {
@@ -828,159 +600,75 @@ private fun DataSourceValidationErrorBanner(error: String, modifier: Modifier = 
             if (onDismiss != null) Text(stringResource(R.string.data_sources_action_dismiss), style = MaterialTheme.typography.labelSmall)
         }
     }
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(NolaRadius.card)
     val color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
     val border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
     if (onDismiss != null) Surface(onClick = onDismiss, modifier = modifier, shape = shape, color = color, border = border, content = content)
     else Surface(modifier = modifier, shape = shape, color = color, border = border, content = content)
 }
 
-@Composable
-private fun DataSourceIconTile(icon: ImageVector, tint: Color, radius: Dp = 13.dp, pad: Dp = 10.dp, iconSize: Dp? = null, alpha: Float = 0.10f) {
-    Surface(shape = RoundedCornerShape(radius), color = tint.copy(alpha = alpha)) {
-        Icon(icon, null, Modifier.padding(pad).let { if (iconSize != null) it.size(iconSize) else it }, tint = tint)
-    }
-}
+/** Where the text starts after a 20 dp icon, so hairlines line up with it. */
+private val SOURCE_ROW_INSET = NolaSpacing.lg + 20.dp + NolaSpacing.md
 
 @Composable
-private fun EmptyCustomSourcesCard(onAdd: () -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary)
-            Text(stringResource(R.string.data_sources_empty_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(stringResource(R.string.data_sources_empty_detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            AddDataSourceButton(onAdd, Modifier.testTag("data.sources.empty.add").heightIn(min = 48.dp), iconSize = 17.dp)
-        }
-    }
-}
-
-@Composable
-private fun DataSourcePolicyGuide() {
-    var isExpanded by rememberSaveable { mutableStateOf(false) }
-    Surface(onClick = { isExpanded = !isExpanded }, shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f), border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                DataSourceIconTile(Icons.Filled.Storage, MaterialTheme.colorScheme.primary, 11.dp, 8.dp, 17.dp, 0.09f)
-                Text(stringResource(R.string.data_sources_editor_policy), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                NolaDisclosureChevron(expanded = isExpanded)
-            }
-            AnimatedVisibility(visible = isExpanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    listOf(
-                        Triple(Icons.Filled.Check, DataSourceAccessPolicy.DefaultEnabled, MaterialTheme.colorScheme.primary),
-                        Triple(Icons.AutoMirrored.Filled.Chat, DataSourceAccessPolicy.ConversationOptIn, MaterialTheme.colorScheme.tertiary),
-                        Triple(Icons.Filled.Warning, DataSourceAccessPolicy.AskWhenRelevant, MaterialTheme.colorScheme.tertiary),
-                        Triple(Icons.Filled.CloudOff, DataSourceAccessPolicy.Blocked, MaterialTheme.colorScheme.error),
-                    ).forEach { (icon, policy, tint) ->
-                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                            DataSourceIconTile(icon, tint, 11.dp, 8.dp, 17.dp, 0.09f)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(policyLabel(policy), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                Text(policyDetail(policy), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun CustomDataSourceCard(
-    source: CustomDataSourceConfig, validating: Boolean, indexing: Boolean = false, busy: Boolean,
-    onOpen: () -> Unit, onEnabledChange: (Boolean) -> Unit, onIndex: () -> Unit = {},
+private fun SourceRow(
+    icon: ImageVector, title: String, detail: String, modifier: Modifier = Modifier,
+    detailColor: Color = MaterialTheme.colorScheme.onSurfaceVariant, note: String? = null, trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    val state = if (validating || indexing || busy) SourceVisualState.Updating else when (source.connectionState) {
-        UnifiedDataSourceConnectionState.Disabled -> SourceVisualState.Disabled
-        UnifiedDataSourceConnectionState.Ready -> SourceVisualState.Ready
-        UnifiedDataSourceConnectionState.NeedsPermission -> SourceVisualState.NeedsPermission
-        UnifiedDataSourceConnectionState.Error -> SourceVisualState.Error
-        UnifiedDataSourceConnectionState.Unavailable -> SourceVisualState.Untested
-    }
-    Surface(onClick = onOpen, modifier = Modifier.testTag("data.sources.source.${source.id}"), shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DataSourceIconTile(if (source.kind == UnifiedDataSourceKind.Imap) Icons.Filled.Mail else Icons.Filled.Link, sourceTint(state))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(source.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(source.location, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Box(Modifier.size(width = 52.dp, height = 48.dp), contentAlignment = Alignment.Center) {
-                    if (validating || busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else NolaSwitch(source.enabled, onEnabledChange, Modifier.semantics { contentDescription = source.name })
-                }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                SourceStatusBadge(state)
-                SourceMetadataPill(dataSourceKindDisplayLabel(source.kind))
-                SourceMetadataPill(policyLabel(source.accessPolicy))
-                SourceMetadataPill(
-                    stringResource(if (source.allowCloudContext) R.string.data_sources_cloud_allowed else R.string.data_sources_cloud_local_only),
-                    if (source.allowCloudContext) Icons.Filled.Cloud else Icons.Filled.CloudOff,
-                )
-            }
-            source.validationContract?.let { DataSourceContractSummary(source) }
-            source.lastError?.takeIf(String::isNotBlank)?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onIndex, enabled = !validating && !indexing && !busy, modifier = Modifier.testTag("data.sources.index.${source.id}")) {
-                    if (indexing) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.size(6.dp)); Text(stringResource(R.string.data_sources_status_indexing))
-                    } else {
-                        Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp)); Spacer(Modifier.size(5.dp)); Text(stringResource(R.string.data_sources_action_index))
-                    }
-                }
-            }
+    Row(
+        modifier.fillMaxWidth().heightIn(min = NolaSize.rowStandard).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.md),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = detailColor, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
+        trailing()
     }
 }
 
 @Composable
-private fun DataSourceContractSummary(source: CustomDataSourceConfig) {
-    val contract = source.validationContract ?: return
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f), border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(contract.readerDescription.takeIf(String::isNotBlank) ?: stringResource(R.string.data_sources_contract_reader),
-                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(listOfNotNull(contract.format.takeIf(String::isNotBlank), stringResource(R.string.data_sources_records_count, contract.recordCount)).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun CustomDataSourceRow(
+    source: CustomDataSourceConfig, validating: Boolean, indexing: Boolean, busy: Boolean,
+    onOpen: () -> Unit, onEnabledChange: (Boolean) -> Unit, onIndex: () -> Unit,
+) {
+    val state = if (validating || indexing || busy) SourceVisualState.Updating else source.visualState
+    val error = source.lastError?.takeIf { it.isNotBlank() && state == SourceVisualState.Error }
+    val facts = listOfNotNull(
+        if (indexing) stringResource(R.string.data_sources_status_indexing) else sourceStatusLabel(state),
+        source.validationContract?.let { stringResource(R.string.data_sources_records_count, it.recordCount) },
+        source.lastSuccessfulReadAt?.let { nolaRelativeTime(it) },
+        stringResource(if (source.allowCloudContext) R.string.data_sources_cloud_allowed else R.string.data_sources_cloud_local_only),
+    )
+    var showMenu by remember { mutableStateOf(false) }
+    SourceRow(
+        when (source.kind) {
+            UnifiedDataSourceKind.Imap -> NolaIcons.Mail
+            UnifiedDataSourceKind.File, UnifiedDataSourceKind.UploadedDocument -> NolaIcons.File
+            UnifiedDataSourceKind.Folder -> NolaIcons.Folder
+            UnifiedDataSourceKind.Sqlite -> NolaIcons.Data
+            else -> NolaIcons.Link
+        },
+        source.name, error ?: facts.joinToString(" · "),
+        Modifier.clickable(onClick = onOpen).testTag("data.sources.source.${source.id}"),
+        detailColor = if (state == SourceVisualState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        note = source.location,
+    ) {
+        if (validating || busy || indexing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else NolaSwitch(source.enabled, onEnabledChange, Modifier.semantics { contentDescription = source.name })
+        Box {
+            IconButton({ showMenu = true }, Modifier.size(32.dp).testTag("data.sources.menu.${source.id}")) {
+                Icon(NolaIcons.More, stringResource(R.string.scheduled_more_options), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            source.lastSuccessfulReadAt?.let {
-                Text(relativeTime(Instant.ofEpochMilli(it)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            DropdownMenu(showMenu, { showMenu = false }, shape = MaterialTheme.shapes.small, containerColor = NolaDialogTokens.containerColor) {
+                DropdownMenuItem({ Text(stringResource(R.string.data_sources_action_index)) }, { showMenu = false; onIndex() },
+                    Modifier.testTag("data.sources.index.${source.id}"), enabled = !validating && !indexing && !busy,
+                    leadingIcon = { Icon(NolaIcons.Refresh, null, Modifier.size(18.dp)) })
+                DropdownMenuItem({ Text(stringResource(R.string.data_sources_editor_edit_title)) }, { showMenu = false; onOpen() },
+                    leadingIcon = { Icon(NolaIcons.Edit, null, Modifier.size(18.dp)) })
             }
-        }
-    }
-}
-
-@Composable
-private fun SourceMetadataPill(text: String, icon: ImageVector? = null) {
-    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            icon?.let { Icon(it, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-            Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun DataSourceUsageRow(record: DataSourceUsageRecord) {
-    Surface(Modifier.testTag("data.sources.usage.${record.id}"), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-            Icon(if (record.disclosedToCloud) Icons.Filled.Cloud else Icons.Filled.CloudOff, null, Modifier.size(19.dp),
-                tint = if (record.disclosedToCloud) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f)) {
-                Text(record.sourceTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(stringResource(R.string.data_sources_usage_detail, record.consumer, relativeTime(Instant.ofEpochMilli(record.usedAt))),
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(stringResource(if (record.disclosedToCloud) R.string.data_sources_usage_cloud else R.string.data_sources_usage_local),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1043,7 +731,7 @@ private fun DataSourceEditorDialog(
         placeholder: String? = null, supporting: String? = null,
         keyboardType: KeyboardType = KeyboardType.Text, password: Boolean = false,
     ) {
-        OutlinedTextField(
+        NolaTextField(
             enabled = !validating, value = value, onValueChange = { onChange(it); clearErr() },
             modifier = Modifier.fillMaxWidth().testTag(tag), label = { Text(label) },
             placeholder = placeholder?.let { p -> { Text(p) } }, supportingText = supporting?.let { s -> { Text(s) } },
@@ -1053,7 +741,7 @@ private fun DataSourceEditorDialog(
     }
 
     val sheetState = rememberGuardedEditorSheetState(validating, isDirty) { showDiscardConfirmation = true }
-    NolaModalBottomSheet(onDismissRequest = requestDismiss, modifier = Modifier.testTag("data.sources.editor"), sheetState = sheetState) {
+    NolaModalBottomSheet(onDismissRequest = requestDismiss, modifier = Modifier.testTag("data.sources.editor"), sheetState = sheetState, grouped = true) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
             Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(stringResource(if (source == null) R.string.data_sources_editor_add_title else R.string.data_sources_editor_edit_title), style = MaterialTheme.typography.titleLarge)
@@ -1062,11 +750,13 @@ private fun DataSourceEditorDialog(
             LazyColumn(Modifier.weight(1f).testTag("data.sources.editor.fields"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item { EditorField(name, { name = it }, stringResource(R.string.data_sources_editor_name), "data.sources.editor.name") }
                 item {
-                    EditorChipGroup(stringResource(R.string.data_sources_editor_kind)) {
-                        listOf(UnifiedDataSourceKind.Url, UnifiedDataSourceKind.Rss, UnifiedDataSourceKind.Sqlite, UnifiedDataSourceKind.Git, UnifiedDataSourceKind.Imap).forEach { candidate ->
-                            NolaChoiceFilterChip(kind == candidate, { kind = candidate; clearErr() }, { Text(dataSourceKindDisplayLabel(candidate)) },
-                                Modifier.testTag("data.sources.editor.kind.${candidate.name}"), enabled = !validating)
-                        }
+                    val kinds = listOf(UnifiedDataSourceKind.Url, UnifiedDataSourceKind.Rss, UnifiedDataSourceKind.Sqlite, UnifiedDataSourceKind.Git, UnifiedDataSourceKind.Imap)
+                    NolaGroup {
+                        NolaChoiceRow(
+                            stringResource(R.string.data_sources_editor_kind), kind, kinds.map { it to dataSourceKindDisplayLabel(it) }, { kind = it; clearErr() },
+                            Modifier.testTag("data.sources.editor.kind"), enabled = !validating, optionTag = { "data.sources.editor.kind.${it.name}" },
+                            placeholder = dataSourceKindDisplayLabel(kind),
+                        )
                     }
                 }
                 if (kind == UnifiedDataSourceKind.Imap) {
@@ -1099,10 +789,10 @@ private fun DataSourceEditorDialog(
                             stringResource(R.string.data_sources_imap_password_hint), KeyboardType.Password, password = true)
                     }
                     item {
-                        Surface(Modifier.fillMaxWidth().testTag("data.sources.editor.imap.security_banner"), shape = RoundedCornerShape(12.dp),
+                        Surface(Modifier.fillMaxWidth().testTag("data.sources.editor.imap.security_banner"), shape = RoundedCornerShape(NolaRadius.md),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                             Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                                Icon(Icons.Filled.Shield, null, Modifier.padding(top = 2.dp).size(19.dp), tint = MaterialTheme.colorScheme.primary)
+                                Icon(NolaIcons.Shield, null, Modifier.padding(top = 2.dp).size(19.dp), tint = MaterialTheme.colorScheme.primary)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(stringResource(R.string.data_sources_imap_security_title), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                                     Text(stringResource(R.string.data_sources_imap_security_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1112,46 +802,27 @@ private fun DataSourceEditorDialog(
                     }
                 }
                 item {
-                    Text(stringResource(R.string.data_sources_editor_policy), style = MaterialTheme.typography.labelLarge)
-                    DataSourceAccessPolicy.entries.forEach { candidate ->
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                                .selectable(policy == candidate, enabled = !validating, role = Role.RadioButton) { policy = candidate; clearErr() }
-                                .padding(vertical = 4.dp).testTag("data.sources.editor.policy.${candidate.name}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(policy == candidate, null, enabled = !validating, colors = nolaRadioButtonColors())
-                            Column(Modifier.weight(1f)) {
-                                Text(policyLabel(candidate), style = MaterialTheme.typography.bodyMedium)
-                                Text(policyDetail(candidate), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().toggleable(allowCloud, enabled = !validating, role = Role.Switch) { allowCloud = it; clearErr() }.heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.data_sources_editor_cloud), style = MaterialTheme.typography.bodyMedium)
-                            Text(stringResource(R.string.data_sources_editor_cloud_hint), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        NolaSwitch(allowCloud, null, enabled = !validating)
+                    NolaGroup {
+                        NolaChoiceRow(
+                            stringResource(R.string.data_sources_editor_policy), policy, DataSourceAccessPolicy.entries.map { it to policyLabel(it) }, { policy = it; clearErr() },
+                            Modifier.testTag("data.sources.editor.policy"), enabled = !validating, optionTag = { "data.sources.editor.policy.${it.name}" },
+                            detail = policyDetail(policy),
+                        )
+                        NolaGroupDivider()
+                        NolaToggleRow(
+                            stringResource(R.string.data_sources_editor_cloud), allowCloud, { allowCloud = it; clearErr() },
+                            detail = stringResource(R.string.data_sources_editor_cloud_hint), enabled = !validating,
+                        )
                     }
                 }
                 item {
                     EditorField(maxAge, { maxAge = it.filter(Char::isDigit).take(5) }, stringResource(R.string.data_sources_editor_max_age),
                         "data.sources.editor.max_age", supporting = stringResource(R.string.data_sources_editor_max_age_hint), keyboardType = KeyboardType.Number)
                 }
-                source?.validationContract?.let { contract ->
+                source?.validationContract?.takeIf { it.schemaFields.isNotEmpty() }?.let { contract ->
                     item {
-                        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f), border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(stringResource(R.string.data_sources_editor_contract), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                                Text(contract.readerDescription, style = MaterialTheme.typography.bodySmall)
-                                if (contract.schemaFields.isNotEmpty()) Text(contract.schemaFields.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                        NolaGroup(stringResource(R.string.data_sources_editor_contract)) {
+                            Text(contract.schemaFields.joinToString(" · "), Modifier.padding(NolaSpacing.lg), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -1165,7 +836,7 @@ private fun DataSourceEditorDialog(
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 onDelete?.let {
                     TextButton({ showDeleteConfirmation = true }, enabled = !validating, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                        Icon(Icons.Filled.Delete, null, Modifier.size(16.dp)); Spacer(Modifier.size(5.dp)); Text(stringResource(R.string.common_delete))
+                        Icon(NolaIcons.Trash, null, Modifier.size(16.dp)); Spacer(Modifier.size(5.dp)); Text(stringResource(R.string.common_delete))
                     }
                 }
                 TextButton(requestDismiss, enabled = !validating) { Text(stringResource(R.string.common_cancel)) }
@@ -1247,6 +918,15 @@ private fun policyDetail(policy: DataSourceAccessPolicy): String = stringResourc
 
 internal enum class SourceVisualState { Ready, Partial, NeedsPermission, Updating, Disabled, Empty, Error, Unavailable, Untested }
 
+/** What every list says about a source, so two pages never disagree on it. */
+private val CustomDataSourceConfig.visualState: SourceVisualState get() = when (connectionState) {
+    UnifiedDataSourceConnectionState.Disabled -> SourceVisualState.Disabled
+    UnifiedDataSourceConnectionState.Ready -> SourceVisualState.Ready
+    UnifiedDataSourceConnectionState.NeedsPermission -> SourceVisualState.NeedsPermission
+    UnifiedDataSourceConnectionState.Error -> SourceVisualState.Error
+    UnifiedDataSourceConnectionState.Unavailable -> SourceVisualState.Untested
+}
+
 internal fun healthVisualState(state: DataSourcesUiState): SourceVisualState {
     val health = state.health ?: return SourceVisualState.Updating
     return when {
@@ -1263,8 +943,8 @@ internal fun healthVisualState(state: DataSourcesUiState): SourceVisualState {
 private fun healthDetail(state: DataSourcesUiState, visualState: SourceVisualState): String {
     val health = state.health
     return when (visualState) {
-        SourceVisualState.Ready -> stringResource(R.string.data_sources_health_ready_detail, health?.updatedAt?.let(::relativeTime).orEmpty())
-        SourceVisualState.Partial -> stringResource(R.string.data_sources_health_partial_detail, health?.missingPermissionCount ?: 0, health?.updatedAt?.let(::relativeTime).orEmpty())
+        SourceVisualState.Ready -> stringResource(R.string.data_sources_health_ready_detail, health?.updatedAt?.let { nolaRelativeTime(it.toEpochMilli()) }.orEmpty())
+        SourceVisualState.Partial -> stringResource(R.string.data_sources_health_partial_detail, health?.missingPermissionCount ?: 0, health?.updatedAt?.let { nolaRelativeTime(it.toEpochMilli()) }.orEmpty())
         SourceVisualState.NeedsPermission -> stringResource(R.string.data_sources_health_permission_detail)
         SourceVisualState.Updating -> stringResource(R.string.data_sources_runtime_updating_detail)
         SourceVisualState.Disabled -> stringResource(R.string.data_sources_status_disabled)
@@ -1276,115 +956,14 @@ private fun healthDetail(state: DataSourcesUiState, visualState: SourceVisualSta
 }
 
 @Composable
-private fun DataReadinessHero(readyCount: Int, attentionCount: Int, lastReadAt: Instant?) {
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DataSourceIconTile(Icons.Filled.Storage, MaterialTheme.colorScheme.primary, 14.dp, 11.dp, alpha = 0.11f)
-                Column {
-                    Text(stringResource(R.string.data_sources_readiness_title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(stringResource(R.string.data_sources_readiness_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = if (NolaColors.isDark) 0.55f else 0.72f), modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(
-                        Triple(stringResource(R.string.data_sources_metric_ready), readyCount.toString(), NolaColors.success),
-                        Triple(stringResource(R.string.data_sources_metric_attention), attentionCount.toString(), if (attentionCount > 0) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant),
-                        Triple(stringResource(R.string.data_sources_metric_last_read), lastReadAt?.let(::relativeTime) ?: stringResource(R.string.data_sources_never_read), MaterialTheme.colorScheme.onSurfaceVariant),
-                    ).forEachIndexed { idx, (label, value, tint) ->
-                        if (idx > 0) Box(Modifier.width(1.dp).height(28.dp).background(NolaColors.hairlineBorder))
-                        ReadinessMetric(label, value, tint, Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReadinessMetric(label: String, value: String, tint: Color, modifier: Modifier = Modifier) {
-    Column(modifier.padding(horizontal = 4.dp, vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun SectionLabel(text: String) {
-    Text(text, Modifier.padding(top = 4.dp, start = 2.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
-}
-
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun DataSourceCard(
-    modifier: Modifier = Modifier, icon: ImageVector, title: String, detail: String, state: SourceVisualState,
-    accessPolicy: DataSourceAccessPolicy? = null, actionLabel: String? = null, onAction: (() -> Unit)? = null,
-) {
-    Surface(modifier, shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, border = BorderStroke(1.dp, NolaColors.glassBorder)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DataSourceIconTile(icon, sourceTint(state))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val stackAction = actionLabel != null && onAction != null && (maxWidth < 300.dp || LocalDensity.current.fontScale >= 1.3f)
-                val badges: @Composable (Modifier) -> Unit = { mod ->
-                    FlowRow(mod, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SourceStatusBadge(state); accessPolicy?.let { SourceMetadataPill(policyLabel(it)) }
-                    }
-                }
-                val actionBtn: @Composable (Modifier) -> Unit = { mod ->
-                    OutlinedButton(onClick = onAction!!, modifier = mod.heightIn(min = 36.dp), shape = CircleShape,
-                        border = BorderStroke(1.dp, NolaColors.glassBorder), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                        if (state == SourceVisualState.Updating) { CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.size(6.dp)) }
-                        Text(actionLabel!!, style = if (stackAction) MaterialTheme.typography.labelMedium else LocalTextStyle.current, maxLines = 1, softWrap = false)
-                    }
-                }
-                if (stackAction) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) { badges(Modifier.fillMaxWidth()); actionBtn(Modifier.align(Alignment.End)) }
-                else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    badges(Modifier.weight(1f)); if (actionLabel != null && onAction != null) actionBtn(Modifier)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SourceStatusBadge(state: SourceVisualState) {
-    val label = stringResource(when (state) {
-        SourceVisualState.Ready -> R.string.data_sources_status_ready
-        SourceVisualState.Partial -> R.string.data_sources_status_partial
-        SourceVisualState.NeedsPermission -> R.string.data_sources_status_access_needed
-        SourceVisualState.Updating -> R.string.data_sources_status_updating
-        SourceVisualState.Disabled -> R.string.data_sources_status_disabled
-        SourceVisualState.Empty -> R.string.data_sources_status_not_configured
-        SourceVisualState.Error -> R.string.data_sources_status_error
-        SourceVisualState.Unavailable -> R.string.data_sources_status_unavailable
-        SourceVisualState.Untested -> R.string.data_sources_status_not_tested
-    })
-    val icon = when (state) { SourceVisualState.Ready -> Icons.Filled.Check; SourceVisualState.Updating -> Icons.Filled.Refresh; else -> Icons.Filled.Warning }
-    val tint = sourceTint(state)
-    Surface(shape = RoundedCornerShape(999.dp), color = tint.copy(alpha = 0.09f), border = BorderStroke(1.dp, tint.copy(alpha = 0.24f))) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(icon, null, Modifier.size(12.dp), tint = tint)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1, softWrap = false)
-        }
-    }
-}
-
-@Composable
-private fun sourceTint(state: SourceVisualState): Color = when (state) {
-    SourceVisualState.Ready -> MaterialTheme.colorScheme.primary
-    SourceVisualState.Partial, SourceVisualState.NeedsPermission -> MaterialTheme.colorScheme.tertiary
-    SourceVisualState.Updating -> MaterialTheme.colorScheme.secondary
-    SourceVisualState.Error -> MaterialTheme.colorScheme.error
-    SourceVisualState.Disabled, SourceVisualState.Empty, SourceVisualState.Unavailable, SourceVisualState.Untested -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
-private fun relativeTime(instant: Instant): String = DateUtils.getRelativeTimeSpanString(
-    instant.toEpochMilli(), System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE,
-).toString()
+private fun sourceStatusLabel(state: SourceVisualState): String = stringResource(when (state) {
+    SourceVisualState.Ready -> R.string.data_sources_status_ready
+    SourceVisualState.Partial -> R.string.data_sources_status_partial
+    SourceVisualState.NeedsPermission -> R.string.data_sources_status_access_needed
+    SourceVisualState.Updating -> R.string.data_sources_status_updating
+    SourceVisualState.Disabled -> R.string.data_sources_status_disabled
+    SourceVisualState.Empty -> R.string.data_sources_status_not_configured
+    SourceVisualState.Error -> R.string.data_sources_status_error
+    SourceVisualState.Unavailable -> R.string.data_sources_status_unavailable
+    SourceVisualState.Untested -> R.string.data_sources_status_not_tested
+})

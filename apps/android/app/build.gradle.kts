@@ -95,6 +95,8 @@ tasks.register<JacocoReport>("jacocoDebugUnitTestReport") {
     )
 }
 
+val debugRustDirectory = layout.buildDirectory.dir("rust/debug").get().asFile
+
 android {
     namespace = "com.nola"
     compileSdk = 35
@@ -134,6 +136,11 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            externalNativeBuild {
+                cmake {
+                    arguments += "-DNOLA_RUST_DIR=${debugRustDirectory.absolutePath}"
+                }
+            }
         }
     }
 
@@ -323,16 +330,26 @@ dependencies {
     androidTestImplementation(libs.room.testing)
 }
 
-val buildRustCore by tasks.registering(org.gradle.api.tasks.Exec::class) {
+fun registerRustBuild(taskName: String, outputDir: File, debugAbi: String? = null) = tasks.register<Exec>(taskName) {
     val repoRoot = rootProject.projectDir.parentFile.parentFile
-    val outputDir = layout.projectDirectory.dir("src/main/cpp/rust")
     workingDir(repoRoot)
-    commandLine("bash", "scripts/build_android_core.sh", outputDir.asFile.absolutePath)
+    commandLine("bash", "scripts/build_android_core.sh", outputDir.absolutePath)
+    if (debugAbi != null) {
+        environment("NOLA_ANDROID_ABIS", debugAbi)
+        environment("NOLA_ANDROID_CARGO_PROFILE", System.getenv("NOLA_ANDROID_CARGO_PROFILE")?.ifBlank { null } ?: "dev")
+    }
     // Cargo tracks include_str!/include_bytes!, build scripts, toolchains and
     // environment inputs. A second Gradle source whitelist can silently skip
     // changed embedded resources. Always ask Cargo; it keeps compilation fresh.
     outputs.upToDateWhen { false }
-    outputs.dir(outputDir)
+    outputs.dir(if (debugAbi == null) outputDir else outputDir.resolve(debugAbi))
+}
+
+val buildRustCore = registerRustBuild("buildRustCore", file("src/main/cpp/rust"))
+// Android Studio requests one ABI when running on a device. Only schedule its
+// native archive, and keep debug output out of the release linker's search path.
+val debugRustBuilds = nolaAndroidAbis.associate { abi ->
+    "configureCMakeDebug[$abi]" to registerRustBuild("buildRustCoreDebug[$abi]", debugRustDirectory, abi)
 }
 
 val fetchLlamaAndroidRelease by tasks.registering(org.gradle.api.tasks.Exec::class) {
@@ -347,7 +364,10 @@ val fetchLlamaAndroidRelease by tasks.registering(org.gradle.api.tasks.Exec::cla
 
 tasks.configureEach {
     if (name.startsWith("configureCMake")) {
-        dependsOn(buildRustCore, fetchLlamaAndroidRelease)
+        dependsOn(fetchLlamaAndroidRelease)
+        if (name != "configureCMakeDebug") {
+            dependsOn(debugRustBuilds[name] ?: buildRustCore)
+        }
     }
     if (name.startsWith("merge") && name.endsWith("JniLibFolders")) {
         dependsOn(fetchLlamaAndroidRelease)

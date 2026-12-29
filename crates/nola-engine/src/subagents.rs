@@ -267,7 +267,7 @@ impl SubagentManager {
                 .ok_or_else(|| "parent model route is not configured for subagent spawning".to_string())?;
             let policy = self.base_policy.lock().unwrap().clone().unwrap_or(EffectivePolicy {
                 profile: ctx.permission_profile, workspace_trusted: false, network_allowed: ctx.network_allowed,
-                rules: Vec::new(), plan_mode: false, domain_ask_patterns: Vec::new(),
+                rules: Vec::new(), plan_mode: false, read_only: false, domain_ask_patterns: Vec::new(),
             });
             (route, policy, self.base_hooks.lock().unwrap().clone(),
                 (!background).then(|| self.parent_cancel.lock().unwrap().clone()).flatten(),
@@ -1146,13 +1146,18 @@ pub fn expert_model_override(raw: &Value) -> Option<&str> {
         .filter_map(Value::as_str).map(str::trim).find(|v| !v.is_empty())
 }
 
-fn parse_reasoning_effort_arg(args: &Value) -> Result<Option<String>, ToolExecutionResult> {
-    let Some(raw) = first_str_arg(args, &["reasoning_effort"]) else { return Ok(None); };
-    let norm = raw.to_ascii_lowercase();
-    match norm.as_str() {
-        "low" | "medium" | "high" | "max" => Ok(Some(norm)),
-        _ => Err(ToolExecutionResult::err_structured("invalid_param", format!("invalid reasoning_effort '{raw}'; expected one of: low, medium, high, max"), None)),
+/// The levels an agent may ask for when it delegates work.
+pub fn parse_reasoning_effort(raw: &str) -> Result<String, String> {
+    let level = raw.trim().to_ascii_lowercase();
+    match level.as_str() {
+        "low" | "medium" | "high" | "max" => Ok(level),
+        _ => Err(format!("invalid reasoning_effort '{raw}'; expected one of: low, medium, high, max")),
     }
+}
+
+fn parse_reasoning_effort_arg(args: &Value) -> Result<Option<String>, ToolExecutionResult> {
+    first_str_arg(args, &["reasoning_effort"]).map(parse_reasoning_effort).transpose()
+        .map_err(|message| ToolExecutionResult::err_structured("invalid_param", message, None))
 }
 
 pub fn expert_reasoning_effort(raw: &Value) -> Option<&str> {

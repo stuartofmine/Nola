@@ -8,10 +8,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,6 +25,7 @@ import com.nola.R
 import com.nola.data.local.datastore.SavedWebHostProfile
 import com.nola.data.remote.DiscoveredLanHost
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaIcons
 
 @Composable
 internal fun ConnectionGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -86,7 +83,7 @@ private fun ConnectionRow(
             )
         }
         if (actionLabel != null) Text(actionLabel, style = MaterialTheme.typography.bodyMedium, color = tint)
-        if (navigation) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+        if (navigation) Icon(NolaIcons.Chevron, null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
 }
@@ -95,7 +92,7 @@ private fun ConnectionRow(
 private fun HandoffRow(onClick: () -> Unit, hint: String? = null) {
     ConnectionRow(
         title = stringResource(R.string.handoff_choose), detail = hint, primary = true,
-        icon = { Icon(Icons.Filled.Forum, null, Modifier.size(20.dp)) },
+        icon = { Icon(NolaIcons.Chat, null, Modifier.size(20.dp)) },
         onClick = onClick, modifier = Modifier.testTag("models.host.handoff"),
     )
 }
@@ -109,7 +106,7 @@ internal fun PairComputerSection(
     ConnectionGroup {
         if (hasActive) {
             ConnectionRow(
-                title = stringResource(R.string.host_add_button), icon = { Icon(Icons.Filled.Add, null) },
+                title = stringResource(R.string.host_add_button), icon = { Icon(NolaIcons.Plus, null) },
                 onClick = onAdd, modifier = Modifier.testTag("models.host.add"),
             )
         } else {
@@ -121,7 +118,7 @@ internal fun PairComputerSection(
                 }
                 Text(stringResource(R.string.chat_setup_host_body), style = MaterialTheme.typography.bodyLarge)
                 NolaActionButton(onAdd, Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag(MODEL_HOST_CONNECTION_TEST_TAG)) {
-                    Icon(Icons.Filled.QrCodeScanner, null, Modifier.size(19.dp))
+                    Icon(NolaIcons.Scan, null, Modifier.size(19.dp))
                     Spacer(Modifier.width(NolaSpacing.sm))
                     Text(stringResource(R.string.host_add_button))
                 }
@@ -132,7 +129,7 @@ internal fun PairComputerSection(
             title = stringResource(if (searching) R.string.host_lan_discovering else R.string.host_lan_discover_button),
             icon = {
                 if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                else Icon(Icons.Filled.Wifi, null, Modifier.size(21.dp))
+                else Icon(NolaIcons.Wifi, null, Modifier.size(21.dp))
             },
             onClick = onToggleScan, modifier = Modifier.testTag("models.host.lan_discovery"), navigation = false,
             actionLabel = if (searching) stringResource(R.string.models_stop) else null,
@@ -197,7 +194,7 @@ internal fun ActiveHostOverviewCard(
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onEditConnection, Modifier.testTag(MODEL_HOST_CONNECTION_TEST_TAG)) {
-                Icon(Icons.Filled.Settings, stringResource(R.string.models_web_host_setup_title),
+                Icon(NolaIcons.Settings, stringResource(R.string.models_web_host_setup_title),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
             }
         }
@@ -230,7 +227,7 @@ internal fun ActiveHostOverviewCard(
                 title = stringResource(R.string.host_use_active_button), navigation = false,
                 icon = {
                     if (activating) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                    else Icon(Icons.Filled.CheckCircleOutline, null, Modifier.size(20.dp))
+                    else Icon(NolaIcons.CheckCircle, null, Modifier.size(20.dp))
                 },
                 onClick = onActivate, enabled = !activating, modifier = Modifier.testTag("models.host.makeDefault"),
             )
@@ -251,7 +248,7 @@ internal fun HostManagementSection(
                 title = stringResource(R.string.model_connections_host_manage), enabled = !opening,
                 icon = {
                     if (opening) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                    else Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(20.dp))
+                    else Icon(NolaIcons.External, null, Modifier.size(20.dp))
                 },
                 onClick = onManage, navigation = false, modifier = Modifier.testTag("models.web_host.manage"),
             )
@@ -259,7 +256,7 @@ internal fun HostManagementSection(
         RowDivider()
         ConnectionRow(
             title = stringResource(R.string.models_web_host_disconnect), navigation = false, destructive = true,
-            icon = { Icon(Icons.Filled.LinkOff, null, Modifier.size(20.dp)) },
+            icon = { Icon(NolaIcons.Unlink, null, Modifier.size(20.dp)) },
             onClick = onDisconnect, modifier = Modifier.testTag("models.web_host.disconnect"),
         )
     }
@@ -338,7 +335,7 @@ internal fun SavedWebHostsCard(
                         }
                         Box {
                             IconButton({ expanded = true }, enabled = enabled) {
-                                Icon(Icons.Filled.MoreHoriz, stringResource(R.string.common_more))
+                                Icon(NolaIcons.More, stringResource(R.string.common_more))
                             }
                             DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
                                 DropdownMenuItem(

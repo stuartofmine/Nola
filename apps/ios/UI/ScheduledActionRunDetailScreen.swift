@@ -88,7 +88,7 @@ struct ScheduledActionRunDetailScreen: View {
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(statusColor)
             .frame(width: 40, height: 40)
-            .background(statusColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .background(statusColor.opacity(0.11), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
     }
 
     private var overviewCopy: some View {

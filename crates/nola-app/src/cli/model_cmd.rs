@@ -6,10 +6,6 @@ use super::*;
 
 const MAX_MLX_SNAPSHOT_FILE_BYTES: u64 = 128 * 1024 * 1024 * 1024;
 
-fn print_pretty(v: &Value) {
-    println!("{}", serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into()));
-}
-
 fn remove_non_symlink_path(p: &Path) {
     if let Ok(meta) = fs::symlink_metadata(p) {
         if !meta.file_type().is_symlink() {
@@ -30,16 +26,16 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
             }));
             Ok(0)
         }
-        Some("list") | None => { print_pretty(&redacted_llm_json(&load_active_config(store))); Ok(0) }
+        Some("list") | None => { output::print_value(&redacted_llm_json(&load_active_config(store))); Ok(0) }
         Some("connections") => {
             let llm = redacted_llm_json(&load_active_config(store));
-            print_pretty(&json!({"connections": llm.get("connections").cloned().unwrap_or_else(|| json!([]))}));
+            output::print_value(&json!({"connections": llm.get("connections").cloned().unwrap_or_else(|| json!([]))}));
             Ok(0)
         }
         Some("antigravity") => match args.get(1).map(String::as_str).unwrap_or("status") {
             "status" | "models" => {
                 let probe = nola_llm::discover_agy_models(None);
-                println!("{}", serde_json::to_string_pretty(&probe).unwrap_or_else(|_| "{}".into()));
+                output::print_value(&probe);
                 Ok(if probe.error.is_none() { 0 } else { 1 })
             }
             "connect" => {
@@ -73,7 +69,7 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
                     cfg.llm.default_model = Some(DefaultModelSelection { connection: conn_id.clone(), model: default_model.clone() });
                 }
                 edit.commit(store, false, None).map_err(|(_, msg)| msg)?;
-                print_pretty(&json!({
+                output::print_value(&json!({
                     "connected": true, "connection_id": conn_id, "protocol": "antigravity_acp",
                     "binary_path": probe.binary_path, "server_version": probe.server_version,
                     "default_model": default_model, "set_default": set_default, "models_count": probe.models.len(),
@@ -96,7 +92,7 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
                 "context_window": row["context_window"], "output_limit": row["output_limit"]
             })).collect();
             if save_discovered { crate::model_control::discovery::save_discovered(store, conn, &rows)?; }
-            print_pretty(&json!({
+            output::print_value(&json!({
                 "ok": true, "connection_id": conn.id, "endpoint": conn.endpoint,
                 "discover_url": discover_url, "saved": save_discovered,
                 "count": discovered.len(), "models": discovered
@@ -199,7 +195,7 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
                 }
             }
             edit.commit(store, changes_key, Some("manual")).map_err(|(_, msg)| msg)?;
-            print_pretty(&json!({ "ok": true, "configured": cid, "llm": redacted_llm_json(&load_active_config(store)) }));
+            output::print_value(&json!({ "ok": true, "configured": cid, "llm": redacted_llm_json(&load_active_config(store)) }));
             Ok(0)
         }
         Some("import") => {
@@ -221,11 +217,11 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
                     "id": c.connection_id, "name": c.display_name, "endpoint": c.endpoint,
                     "protocol": c.protocol, "models": c.models, "has_api_key": c.secret.is_some()
                 })).collect();
-                print_pretty(&json!({ "ok": true, "dry_run": true, "source": source, "path": file_path, "candidates": preview }));
+                output::print_value(&json!({ "ok": true, "dry_run": true, "source": source, "path": file_path, "candidates": preview }));
                 return Ok(0);
             }
             let imported_ids = commit_import_candidates(store, &extracted, true)?;
-            print_pretty(&json!({ "ok": true, "imported": imported_ids.len(), "connection_ids": imported_ids }));
+            output::print_value(&json!({ "ok": true, "imported": imported_ids.len(), "connection_ids": imported_ids }));
             Ok(0)
         }
         Some("probe") => {
@@ -236,14 +232,14 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
             match req.send() {
                 Ok(resp) => {
                     let (status, ok) = (resp.status().as_u16(), resp.status().is_success());
-                    print_pretty(&json!({
+                    output::print_value(&json!({
                         "ok": ok, "connection_id": conn.id, "protocol": protocol.as_str(), "endpoint": conn.endpoint,
                         "probe_url": probe_url, "status_code": status, "latency_ms": start.elapsed().as_millis() as u64
                     }));
                     Ok(if ok { 0 } else { 1 })
                 }
                 Err(e) => {
-                    print_pretty(&json!({
+                    output::print_value(&json!({
                         "ok": false, "connection_id": conn.id, "protocol": protocol.as_str(), "endpoint": conn.endpoint,
                         "probe_url": probe_url, "latency_ms": start.elapsed().as_millis() as u64, "error": e.to_string()
                     }));
@@ -251,9 +247,9 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String],
                 }
             }
         }
-        Some("stop") => { print_pretty(&crate::model_control::local::stop_local_models_everywhere(store, args.get(1).map(String::as_str))?); Ok(0) }
+        Some("stop") => { output::print_value(&crate::model_control::local::stop_local_models_everywhere(store, args.get(1).map(String::as_str))?); Ok(0) }
         Some("local") => match args.get(1).map(String::as_str) {
-            Some("stop") => { print_pretty(&crate::model_control::local::stop_local_models_everywhere(store, args.get(2).map(String::as_str))?); Ok(0) }
+            Some("stop") => { output::print_value(&crate::model_control::local::stop_local_models_everywhere(store, args.get(2).map(String::as_str))?); Ok(0) }
             other => Err(format!("unknown local model subcommand '{}' (expected stop [id|all])", other.unwrap_or(""))),
         },
         Some("acquire") => handle_model_acquire_cmd(store, &args[1..]),
@@ -547,7 +543,7 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
             let engine_names: Vec<&str> = requested_engine.as_deref().map_or_else(|| vec!["ollama", "llama.cpp", "mlx"], |e| vec![e]);
             let engines: Vec<Value> = engine_names.iter().map(|e| probe_engine_status(e)).collect();
             let any_installed = engines.iter().any(|e| e.bool_any(&["ready"]) == Some(true));
-            print_pretty(&json!({
+            output::print_value(&json!({
                 "ok": true, "status": if any_installed { "ready" } else { "catalog_only" },
                 "requested_model": requested_model, "requested_engine": requested_engine,
                 "hardware": hardware, "recommendations": recommend_local_models(&hardware), "engines": engines
