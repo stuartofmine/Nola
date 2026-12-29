@@ -940,7 +940,6 @@ pub(crate) fn apply_external_agents_policy(
 /// Canonical execution-backend catalog owned by Rust Core (`nola_types::SUPPORTED_EXTERNAL_AGENTS`)
 /// so all 5 platforms render identical runtime choices without hardcoding backend lists.
 pub fn execution_backend_catalog() -> Vec<Value> {
-    let catalog = get_or_refresh_external_catalog(false);
     let mut out = Vec::with_capacity(1 + SUPPORTED_EXTERNAL_AGENTS.len());
     out.push(json!({
         "id": "nola",
@@ -950,11 +949,9 @@ pub fn execution_backend_catalog() -> Vec<Value> {
         "environment_policy": nola_tools::ExecutionEnvironmentPolicy::IsolatedAgent.as_str()
     }));
     for spec in SUPPORTED_EXTERNAL_AGENTS {
-        let installed = catalog
-            .get(spec.canonical_id)
-            .and_then(|e| e.get("available"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        // Every turn asks this. Look for the program only: versions and models
+        // start each agent, which can hold up a message for seconds.
+        let installed = resolve_agent_binary(spec).is_some();
         let env_binding = cached_provider_env_binding(spec.canonical_id);
         out.push(json!({
             "id": spec.canonical_id,
