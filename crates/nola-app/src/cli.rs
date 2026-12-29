@@ -276,7 +276,11 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     let home = Some(default_home_dir());
     let suite = Arc::new(ModulesSuite::new(store.clone(), workspace.clone(), home.clone()));
 
-    if let Some(cmd) = opts.positional.first().map(String::as_str) {
+    let command = opts.positional.first().map(String::as_str);
+    if !command.is_some_and(|name| help::exists(name)) || matches!(command, Some("run" | "review" | "tui" | "mcp-serve")) {
+        crate::orchestrator::keeper::this_program_ends_early();
+    }
+    if let Some(cmd) = command {
         let rest = &opts.positional[1..];
         return match cmd {
             "config" => handle_config_cmd(&store, &workspace, rest, opts.lang.as_deref()),

@@ -274,7 +274,7 @@ impl ExternalAgentOrchestrator {
             });
         // Held until the result is saved: a merge moves the work out of the copy.
         let merging = (matches!(outcome, Outcome::Done(WorkItemStatus::ReadyToMerge)) && run.merge_policy == MergePolicy::AllowAll)
-            .then(workspace::merge_guard);
+            .then(|| workspace::merge_guard(store));
         item.error = None;
         item.state.active_tool = None;
         match outcome {

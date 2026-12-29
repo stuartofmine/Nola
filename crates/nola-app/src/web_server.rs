@@ -726,6 +726,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
 
     drop(lan_advertiser);
     if let Some(stop) = scheduler_stop { stop.store(true, Ordering::Relaxed); }
+    crate::orchestrator::ExternalAgentOrchestrator::global().close(&state.store);
     goal_worker_stop.store(true, Ordering::Relaxed);
     if let Ok(mut guard) = messaging_worker.lock() { if let Some(stop) = guard.take() { stop.store(true, Ordering::Relaxed); } }
     let mut cancel_convs: std::collections::BTreeSet<String> = state.conversation_runtime.active_conversation_ids().into_iter().collect();

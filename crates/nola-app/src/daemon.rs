@@ -601,6 +601,7 @@ pub fn run_daemon(store: Store, suite: Arc<ModulesSuite>, db_path: &Path, args: 
         // Graceful shutdown: stop scheduler, unlink socket, and drain active clients briefly.
         if let Some(stop) = scheduler_stop { stop.store(true, Ordering::Relaxed); }
         let _ = std::fs::remove_file(&socket_path);
+        crate::orchestrator::ExternalAgentOrchestrator::global().close(&store);
 
         let drain_deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < drain_deadline && active_clients.load(Ordering::SeqCst) > 0 { std::thread::sleep(Duration::from_millis(25)); }

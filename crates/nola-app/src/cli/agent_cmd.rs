@@ -309,6 +309,11 @@ pub(super) fn handle_agent_cmd(
             else if let Some(result) = item.error.as_ref().or(item.output_summary.as_ref()) { println!("\n{}", crate::tui::strip_untrusted_terminal_escapes(result)); }
             Ok(u8::from(item.error.is_some()))
         }
+        // Started by Nola itself, never typed.
+        "keep" => {
+            let [run_id, token, ..] = rest else { return Err("usage: nola orch keep <run_id> <token>".into()) };
+            crate::orchestrator::keeper::keep(store, run_id, token).map(|()| 0)
+        }
         "orch-cancel" | "cancel" => {
             let run_id = rest
                 .iter()

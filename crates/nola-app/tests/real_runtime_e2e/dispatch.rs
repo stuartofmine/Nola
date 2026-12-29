@@ -447,6 +447,72 @@ fn real_dispatch_to_nola_can_work_in_its_copy() {
     }
 }
 
+/// A reply that only hands out work ends its program at once, on the Mac after every reply.
+/// The work goes on in a process of its own, and every client can still steer it.
+#[cfg(unix)]
+#[test]
+fn real_dispatch_outlives_the_program_that_started_it() {
+    let mut host = Host::start();
+    let processes = |what: &str| -> Vec<i32> {
+        let out = Command::new("pgrep").args(["-f", what]).output().unwrap().stdout;
+        String::from_utf8_lossy(&out).lines().map(|pid| pid.parse().unwrap()).collect()
+    };
+    let agent = host.home.join("agent.py").to_str().unwrap().to_owned();
+    let gone = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !processes(what).is_empty() { assert!(Instant::now() < deadline, "still there: {what}"); std::thread::sleep(Duration::from_millis(50)); }
+    };
+    let hand_out = |host: &Host, prompt: &str| -> String {
+        let endpoint = model_that_calls(vec![("dispatch_external_work", json!({"title": "E2E", "items": [
+            {"title": "slow", "backend": "claude_code", "prompt": prompt}]}))]);
+        assert!(host.http.post(format!("{}/api/models/config", host.base)).header("Origin", &host.base)
+            .json(&json!({"connection_id": "local-chat", "endpoint": endpoint, "protocol": "chat_completions", "model": "worker"}))
+            .send().unwrap().status().is_success());
+        let reply = Command::new(env!("CARGO_BIN_EXE_nola")).args(["run", "--permission-profile", "allow_all", "--db"]).arg(&host.db)
+            .arg("Hand it out.").current_dir(&host.repo).env("HOME", &host.home).env("NOLA_VAULT_PATH", host.home.join("vault.json"))
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(reply.status.success() && String::from_utf8_lossy(&reply.stdout).contains("All done."), "{reply:?}");
+        let listed: Value = host.http.get(format!("{}/api/orchestration/runs", host.base)).header("Origin", &host.base).send().unwrap().json().unwrap();
+        let run = &listed["runs"][0];
+        assert_eq!(run["run"]["status"], "running", "the reply ended first: {listed:#}");
+        text(&run["run"]["id"]).to_owned()
+    };
+
+    let run = hand_out(&host, "$ sleep 2\n$ echo made > made.txt");
+    assert_eq!(item(&host.finished(&run), "slow")["status"], "ready_to_merge");
+    gone(&format!("orch keep {run}"));
+
+    // Stopped and continued from another program.
+    let run = hand_out(&host, "$ echo hi\n$ sleep 60");
+    let live = host.until(&run, "no live progress", |run| item(run, "slow")["steps"] == 2);
+    assert_eq!(host.post(&format!("runs/{run}/cancel"), json!({})).0, 200);
+    gone(&agent);
+    let (status, body) = host.post(&format!("work/{}/followup", id(&live, "slow")), json!({"prompt": "$ echo again > again.txt"}));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(item(&host.finished(&run), "slow")["status"], "ready_to_merge");
+
+    // Killed: the next look at the run says so, and its agent does not go on alone.
+    let run = hand_out(&host, "$ echo hi\n$ sleep 60");
+    host.until(&run, "no live progress", |run| item(run, "slow")["steps"] == 2);
+    let keeper = processes(&format!("orch keep {run}"));
+    assert_eq!(keeper.len(), 1, "{keeper:?}");
+    unsafe { libc::kill(keeper[0], libc::SIGKILL); }
+    let stopped = host.finished(&run);
+    assert!(text(&item(&stopped, "slow")["error"]).contains("was closed"), "{stopped:#}");
+    gone(&agent);
+
+    // A Host that is closed in the normal way stops its own agents before it ends.
+    let (run, _) = host.dispatch(&host.repo, "cautious", json!([{"id": "slow", "prompt": "$ echo hi\n$ sleep 60"}]));
+    host.until(&run, "no live progress", |run| item(run, "slow")["steps"] == 2);
+    let mut web = host.web.take().unwrap();
+    unsafe { libc::kill(web.0.id() as i32, libc::SIGTERM); }
+    web.0.wait().unwrap();
+    assert!(processes(&agent).is_empty(), "an agent went on without its Host");
+    let work = nola_store::Store::open(&host.db).unwrap().list_module_records::<Value>("orchestration_work_item").unwrap();
+    let slow = work.iter().find(|item| item["run_id"] == json!(run)).unwrap();
+    assert!(slow["status"] == "cancelled" && text(&slow["error"]).contains("was closed"), "{slow:#}");
+}
+
 /// The agent is too busy to describe itself at first, and leaves a service
 /// running that keeps its output open.
 #[cfg(unix)]

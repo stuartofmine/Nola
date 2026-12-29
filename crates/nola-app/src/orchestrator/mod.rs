@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Authoritative Rust Core Multi-External-Agent Orchestrator.
 
+pub(crate) mod keeper;
 mod scheduler;
 pub mod tools;
 pub(crate) mod view;
@@ -375,6 +376,12 @@ fn update_item(store: &Store, id: &str, change: impl FnOnce(&mut WorkItem) -> Re
     }).map_err(plain)
 }
 
+/// The process that looks after this run was killed. It must not look like it is still working.
+fn is_abandoned(store: &Store, run: &OrchestrationRun) -> bool {
+    run.status == OrchestrationRunStatus::Running
+        && store.get_kv(&owner_key(&run.id)).ok().flatten().is_some_and(|owner| crate::daemon::host_worker_alive(&owner) == Some(false))
+}
+
 pub(crate) fn recover_interrupted_runs(store: &Store) {
     crate::execution_backends::stop_orphaned_agents(store.database_path().ok().flatten().as_deref());
     let res = store.list_kv_prefix(OWNER_PREFIX).and_then(|owners| {
@@ -575,10 +582,36 @@ impl ExternalAgentOrchestrator {
     }
 
     fn start_scheduler(&'static self, store: &Store, run_id: String, owner: Value) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id.clone(), Arc::clone(&cancel));
+        if keeper::hand_over(store, &run_id, &owner) { return; }
+        let cancel = self.accept(&run_id);
         let store = store.clone();
         std::thread::spawn(move || self.run_scheduler_loop(store, run_id, owner, cancel));
+    }
+
+    /// The flag that stops a run of this process.
+    fn accept(&self, run_id: &str) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(run_id.to_owned(), Arc::clone(&cancel));
+        cancel
+    }
+
+    /// This program ends: stop its agents now and say why, so that nothing works on
+    /// unseen and every task can be continued later.
+    pub(crate) fn close(&self, store: &Store) {
+        let ours = || self.run_cancels.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut stopping = Vec::new();
+        for (id, cancel) in ours() {
+            // A run of another database is not ours to end.
+            let Ok(Some(owner)) = store.get_kv(&owner_key(&id)) else { continue };
+            if let Err(error) = stop_persisted_run(store, &id, Some(&owner)) { eprintln!("nola: could not stop {id}: {error}"); }
+            cancel.store(true, Ordering::Relaxed);
+            stopping.push(id);
+        }
+        notify_scheduler();
+        let deadline = Instant::now() + STOPPING_GRACE;
+        while Instant::now() < deadline && ours().keys().any(|id| stopping.contains(id)) {
+            wait_for_change(current_epoch(), Duration::from_millis(50));
+        }
     }
 
     /// Runs with their items, newest first, ready to be shown.
@@ -597,6 +630,10 @@ impl ExternalAgentOrchestrator {
             });
         }
         if runs.is_empty() { return Vec::new(); }
+        if runs.iter().any(|run| is_abandoned(store, run)) {
+            recover_interrupted_runs(store);
+            for run in &mut runs { if let Some(stored) = self.get_run(store, &run.id) { *run = stored; } }
+        }
         runs.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
         let work: Vec<WorkItem> = if scope.conversation.is_some() || scope.workspace.is_some() {
             let ids: Vec<_> = runs.iter().map(|r| r.id.as_str()).collect();
@@ -626,7 +663,12 @@ impl ExternalAgentOrchestrator {
     }
 
     pub(crate) fn get_run_detail(&self, store: &Store, run_id: &str, locale: TuiLocale) -> Option<Value> {
-        Some(view::present(&self.get_run(store, run_id)?, &self.list_work_items_for_run(store, run_id), locale))
+        let mut run = self.get_run(store, run_id)?;
+        if is_abandoned(store, &run) {
+            recover_interrupted_runs(store);
+            run = self.get_run(store, run_id)?;
+        }
+        Some(view::present(&run, &self.list_work_items_for_run(store, run_id), locale))
     }
 
     /// Wait until the run ends or the time is up. True when it is still running.
@@ -666,7 +708,7 @@ impl ExternalAgentOrchestrator {
             let epoch = current_epoch();
             let queued = {
                 // A merge must not remove the copy this follow-up is about to use.
-                let _merging = workspace::merge_guard();
+                let _merging = workspace::merge_guard(store);
                 store.with_write_tx(|tx| Self::queue_followup(tx, work_id, prompt)).map_err(plain)?
             };
             match queued {
@@ -730,7 +772,7 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn merge_work_branch(&self, store: &Store, work_id: &str) -> Result<WorkItem, String> {
-        let _merging = workspace::merge_guard();
+        let _merging = workspace::merge_guard(store);
         let mut item = self.get_work_item(store, work_id).ok_or_else(|| format!("work item '{work_id}' not found"))?;
         if !matches!(item.status, WorkItemStatus::ReadyToMerge | WorkItemStatus::Completed) {
             return Err(format!("work item '{work_id}' is not ready to merge (status: {:?})", item.status));
@@ -762,7 +804,7 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn discard_work_branch(&self, store: &Store, work_id: &str) -> Result<WorkItem, String> {
-        let _merging = workspace::merge_guard();
+        let _merging = workspace::merge_guard(store);
         let mut item = self.get_work_item(store, work_id).ok_or_else(|| format!("work item '{work_id}' not found"))?;
         match item.status {
             WorkItemStatus::Queued | WorkItemStatus::WaitingQuota | WorkItemStatus::Running | WorkItemStatus::Verifying =>

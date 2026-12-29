@@ -284,10 +284,20 @@ fn merge_commit(workspace: &Path, commit: &str, message: &str) -> Result<(), Str
         else { format!("the workspace has uncommitted changes in the same files: {}. Commit or stash them, then merge again", touched.join(", ")) })
 }
 
-/// Held while a copy moves into the workspace or goes away.
-pub(super) fn merge_guard() -> std::sync::MutexGuard<'static, ()> {
+/// Held while a copy moves into the workspace or goes away. The file keeps out the other
+/// processes that work with the same database.
+pub(super) fn merge_guard(store: &Store) -> impl Drop {
+    struct Guard { _file: Option<std::fs::File>, _process: std::sync::MutexGuard<'static, ()> }
+    impl Drop for Guard { fn drop(&mut self) {} }
     static MERGE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    MERGE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    let process = MERGE_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner());
+    let file = store.database_path().ok().flatten().and_then(|database| {
+        let mut name = database.into_os_string();
+        name.push(".merge.lock");
+        let file = std::fs::File::options().create(true).truncate(false).write(true).open(name).ok()?;
+        file.lock().ok().map(|()| file)
+    });
+    Guard { _file: file, _process: process }
 }
 
 /// Apply a finished item to the workspace. The caller holds `merge_guard`, saves
