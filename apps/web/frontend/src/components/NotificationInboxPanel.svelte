@@ -277,7 +277,7 @@
         border: 1px solid transparent;
         background: transparent;
         color: var(--muted);
-        font-size: 12px;
+        font-size: var(--text-caption);
         cursor: pointer;
         transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
@@ -348,7 +348,7 @@
         border: 1px solid var(--glass-rim);
         background: var(--canvas);
         color: var(--muted);
-        font-size: 11px;
+        font-size: var(--text-micro);
         font-weight: 500;
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
@@ -369,6 +369,6 @@
     }
     .compact-btn {
         padding: 4px 10px;
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
 </style>

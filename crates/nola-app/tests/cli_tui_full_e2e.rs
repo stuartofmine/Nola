@@ -164,6 +164,8 @@ enum MockSseTurn {
         name: String,
         arguments: Value,
     },
+    /// Arrives a few characters at a time, like a real model.
+    LiveText(String),
     HttpError {
         status: u16,
         body: String,
@@ -284,6 +286,8 @@ impl MockLlmServer {
                                     .unwrap(),
                                 );
                             let _ = req.respond(resp);
+                        } else if let MockSseTurn::LiveText(text) = &next_turn {
+                            stream_live_text(req, text);
                         } else {
                             let sse = render_openai_sse_turn(&next_turn);
                             let resp = tiny_http::Response::from_string(sse)
@@ -348,6 +352,29 @@ impl Drop for MockLlmServer {
             let _ = h.join();
         }
     }
+}
+
+fn stream_live_text(req: tiny_http::Request, text: &str) {
+    let mut out = req.into_writer();
+    let mut send = |chunk: String| {
+        out.write_all(chunk.as_bytes()).and_then(|()| out.flush()).is_ok()
+    };
+    let delta = |delta: Value, finish: Value| {
+        format!("data: {}\n\n", json!({"id": "live", "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}))
+    };
+    if !send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n".into()) {
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for piece in chars.chunks(3) {
+        if !send(delta(json!({"content": piece.iter().collect::<String>()}), Value::Null)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    let _ = send(delta(json!({}), json!("stop")));
+    let _ = send("data: [DONE]\n\n".into());
 }
 
 fn render_openai_sse_turn(turn: &MockSseTurn) -> String {
@@ -435,7 +462,7 @@ fn render_openai_sse_turn(turn: &MockSseTurn) -> String {
             });
             out.push_str(&format!("data: {end_chunk}\n\n"));
         }
-        MockSseTurn::HttpError { .. } => {}
+        MockSseTurn::HttpError { .. } | MockSseTurn::LiveText(_) => {}
     }
     out.push_str("data: [DONE]\n\n");
     out
@@ -1259,12 +1286,25 @@ impl VirtualTerminal {
                     i = j + 1;
                     continue;
                 }
+                // Questions to the terminal, such as its colors, print nothing.
+                if chars[i + 1] == ']' {
+                    let Some(end) = (i + 2..chars.len()).find(|&j| chars[j] == '\x07' || (chars[j] == '\\' && chars[j - 1] == '\x1b')) else {
+                        self.pending_esc = chars[i..].iter().collect();
+                        return;
+                    };
+                    i = end + 1;
+                    continue;
+                }
                 i += 2;
                 continue;
             }
             match ch {
                 '\r' => self.cx = 0,
-                '\n' => self.cy = (self.cy + 1).min(self.rows.saturating_sub(1)),
+                '\n' if self.cy + 1 == self.rows => {
+                    self.grid.remove(0);
+                    self.grid.push(vec![TermCell::default(); self.cols]);
+                }
+                '\n' => self.cy += 1,
                 c if !c.is_control() => {
                     let w = vt_char_width(c);
                     if w > 0 && self.cy < self.rows && self.cx < self.cols {
@@ -1328,6 +1368,11 @@ impl VirtualTerminal {
                         self.grid[self.cy][x] = TermCell::default();
                     }
                 }
+            }
+            'A' => self.cy = self.cy.saturating_sub(parts.first().copied().unwrap_or(1).max(1)),
+            'J' if parts.first().copied().unwrap_or(0) == 0 => {
+                for x in self.cx..self.cols { self.grid[self.cy][x] = TermCell::default(); }
+                for row in self.cy + 1..self.rows { self.grid[row] = vec![TermCell::default(); self.cols]; }
             }
             'J' => self.reset(),
             'm' => {
@@ -1438,12 +1483,14 @@ impl VirtualTerminal {
                     "Box bottom corners ({lc},{rc}) at row {r} misaligned with top ({exp_lc},{exp_rc}) from row {sr}!\nScreen:\n{dump}"
                 );
             } else if let Some((sr, exp_lc, exp_rc)) = active_box {
+                // A table has rules between its rows.
+                let side = |ch: char, rule: char| if ch == rule { '│' } else { ch };
                 assert_eq!(
-                    row[exp_lc].ch, '│',
+                    side(row[exp_lc].ch, '├'), '│',
                     "Box left border missing/misaligned at row {r} col {exp_lc} (box started at row {sr})\nScreen:\n{dump}"
                 );
                 assert_eq!(
-                    row[exp_rc].ch, '│',
+                    side(row[exp_rc].ch, '┤'), '│',
                     "Box right border missing/misaligned at row {r} col {exp_rc} (box started at row {sr}, got '{}')\nScreen:\n{dump}",
                     row[exp_rc].ch
                 );
@@ -1549,6 +1596,17 @@ impl PtySession {
         cols: u16,
         rows: u16,
     ) -> Self {
+        Self::spawn_command(env, project_dir, lang, cols, rows, &["tui"])
+    }
+
+    fn spawn_command(
+        env: &IsolatedEnv,
+        project_dir: &std::path::Path,
+        lang: &str,
+        cols: u16,
+        rows: u16,
+        args: &[&str],
+    ) -> Self {
         use std::os::unix::process::CommandExt;
 
         let mut master: libc::c_int = -1;
@@ -1580,7 +1638,7 @@ impl PtySession {
         let mut cmd = env.cmd();
         cmd.env("TERM", "xterm-256color")
             .env("NOLA_LANG", lang)
-            .arg("tui")
+            .args(args)
             .arg("--db")
             .arg(&env.db_path)
             .arg("--project")
@@ -1829,7 +1887,12 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 2. `/help`
     let m = pty.send_command("/help");
-    pty.wait_for("Slash commands", m, t);
+    pty.wait_for("Commands (1/", m, t);
+    pty.wait_for("Type to filter", m, t);
+    let m = pty.send_raw(b"worktree");
+    pty.wait_for("Commands (1/", m, t);
+    let _ = pty.send_raw(b"\x1b");
+    thread::sleep(Duration::from_millis(300));
 
     // 3. `/status`
     let m = pty.send_command("/status");
@@ -2035,18 +2098,23 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
     pty.wait_screen_contains("已切换权限模式为「全部允许」", t);
     pty.wait_screen_contains("全部允许", t);
 
-    // 5. Exit and RELAUNCH TUI -> verify `/model` switch PERSISTED across restart!
+    // 5. `/model` belongs to this conversation. Resuming it keeps the choice, and a new
+    // conversation still starts with the default model of the host.
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "已用所选模型回答。".into() });
+    let _ = pty.send_command("用所选模型回答");
+    pty.wait_screen_contains("已用所选模型回答。", t);
     let _ = pty.send_command("/quit");
     let (status, _) = pty.wait_exit(t);
     assert!(status.success());
 
-    let mut pty2 = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 104, 30);
-    pty2.wait_screen_contains("mock-coder-14b", t);
-    pty2.wait_screen_contains("上下文", t);
-    pty2.vt.assert_minimalist_chrome();
-    let _ = pty2.send_command("/quit");
-    let (status2, _) = pty2.wait_exit(t);
-    assert!(status2.success());
+    for (args, model) in [(&["tui", "--resume"][..], "mock-coder-14b · "), (&["tui"][..], "mock-reasoner-7b · ")] {
+        let mut again = PtySession::spawn_command(&env, &subdir, "zh-Hans", 104, 30, args);
+        again.wait_screen_contains(model, t);
+        again.wait_screen_contains("上下文", t);
+        again.vt.assert_minimalist_chrome();
+        let _ = again.send_command("/quit");
+        assert!(again.wait_exit(t).0.success());
+    }
 
     // A split terminal must still accept input underneath the model picker.
     let mut split = PtySession::spawn_with_opts(&env, &subdir, "zh-Hans", 32, 12);
@@ -2278,6 +2346,13 @@ fn cli_help_never_creates_sessions_and_git_add_stage_e2e() {
             store.list_sessions(20).unwrap().is_empty(),
             "help commands must NEVER create session records!"
         );
+    }
+
+    // A mistyped or misplaced command says where to go.
+    for (typed, hint) in [("models", "nola model"), ("sesions", "nola sessions"), ("skills", "/skills"), ("zzzzzz", "nola run")] {
+        let out = env.run(&[typed]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && said.contains(hint) && said.contains("nola --help"), "{typed}: {said}");
     }
 
     // 2. Native `git` tool `add`/`stage` works cleanly in a real repo
@@ -2588,4 +2663,122 @@ fn tui_btw_modal_promote_and_session_browser_e2e() {
     let store = nola_store::Store::open(&env.db_path).expect("open store");
     assert!(store.get_session("sess-older-1111").unwrap().is_none(), "deleted session must be removed from SQLite");
     assert!(store.get_session("sess-local-2222").unwrap().is_some(), "unselected session must remain intact");
+}
+
+/// A reply that arrives a few characters at a time never shows Markdown syntax,
+/// never changes a line above its end, and leaves a reader's place alone.
+#[cfg(unix)]
+#[test]
+fn tui_live_reply_is_steady_while_it_streams_and_stops_e2e() {
+    const REPLY: &str = "## 检查结果\n\n这是**“重点”**内容，运行**`cargo test`**即可，详见[使用文档](https://example.com/docs)。\n\n\
+        1. 第一步\n   - 子项 alpha\n   - 子项 beta\n2. 第二步\n\n\
+        | 名称 | 状态 |\n|:--|--:|\n| core | 完成 |\n| tui | 完成 |\n\n\
+        ```rust\nfn main() {\n    let answer = 42;\n}\n```\n\n\
+        能量 $E=mc^2$ 已写入报告，全部结束。";
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    mock.push_turn(MockSseTurn::LiveText(REPLY.into()));
+    let long: String = (0..400).map(|n| format!("- 第 {n} 行说明\n")).collect();
+    mock.push_turn(MockSseTurn::LiveText(long));
+
+    let t = Duration::from_secs(15);
+    let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "zh-Hans", 100, 44);
+    pty.wait_screen_contains("输入消息…", t);
+    let _ = pty.send_command("流式检查");
+    pty.wait_screen_contains("Esc 停止", t);
+
+    let mut frames: Vec<Vec<String>> = Vec::new();
+    let deadline = Instant::now() + t;
+    loop {
+        pty.drain_once();
+        if !pty.vt.updating_frame {
+            // Between the title and the status row.
+            let rows: Vec<String> = (2..38).map(|row| pty.vt.row_text(row).trim_end().to_string()).collect();
+            if frames.last() != Some(&rows) { frames.push(rows); }
+            if pty.vt.screen_text().contains("已完成") { break; }
+        }
+        assert!(Instant::now() < deadline, "reply did not finish:\n{}", pty.vt.screen_text());
+        thread::sleep(Duration::from_millis(4));
+    }
+    assert!(frames.len() > 25, "reply appeared in {} steps only", frames.len());
+    let mut shown: Vec<String> = Vec::new();
+    for rows in &frames {
+        let end = rows.iter().rposition(|row| !row.is_empty()).map_or(0, |row| row + 1);
+        for row in &rows[..end] {
+            let text = row.trim_start();
+            for syntax in ["**", "``", "](", "$", "|"] {
+                assert!(!text.contains(syntax), "raw `{syntax}` in `{row}`");
+            }
+            assert!(!text.starts_with('#') && !text.starts_with("- ") && text != "-", "raw block marker in `{row}`");
+        }
+        // The last rows are still being written.
+        let settled = end.saturating_sub(4);
+        for (at, before) in shown.iter().enumerate() {
+            assert_eq!(&rows[at], before, "row {at} changed after it was finished");
+        }
+        if settled > shown.len() { shown = rows[..settled].to_vec(); }
+    }
+    let last = pty.vt.screen_text();
+    for expected in ["检查结果", "这是“重点”内容", "使用文档 (https://example.com/docs)", "子项 beta", "│ core │ 完成 │", "let answer = 42;", "E=mc²", "全部结束"] {
+        assert!(last.contains(expected), "missing `{expected}`:\n{last}");
+    }
+    pty.vt.assert_all_boxes_closed_and_aligned();
+
+    // Reading further up while more text arrives, then stopping, keeps the place.
+    let _ = pty.send_command("长回复");
+    pty.wait_screen_contains("第 60 行说明", t);
+    let _ = pty.send_raw(b"\x1b[5~");
+    pty.wait_screen_contains("回到底部", t);
+    let place = |pty: &PtySession| (3..30).map(|row| pty.vt.row_text(row).trim_end_matches(['│', '┃', ' ']).to_string()).collect::<Vec<_>>();
+    let before = place(&pty);
+    thread::sleep(Duration::from_millis(700));
+    pty.drain_once();
+    assert_eq!(place(&pty), before, "new text moved the reader");
+    let _ = pty.send_raw(b"\x1b");
+    pty.wait_screen_contains("已停止", t);
+    assert_eq!(place(&pty), before, "stopping moved the reader");
+
+    // One stray Ctrl+C does not close the conversation.
+    let _ = pty.send_raw(b"\x03");
+    pty.wait_screen_contains("再按一次 Ctrl+C 退出", t);
+    let _ = pty.send_raw(b"\x03");
+    let (status, _) = pty.wait_exit(t);
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn run_command_shows_steps_approval_and_formatted_reply_on_a_terminal_e2e() {
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    fs::write(env.workspace.join("notes.txt"), "one\ntwo\n").expect("write notes");
+    let steps = |mock: &MockLlmServer| {
+        mock.push_turn(MockSseTurn::ToolCall { call_id: "c1".into(), name: "read_file".into(), arguments: json!({"path": "notes.txt"}) });
+        mock.push_turn(MockSseTurn::ToolCall { call_id: "c2".into(), name: "bash".into(), arguments: json!({"command": "sleep 1; mkdir -p build; rm -rf ./build"}) });
+        mock.push_turn(MockSseTurn::LiveText("## 结果\n\n**全部通过**，见 `notes.txt`。".into()));
+    };
+    let t = Duration::from_secs(15);
+
+    steps(&mock);
+    let mut pty = PtySession::spawn_command(&env, &env.workspace, "zh-Hans", 90, 40, &["run", "检查"]);
+    pty.wait_screen_contains("权限审批 · 运行命令", t);
+    let asked = pty.vt.screen_text();
+    assert!(asked.contains("✓ 读取文件  notes.txt"), "finished step is missing:\n{asked}");
+    assert!(asked.contains("sleep 1; mkdir -p build; rm -rf ./build") && asked.contains("1 允许一次"), "{asked}");
+    assert!(!asked.contains("· 读取文件") && !asked.contains("· 运行命令  "), "running line was left behind:\n{asked}");
+    let _ = pty.send_raw(b"1");
+    pty.wait_screen_contains("› 允许一次", t);
+    pty.wait_screen_contains("全部通过，见 notes.txt。", t);
+    let shown = pty.vt.screen_text();
+    assert!(shown.contains("✓ 读取文件") && shown.contains("✓ 运行命令"), "the reply covered the steps:\n{shown}");
+    assert!(!shown.contains("**") && !shown.contains("## ") && !shown.contains('`'), "raw Markdown:\n{shown}");
+    let (status, _) = pty.wait_exit(t);
+    assert!(status.success());
+
+    // A pipe gets the words of the model and nothing else.
+    mock.push_turn(MockSseTurn::ToolCall { call_id: "c3".into(), name: "read_file".into(), arguments: json!({"path": "notes.txt"}) });
+    mock.push_turn(MockSseTurn::LiveText("## 结果\n\n**全部通过**".into()));
+    assert_eq!(env.run_ok(&["run", "检查"]), "## 结果\n\n**全部通过**\n");
 }

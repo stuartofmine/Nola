@@ -449,7 +449,7 @@
         align-items: center;
         padding: 1px 7px;
         border-radius: 999px;
-        font-size: 11px;
+        font-size: var(--text-micro);
         font-weight: 600;
         letter-spacing: 0.02em;
         color: var(--muted);

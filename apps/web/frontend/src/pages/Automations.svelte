@@ -535,7 +535,7 @@
     .source-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
     .source-actions a, .source-actions button { min-height: 44px; display: inline-flex; align-items: center; }
     .source-actions a { color: var(--accent); font-weight: 550; text-underline-offset: 3px; }
-    .execution-hint, .editor-body p[role="alert"] { margin: 0; line-height: 1.5; font-size: 14px; }
+    .execution-hint, .editor-body p[role="alert"] { margin: 0; line-height: 1.5; font-size: var(--text-panel); }
     .editor-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px; }
     .schedule-fields { margin: 0; } .schedule-fields legend { margin: 12px 0 6px; padding: 0; font-weight: 600; font-size: 0.9375rem; }
     .authorization-fields { margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel); gap: 10px; }
@@ -554,30 +554,30 @@
     .capability-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .skill-picker { border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--panel); padding-inline: 12px; } .skill-picker summary { padding-block: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .skill-options { display: grid; gap: 4px; padding-bottom: 8px; } .skill-picker .skill-option { min-height: 40px; cursor: pointer; }
-    .page-header .actions button, .embedded-header .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
-    .embedded-header { max-width: 1080px; padding-block: 0 12px; justify-content: flex-end; } .embedded-header.in-panel { padding-inline: 0; max-width: none; } .embedded-content { padding: 0; max-width: none; }
-    .automation-content:not(.embedded-content) { max-width: 1080px; }
-    .automation-content > aside { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border: 1px solid var(--hairline); border-radius: 10px; background: color-mix(in srgb, var(--content) 3.5%, var(--surface)); color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .page-header .actions button, .embedded-header .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: var(--text-detail); }
+    .embedded-header { max-width: var(--page-width); padding-block: 0 12px; justify-content: flex-end; } .embedded-header.in-panel { padding-inline: 0; max-width: none; } .embedded-content { padding: 0; max-width: none; }
+    .automation-content:not(.embedded-content) { max-width: var(--page-width); }
+    .automation-content > aside { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border: 1px solid var(--hairline); border-radius: 10px; background: color-mix(in srgb, var(--content) 3.5%, var(--surface)); color: var(--muted); font-size: var(--text-detail); line-height: 1.5; }
     .automation-content > aside::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 16%, transparent); }
     .hosted-empty { padding-top: 16px; } .hosted-empty .mac-empty-card { background: transparent; border: 0; padding-block: clamp(56px, 16vh, 148px); gap: 14px; }
     .task-prompt { margin: 0; }
     .execution-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: var(--text-detail); }
     .execution-context > div { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; } .execution-context dt { color: var(--muted); } .execution-context dd { margin: 0; overflow-wrap: anywhere; }
-    .action-identity { flex: 1; min-width: 0; } .action-identity :is(h2, p) { margin: 0; overflow-wrap: anywhere; } .action-identity p { font-size: 12.5px; font-variant-numeric: tabular-nums; }
-    .badge { flex: none; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .action-identity { flex: 1; min-width: 0; } .action-identity :is(h2, p) { margin: 0; overflow-wrap: anywhere; } .action-identity p { font-size: var(--text-detail); font-variant-numeric: tabular-nums; }
+    .badge { flex: none; color: var(--muted); font-size: var(--text-caption); font-weight: 600; white-space: nowrap; }
     .badge[data-status="enabled"] { color: var(--success); } .badge[data-status="pending"] { color: var(--warning); }
     .heading > input { flex: none; margin: 0; }
     .buttons > a { display: inline-flex; align-items: center; min-height: var(--control-hit-size); padding: 8px; text-decoration: underline; text-underline-offset: 3px; }
     .filters { padding-block: 4px 12px; } .mac-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .mac-search { flex: 1 1 260px; max-width: 360px; }
     .mac-filter-tabs { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); }
-    .mac-filter-tabs button { min-height: var(--control-hit-size); padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: none; }
+    .mac-filter-tabs button { min-height: var(--control-hit-size); padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: none; }
     .mac-filter-tabs button:not(.active):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
     .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .mac-empty-card { display: grid; justify-items: center; gap: 14px; padding: 52px 24px; border-radius: 16px; border: 1px solid var(--hairline); background: var(--surface); text-align: center; }
     .mac-empty-icon { border-radius: 50%; }
-    .mac-empty-title { margin: 0; font-size: 14.5px; font-weight: 550; color: var(--content); max-width: 42ch; text-wrap: balance; }
-    .mac-empty-card button { border-radius: var(--field-radius); min-height: var(--control-hit-size); padding-inline: 16px; font-size: 13px; }
+    .mac-empty-title { margin: 0; font-size: var(--text-section); font-weight: 550; color: var(--content); max-width: 42ch; text-wrap: balance; }
+    .mac-empty-card button { border-radius: var(--field-radius); min-height: var(--control-hit-size); padding-inline: 16px; font-size: var(--text-detail); }
     .mac-empty-card button.primary { margin-top: 4px; min-height: var(--control-hit-size); padding-inline: 18px; border-radius: 8px; background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     @media (hover: hover) {
         .mac-empty-card button.primary:not(:disabled):hover { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
@@ -588,16 +588,16 @@
     label { font-size: .875rem; flex: 1; min-width: min(180px, 100%); } .readonly-field { display: grid; gap: 4px; font-size: .875rem; }
     .field-label { color: var(--content); } .readonly-value { padding: 8px 12px; border-radius: var(--radius-control); background: var(--panel); border: 1px solid var(--glass-rim); color: var(--content); font-size: .875rem; }
     textarea { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: inherit; resize: vertical; }
-    a { color: var(--accent); } .source { overflow-wrap: anywhere; font-size: 13px; }
-    .grid { display: flex; gap: 12px; flex-wrap: wrap; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; max-height: 360px; overflow: auto; } summary { cursor: pointer; font-size: 13px; }
+    a { color: var(--accent); } .source { overflow-wrap: anywhere; font-size: var(--text-detail); }
+    .grid { display: flex; gap: 12px; flex-wrap: wrap; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-caption); padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; max-height: 360px; overflow: auto; } summary { cursor: pointer; font-size: var(--text-detail); }
     .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 18px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .task-icon { display: grid; place-items: center; width: 32px; height: 32px; background: var(--surface-subtle); color: var(--muted); border-radius: 10px; }
     .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
-    .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: 8px; color: var(--content); padding: 6px 10px; text-decoration: none; font-size: 13px; }
+    .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: 8px; color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-detail); }
     .automation-row .buttons > button.primary { border-radius: 8px; } .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     @media (max-width: 760px) {
-        .mac-filter-tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-        .mac-filter-tabs button { flex: none; }
+        .mac-filter-tabs { width: 100%; box-sizing: border-box; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+        .mac-filter-tabs button { flex: 1 0 auto; }
         .mac-search { max-width: none; }
         .page-header .actions button, .embedded-header .actions button { min-height: 44px; }
     }

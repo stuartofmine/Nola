@@ -471,11 +471,10 @@ where
     F: FnMut(AgentEvent),
     S: FnMut(&str),
 {
-    let initial_model = model
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(backend)
-        .to_string();
+    crate::execution_backends::hydrate_external_provider_env_policies(store);
+    let chosen_model = crate::execution_backends::turn_model(backend, model);
+    let model = chosen_model.as_deref();
+    let initial_model = model.unwrap_or(backend).to_string();
     let now = nola_types::now_ms();
     let admitted = store.with_write_tx(|tx| {
         if cancel.load(std::sync::atomic::Ordering::Acquire)
@@ -558,7 +557,6 @@ where
     if attach_mcp_guidance {
         effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");
     }
-    crate::execution_backends::hydrate_external_provider_env_policies(store);
     let db_path = store.database_path().ok().flatten();
     use crate::external_pty::Channel;
     let recorder = crate::external_pty::record_external_turn_start(

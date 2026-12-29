@@ -47,6 +47,7 @@ const ORDERED_LOCALE_FILES = [
     'executionScope.ts',
     'securityPolicy.ts',
     'verifyRuntime.ts',
+    'commandPalette.ts',
 ] as const;
 
 interface ToolNamesPayload {

@@ -210,7 +210,7 @@ struct MacModelCenterView: View {
             if let error = preference.error {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(MacDesignColor.danger)
-                    Text(error).font(.callout).foregroundStyle(.red)
+                    Text(error).font(.callout).foregroundStyle(MacDesignColor.danger)
                     Spacer(minLength: 0)
                     Button(String(localized: "Reload")) { preference.scheduleReload() }
                 }
@@ -313,7 +313,7 @@ private struct MacExternalAgentsUsageView: View {
                         }
                     }.disabled(catalogStore.isLoading)
                 }
-                if let errorMessage = catalogStore.lastError { Text(errorMessage).font(.callout).foregroundStyle(.red) }
+                if let errorMessage = catalogStore.lastError { Text(errorMessage).font(.callout).foregroundStyle(MacDesignColor.danger) }
                 if catalogStore.isLoading && externalBackends.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
@@ -362,22 +362,7 @@ private struct MacExternalAgentCardView: View {
         _preferredEffort = State(initialValue: MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id))
     }
 
-    private var accentColor: Color {
-        let dark = colorScheme == .dark
-        return switch backend.id {
-        case "codex": dark ? Color(red: 0.176, green: 0.831, blue: 0.749) : Color(red: 0.05, green: 0.58, blue: 0.53)
-        case "claude_code": dark ? Color(red: 0.910, green: 0.545, blue: 0.408) : Color(red: 0.79, green: 0.39, blue: 0.26)
-        case "antigravity": dark ? Color(red: 0.506, green: 0.549, blue: 0.973) : Color(red: 0.31, green: 0.27, blue: 0.90)
-        case "opencode": dark ? Color(red: 0.647, green: 0.706, blue: 0.988) : Color(red: 0.39, green: 0.40, blue: 0.95)
-        case "dsh": dark ? Color(red: 0.486, green: 0.580, blue: 1.000) : Color(red: 0.302, green: 0.420, blue: 0.996)
-        case "cursor_agent": dark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.008, green: 0.518, blue: 0.780)
-        case "kimi_code": dark ? Color(red: 0.133, green: 0.827, blue: 0.933) : Color(red: 0.031, green: 0.569, blue: 0.698)
-        case "qwen_code": dark ? Color(red: 0.753, green: 0.518, blue: 0.988) : Color(red: 0.486, green: 0.227, blue: 0.929)
-        case "copilot_cli": dark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922)
-        case "goose": dark ? Color(red: 0.984, green: 0.749, blue: 0.141) : Color(red: 0.851, green: 0.467, blue: 0.024)
-        default: .teal
-        }
-    }
+    private var accentColor: Color { NolaExternalAgent.find(backend.id)?.accent(colorScheme) ?? .teal }
 
     private var primaryInk: Color { colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.88) }
     private var secondaryInk: Color { colorScheme == .dark ? Color.white.opacity(0.66) : Color.black.opacity(0.58) }
@@ -435,33 +420,29 @@ private struct MacExternalAgentCardView: View {
 
     private func toggleModel(_ item: MacRemoteExecutionBackend.Model) {
         var next = enabledModelIDs
-        if next.isEmpty, let initial = activeModel?.id, initial != item.id {
-            next.append(initial)
-        }
-        if let idx = next.firstIndex(of: item.id) {
-            next.remove(at: idx)
-            enabledModelIDs = next
-            MacAssistantPreferences.setEnabledExternalModelIDs(next, for: backend.id)
-            if preferredModelID == item.id {
-                let fallback = next.first
-                preferredModelID = fallback
-                MacAssistantPreferences.setPreferredExternalModelID(fallback, for: backend.id)
-            }
+        if next.isEmpty, let initial = activeModel?.id, initial != item.id { next.append(initial) }
+        if let index = next.firstIndex(of: item.id) {
+            next.remove(at: index)
+            MacAssistantPreferences.setExternalAgentDefaults(.init(enabledModelIDs: next), for: backend.id)
         } else {
             next.append(item.id)
-            enabledModelIDs = next
-            preferredModelID = item.id
-            MacAssistantPreferences.setEnabledExternalModelIDs(next, for: backend.id)
-            MacAssistantPreferences.setPreferredExternalModelID(item.id, for: backend.id)
-            if let currentEffort = preferredEffort, !item.reasoningEfforts.isEmpty,
-               !item.reasoningEfforts.contains(where: { $0.caseInsensitiveCompare(currentEffort) == .orderedSame }) {
-                preferredEffort = nil; MacAssistantPreferences.setPreferredExternalReasoningEffort(nil, for: backend.id)
-            }
+            let unsupportedEffort = preferredEffort.map { effort in
+                !item.reasoningEfforts.isEmpty && !item.reasoningEfforts.contains { $0.caseInsensitiveCompare(effort) == .orderedSame }
+            } ?? false
+            MacAssistantPreferences.setExternalAgentDefaults(
+                .init(modelID: item.id, enabledModelIDs: next, reasoningEffort: unsupportedEffort ? "" : nil), for: backend.id
+            )
         }
     }
 
     private func selectEffort(_ level: String) {
-        preferredEffort = level; MacAssistantPreferences.setPreferredExternalReasoningEffort(level, for: backend.id)
+        MacAssistantPreferences.setExternalAgentDefaults(.init(reasoningEffort: level), for: backend.id)
+    }
+
+    private func reloadChoices() {
+        preferredModelID = MacAssistantPreferences.preferredExternalModelID(for: backend.id)
+        enabledModelIDs = MacAssistantPreferences.enabledExternalModelIDs(for: backend.id)
+        preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id)
     }
 
     var body: some View {
@@ -639,10 +620,10 @@ private struct MacExternalAgentCardView: View {
         .offset(y: isHovered ? -1.5 : 0)
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: isHovered)
         .onHover { isHovered = $0 }
-        .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
-            preferredModelID = MacAssistantPreferences.preferredExternalModelID(for: backend.id)
-            enabledModelIDs = MacAssistantPreferences.enabledExternalModelIDs(for: backend.id)
-            preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id)
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in reloadChoices() }
+        .onCoreChange([.models]) {
+            MacAssistantPreferences.invalidateCache()
+            reloadChoices()
         }
     }
 

@@ -253,7 +253,7 @@ struct MacDiagnosticsCenterView: View {
             }
             if let error = visibleError, !error.isEmpty {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    .font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                     .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
@@ -402,7 +402,7 @@ struct MacDiagnosticsCenterView: View {
         HStack(spacing: 10) {
             Group {
                 if let transientNotice {
-                    Label(transientNotice, systemImage: "checkmark.circle.fill").foregroundStyle(.green).transition(.opacity)
+                    Label(transientNotice, systemImage: "checkmark.circle.fill").foregroundStyle(MacDesignColor.success).transition(.opacity)
                 }
             }.font(.caption.weight(.medium)).frame(minWidth: 120, alignment: .leading)
             Spacer(minLength: 0)

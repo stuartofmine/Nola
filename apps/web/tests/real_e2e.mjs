@@ -363,7 +363,7 @@ async function run() {
 
         // Open Configure… on Gemini model, edit display name, verify Save button is enabled & saves cleanly.
         const geminiConfigBtn = geminiCard.locator('article.model .compact-menu button').filter({ hasText: /配置|Configure/i }).first();
-        await geminiCard.locator('article.model .model-menu > summary').first().click();
+        await geminiCard.locator('article.model .icon-menu > summary').first().click();
         await geminiConfigBtn.click();
         const geminiConfigDialog = page.locator('dialog[open]').last();
         await geminiConfigDialog.waitFor({ state: 'visible' });

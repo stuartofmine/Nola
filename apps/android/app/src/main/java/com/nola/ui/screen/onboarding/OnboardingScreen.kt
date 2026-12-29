@@ -48,6 +48,7 @@ import com.nola.ui.components.NolaIconBadge
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaSpacing
 import com.nola.ui.screen.models.ConnectionSection
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
 
@@ -143,7 +144,7 @@ internal fun OnboardingContent(
                                 ConnectionSection.entries.forEachIndexed { index, section ->
                                     if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     val (icon, detail) = when (section) {
-                                        ConnectionSection.Computer -> NolaIcons.Host to R.string.onboarding_cap_host_desc
+                                        ConnectionSection.Computer -> NolaConcepts.Computers to R.string.onboarding_cap_host_desc
                                         ConnectionSection.Providers -> NolaIcons.Cloud to R.string.onboarding_cap_cloud_desc
                                         ConnectionSection.Local -> NolaIcons.Chip to R.string.onboarding_cap_local_desc
                                     }

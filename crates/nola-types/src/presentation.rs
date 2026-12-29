@@ -58,6 +58,53 @@ pub const MAX_ARCHIVE_DAYS: u16 = 365;
 pub const ARCHIVE_DAY_PRESETS: &[u16] = &[0, 3, 7, 14, 30, 90];
 pub const ARCHIVE_DAY_MS: i64 = 86_400_000;
 
+/// Where a conversation belongs in every list. Pinned and archived exclude each
+/// other, and a message sent after archiving brings the conversation back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConversationShelf {
+    pub pinned: bool,
+    pub archived: bool,
+    /// Automatic archiving counts from here: the last message, or the moment
+    /// someone took the conversation out of the archive.
+    pub idle_since_ms: i64,
+}
+
+impl ConversationShelf {
+    pub fn read(meta: &serde_json::Value, last_user_ms: Option<i64>, created_ms: i64) -> Self {
+        let flag = |names: [&str; 2]| names.iter().find_map(|name| meta[*name].as_bool()).unwrap_or(false);
+        let changed = meta["archiveChangedAtMs"].as_i64();
+        let pinned = flag(["isPinned", "is_pinned"]);
+        let filed = !pinned && flag(["isArchived", "is_archived"]);
+        let revived = matches!((last_user_ms, changed), (Some(sent), Some(at)) if sent > at);
+        let spoken = last_user_ms.unwrap_or(created_ms);
+        Self {
+            pinned,
+            archived: filed && !revived,
+            idle_since_ms: if filed { spoken } else { spoken.max(changed.unwrap_or(0)) },
+        }
+    }
+
+    /// Apply a client's choice to the stored conversation metadata.
+    pub fn write(meta: &mut serde_json::Value, pinned: Option<bool>, archived: Option<bool>, now_ms: i64) {
+        if let Some(pin) = pinned {
+            meta["isPinned"] = pin.into();
+        }
+        let filed = meta["isArchived"].as_bool().or_else(|| meta["is_archived"].as_bool()).unwrap_or(false);
+        let next = archived.or((pinned == Some(true) && filed).then_some(false));
+        if let Some(archive) = next {
+            if archive { meta["isPinned"] = false.into(); }
+            meta["isArchived"] = archive.into();
+            meta["archiveChangedAtMs"] = now_ms.into();
+            if let Some(fields) = meta.as_object_mut() { fields.remove("is_archived"); }
+        }
+    }
+
+    pub fn auto_archived(self, days: u16, now_ms: i64) -> bool {
+        days > 0 && !self.pinned && self.idle_since_ms > 0
+            && now_ms.saturating_sub(self.idle_since_ms) >= i64::from(days) * ARCHIVE_DAY_MS
+    }
+}
+
 pub const EXTERNAL_WEB_SCHEMES: &[&str] = &["http", "https"];
 /// Compact captions can appear on a shared screen. Never quote a shell
 /// expression, arbitrary program name, path, description or positional argument.

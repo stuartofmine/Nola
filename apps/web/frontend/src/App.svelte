@@ -1,6 +1,8 @@
 <script lang="ts">
     import { subscribeChanges } from './lib/changes';
+    import { followCorePreferences } from './lib/corePreferences';
     import PrototypeIcon from './components/PrototypeIcon.svelte';
+    import { conceptIcons } from './lib/conceptIcons';
     import MobileSections from './components/MobileSections.svelte';
     import VerifyNodesStatusIndicator from './components/VerifyNodesStatusIndicator.svelte';
     import ConfirmationDialog from './components/ConfirmationDialog.svelte';
@@ -309,16 +311,18 @@
     });
     onMount(() => {
         const updateController = new AbortController();
-        if (path !== '/login') {
-            prefetchPrimaryPages();
+        const signedIn = () => path !== '/login';
+        const loadUpdate = () => {
+            if (!signedIn()) return;
             void api<unknown>('/api/software-update', { signal: updateController.signal })
                 .then(snapshot => {
-                    if (!updateController.signal.aborted) {
-                        availableUpdate = extractAvailableUpdate(snapshot);
-                    }
+                    if (!updateController.signal.aborted) availableUpdate = extractAvailableUpdate(snapshot);
                 })
                 .catch(() => { /* Never block workspace or fail noisily when update status is unavailable. */ });
-        }
+        };
+        if (signedIn()) prefetchPrimaryPages();
+        loadUpdate();
+        const stopFeeds = [followCorePreferences(signedIn), subscribeChanges(['updates'], loadUpdate)];
         let index = 0;
         let restoring = false;
         let restoringTimer: ReturnType<typeof setTimeout> | undefined;
@@ -439,6 +443,7 @@
             navigationToken++;
             navigationInFlight = false;
             updateController.abort();
+            for (const stop of stopFeeds) stop();
             document.removeEventListener('click', click);
             window.removeEventListener(workspaceNavigationEvent, requested);
             window.removeEventListener('popstate', pop);
@@ -567,10 +572,10 @@
 {/if}
 {#if path !== '/chat' && path !== '/login'}
 <nav class="mobile-primary-navigation" aria-label={t($locale, 'shell.primaryNavigation')}>
-    <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={inConversations ? 'page' : undefined}><PrototypeIcon name="chat" size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
-    <a href={lastWasModels ? modelsHref : computerHref} data-mobile-root="connections" aria-current={inConnections ? 'page' : undefined}><PrototypeIcon name="link" size={19} /><span>{t($locale, 'shell.mobileConnections')}</span></a>
-    <a href={workspaceHref} data-mobile-root="workspace" aria-current={inWorkspace ? 'page' : undefined}><PrototypeIcon name="folder" size={19} /><span>{t($locale, 'shell.mobileWorkspace')}</span></a>
-    <a href="/settings" aria-current={inSettings ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
+    <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={inConversations ? 'page' : undefined}><PrototypeIcon name={conceptIcons.chats} size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
+    <a href={lastWasModels ? modelsHref : computerHref} data-mobile-root="connections" aria-current={inConnections ? 'page' : undefined}><PrototypeIcon name={conceptIcons.connections} size={19} /><span>{t($locale, 'shell.mobileConnections')}</span></a>
+    <a href={workspaceHref} data-mobile-root="workspace" aria-current={inWorkspace ? 'page' : undefined}><PrototypeIcon name={conceptIcons.workspace} size={19} /><span>{t($locale, 'shell.mobileWorkspace')}</span></a>
+    <a href="/settings" aria-current={inSettings ? 'page' : undefined}><PrototypeIcon name={conceptIcons.settings} size={19} /><span>{t($locale, 'shell.settings')}</span></a>
 </nav>
 {/if}
 </div>
@@ -776,7 +781,7 @@
         border-radius: 999px;
         background: var(--accent);
         color: var(--on-accent) !important;
-        font-size: 11.5px !important;
+        font-size: var(--text-caption) !important;
         font-weight: 700;
         line-height: 1;
         text-decoration: none;

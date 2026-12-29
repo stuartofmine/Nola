@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { findExternalAgent } from '../lib/externalAgents';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { onMount, untrack } from 'svelte';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -318,19 +319,12 @@
         merged: 'chatInspector.orchestrationStatus.merged',
         discarded: 'chatInspector.orchestrationStatus.discarded',
     };
-    const ORCHESTRATION_BACKEND_LABELS: Record<string, string> = {
-        nola: 'Nola',
-        codex: 'Codex',
-        claude_code: 'Claude Code',
-        antigravity: 'Antigravity',
-        opencode: 'OpenCode',
-    };
     function formatOrchestrationStatus(status: string): string {
         const key = ORCHESTRATION_STATUS_KEYS[status.trim().toLowerCase()];
         return key ? t($locale, key) : status;
     }
     function formatOrchestrationBackend(backend: string): string {
-        return ORCHESTRATION_BACKEND_LABELS[backend.trim().toLowerCase()] ?? backend;
+        return backend.trim().toLowerCase() === 'nola' ? 'Nola' : findExternalAgent(backend)?.name ?? backend;
     }
 
     const ORCHESTRATION_ACTIONS = {
@@ -892,18 +886,18 @@
     .workspace-path-pill {
         display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
         padding: 4px 10px 4px 6px; border-radius: 999px; border: 1px solid var(--hairline);
-        background: var(--surface-subtle); font-size: 12px;
+        background: var(--surface-subtle); font-size: var(--text-caption);
     }
     .workspace-kind-tag {
         padding: 1px 7px; border-radius: 999px; background: var(--surface); border: 1px solid var(--hairline);
-        font-size: 11px; font-weight: 600; color: var(--content); flex: none;
+        font-size: var(--text-micro); font-weight: 600; color: var(--content); flex: none;
     }
     /* Keep the project name visible when its parent path is long. */
-    .workspace-path-text { min-width: 0; font-size: 11.5px; color: var(--muted); direction: rtl; text-align: end; }
-    .summary-stats { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .workspace-path-text { min-width: 0; font-size: var(--text-caption); color: var(--muted); direction: rtl; text-align: end; }
+    .summary-stats { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-detail); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .stat-files { font-weight: 600; color: var(--content); }
     .stat-add,
-    .stat-del { font-weight: 600; font-family: var(--font-code, monospace); font-size: 12px; }
+    .stat-del { font-weight: 600; font-family: var(--font-code, monospace); font-size: var(--text-caption); }
     .stat-add { color: var(--success); }
     .stat-del { color: var(--danger); }
     .summary-controls,
@@ -914,18 +908,18 @@
     .pill-toggle,
     .compact-control {
         min-height: 32px; min-width: 0; padding: 4px 11px; border-radius: 999px;
-        font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
+        font-size: var(--text-caption); font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
     }
     .pill-toggle.active,
     .diff-tool-btn.active { background: var(--row-selected); border-color: var(--outline); color: var(--content); font-weight: 600; }
     .pill-count {
         display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
         padding: 0 5px; border-radius: 999px; background: var(--surface-subtle); border: 1px solid var(--hairline);
-        font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted);
+        font-size: var(--text-micro); font-variant-numeric: tabular-nums; color: var(--muted);
     }
     .status-banner {
         margin: 0; padding: 8px 12px; border-radius: var(--radius-control);
-        border: 1px solid var(--hairline); background: var(--surface); font-size: 12.5px; color: var(--muted);
+        border: 1px solid var(--hairline); background: var(--surface); font-size: var(--text-detail); color: var(--muted);
     }
     .status-banner.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
 
@@ -940,13 +934,13 @@
     .checkpoint-item,
     .workspace-files li {
         display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-        gap: 8px; padding-block: 8px; border-bottom: 1px solid var(--hairline); font-size: 13px;
+        gap: 8px; padding-block: 8px; border-bottom: 1px solid var(--hairline); font-size: var(--text-detail);
     }
     .checkpoint-item:last-child,
     .workspace-files li:last-child { border-bottom: none; }
     .checkpoint-summary,
-    .orch-branch { font-size: 11.5px; color: var(--muted); }
-    .file-meta { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+    .orch-branch { font-size: var(--text-caption); color: var(--muted); }
+    .file-meta { color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
 
     /* Empty & Non-Git Cards */
     .review-empty-card.choose-conversation { justify-items: center; padding-block: clamp(36px, 10vh, 104px); background: transparent; border: 0; color: var(--muted); }
@@ -965,14 +959,14 @@
     /* Left Pane */
     .file-list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--hairline); background: var(--surface-subtle); }
     .file-search-bar { padding: 10px; border-bottom: 1px solid var(--hairline); flex: none; }
-    .file-search-input { min-height: 32px; padding: 5px 10px; font-size: 12.5px; border-radius: 10px; background: var(--surface-elevated); }
+    .file-search-input { min-height: 32px; padding: 5px 10px; font-size: var(--text-detail); border-radius: 10px; background: var(--surface-elevated); }
     .file-groups-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 6px 12px; display: flex; flex-direction: column; gap: 10px; }
-    .file-list-empty { margin: 16px 10px; font-size: 12.5px; color: var(--muted); text-align: center; }
+    .file-list-empty { margin: 16px 10px; font-size: var(--text-detail); color: var(--muted); text-align: center; }
     .file-group,
     .file-group-list { display: flex; flex-direction: column; gap: 2px; }
     .file-group-head {
         display: flex; align-items: center; justify-content: space-between; padding: 4px 10px;
-        font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted);
+        font-size: var(--text-micro); font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted);
     }
     .file-group-count { font-variant-numeric: tabular-nums; opacity: 0.8; }
     .file-row-btn {
@@ -982,16 +976,16 @@
     .file-row-btn:hover { background: var(--composer-pill-hover-bg); border-color: transparent; }
     .file-row-btn.selected { background: var(--surface-elevated); border-color: var(--hairline); box-shadow: var(--surface-shadow); }
     .file-row-names { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-    .file-row-name { font-size: 12.5px; font-weight: 550; color: var(--content); }
-    .file-row-dir { font-size: 11px; color: var(--muted); }
-    .file-row-stats { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+    .file-row-name { font-size: var(--text-detail); font-weight: 550; color: var(--content); }
+    .file-row-dir { font-size: var(--text-micro); color: var(--muted); }
+    .file-row-stats { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); }
 
     /* Semantic Git Status Badges */
     .git-status-badge {
         --badge-tone: var(--muted);
         flex: none; display: inline-flex; align-items: center; justify-content: center;
         width: 20px; height: 20px; border-radius: 6px; font-family: var(--font-code, monospace);
-        font-size: 11px; font-weight: 700; line-height: 1;
+        font-size: var(--text-micro); font-weight: 700; line-height: 1;
         color: var(--badge-tone);
         background: color-mix(in srgb, var(--badge-tone) 14%, transparent);
         border: 1px solid color-mix(in srgb, var(--badge-tone) 34%, transparent);
@@ -1011,7 +1005,7 @@
         border-bottom: 1px solid var(--hairline); background: var(--panel); flex: none;
     }
     .diff-header-identity { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 200px; }
-    .diff-header-path { font-size: 12.5px; font-weight: 550; color: var(--content); min-width: 0; }
+    .diff-header-path { font-size: var(--text-detail); font-weight: 550; color: var(--content); min-width: 0; }
     .diff-header-stats { display: inline-flex; align-items: center; gap: 5px; flex: none; }
     .diff-header-actions { display: flex; align-items: center; gap: 4px; flex: none; }
     .diff-tool-btn { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
@@ -1019,12 +1013,12 @@
     .diff-tool-btn.copied { color: var(--success); }
     @media (pointer: coarse) { .diff-tool-btn { width: 44px; min-width: 44px; min-height: 44px; } }
     .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas); }
-    .diff-empty-state { padding: 40px 20px; text-align: center; font-size: 13px; }
+    .diff-empty-state { padding: 40px 20px; text-align: center; font-size: var(--text-detail); }
     /* Orchestration */
     .badge {
         display: inline-flex; align-items: center; flex: none; padding: 2px 9px;
         border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface-subtle);
-        color: var(--muted); font-size: 11.5px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+        color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.4; white-space: nowrap;
     }
     .orch-run { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
     .orch-run:first-of-type { border-top: none; padding-top: 0; }
@@ -1033,10 +1027,10 @@
     .orch-items { display: grid; gap: 8px; }
     .orch-item { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--hairline); }
     .orch-item-meta { min-width: 0; }
-    .orch-item-title { font-weight: 550; font-size: 13px; }
+    .orch-item-title { font-weight: 550; font-size: var(--text-detail); }
     .orch-diff-pre {
         max-height: 360px; overflow: auto; padding: 12px; border: 1px solid var(--hairline);
-        border-radius: 12px; background: var(--surface-subtle); font: 12px/1.6 var(--font-code, monospace);
+        border-radius: 12px; background: var(--surface-subtle); font: var(--text-caption)/1.6 var(--font-code, monospace);
         white-space: pre; margin: 0;
     }
     .review-workbench.stacked { grid-template-columns: minmax(0, 1fr); max-height: none; }

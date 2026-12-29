@@ -151,8 +151,8 @@ struct IOSAgentRoomsView: View {
                                     Text(String(roleName.prefix(1)))
                                         .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                                         .frame(width: 30, height: 30)
-                                        .background(tint.fill(colorScheme), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                                        .background(tint.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
                                     Text(roleName).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
                                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
@@ -233,8 +233,8 @@ struct IOSAgentRoomsView: View {
             HStack(alignment: .center, spacing: 12) {
                 Text(String(agent.displayName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased())
                     .font(.headline.weight(.semibold)).foregroundStyle(.primary).frame(width: 42, height: 42)
-                    .background(bubble.fill(colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                    .background(bubble.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -746,7 +746,7 @@ struct IOSAgentRoomTimeline: View {
                     }.padding(.horizontal, 16)
                 }.fixedSize(horizontal: false, vertical: true)
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            if let error { Text(error).font(.caption).foregroundStyle(DesignTokens.dangerColor) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -909,7 +909,7 @@ private struct IOSAgentRoomMemberStatus: View {
                     DisclosureGroup(isExpanded: $expandedError) {
                         Text(failure).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .leading)
                     } label: {
-                        Label(L10n.chatErrorUnknown, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                        Label(L10n.chatErrorUnknown, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(DesignTokens.dangerColor)
                     }
                     .disclosureGroupStyle(NolaRowDisclosureStyle()).frame(minHeight: 44)
                     .accessibilityIdentifier("room.submission.error.\(participant.id)")
@@ -991,7 +991,7 @@ struct IOSHostExpertEditor: View {
         NavigationStack {
             Form {
                 Group {
-                    if let error { Text(error).foregroundStyle(.red).accessibilityAddTraits(.isStaticText) }
+                    if let error { Text(error).foregroundStyle(DesignTokens.dangerColor).accessibilityAddTraits(.isStaticText) }
                     if let directory {
                         Picker("chat.experts.title", selection: Binding(get: { selectedID }, set: { id in
                             do { try select(directory.agents.first { $0.id == id }) } catch { self.error = error.localizedDescription }
@@ -1130,7 +1130,7 @@ struct IOSUnifiedExpertConversation: View {
             if let association = submission.conversationAssociation {
                 ForEach(submission.pending[association.roomID] ?? []) { item in
                     if let failure = item.failure {
-                        Text(failure).foregroundStyle(.red)
+                        Text(failure).foregroundStyle(DesignTokens.dangerColor)
                         Button(NSLocalizedString("room.retry_expert_reply", value: "Retry expert reply", comment: "Retry failed expert reply")) { submission.retry(item) }.frame(minHeight: 44)
                     }
                 }
@@ -1144,7 +1144,7 @@ struct IOSUnifiedExpertConversation: View {
                     ).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
                 }
             }
-            if let error = submission.expertResumeError { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal) }
+            if let error = submission.expertResumeError { Text(error).font(.caption).foregroundStyle(DesignTokens.dangerColor).padding(.horizontal) }
             ForEach(workspace.room?.room.participants ?? []) { participant in
                 if !workspace.rows.contains(where: { $0.participant.id == participant.id && $0.message.role == .assistant }),
                    let id = UUID(uuidString: participant.contextConversationID),

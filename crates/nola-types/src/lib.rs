@@ -15,6 +15,8 @@ pub mod changes;
 pub mod conversation_access;
 pub mod error;
 pub mod external_agents;
+pub mod markdown;
+pub mod reveal;
 pub mod memory;
 pub mod model;
 pub mod modules;

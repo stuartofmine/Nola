@@ -2614,7 +2614,7 @@
 "chat.conversations.pin" = "Anheften";
 "chat.conversations.unpin" = "Loslösen";
 "chat.conversations.archive" = "Archivieren";
-"chat.conversations.unarchive" = "Dearchivieren";
+"chat.conversations.unarchive" = "Aus Archiv holen";
 "chat.conversations.section.pinned" = "Angeheftet";
 "chat.conversations.section.archived_count" = "Archiviert (%d)";
 "chat.message.regenerate" = "Neu generieren";

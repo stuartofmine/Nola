@@ -136,15 +136,54 @@ nonisolated struct AppleCanonicalConversationSummary: Codable, Equatable, Sendab
     var settingsJSON: String? = nil
     var workspaceRoot: String? = nil
     var lastUserMessageAtMs: Int64? = nil
+    var isArchived: Bool? = nil
+    var idleSinceMs: Int64? = nil
+
+    var shelf: AppleConversationShelf {
+        AppleConversationShelf(isPinned: isPinned ?? false, isArchived: isArchived ?? false,
+                               idleSinceMs: idleSinceMs ?? lastUserMessageAtMs ?? createdAtMs)
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, revision, isPinned, configurationRevision
+        case id, title, revision, isPinned, isArchived, idleSinceMs, configurationRevision
         case messageCount = "message_count"
         case settingsJSON = "settings_json"
         case createdAtMs = "created_at_ms"
         case updatedAtMs = "updated_at_ms"
         case workspaceRoot = "workspace_root"
         case lastUserMessageAtMs = "last_user_message_at_ms"
+    }
+}
+
+/// Which part of the list a conversation belongs to. Core decides: pinned and
+/// archived exclude each other, and a new message takes a chat out of the archive.
+nonisolated struct AppleConversationShelf: Codable, Hashable, Sendable {
+    enum Change: Sendable {
+        case pinned(Bool), archived(Bool)
+
+        var patch: [String: Bool] {
+            switch self { case .pinned(let on): ["isPinned": on]; case .archived(let on): ["isArchived": on] }
+        }
+    }
+
+    var isPinned = false
+    var isArchived = false
+    /// Automatic archiving counts from here.
+    var idleSinceMs: Int64 = 0
+
+    func isFiled(days: Int, active: Bool, now: Date = .now) -> Bool {
+        !isPinned && (isArchived || CorePresentationPolicy.isAutoArchived(
+            days: days, pinned: isPinned, active: active,
+            reference: Double(idleSinceMs) / 1_000, now: now.timeIntervalSince1970))
+    }
+
+    /// Shown at once. Core's answer replaces it.
+    func applying(_ change: Change, now: Date = .now) -> Self {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
+        return switch change {
+        case .pinned(let on): Self(isPinned: on, isArchived: on ? false : isArchived, idleSinceMs: on && isArchived ? nowMs : idleSinceMs)
+        case .archived(let on): Self(isPinned: on ? false : isPinned, isArchived: on, idleSinceMs: on ? idleSinceMs : nowMs)
+        }
     }
 }
 

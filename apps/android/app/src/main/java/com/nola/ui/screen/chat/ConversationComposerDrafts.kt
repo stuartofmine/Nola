@@ -338,7 +338,10 @@ internal class ConversationComposerDrafts(
     fun pendingConfiguration(): ConversationDraftRepository.Configuration? = forConversation(null).configuration.value
 
     fun savePendingConfiguration(owner: String, configuration: ConversationDraftRepository.Configuration) {
-        if (!initializing.value && owner == key(null) && owner !in retired) forConversation(null).configuration.value = configuration
+        if (initializing.value || owner != key(null) || owner in retired) return
+        val saved = forConversation(null).configuration
+        // Choosing a model keeps the permission chosen for the same draft.
+        saved.value = configuration.copy(permissionMode = configuration.permissionMode ?: saved.value?.permissionMode)
     }
 
     suspend fun remove(id: String) {

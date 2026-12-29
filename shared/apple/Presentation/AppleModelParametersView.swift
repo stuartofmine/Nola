@@ -294,8 +294,8 @@ struct AppleModelParametersView: View {
 
     @ViewBuilder private var macHeaderActions: some View {
         ZStack(alignment: .trailing) {
-            Label(String(localized: "mac.model_parameters.saved"), systemImage: "checkmark.circle.fill").foregroundStyle(.green).opacity(saved ? 1 : 0)
-            Label(String(localized: "mac.model_parameters.unsaved"), systemImage: "circle.fill").foregroundStyle(.orange).opacity(hasUnsavedChanges && !saved ? 1 : 0)
+            Label(String(localized: "mac.model_parameters.saved"), systemImage: "checkmark.circle.fill").foregroundStyle(Color("NolaSuccess")).opacity(saved ? 1 : 0)
+            Label(String(localized: "mac.model_parameters.unsaved"), systemImage: "circle.fill").foregroundStyle(Color("NolaWarning")).opacity(hasUnsavedChanges && !saved ? 1 : 0)
         }.font(.caption.weight(.medium)).fixedSize(horizontal: true, vertical: false).accessibilityHidden(!saved && !hasUnsavedChanges)
         Button(String(localized: "mac.model_parameters.reset"), action: reset).buttonStyle(MacActionButtonStyle()).disabled(isLoading || isSaving || !hasLoadedSnapshot)
         Button(String(localized: "mac.model_parameters.save"), action: save).buttonStyle(.nolaProminent).keyboardShortcut("s", modifiers: .command).disabled(isLoading || isSaving || !hasUnsavedChanges || validationMessage != nil || !hasLoadedSnapshot)

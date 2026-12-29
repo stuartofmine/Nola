@@ -84,15 +84,15 @@
 </div>
 
 <style>
-    .diff-code-table { display: flex; flex-direction: column; width: max-content; min-width: 100%; font-family: var(--font-code, monospace); font-size: 12px; line-height: 20px; }
+    .diff-code-table { display: flex; flex-direction: column; width: max-content; min-width: 100%; font-family: var(--font-code, monospace); font-size: var(--text-caption); line-height: 1.25rem; }
     .diff-code-table.wrap-lines { width: 100%; }
     .diff-hunk-row {
         display: flex; align-items: center; gap: 10px; padding: 4px 12px;
         background: color-mix(in srgb, var(--info) 8%, var(--surface-subtle));
-        border-block: 1px solid var(--hairline); color: var(--muted); font-size: 11.5px;
+        border-block: 1px solid var(--hairline); color: var(--muted); font-size: var(--text-caption);
     }
     .diff-hunk-gutter { width: 112px; flex: none; text-align: center; opacity: 0.6; user-select: none; }
-    .diff-hunk-header { color: var(--info); font-size: 11.5px; line-height: 20px; white-space: pre; }
+    .diff-hunk-header { color: var(--info); font-size: var(--text-caption); line-height: 1.25rem; white-space: pre; }
     .wrap-lines .diff-hunk-header { white-space: pre-wrap; overflow-wrap: anywhere; }
     .diff-line { display: flex; align-items: stretch; min-width: 100%; }
     .diff-line[data-kind='add'] { background: color-mix(in srgb, var(--success) 11%, transparent); }
@@ -100,7 +100,7 @@
     .diff-line[data-kind='meta'] { background: var(--surface-subtle); color: var(--muted); font-style: italic; }
     .diff-ln {
         width: 56px; flex: none; padding: 0 7px; text-align: right; color: var(--ink-muted, var(--muted));
-        font-size: 11px; font-variant-numeric: tabular-nums; user-select: none; border-inline-end: 1px solid var(--hairline);
+        font-size: var(--text-micro); font-variant-numeric: tabular-nums; user-select: none; border-inline-end: 1px solid var(--hairline);
     }
     .diff-sign { width: 22px; flex: none; text-align: center; user-select: none; font-weight: 600; color: var(--muted); }
     .diff-line[data-kind='add'] .diff-sign { color: var(--success); }

@@ -1,4 +1,5 @@
 <script module lang="ts">
+    import { externalAgentTone } from '../lib/externalAgents';
     import type { EngineSetupState, LocalEngine, ModelDownload } from '../lib/modelAcquisition';
     import type { V2ExecutionBackendUsageItem, V2ModelChoice } from '../lib/v2Chat';
 
@@ -52,7 +53,8 @@
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { getV2ExecutionBackendsUsage, listV2ModelChoices } from '../lib/v2Chat';
-    import { readWebPreferences, writeWebPreferences, type ExternalAgentDefault } from '../lib/webPreferences';
+    import { readWebPreferences, type ExternalAgentDefault } from '../lib/webPreferences';
+    import { saveExternalAgentDefault } from '../lib/corePreferences';
     const MAX_VISIBLE_EXTERNAL_MODELS = 60;
     let confirmation: ConfirmationHandle;
     const externalReads = latestRequest<V2ExecutionBackendUsageItem[]>();
@@ -64,35 +66,19 @@
     let expandedExternalAgentIds = $state<Record<string, boolean>>({});
     let externalAgentDefaults = $state<Record<string, ExternalAgentDefault>>(readWebPreferences().externalAgentDefaults ?? {});
     let externalModelSearch = $state<Record<string, string>>({});
-    function updateExternalAgentDefault(agentId: string, patch: Partial<ExternalAgentDefault>) {
-        const current = externalAgentDefaults[agentId] ?? {};
-        const nextEntry: ExternalAgentDefault = { ...current, ...patch };
-        if (patch.modelId && !patch.enabledModelIds) {
-            const existing = nextEntry.enabledModelIds ?? [];
-            if (!existing.includes(patch.modelId)) nextEntry.enabledModelIds = [...existing, patch.modelId];
-        }
-        const next: Record<string, ExternalAgentDefault> = {
-            ...externalAgentDefaults,
-            [agentId]: nextEntry,
-        };
-        externalAgentDefaults = next;
-        writeWebPreferences({ externalAgentDefaults: next });
+    function updateExternalAgentDefault(agentId: string, patch: ExternalAgentDefault) {
+        externalAgentError = '';
+        void saveExternalAgentDefault(agentId, patch).catch(() => { if (!disposed) externalAgentError = t($locale, 'settings.writeFailed'); });
     }
 
+    // Core keeps the default among the enabled models.
     function toggleExternalAgentModel(agentId: string, modelId: string, fallbackActiveId?: string) {
-        const current = externalAgentDefaults[agentId] ?? {};
-        let enabled = [...(current.enabledModelIds ?? [])];
-        if (enabled.length === 0 && fallbackActiveId && fallbackActiveId !== modelId) {
-            enabled.push(fallbackActiveId);
-        }
-        const idx = enabled.indexOf(modelId);
-        if (idx >= 0) {
-            enabled.splice(idx, 1);
-            const nextModelId = current.modelId === modelId ? enabled[0] : current.modelId;
-            updateExternalAgentDefault(agentId, { enabledModelIds: enabled, modelId: nextModelId });
+        const enabled = externalAgentDefaults[agentId]?.enabledModelIds ?? [];
+        if (enabled.includes(modelId)) {
+            updateExternalAgentDefault(agentId, { enabledModelIds: enabled.filter(id => id !== modelId) });
         } else {
-            enabled.push(modelId);
-            updateExternalAgentDefault(agentId, { enabledModelIds: enabled, modelId });
+            const current = enabled.length || !fallbackActiveId || fallbackActiveId === modelId ? enabled : [fallbackActiveId];
+            updateExternalAgentDefault(agentId, { enabledModelIds: [...current, modelId], modelId });
         }
     }
     const toggleExternalAgentModels = (agentId: string) => {
@@ -199,7 +185,7 @@
     }
     function externalAgentSummary(item: { available?: boolean; usage_quota?: { summary?: string | null } | null }): string {
         const raw = item.usage_quota?.summary?.trim();
-        if (!raw) return item.available ? t($locale, 'chatInspector.localCli') : '—';
+        if (!raw) return item.available ? t($locale, 'chatInspector.localCli') : '';
         if (raw.toLowerCase() === 'local cli') return t($locale, 'chatInspector.localCli');
         return raw;
     }
@@ -992,6 +978,7 @@
                     <article
                         class="external-agent-card"
                         data-agent={item.id}
+                        style:--agent-tone={externalAgentTone(item.id)}
                         data-available={item.available || undefined}
                         style:--stagger={idx}
                     >
@@ -1004,11 +991,11 @@
                                         <span class="version-pill">v{item.version}</span>
                                     {/if}
                                 </div>
-                                <span class="muted">{externalAgentSummary(item)}</span>
+                                {#if externalAgentSummary(item)}<span class="muted">{externalAgentSummary(item)}</span>{/if}
                             </div>
                             <span class="status-pill agent-status-pill" data-running={item.available || undefined}>
                                 {#if item.available}<span class="live-dot" aria-hidden="true"></span>{/if}
-                                {t($locale, item.available ? 'rooms.roomActive' : 'rooms.inactive')}
+                                {t($locale, item.available ? 'local.setup.statusReady' : 'local.setup.statusNotInstalled')}
                             </span>
                         </div>
 
@@ -1233,11 +1220,11 @@
     {/if}
 </dialog>
 <style>
-    .models-header { max-width: 1180px; margin-inline: auto; border-bottom: 0; padding: 24px 24px 16px; align-items: start; }
+    .models-header { max-width: var(--page-width); margin-inline: auto; border-bottom: 0; padding: 24px 24px 16px; align-items: start; }
     .models-header h1 { font-size: 1.75rem; letter-spacing: -.025em; }
     .models-header p { margin-top: 8px; }
     .models-content {
-        max-width: 1180px; padding: 0 24px 40px; gap: 20px;
+        max-width: var(--page-width); padding: 0 24px 40px; gap: 20px;
         grid-template-columns: minmax(0, 1fr);
     }
     .models-content.hosted-in-workspace { padding-top: 12px; }
@@ -1248,7 +1235,6 @@
     .models-toolbar-actions, .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
     .models-toolbar > .tabs { min-width: 0; }
     .models-toolbar-actions :is(button, a.button), .models-header-actions :is(button, a.button) { min-height: 32px; font-size: var(--text-detail); }
-    .models-api-panel { width: min(100%, 940px); margin-inline: auto; }
     .installed-section { display: grid; gap: 12px; margin-bottom: 20px; }
     .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
     .downloads-list, .models { display: grid; gap: 10px; }
@@ -1296,23 +1282,12 @@
     :global([role="alert"]) + .external-agents-grid { margin-block-start: 12px; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
     .external-agent-card {
-        --agent-tone: #0d9488;
         display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%;
         overflow: hidden; padding: 16px; border-radius: var(--panel-radius); background: var(--group-bg);
         animation: agentCardEnter var(--motion-base) ease-out both; animation-delay: min(120ms, calc(var(--stagger, 0) * 20ms));
     }
-    .external-agent-card[data-agent='codex'] { --agent-tone: #0d9488; }
-    .external-agent-card[data-agent='claude_code'] { --agent-tone: #c96442; }
-    .external-agent-card[data-agent='antigravity'] { --agent-tone: #4f46e5; }
-    .external-agent-card[data-agent='opencode'] { --agent-tone: #6366f1; }
-    .external-agent-card[data-agent='dsh'] { --agent-tone: #4d6bfe; }
-    .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #0284c7; }
-    .external-agent-card[data-agent='kimi_code'] { --agent-tone: #0891b2; }
-    .external-agent-card[data-agent='qwen_code'] { --agent-tone: #7c3aed; }
-    .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #2563eb; }
-    .external-agent-card[data-agent='goose'] { --agent-tone: #d97706; }
     .external-agent-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
-    .agent-monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none; background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent); color: var(--agent-tone, #0d9488); border: 1px solid color-mix(in srgb, var(--agent-tone, #0d9488) 22%, transparent); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .agent-monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none; background: color-mix(in srgb, var(--agent-tone) 14%, transparent); color: var(--agent-tone); border: 1px solid color-mix(in srgb, var(--agent-tone) 22%, transparent); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
     .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
     .external-agent-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
     .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; overflow-wrap: anywhere; min-width: 0; }
@@ -1327,10 +1302,10 @@
     .quota-buckets { display: flex; flex-wrap: wrap; gap: 4px; }
     .bucket-pill { font-size: .7rem; padding: 1px 7px; border-radius: 999px; color: var(--muted); background: color-mix(in srgb, var(--border) 38%, transparent); }
     .external-agent-usage-bar { height: 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 65%, transparent); overflow: hidden; }
-    .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone, #0d9488)), color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone)), color-mix(in srgb, var(--quota-fill, var(--agent-tone)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
     .external-agent-install {
         display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 12px;
-        border-radius: var(--field-radius); background: var(--input-bg);
+        border-radius: var(--field-radius); background: var(--surface-subtle);
     }
     .external-agent-install code {
         flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -1367,19 +1342,19 @@
     .external-model-btn { display: grid; gap: 2px; width: 100%; padding: 7px 10px; border: 0; border-radius: inherit; background: transparent; box-shadow: none; color: inherit; text-align: start; cursor: pointer; }
     .external-model-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .external-model-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-    .external-model-check { color: var(--agent-tone, #0d9488); font-size: .78rem; font-weight: 700; flex: none; }
+    .external-model-check { color: var(--agent-tone); font-size: .78rem; font-weight: 700; flex: none; }
     .external-model-main strong { font-size: .8125rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .external-model-btn[data-selected] .external-model-main strong { font-weight: 600; color: var(--content); }
     .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); flex: none; }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
     .external-models-count { margin: 6px 2px 0; font-size: .72rem; }
     .external-profile-bar { border-top: 1px solid var(--row-divider); padding-top: 4px; }
-    .external-profile-bar button { width: 100%; justify-content: space-between; font-size: 14px; min-height: 36px; }
+    .external-profile-bar button { width: 100%; justify-content: space-between; font-size: var(--text-panel); min-height: 36px; }
     .external-profile-editor, .external-profile-editor fieldset { display: grid; min-width: 0; gap: 12px; padding: 0; border: 0; margin: 0; }
-    .external-profile-editor p { margin: 0; line-height: 1.5; font-size: 14px; }
-    .external-profile-editor label { display: grid; gap: 6px; font-size: 14px; font-weight: 500; color: var(--content); }
+    .external-profile-editor p { margin: 0; line-height: 1.5; font-size: var(--text-panel); }
+    .external-profile-editor label { display: grid; gap: 6px; font-size: var(--text-panel); font-weight: 500; color: var(--content); }
     .external-profile-editor input, .external-profile-editor textarea {
-        width: 100%; min-width: 0; font: 13px/1.5 var(--font-code, monospace); min-height: 38px;
+        width: 100%; min-width: 0; font: var(--text-detail)/1.5 var(--font-code, monospace); min-height: 38px;
         background: var(--input-bg); border-radius: var(--field-radius); resize: vertical;
     }
     /* Keep one argument / variable per visual line while editing. */
@@ -1394,30 +1369,8 @@
     .external-profile-actions [role=status] { color: var(--success); font-weight: 500; }
     @media (max-width: 760px), (pointer: coarse) {
         .external-profile-bar button, .external-profile-editor button, .external-profile-editor input { min-height: 44px; }
-        .external-profile-editor input, .external-profile-editor textarea { font-size: 16px; }
+        .external-profile-editor input, .external-profile-editor textarea { font-size: max(16px, 1rem); }
         .external-profile-editor { scroll-margin-block-end: var(--mobile-navigation-clearance, 8px); }
-    }
-    :global(:root[data-appearance='dark']) .external-agent-card, :global(:root[data-appearance='dark']) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='dsh'] { --agent-tone: #7c94ff; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #38bdf8; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='kimi_code'] { --agent-tone: #22d3ee; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='qwen_code'] { --agent-tone: #c084fc; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #60a5fa; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='goose'] { --agent-tone: #fbbf24; }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .external-agent-card, :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='dsh'] { --agent-tone: #7c94ff; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='cursor_agent'] { --agent-tone: #38bdf8; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='kimi_code'] { --agent-tone: #22d3ee; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='qwen_code'] { --agent-tone: #c084fc; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='copilot_cli'] { --agent-tone: #60a5fa; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='goose'] { --agent-tone: #fbbf24; }
     }
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }

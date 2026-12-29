@@ -1163,7 +1163,7 @@
     <string name="conversation_pin">Pin</string>
     <string name="conversation_unpin">Unpin</string>
     <string name="conversation_archive">Archive</string>
-    <string name="conversation_unarchive">Unarchive</string>
+    <string name="conversation_unarchive">Move out of archive</string>
     <string name="conversations_filter">Filter conversations</string>
     <string name="conversations_section_recent">Recent conversations</string>
     <string name="conversations_section_pinned">Pinned</string>

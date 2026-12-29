@@ -280,7 +280,7 @@ struct MacDataManagementView: View {
             HStack(alignment: .top, spacing: 14) {
                 Image(systemName: "arrow.counterclockwise.circle.fill")
                     .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(MacDesignColor.warning)
                     .frame(width: 46, height: 46)
                     .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 

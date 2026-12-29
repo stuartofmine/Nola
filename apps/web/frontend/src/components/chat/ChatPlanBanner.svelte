@@ -93,7 +93,7 @@
         border-radius: 18px;
         background: var(--dialog-bg, var(--surface));
         box-shadow: var(--dialog-shadow);
-        font-size: 12.5px;
+        font-size: var(--text-detail);
     }
     .plan-banner-head {
         display: flex;
@@ -112,14 +112,14 @@
         min-height: 28px;
         min-width: 0;
         padding: 3px 10px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         border-radius: 6px;
     }
     .plan-banner-steps {
         margin: 0;
         padding-inline-start: 18px;
         color: var(--content);
-        font-size: 13.5px;
+        font-size: var(--text-panel);
         line-height: 1.55;
     }
     .plan-banner-steps.expanded {
@@ -129,12 +129,12 @@
     }
     .plan-more-hint {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
     .plan-banner-markdown {
         color: var(--content);
-        font-size: 13.5px;
+        font-size: var(--text-panel);
         line-height: 1.55;
         max-height: 260px;
         overflow-y: auto;

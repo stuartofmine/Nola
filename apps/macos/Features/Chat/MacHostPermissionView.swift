@@ -247,7 +247,7 @@ struct MacHostPermissionCard: View {
                             .accessibilityIdentifier("chat.permission.guidance.input")
                             .disabled(instructionComposer.isSending || isResolving)
                         if let error = instructionComposer.error ?? instructionComposer.validationError(request: request) {
-                            Text(error).font(.caption).foregroundStyle(.red)
+                            Text(error).font(.caption).foregroundStyle(MacDesignColor.danger)
                         }
                         Button(String(localized: "Send guidance", table: "Chat")) {
                             Task { await instructionComposer.submit(request: request, send: provideInstruction) }

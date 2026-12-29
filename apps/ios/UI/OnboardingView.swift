@@ -74,7 +74,7 @@ struct OnboardingView: View {
                 Image(systemName: symbol).font(.title3)
                     .foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 36, height: 36)
-                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10))
+                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_control))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: section == .host ? String(localized: "chat.setup.host") : section.title)
                         .font(.body.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)

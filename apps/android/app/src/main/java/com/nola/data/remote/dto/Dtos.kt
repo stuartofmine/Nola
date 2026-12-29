@@ -98,8 +98,13 @@ data class ExecutionBackendDto(
     @SerialName("default_reasoning_effort") val defaultReasoningEffort: String? = null,
     val capabilities: ExecutionBackendCapabilitiesDto = ExecutionBackendCapabilitiesDto(),
     val models: List<ExecutionBackendModelDto> = emptyList(),
+    @SerialName("enabled_model_ids") val enabledModelIds: List<String> = emptyList(),
     @SerialName("usage_quota") val usageQuota: ExecutionBackendUsageQuotaDto? = null,
 ) {
+    /** Every model, with the ones enabled on the computer first. */
+    val modelChoices: List<ExecutionBackendModelDto>
+        get() = models.sortedBy { it.id !in enabledModelIds }
+
     val availabilityState: ExecutionBackendAvailability
         get() = if (policyDenied || availability == "policy_denied") {
             ExecutionBackendAvailability.Unavailable

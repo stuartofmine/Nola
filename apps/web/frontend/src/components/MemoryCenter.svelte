@@ -171,6 +171,7 @@
     {/if}
 </section>
 <style>
+    .memory-center { border-color: transparent; background: var(--group-bg); box-shadow: none; }
     .memory-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
     .memory-heading { display: grid; gap: 4px; flex: 1 1 240px; min-width: 0; } .memory-heading h2 { margin: 0; font-size: 1.0625rem; }
     .memory-heading p { font-size: .9375rem; line-height: 1.5; text-wrap: pretty; }
@@ -181,15 +182,15 @@
     article { gap: 2px; }
     .memory-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
     .memory-row .memory-content { flex: 1; min-width: 0; padding-top: 4px; }
-    .memory-facts { font-size: 12.5px; }
+    .memory-facts { font-size: var(--text-detail); }
     .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
     @media (max-width: 560px) { .memory-center .memory-filters { grid-template-columns: minmax(0, 1fr); } .memory-actions :global(button) { flex: 1 1 auto; } }
     select { width: 100%; min-width: 0; box-sizing: border-box; } section { overflow-wrap: anywhere; }
     article { border-top: 1px solid var(--row-divider); padding-top: 10px; overflow-wrap: anywhere; }
     .memory-content { white-space: pre-wrap; user-select: text; line-height: 1.6; max-width: 65ch; } p { margin: 0; }
     .empty-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-    .consolidate-notice { padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--hairline); font-size: 13px; }
+    .consolidate-notice { padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--hairline); font-size: var(--text-detail); }
     .core-profile-card { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--field-radius); background: var(--glass-track-bg); }
-    .core-profile-hint { font-size: 14px; color: var(--content); }
-    .core-profile-list { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; font-size: 14px; line-height: 1.55; }
+    .core-profile-hint { font-size: var(--text-panel); color: var(--content); }
+    .core-profile-list { margin: 0; padding-inline-start: 18px; display: grid; gap: 6px; font-size: var(--text-panel); line-height: 1.55; }
 </style>

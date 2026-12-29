@@ -266,7 +266,7 @@ struct MacInspectorWorkingContextView: View {
             if let accessErrorMessage {
                 Text(accessErrorMessage)
                     .font(.caption2)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(MacDesignColor.danger)
             }
 
             LazyVGrid(

@@ -2057,6 +2057,35 @@ pub unsafe extern "C" fn nola_core_estimate_json_tokens(json_ptr: *const u8, jso
     ffi_catch_usize(|| unsafe { parse_json_slice(json_ptr, json_len) }.map_or(0, |v| estimate_continuation_item_tokens(&v)))
 }
 
+/// The Markdown a client gives to its parser. `live` is true while the reply is arriving.
+/// Null means the text can be used as it is. Free the result with `nola_core_free_c_string`.
+/// # Safety
+/// `text` must point to `len` readable bytes, or be null.
+#[no_mangle]
+pub unsafe extern "C" fn nola_core_markdown(text: *const u8, len: usize, live: bool) -> *mut c_char {
+    use nola_types::markdown::{live_markdown, readable_emphasis};
+    if text.is_null() { return std::ptr::null_mut(); }
+    std::panic::catch_unwind(|| {
+        let source = std::str::from_utf8(unsafe { std::slice::from_raw_parts(text, len) }).ok()?;
+        let shown = if live { live_markdown(source) } else { source.to_owned() };
+        let readable = readable_emphasis(&shown);
+        if readable == source { return None; }
+        CString::new(readable.into_owned()).ok().map(CString::into_raw)
+    }).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
+/// How many bytes of the waiting reply text to show in this frame. See `nola_types::reveal`.
+/// # Safety
+/// `waiting` must point to `len` readable bytes and `carry` to a double. Both may be null.
+#[no_mangle]
+pub unsafe extern "C" fn nola_core_reveal_step(waiting: *const u8, len: usize, elapsed: f64, quiet: f64, carry: *mut f64) -> usize {
+    if waiting.is_null() || carry.is_null() { return len; }
+    ffi_catch_usize(|| {
+        let Ok(text) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(waiting, len) }) else { return len };
+        nola_types::reveal::reveal_step(text, elapsed, quiet, unsafe { &mut *carry })
+    })
+}
+
 pub struct NolaCoreAgentTurn { inner: crate::core_agent_turn::CoreAgentTurnPump }
 
 #[no_mangle]

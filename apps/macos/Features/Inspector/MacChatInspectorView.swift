@@ -107,7 +107,7 @@ struct MacChatInspector: View {
             switch self { case .task: String(localized: "Task"); case .artifacts: String(localized: "Artifacts"); case .context: String(localized: "Context") }
         }
         var icon: String {
-            switch self { case .task: "nola-progress"; case .artifacts: "nola-artifacts"; case .context: "nola-file" }
+            switch self { case .task: NolaConcept.tasks.asset; case .artifacts: NolaConcept.artifacts.asset; case .context: NolaConcept.context.asset }
         }
         var symbol: String {
             switch self { case .task: "checklist"; case .artifacts: "doc.on.doc"; case .context: "tray.full" }

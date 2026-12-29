@@ -10,20 +10,9 @@ use nola_store::Store;
 use nola_types::now_ms;
 use serde_json::json;
 
+use super::output::{facts, heading, localized, say, say_with, table, text};
 use crate::orchestrator::ExternalAgentOrchestrator;
 use crate::verify_runtime::list_nodes;
-
-const AGENT_USAGE: &str = "Usage:\n  \
-    nola agent status [--json]\n  \
-    nola agent bots [--json]\n  \
-    nola agent experts [--json]\n  \
-    nola agent templates [--json]\n  \
-    nola agent rooms [--json]\n  \
-    nola agent room-show <room_id> [--json]\n  \
-    nola agent room-create --name <name> [--experts <id1,id2>] [--workspace <path>] [--json]\n  \
-    nola agent orch [--conversation <id>] [--json]\n  \
-    nola agent orch-diff <work_id> [--json]\n  \
-    nola agent orch-cancel <run_id> [--json]";
 
 pub(super) fn handle_agent_cmd(
     store: &Store,
@@ -44,7 +33,7 @@ pub(super) fn handle_agent_cmd(
 
     match sub {
         "help" | "--help" | "-h" => {
-            println!("{AGENT_USAGE}");
+            print!("{}", super::help::command("agent", crate::tui::i18n::TuiLocale::detect()).unwrap_or_default());
             Ok(0)
         }
         "status" => {
@@ -72,12 +61,14 @@ pub(super) fn handle_agent_cmd(
             if out_json {
                 println!("{summary}");
             } else {
-                println!("Multi-Agent & Cross-Network Overview");
-                println!("  Bots                : {}", bots.len());
-                println!("  Experts             : {experts_count}");
-                println!("  Agent Rooms         : {rooms_count}");
-                println!("  Orchestration Runs  : {}", orch_runs.len());
-                println!("  Verify Nodes Online : {online_nodes}/{}", nodes.len());
+                heading("Bots, experts and rooms");
+                facts(&[
+                    ("Bots", bots.len().to_string()),
+                    ("Experts", experts_count.to_string()),
+                    ("Rooms", rooms_count.to_string()),
+                    ("External agent runs", orch_runs.len().to_string()),
+                    ("Test computers online", format!("{online_nodes}/{}", nodes.len())),
+                ]);
             }
             Ok(0)
         }
@@ -86,18 +77,12 @@ pub(super) fn handle_agent_cmd(
             if out_json {
                 println!("{}", json!({ "bots": bots, "count": bots.len() }));
             } else if bots.is_empty() {
-                println!("No Bots configured yet.");
+                println!("{}", say("No bots yet. Create one on the Bots page of the app."));
             } else {
-                println!("{:<24} {:<20} {:<10} {:<16}", "ID", "NAME", "MOBILE", "BACKEND");
-                for b in &bots {
-                    println!(
-                        "{:<24} {:<20} {:<10} {:<16}",
-                        b.id,
-                        b.name,
-                        if b.mobile_accessible { "yes" } else { "no" },
-                        b.execution_backend.as_deref().unwrap_or("nola")
-                    );
-                }
+                table(&["ID", "NAME", "BACKEND", "MOBILE"], &bots.iter().map(|b| vec![
+                    b.id.clone(), b.name.clone(), b.execution_backend.clone().unwrap_or_else(|| "nola".into()),
+                    say(if b.mobile_accessible { "yes" } else { "no" }).to_owned(),
+                ]).collect::<Vec<_>>());
             }
             Ok(0)
         }
@@ -109,18 +94,12 @@ pub(super) fn handle_agent_cmd(
             } else {
                 let experts = val["experts"].as_array().cloned().unwrap_or_default();
                 if experts.is_empty() {
-                    println!("No Experts configured.");
+                    println!("{}", say("No experts yet."));
                 } else {
-                    println!("{:<24} {:<22} {:<16} {:<18}", "ID", "NAME", "BACKEND", "MODEL");
-                    for ex in &experts {
-                        println!(
-                            "{:<24} {:<22} {:<16} {:<18}",
-                            ex["id"].as_str().unwrap_or(""),
-                            ex["name"].as_str().unwrap_or(""),
-                            ex["execution_backend"].as_str().unwrap_or("nola"),
-                            ex["model_override"].as_str().unwrap_or("inherit")
-                        );
-                    }
+                    table(&["ID", "NAME", "BACKEND", "MODEL"], &experts.iter().map(|ex| vec![
+                        text(&ex["id"], ""), localized(ex, "name"), text(&ex["execution_backend"], "nola"),
+                        text(&ex["model_override"], say("as in the chat")),
+                    ]).collect::<Vec<_>>());
                 }
             }
             Ok(0)
@@ -133,15 +112,9 @@ pub(super) fn handle_agent_cmd(
                 println!("{val}");
             } else {
                 let list = val["role_templates"].as_array().cloned().unwrap_or_default();
-                for tpl in &list {
-                    println!(
-                        "- {} ({}) [backend={}] — {}",
-                        tpl["id"].as_str().unwrap_or(""),
-                        tpl["name"].as_str().unwrap_or(""),
-                        tpl["recommended_backend"].as_str().unwrap_or("nola"),
-                        tpl["description"].as_str().unwrap_or("")
-                    );
-                }
+                table(&["ID", "NAME", "BACKEND", "DESCRIPTION"], &list.iter().map(|tpl| vec![
+                    text(&tpl["id"], ""), text(&tpl["name"], ""), text(&tpl["recommended_backend"], "nola"), text(&tpl["description"], ""),
+                ]).collect::<Vec<_>>());
             }
             Ok(0)
         }
@@ -153,18 +126,11 @@ pub(super) fn handle_agent_cmd(
             } else {
                 let rooms = val["rooms"].as_array().cloned().unwrap_or_default();
                 if rooms.is_empty() {
-                    println!("No Agent Rooms found.");
+                    println!("{}", say("No rooms yet."));
                 } else {
-                    println!("{:<28} {:<24} {:<10}", "ROOM ID", "NAME", "EXPERTS");
-                    for r in &rooms {
-                        let count = r["participant_expert_ids"].as_array().map_or(0, Vec::len);
-                        println!(
-                            "{:<28} {:<24} {:<10}",
-                            r["id"].as_str().unwrap_or(""),
-                            r["name"].as_str().unwrap_or(""),
-                            count
-                        );
-                    }
+                    table(&["ID", "NAME", "EXPERTS"], &rooms.iter().map(|r| vec![
+                        text(&r["id"], ""), text(&r["name"], ""), r["participant_expert_ids"].as_array().map_or(0, Vec::len).to_string(),
+                    ]).collect::<Vec<_>>());
                 }
             }
             Ok(0)
@@ -186,19 +152,12 @@ pub(super) fn handle_agent_cmd(
                 return Err(format!("agent room '{rid}' not found"));
             } else {
                 let rm = val.get("room").unwrap_or(&val);
-                println!("Room ID   : {}", rm["id"].as_str().unwrap_or(rid));
-                println!("Name      : {}", rm["name"].as_str().unwrap_or(""));
-                println!("Revision  : {}", val["revision"]);
-                if let Some(parts) = rm["participants"].as_array() {
-                    println!("Participants ({}):", parts.len());
-                    for p in parts {
-                        println!(
-                            "  - {} ({}) active={}",
-                            p["display_name"].as_str().unwrap_or(""),
-                            p["agent_id"].as_str().unwrap_or(""),
-                            p["active"]
-                        );
-                    }
+                facts(&[("Room", text(&rm["id"], rid)), ("Name", text(&rm["name"], "")), ("Revision", val["revision"].to_string())]);
+                if let Some(parts) = rm["participants"].as_array().filter(|parts| !parts.is_empty()) {
+                    println!();
+                    table(&["ID", "NAME", "ACTIVE"], &parts.iter().map(|p| vec![
+                        text(&p["agent_id"], ""), text(&p["display_name"], ""), say(if p["active"] == true { "yes" } else { "no" }).to_owned(),
+                    ]).collect::<Vec<_>>());
                 }
             }
             Ok(0)
@@ -251,11 +210,7 @@ pub(super) fn handle_agent_cmd(
                 println!("{val}");
             } else {
                 let rm = val.get("room").unwrap_or(&val);
-                println!(
-                    "Created Agent Room '{}' (id: {})",
-                    rm["name"].as_str().unwrap_or(&name),
-                    rm["id"].as_str().unwrap_or("")
-                );
+                println!("{}", say_with("Created the room “{name}” ({id}).", &[("{name}", &text(&rm["name"], &name)), ("{id}", &text(&rm["id"], ""))]));
             }
             Ok(0)
         }
@@ -282,17 +237,11 @@ pub(super) fn handle_agent_cmd(
             if out_json {
                 println!("{}", json!({ "runs": runs, "count": runs.len() }));
             } else if runs.is_empty() {
-                println!("No External Agent Orchestration runs found.");
+                println!("{}", say("No runs of external agents yet."));
             } else {
-                println!("{:<32} {:<14} {:<16}", "RUN ID", "STATUS", "BACKEND");
-                for r in &runs {
-                    println!(
-                        "{:<32} {:<14} {:<16}",
-                        r["id"].as_str().or_else(|| r["run_id"].as_str()).unwrap_or(""),
-                        r["status"].as_str().unwrap_or(""),
-                        r["backend"].as_str().unwrap_or("mixed")
-                    );
-                }
+                table(&["ID", "STATUS", "BACKEND"], &runs.iter().map(|r| vec![
+                    r["id"].as_str().or_else(|| r["run_id"].as_str()).unwrap_or("").to_owned(), text(&r["status"], ""), text(&r["backend"], "mixed"),
+                ]).collect::<Vec<_>>());
             }
             Ok(0)
         }
@@ -306,13 +255,10 @@ pub(super) fn handle_agent_cmd(
             if out_json {
                 println!("{}", serde_json::to_value(&report).unwrap_or_else(|_| json!({})));
             } else {
-                println!("Work ID : {}", report.work_id);
-                println!("Branch  : {}", report.branch.as_deref().unwrap_or("-"));
-                if !report.diff_stat.is_empty() {
-                    println!("{}", report.diff_stat);
-                }
-                if !report.diff_patch.is_empty() {
-                    println!("{}", report.diff_patch);
+                facts(&[("Work", report.work_id.clone()), ("Branch", report.branch.clone().unwrap_or_else(|| "-".into()))]);
+                if report.diff_stat.is_empty() && report.diff_patch.is_empty() { println!("{}", say("No changes.")); }
+                for part in [&report.diff_stat, &report.diff_patch].into_iter().filter(|part| !part.is_empty()) {
+                    println!("\n{}", crate::tui::strip_untrusted_terminal_escapes(part));
                 }
             }
             Ok(0)
@@ -327,7 +273,7 @@ pub(super) fn handle_agent_cmd(
             if out_json {
                 println!("{val}");
             } else {
-                println!("Cancelled orchestration run {run_id}.");
+                println!("{}", say_with("Cancelled the run {id}.", &[("{id}", run_id)]));
             }
             Ok(0)
         }

@@ -299,7 +299,7 @@ struct ChatBubble: View {
 
     private func sourceReferenceCards(_ references: [ChatSourceReference]) -> some View {
         let unique = ChatSourceReference.bibliography(references)
-        let cardShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let cardShape = RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Image(systemName: "doc.text.magnifyingglass").font(.caption2.weight(.medium))
@@ -382,7 +382,7 @@ struct ChatBubble: View {
         disabled: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
         return Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: iconName)
@@ -586,8 +586,8 @@ struct ChatBubble: View {
             }
         }
         .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(tint.opacity(0.18), lineWidth: 0.5) }
+        .background(tint.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous).stroke(tint.opacity(0.18), lineWidth: 0.5) }
     }
 
     @ViewBuilder private func compactionSource(_ link: IOSCompactionSourceLink) -> some View {
@@ -974,7 +974,7 @@ struct ChatBubble: View {
                             Text("“\(preview)”").font(.caption).foregroundStyle(.secondary).lineLimit(3)
                         }
                     }
-                    .padding(11).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(11).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                     .nolaDisclosureTransition()
                 }
             }

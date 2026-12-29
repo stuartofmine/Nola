@@ -102,7 +102,7 @@
 <style>
     .connections { display: grid; gap: 20px; min-width: 0; }
     .integrations { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-    .integrations > h3 { font-size: var(--text-section); font-weight: 600; margin: 0; padding-inline: 4px; }
+    .integrations > h3 { font-size: var(--text-section); font-weight: 600; margin: 0;  }
     .integration-list {
         display: grid; grid-template-columns: minmax(0, 1fr); align-items: start;
         background: var(--group-bg); border-radius: var(--panel-radius); overflow-wrap: anywhere;

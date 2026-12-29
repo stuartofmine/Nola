@@ -372,20 +372,9 @@ nonisolated struct AppleReplyAttribution: Codable, Hashable, Sendable {
     }
 
     static func displayBackendName(_ backendID: String) -> String {
-        switch backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "codex": return "Codex"
-        case "antigravity", "antigravity_cli", "antigravity-cli", "agy": return "Antigravity CLI"
-        case "claude_code", "claude-code", "claude": return "Claude Code"
-        case "opencode", "open_code", "open-code": return "OpenCode"
-        case "dsh", "deepseek_harness", "deepseek-harness": return "DeepSeek Harness"
-        case "cursor_agent", "cursor-agent", "cursor_cli", "cursor-cli", "cursor": return "Cursor Agent"
-        case "kimi_code", "kimi-code", "kimi", "kimi_cli", "kimi-cli": return "Kimi Code"
-        case "qwen_code", "qwen-code", "qwen": return "Qwen Code"
-        case "copilot_cli", "copilot-cli", "github_copilot", "copilot": return "GitHub Copilot CLI"
-        case "goose", "goose_cli", "goose-cli": return "Goose"
-        case "nola", "": return "Nola"
-        default: return backendID
-        }
+        if let agent = NolaExternalAgent.find(backendID) { return agent.name }
+        let id = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return id.isEmpty || id == "nola" ? "Nola" : backendID
     }
 
     static func resolve(
@@ -667,7 +656,7 @@ struct AppleBotContextDisclosure: View {
                             }
                             if !snapshot.unreadable.isEmpty {
                                 (Text("bot_context_failed") + Text(verbatim: " · " + snapshot.unreadable.joined(separator: ", ")))
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(Color("NolaWarning"))
                             }
                             Text(verbatim: snapshot.text)
                                 .font(.system(.caption, design: .monospaced))

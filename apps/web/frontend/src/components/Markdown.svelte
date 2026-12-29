@@ -28,7 +28,7 @@
     import { genericLinkLabels } from '../lib/corePresentationPolicy';
     import { locale, t } from '../lib/i18n';
     import { StreamingMarkdownCache, highlightCode, inlineText, isInlineReferenceLink, renderMathExpression, serializeTableToMarkdown } from '../lib/markdown';
-    import { STREAMING_TEXT_SELECTION, captureTextSelection } from '../lib/streamingText';
+    import { STREAMING_TEXT_SELECTION, captureTextSelection, hasTextSelection } from '../lib/streamingText';
     import { pushToast } from '../lib/toast';
     import StreamingText from './StreamingText.svelte';
 
@@ -65,15 +65,14 @@
         const script = detectProseScript(nodes); proseScriptCache.set(nodes, script); return script ?? undefined;
     }
     function preserveSelection() {
-        if (selectionQueued || !container) return;
-        const sel = container.ownerDocument.getSelection();
-        if (!sel || sel.isCollapsed) return;
+        if (selectionQueued || !container || !hasTextSelection()) return;
         const restore = captureTextSelection(container);
         if (!restore) return;
         selectionQueued = true; void tick().then(() => { selectionQueued = false; restore(); });
     }
     setContext(STREAMING_TEXT_SELECTION, preserveSelection);
-    let wasStreaming = untrack(() => streaming);
+    let wasStreaming = untrack(() => streaming), streamed = $state(untrack(() => streaming));
+    $effect.pre(() => { if (streaming) streamed = true; });
     $effect.pre(() => { source; if (streaming || wasStreaming) preserveSelection(); wasStreaming = streaming; });
 
     const cache = new StreamingMarkdownCache();
@@ -262,7 +261,7 @@
     {/each}
 {/snippet}
 
-<div class="markdown" class:prose bind:this={container}>{@render renderBlocks(snapshot.blocks, streaming, 'b', snapshot.stableBlocks.length)}{#if copyNotice}<p class="sr-only copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
+<div class="markdown" class:prose class:streamed bind:this={container}>{@render renderBlocks(snapshot.blocks, streaming, 'b', snapshot.stableBlocks.length)}{#if copyNotice}<p class="sr-only copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
 
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }
@@ -283,9 +282,10 @@
     .markdown > :global(:first-child), blockquote > :global(:first-child), .markdown :global(li > div > p:first-child) { margin-top: 0; }
     .markdown > :global(:last-child), blockquote > :global(:last-child), .markdown :global(li > div > p:last-child) { margin-bottom: 0; }
     .markdown :global(p) { margin: 14px 0; }
-    .markdown :global(p:not([data-live])) { text-wrap: pretty; }
+    /* Text someone watched arrive keeps its line breaks. Balancing it afterwards moves words already read. */
+    .markdown:not(.streamed) :global(p) { text-wrap: pretty; }
     .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-weight: 650; margin: 1.45em 0 .4em; }
-    .markdown :global(:is(h1, h2, h3, h4, h5, h6):not([data-live])) { text-wrap: balance; }
+    .markdown:not(.streamed) :global(:is(h1, h2, h3, h4, h5, h6)) { text-wrap: balance; } .markdown.streamed :global(:is(h1, h2, h3, h4, h5, h6)) { text-wrap: wrap; }
     .markdown :global(h1) { font-size: 1.48em; line-height: 1.22; letter-spacing: -0.024em; }
     .markdown :global(h2) { font-size: 1.26em; line-height: 1.28; letter-spacing: -0.018em; }
     .markdown :global(h3) { font-size: 1.12em; line-height: 1.34; letter-spacing: -0.012em; }
@@ -295,18 +295,18 @@
     .markdown :global(a.markdown-image-link) { display: inline-block; max-width: 100%; text-decoration: none; }
     .markdown :global(img.markdown-image) { display: block; max-width: 100%; max-height: 480px; width: auto; height: auto; border-radius: 10px; border: 1px solid var(--border); margin: 6px 0; object-fit: contain; }
     .markdown :global(ul), .markdown :global(ol) { padding-inline-start: 1.65em; margin: .65em 0; } .markdown :global(li) { margin: .3em 0; padding-inline-start: .15em; }
-    .markdown :global(:is(ul, ol):not([data-live]) li) { text-wrap: pretty; }
+    .markdown:not(.streamed) :global(li) { text-wrap: pretty; }
     li.task { list-style: none; display: flex; align-items: baseline; gap: .55em; } .task input { width: auto; margin: 0; }
     blockquote { position: relative; margin: 14px 0; padding: 10px 14px 10px 17px; border-radius: 8px; border: none; background: color-mix(in srgb, var(--content) 3%, transparent); color: var(--muted); }
     blockquote::before { content: ''; position: absolute; left: 4px; top: 6px; bottom: 6px; width: 3px; border-radius: 999px; background: color-mix(in srgb, var(--info) 78%, transparent); }
     .markdown :global(:not(pre) > code) { font-family: var(--font-code); font-size: .865em; font-weight: 450; background: color-mix(in srgb, var(--content) 6%, transparent); border: none; border-radius: 5px; padding: .12em .38em; }
     .code-block { margin: 1em 0; border: 1px solid color-mix(in srgb, var(--content) 10%, transparent); border-radius: 10px; background: var(--md-code-bg); overflow: hidden; contain: layout style paint; }
     .code-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 36px; padding: 3px 10px 3px 12px; background: color-mix(in srgb, var(--content) 4%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--content) 8%, transparent); font-size: .85em; color: var(--muted); }
-    .code-header > span { margin-inline-end: auto; max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10.5px; font-weight: 600; line-height: 1.2; text-transform: uppercase; letter-spacing: 0.05em; padding: 2.5px 7px; border-radius: 999px; background: color-mix(in srgb, var(--content) 6%, transparent); color: var(--muted); }
+    .code-header > span { margin-inline-end: auto; max-width: 60%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-micro); font-weight: 600; line-height: 1.2; text-transform: uppercase; letter-spacing: 0.05em; padding: 2.5px 7px; border-radius: 999px; background: color-mix(in srgb, var(--content) 6%, transparent); color: var(--muted); }
     .code-header button, .table-header button, .table-modal-head button { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .code-header button[aria-pressed="true"] { color: var(--content); background: var(--composer-pill-hover-bg); }
     .code-header button.copied, .table-header button.copied, .table-modal-head button.copied { color: var(--success); }
-    pre { margin: 0; padding: 12px; overflow: auto; max-height: 480px; white-space: pre; word-break: normal; overflow-wrap: normal; line-height: 1.5; tab-size: 4; background: transparent; }
+    pre { margin: 0; padding: 12px; overflow-x: auto; white-space: pre; word-break: normal; overflow-wrap: normal; line-height: 1.5; tab-size: 4; background: transparent; }
     .markdown pre code { font-family: var(--font-code); font-size: 0.8125rem; line-height: 1.55; padding: 0; background: none; border: 0; border-radius: 0; white-space: pre; word-break: normal; overflow-wrap: normal; }
     .markdown pre.wrapped, .markdown pre.wrapped code { white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; }
     .markdown :global(.tok-kw) { color: var(--tok-kw); } .markdown :global(.tok-str) { color: var(--tok-str); } .markdown :global(.tok-num) { color: var(--tok-num); }
@@ -315,7 +315,7 @@
     .markdown :global(.tok-add) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-add) 11%, transparent); color: var(--tok-add); }
     .markdown :global(.tok-del) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-del) 11%, transparent); color: var(--tok-del); }
     .markdown :global(.tok-hunk) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-hunk) 12%, transparent); color: var(--tok-hunk); font-weight: 600; }
-    .markdown :global(.math-inline) { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', Georgia, 'Times New Roman', serif; font-size: 1.03em; padding: 0 .14em; color: var(--content); white-space: nowrap; }
+    .markdown :global(.math-inline) { line-height: 1; font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', Georgia, 'Times New Roman', serif; font-size: 1.03em; padding: 0 .14em; color: var(--content); overflow-wrap: anywhere; }
     .markdown :global(.math-block) { margin: 1em 0; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--canvas); color: var(--content); font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', Georgia, 'Times New Roman', serif; font-size: 1.12em; line-height: 1.7; text-align: center; overflow-x: auto; }
     .markdown :global(:is(.math-inline, .math-block) :is(sup, sub)) { font-size: .74em; line-height: 0; }
     .markdown :global(.math-frac) { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 .18em; font-size: .92em; line-height: 1.25; text-align: center; }
@@ -326,7 +326,7 @@
     .markdown :global(a.inline-reference:hover), .markdown :global(a.inline-reference:focus-visible) { background: color-mix(in srgb, var(--muted) 22%, transparent); color: var(--content); text-decoration: none; }
     .markdown :global(a.inline-reference strong) { font-weight: 400; }
     .table-card { margin: 1.1em 0; border: 1px solid var(--hairline); border-radius: var(--panel-radius); overflow: hidden; contain: layout style paint; background: var(--surface); box-shadow: var(--surface-shadow); }
-    .table-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 34px; padding: 4px 10px 4px 14px; background: transparent; border-bottom: 1px solid var(--hairline); font-size: 12px; font-weight: 500; color: var(--muted); }
+    .table-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 34px; padding: 4px 10px 4px 14px; background: transparent; border-bottom: 1px solid var(--hairline); font-size: var(--text-caption); font-weight: 500; color: var(--muted); }
     .table-actions { display: flex; align-items: center; gap: 4px; }
     .code-header button:hover, .code-header button:focus-visible, .table-header button:hover, .table-header button:focus-visible, .table-modal-head button:hover, .table-modal-head button:focus-visible { color: var(--content); background: var(--composer-pill-hover-bg); }
     pre:focus-visible, .table-scroll:focus-visible { outline-offset: -2px; }
@@ -345,5 +345,5 @@
     .table-modal-body th { position: sticky; top: 0; z-index: 1; }
     hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; } .copy-notice { margin: 0; }
     @media (pointer: coarse), (max-width: 760px) { .code-header button, .table-header button, .table-modal-head button { width: 44px; min-width: 44px; min-height: 44px; } }
-    @media (max-width: 760px) { .markdown { line-height: 1.8; } .markdown :global(p) { margin: 0.75em 0; } .markdown :global(li) { margin-block: 0.3em; } pre { line-height: 1.6; } th, td { padding: 7px 9px; min-width: 64px; font-size: 13px; } }
+    @media (max-width: 760px) { .markdown { line-height: 1.8; } .markdown :global(p) { margin: 0.75em 0; } .markdown :global(li) { margin-block: 0.3em; } pre { line-height: 1.6; } th, td { padding: 7px 9px; min-width: 64px; font-size: var(--text-detail); } }
 </style>

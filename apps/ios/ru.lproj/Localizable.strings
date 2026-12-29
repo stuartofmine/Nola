@@ -2615,7 +2615,7 @@
 "chat.conversations.pin" = "Закрепить";
 "chat.conversations.unpin" = "Открепить";
 "chat.conversations.archive" = "Архивировать";
-"chat.conversations.unarchive" = "Разархивировать";
+"chat.conversations.unarchive" = "Вернуть из архива";
 "chat.conversations.section.pinned" = "Закреплённые";
 "chat.conversations.section.archived_count" = "Архив (%d)";
 "chat.message.regenerate" = "Сгенерировать заново";

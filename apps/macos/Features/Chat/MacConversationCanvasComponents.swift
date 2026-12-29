@@ -162,7 +162,7 @@ struct MacUserInputCard: View {
 
                 if draft.selectedOptions[question.id] == nil && normalizedText(for: question).unicodeScalars.count > question.maxTextCharacters {
                     Label(String(localized: "Answer is too long. Limit: \(question.maxTextCharacters) characters."), systemImage: "exclamationmark.circle")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(MacDesignColor.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -353,7 +353,7 @@ struct MacExecutionReadinessBanner: View {
                 HStack(spacing: 11) {
                     Image(systemName: issue.symbol)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(MacDesignColor.warning)
                         .frame(width: 28, height: 28)
                         .background(MacDesignColor.warning.opacity(0.10), in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
@@ -929,7 +929,7 @@ struct MacExternalTerminalPanel: View {
                     } label: {
                         Image(systemName: copiedFeedback ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(copiedFeedback ? Color.green : Color.secondary)
+                            .foregroundStyle(copiedFeedback ? MacDesignColor.success : Color.secondary)
                             .frame(width: 26, height: 26)
                     }
                     .buttonStyle(MacInlineIconButtonStyle(size: 26))
@@ -974,7 +974,7 @@ struct MacExternalTerminalPanel: View {
 
             if let errorMessage = errorMessage ?? (connectionLost ? String(localized: "terminal.error") : nil) {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(MacDesignColor.warning)
                     Text(errorMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     Spacer()
                     Button {

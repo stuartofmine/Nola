@@ -111,6 +111,10 @@ pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
             "enabled": !store.get_kv(&skill_disabled_kv_key(&builtin.name))?.is_some_and(|v| v == true), "revision": 1
         }));
     }
+    // The first change to a built-in Skill saves a record for it. It still belongs
+    // after the user's own Skills, in the order of the catalog.
+    let catalog: Vec<String> = builtin_skills().into_iter().map(|skill| skill.name).collect();
+    combined.sort_by_key(|row| builtin_key(row).and_then(|key| catalog.iter().position(|name| name == key)).map_or(0, |at| at + 1));
     Ok(combined)
 }
 

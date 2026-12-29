@@ -161,7 +161,7 @@
         min-height: 34px;
         padding: 0 11px;
         background: transparent;
-        font-size: 13.5px;
+        font-size: var(--text-panel);
         font-weight: 400;
     }
     .plugin-overflow-toggle {
@@ -169,7 +169,7 @@
         padding: 0 11px;
         background: color-mix(in srgb, var(--surface-subtle, var(--panel)) 60%, transparent);
         color: var(--muted);
-        font-size: 12px;
+        font-size: var(--text-caption);
         font-weight: 500;
     }
     .overflow-chevron {
@@ -229,7 +229,7 @@
     small {
         display: block;
         color: var(--muted);
-        font-size: 11px;
+        font-size: var(--text-micro);
     }
     .plugin-badge {
         flex: none;
@@ -240,7 +240,7 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 10.5px;
+        font-size: var(--text-micro);
         font-weight: 600;
         line-height: 1;
         background: var(--surface-subtle, var(--accent-subtle));

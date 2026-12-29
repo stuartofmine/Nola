@@ -200,7 +200,7 @@ struct MacDataCenterView: View {
                 .padding(.top, 5)
                 if attentionSnapshots.isEmpty && attentionWebSources.isEmpty {
                     HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(MacDesignColor.success)
                         Text(macDataCenterText("mac.data_center.health.ready", "All connected sources passed a real read test."))
                             .font(.system(size: 12, weight: .medium))
                         Spacer()
@@ -493,11 +493,11 @@ private struct MacWebDataSourceCard: View {
                                 MacDataContractLine(title: macDataCenterText("mac.data_center.contract.sample", "Redacted Sample"), value: contract.redactedSample)
                             }
                             if let error = contract.errorMessage {
-                                Label(error, systemImage: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(.orange)
+                                Label(error, systemImage: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(MacDesignColor.warning)
                             }
                             if let sourceError = source.lastError, sourceError != contract.errorMessage {
                                 Label(sourceError, systemImage: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 10.5)).foregroundStyle(.red)
+                                    .font(.system(size: 10.5)).foregroundStyle(MacDesignColor.danger)
                                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                             }
                         } else {
@@ -589,7 +589,7 @@ private struct MacDataSourceCard: View {
                     Label(macDataCenterText("mac.data_center.permission.failed", "Access could not be requested. Try again or review Nola in System Settings."), systemImage: "exclamationmark.triangle")
                     Text(permissionError).textSelection(.enabled)
                 }
-                .font(.callout).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                .font(.callout).foregroundStyle(MacDesignColor.warning).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16).padding(.bottom, 12)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("data-source-permission-error-\(snapshot.kind.rawValue)")
@@ -610,7 +610,7 @@ private struct MacDataSourceCard: View {
                                 }
                             }
                             if let error = contract.errorMessage {
-                                Label(error, systemImage: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(.orange)
+                                Label(error, systemImage: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(MacDesignColor.warning)
                             }
                         } else {
                             Text(macDataCenterText("mac.data_center.contract.missing", "No validated contract. Test the connection before using this source."))

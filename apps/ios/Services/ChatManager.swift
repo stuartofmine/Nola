@@ -274,8 +274,9 @@ public final class ChatManager: ObservableObject {
     var permissionOwnerProjectionRunID: String?
     var permissionCommittedModes: [UUID: IOSPermissionMode] = [:]
     var draftPermissionSelection: IOSPermissionMode?
+    /// Chosen for this draft, or else the default from Permissions & Data.
     public var draftPermissionMode: IOSPermissionMode {
-        get { draftPermissionSelection ?? .workspaceAuto }
+        get { draftPermissionSelection ?? container.applicationRuntime.defaultPermissionMode() }
         set { draftPermissionSelection = newValue }
     }
     var permissionObservedIdentity: IOSRemoteSubmissionIdentity?

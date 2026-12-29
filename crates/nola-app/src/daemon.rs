@@ -32,7 +32,7 @@ use nola_store::{
     EventPage, HistoryBoundary, Store, SyncChangeRecord,
     PROTOCOL_VERSION,
 };
-use nola_types::{ new_id, now_ms, sha256_hex, GoalRecord, GoalStatus, MemoryItem, PermissionProfile, Session, };
+use nola_types::{ new_id, now_ms, presentation::ConversationShelf, sha256_hex, GoalRecord, GoalStatus, MemoryItem, PermissionProfile, Session, };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 #[cfg(unix)]
@@ -1169,7 +1169,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let force_refresh = args.bool_any(&["refresh", "force"]).unwrap_or(false);
             let backends = crate::execution_backends::apply_external_agents_policy(
                 store,
-                crate::execution_backends::query_usage(args.str_non_empty(&["backend_id", "id"]), force_refresh),
+                crate::execution_backends::with_saved_choices(
+                    crate::execution_backends::query_usage(args.str_non_empty(&["backend_id", "id"]), force_refresh),
+                ),
             );
             Ok(json!({"backends": backends}))
         },
@@ -1975,6 +1977,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     let settings_json = models.project(store, &row.session, &row.meta, settings_json)
                         .unwrap_or_else(|| "{}".to_owned());
                     let mut session = row.session;
+                    let shelf = ConversationShelf::read(&row.meta, row.last_user_message_at_ms, session.created_at_ms);
                     let is_manual_title = matches!(row.meta.str_any(&["titleSource"]), Some("user" | "manual"));
                     if !is_manual_title
                         && row.last_user_message_at_ms.is_some()
@@ -2001,7 +2004,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         "id": session.id, "title": session.title, "workspace_root": session.workspace_root,
                         "last_user_message_at_ms": row.last_user_message_at_ms,
                         "created_at_ms": session.created_at_ms, "updated_at_ms": session.updated_at_ms,
-                        "isPinned": row.meta.bool_any(&["isPinned"]).unwrap_or(false),
+                        "isPinned": shelf.pinned, "isArchived": shelf.archived, "idleSinceMs": shelf.idle_since_ms,
                         "revision": crate::web_api::session_revision(&row.meta),
                         "configurationRevision": row.meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1),
                         "settings_json": settings_json
@@ -2038,13 +2041,15 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     }
                 }
                 let header_settings = context::settings_with_meta(store, &sess.id, &meta);
+                let last_user = store.last_user_message_at_ms(&sess.id).storage_err()?;
+                let shelf = ConversationShelf::read(&meta, last_user, sess.created_at_ms);
                 return Ok(json!({
                     "id": sess.id, "title": sess.title, "created_at_ms": sess.created_at_ms, "updated_at_ms": sess.updated_at_ms,
                     "revision": crate::web_api::session_revision(&meta),
                     "configuration_revision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1),
                     "settings_json": header_settings,
-                    "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
-                    "isArchived": meta.bool_any(&["isArchived", "is_archived"]).unwrap_or(false),
+                    "isPinned": shelf.pinned, "isArchived": shelf.archived, "idleSinceMs": shelf.idle_since_ms,
+                    "last_user_message_at_ms": last_user,
                     "source_overrides": include_sources.then_some(overrides),
                     "messages": []
                 }));
@@ -2799,12 +2804,13 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if let Some(profile) = effective.val_any(&permissions).or_else(|| effective.get("profile"))
                 .or_else(|| settings.as_ref()?.val_any(&permissions))
             { patch["permissionProfile"] = profile.clone(); }
-            let pin_only = effective.bool_any(&["isPinned", "is_pinned"]).is_some()
+            // Tidying the list must not move the conversation to the top of it.
+            let shelf_only = effective.bool_any(&["isPinned", "is_pinned", "isArchived", "is_archived"]).is_some()
                 && effective.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(
                     key.as_str(), "conversation_id" | "id" | "expected_revision" | "updated_at_ms"
-                        | "patch_json" | "patch" | "isPinned" | "is_pinned" | "type"
+                        | "patch_json" | "patch" | "isPinned" | "is_pinned" | "isArchived" | "is_archived" | "type"
                 )));
-            patch["pinOnly"] = json!(pin_only);
+            patch["shelfOnly"] = json!(shelf_only);
             // A native client names the model by profile, in the selection or in its settings.
             let named = |raw: Option<&Value>| raw.and_then(parse_json_or_val)?.get("modelSelectionID").cloned();
             let requested = match input.get("selection").or_else(|| args.get("selection")) {
@@ -2981,6 +2987,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let expected = pick_u64(&[input, args], &["expected_revision"]);
             crate::product_settings::write(store, key, None, expected, false, now_ms())
         },
+        "assistant_defaults" => Ok(crate::product_settings::assistant_defaults(store)),
+        "assistant_defaults_set" => crate::product_settings::patch_assistant_defaults(store, args, now_ms()),
         "get_conversation_system_sources" | "set_conversation_system_source" => {
             conversation_access::system_sources(store, args, cmd_type == "set_conversation_system_source")
         },
@@ -3389,12 +3397,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let mut smeta = store.get_kv(&sess_meta_key).ok().flatten().unwrap_or_else(
                 || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
             );
-            if let Some(pinned) = patch_obj.get("is_pinned").or_else(|| patch_obj.get("isPinned")).or_else(|| input.get("is_pinned"))
-                .or_else(|| input.get("isPinned")).and_then(|v| v.as_bool())
-            { smeta["isPinned"] = json!(pinned); }
-            if let Some(archived) = patch_obj.get("is_archived").or_else(|| patch_obj.get("isArchived")).or_else(|| input.get("is_archived"))
-                .or_else(|| input.get("isArchived")).and_then(|v| v.as_bool())
-            { smeta["isArchived"] = json!(archived); }
+            let flag = |names: &[&str]| patch_obj.bool_any(names).or_else(|| input.bool_any(names));
+            ConversationShelf::write(&mut smeta, flag(&["is_pinned", "isPinned"]), flag(&["is_archived", "isArchived"]), now_ms());
             let next_rev = smeta.i64_any(&["revision"]).unwrap_or(1) + 1;
             smeta["revision"] = json!(next_rev);
             let _ = store.set_kv(&sess_meta_key, &smeta);

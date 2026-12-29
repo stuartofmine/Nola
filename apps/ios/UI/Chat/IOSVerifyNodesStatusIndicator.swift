@@ -106,7 +106,7 @@ struct IOSVerifyPanel: View {
                         .font(.subheadline.monospacedDigit().weight(.semibold))
                 }
             }
-            .foregroundStyle(nodeFailed ? Color.orange : Color.primary)
+            .foregroundStyle(nodeFailed ? DesignTokens.warningColor : Color.primary)
             .frame(minWidth: 38, minHeight: 34)
             .padding(.horizontal, 3)
             .glassSurface(in: Capsule())
@@ -145,7 +145,7 @@ struct IOSVerifyPanel: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if actionFailed {
                         Label("verify.action_error", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red).font(.subheadline)
+                            .foregroundStyle(DesignTokens.dangerColor).font(.subheadline)
                     }
                     if nodeFailed {
                         Label("verify.unavailable", systemImage: "wifi.exclamationmark")
@@ -323,11 +323,11 @@ struct IOSVerifyPanel: View {
             }
             Spacer()
             Image(systemName: host.invoked ? "bolt.fill" : "checkmark.circle.fill")
-                .foregroundStyle(host.invoked ? Color.orange : Color.green)
+                .foregroundStyle(host.invoked ? DesignTokens.warningColor : DesignTokens.successColor)
                 .accessibilityHidden(true)
         }
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat.verify.host")
     }
@@ -347,10 +347,10 @@ struct IOSVerifyPanel: View {
             Text(node.invoked ? String(localized: "verify.running") :
                     (node.online ? String(localized: "verify.online") : String(localized: "verify.offline")))
                 .font(.caption.weight(.medium))
-                .foregroundStyle(node.invoked ? Color.orange : (node.online ? Color.green : Color.secondary))
+                .foregroundStyle(node.invoked ? DesignTokens.warningColor : (node.online ? DesignTokens.successColor : Color.secondary))
         }
         .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
@@ -428,7 +428,7 @@ struct IOSVerifyPanel: View {
             }
         }
         .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.verify.run")
     }

@@ -127,16 +127,16 @@
 <style>
     .svg-card { min-width: 0; margin: 1em 0; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); }
     .svg-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--canvas); }
-    .svg-badge { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+    .svg-badge { font-size: var(--text-micro); font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
     .svg-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-    .svg-btn { display: inline-grid; place-items: center; padding: 0 6px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); font-size: 12px; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .svg-btn { display: inline-grid; place-items: center; padding: 0 6px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--text-caption); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     @media (pointer: coarse) { .svg-btn { min-width: 44px; min-height: 44px; } }
     .svg-btn:hover, .svg-btn:focus-visible, .svg-btn[aria-pressed='true'] { color: var(--content); background: var(--composer-pill-hover-bg); }
     .svg-btn.copied { color: var(--success); }
     .svg-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
     .svg-stage { overflow: auto; max-height: 680px; }
     iframe { display: block; width: 100%; border: 0; background: transparent; }
-    .svg-code { max-height: 360px; margin: 0; padding: 12px; overflow: auto; white-space: pre; border-top: 1px solid var(--border); font-size: 12.5px; }
+    .svg-code { max-height: 360px; margin: 0; padding: 12px; overflow: auto; white-space: pre; border-top: 1px solid var(--border); font-size: var(--text-detail); }
     .svg-modal { width: min(94vw, 1200px); max-height: 88vh; padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--content); box-shadow: 0 24px 64px rgba(0,0,0,.32); }
     .svg-modal::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(4px); }
     .svg-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); }

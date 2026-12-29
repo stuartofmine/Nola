@@ -2601,7 +2601,7 @@
 "chat.conversations.pin" = "ピン留め";
 "chat.conversations.unpin" = "ピン留めを解除";
 "chat.conversations.archive" = "アーカイブ";
-"chat.conversations.unarchive" = "アーカイブ解除";
+"chat.conversations.unarchive" = "アーカイブを解除";
 "chat.conversations.section.pinned" = "ピン留め済み";
 "chat.conversations.section.archived_count" = "アーカイブ済み (%d)";
 "chat.message.regenerate" = "再生成";
@@ -3199,7 +3199,7 @@
 "chat.image.share" = "共有";
 "chat.image.tap_to_zoom" = "画像をフルスクリーンで表示します";
 "chat.model.unavailable_notice" = "選択したモデルは利用できません。別のモデルを選んで続けてください。チャット履歴は保持されています。";
-"Bots" = "ボット";
+"Bots" = "Bot";
 
 "verify.no_workers" = "連携するデバイスがありません";
 

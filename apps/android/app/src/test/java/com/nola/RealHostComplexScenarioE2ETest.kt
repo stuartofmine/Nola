@@ -2,6 +2,7 @@
 package com.nola
 
 import com.nola.core.AndroidAgentPermissionMode
+import com.nola.domain.model.ConversationShelf
 import com.nola.core.NolaJson
 import com.nola.ui.components.BuiltinToolNames
 import com.nola.ui.screen.chat.commandPreview
@@ -457,12 +458,17 @@ class RealHostComplexScenarioE2ETest {
                 hostUrl, mobileToken, expectedHostId = hostId, clientId = "android-e2e"
             ))
             val initial = pins.read(listOf(remoteConvId)).getValue(remoteConvId)
-            assertTrue(!initial.pinned)
-            pins.set(remoteConvId, initial.revision, true)
+            assertTrue(!initial.shelf.pinned && !initial.shelf.archived)
+            pins.set(remoteConvId, initial.revision, ConversationShelf.Change.pinned(true))
             val pinned = pins.read(listOf(remoteConvId)).getValue(remoteConvId)
-            assertTrue(pinned.pinned)
-            pins.set(remoteConvId, pinned.revision, false)
-            assertTrue(!pins.read(listOf(remoteConvId)).getValue(remoteConvId).pinned)
+            assertTrue(pinned.shelf.pinned)
+            // Pinned and archived exclude each other in Core.
+            pins.set(remoteConvId, pinned.revision, ConversationShelf.Change.archived(true))
+            val filed = pins.read(listOf(remoteConvId)).getValue(remoteConvId)
+            assertTrue(filed.shelf.archived && !filed.shelf.pinned)
+            pins.set(remoteConvId, filed.revision, ConversationShelf.Change.archived(false))
+            val back = pins.read(listOf(remoteConvId)).getValue(remoteConvId)
+            assertTrue(!back.shelf.archived && back.shelf.idleSinceMs > 0)
 
             // Patch control state using the Host-issued `remoteConvId` (NOT a random local UUID!)
             val patchedControl = api.patchConversationRuntimeState(

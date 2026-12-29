@@ -19,6 +19,7 @@ import com.nola.data.remote.api.RemoteSubmissionIntent
 import com.nola.data.remote.api.RemoteSubmissionReceipt
 import com.nola.data.remote.api.decodeRemoteSubmissionIntent
 import com.nola.domain.model.CustomDataSourceConfig
+import com.nola.domain.model.ConversationShelf
 import com.nola.domain.model.DataSourceUsageRecord
 import com.nola.domain.model.McpServerConfig
 import com.nola.domain.model.ReplyAttribution
@@ -66,6 +67,8 @@ data class AndroidConversationAccess(
     val blockedTools: Set<String> = emptySet(),
     val blockedContextKinds: Set<String> = emptySet(),
 )
+
+private const val DEFAULT_PERMISSION_SETTING = "assistant.default_permission_profile"
 
 /** Thin Android adapter for the canonical Application command boundary. */
 @Singleton
@@ -270,6 +273,16 @@ class AndroidApplicationRuntime(
         val control = query("conversation_control_get") { put("conversation_id", conversationId) }.jsonObject
         return com.nola.core.AndroidAgentPermissionMode.fromWireValue(control.reqStr("permission_profile"))
     }
+
+    /** What the user chose under Permissions & Data. Null leaves the decision to the Core that runs the chat. */
+    fun defaultPermissionMode(): com.nola.core.AndroidAgentPermissionMode? =
+        productSetting(DEFAULT_PERMISSION_SETTING)?.let { setting ->
+            val value = json.parseToJsonElement(setting.valueJson)
+            val profile = ((value as? JsonObject)?.get("value") ?: value).jsonPrimitive.content
+            com.nola.core.AndroidAgentPermissionMode.fromWireValue(profile)
+        }
+    fun saveDefaultPermissionMode(mode: com.nola.core.AndroidAgentPermissionMode) =
+        putProductSetting(DEFAULT_PERMISSION_SETTING, JsonPrimitive(mode.wireValue).toString(), System.currentTimeMillis())
 
     fun conversationRuntimeSnapshot(conversationId: String): ConversationRuntimeSnapshot =
         ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_runtime_snapshot") { put("conversation_id", conversationId) })
@@ -1093,7 +1106,9 @@ class AndroidApplicationRuntime(
                 revision = r.optLong("revision") ?: 0L, createdAtMs = r.reqLong("created_at_ms"), updatedAtMs = r.reqLong("updated_at_ms"),
                 settingsJson = r.optStr("settings_json"), messages = emptyList(),
                 configurationRevision = r.optLong("configurationRevision", "configuration_revision"),
-                isPinned = r["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
+                workspaceRoot = r.optStr("workspace_root")?.trim()?.takeIf { it.isNotEmpty() },
+                lastUserMessageAtMs = r.optLong("last_user_message_at_ms"),
+                shelf = ConversationShelf.read(r, r.optLong("last_user_message_at_ms") ?: r.reqLong("created_at_ms")),
             )
         }
 
@@ -1210,7 +1225,7 @@ data class CanonicalConversationMessage(
 data class CanonicalConversation(
     val id: String, val title: String, val revision: Long, val createdAtMs: Long, val updatedAtMs: Long,
     val settingsJson: String?, val messages: List<CanonicalConversationMessage>,
-    val configurationRevision: Long? = null, val isPinned: Boolean = false,
+    val configurationRevision: Long? = null, val shelf: ConversationShelf = ConversationShelf(),
     val workspaceRoot: String? = null, val lastUserMessageAtMs: Long? = null,
 )
 
@@ -1258,7 +1273,8 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
     val rawMessages = (this["messages"] ?: root["messages"]) as? JsonArray ?: JsonArray(emptyList())
     return CanonicalConversation(
         id = root.reqStr("id"),
-        isPinned = root["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
+        shelf = ConversationShelf.read(root, root.optLong("last_user_message_at_ms", "lastUserMessageAtMs")
+            ?: root.optLong("created_at_ms", "createdAtMs") ?: 0L),
         title = root.optStr("title").orEmpty(),
         revision = root.optLong("revision") ?: 0L,
         configurationRevision = root.optLong("configuration_revision", "configurationRevision") ?: 0L,

@@ -35,7 +35,7 @@
         max-width: 100%;
         overflow-wrap: anywhere;
         color: var(--content);
-        font-size: 12px;
+        font-size: var(--text-caption);
         line-height: 1.45;
     }
     .identity-kind, bdi { font-weight: 600; }

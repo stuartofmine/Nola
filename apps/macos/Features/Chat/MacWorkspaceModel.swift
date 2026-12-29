@@ -3841,24 +3841,41 @@ final class MacWorkspaceModel {
         }
     }
 
-    /// A Bot channel, an automation or another client changed the list. Only the
-    /// facts a row shows are taken over. Settings and drafts stay with their owner.
+    /// The newest pin or archive write per conversation.
+    private var shelfWrites: [String: UUID] = [:]
+
+    /// A Bot channel, an automation or another client changed a conversation.
+    /// Its model, engine and permissions come along, so the next message sent
+    /// here uses them. An edit still being saved here goes first.
     func followConversationDirectory() async {
         guard let canonicalRepository else { return }
         let listed = Set(conversations.filter(\.isPersisted).map(\.id))
         guard let update = try? await canonicalRepository.sidebarChanges(), !Task.isCancelled else { return }
-        var rows = conversations
+        var rows = conversations, reconfigured = false
         for var row in update.changed where !deletingConversationIDs.contains(row.id) {
             if isDefaultConversationTitle(row.title) { row.title = String(localized: "New Conversation") }
             if let index = rows.firstIndex(where: { $0.id == row.id }) {
                 // A rename in progress types into its own draft.
                 rows[index].title = row.title
-                // A pin set during a run is saved when the run ends.
-                if row.id != activeConversationID, !archiveScheduler.hasPending(conversationID: row.id) {
-                    rows[index].isPinned = row.isPinned
-                }
                 rows[index].updatedAt = max(rows[index].updatedAt, row.updatedAt)
                 rows[index].lastUserMessageAt = row.lastUserMessageAt
+                if shelfWrites[row.id] == nil { rows[index].shelf = row.shelf }
+                guard (row.configurationRevision ?? 0) > (rows[index].configurationRevision ?? 0) else { continue }
+                if savesConfiguration(row.id) || shelfWrites[row.id] != nil {
+                    canonicalRepository.rereadSidebarRow(row.id)
+                } else {
+                    let shown = rows[index]
+                    rows[index] = row
+                    rows[index].shelf = shown.shelf
+                    rows[index].preview = shown.preview
+                    rows[index].updatedAt = shown.updatedAt
+                    rows[index].browserSnapshot = shown.browserSnapshot
+                    rows[index].workspaceRoot = shown.workspaceRoot ?? row.workspaceRoot
+                    if let mode = try? MacPermissionMode.configured(row.permissionModeRawValue) { committedPermissionModes[row.id] = mode }
+                    // A choice refused because of this very change is settled by what now shows.
+                    modelConfigurationErrors[row.id] = nil
+                    reconfigured = reconfigured || row.id == selectedConversationID
+                }
             } else if !listed.contains(row.id) {
                 rows.append(row)
             }
@@ -3870,6 +3887,17 @@ final class MacWorkspaceModel {
         }
         rows.sort { $0.isPinned != $1.isPinned ? ($0.isPinned && !$1.isPinned) : ($0.updatedAt > $1.updatedAt) }
         if rows != conversations { conversations = rows }
+        if reconfigured, let selectedConversationID {
+            refreshModelConfiguration()
+            if executionHost == .local, executionBackend.id == "nola" { refreshSelectedContextUsage() }
+            else { refreshEstimatedContextSnapshot(conversationID: selectedConversationID) }
+        }
+    }
+
+    /// A run or an unsaved edit here still depends on the settings shown.
+    private func savesConfiguration(_ id: String) -> Bool {
+        id == activeConversationID || configurationCommitIsPending(id)
+            || permissionModeDrafts[id] != nil || archiveScheduler.hasPending(conversationID: id)
     }
 
     func beginRenaming(_ conversation: MacConversation) {
@@ -3909,15 +3937,35 @@ final class MacWorkspaceModel {
         scheduleArchiveSave(conversationID: conversationID)
     }
 
-    func togglePinned(_ conversation: MacConversation) {
-        guard !continuity.locked(conversation.id) else { return }
-        guard let index = conversations.firstIndex(where: { $0.id == conversation.id }) else { return }
-        conversations[index].isPinned.toggle()
-        scheduleArchiveSave(conversationID: conversation.id)
-        conversations.sort {
-            if $0.isPinned != $1.isPinned { return $0.isPinned && !$1.isPinned }
-            return $0.updatedAt > $1.updatedAt
+    /// Pin or archive. The list moves at once and then shows what Core saved.
+    func shelve(_ conversation: MacConversation, _ change: AppleConversationShelf.Change) {
+        guard !continuity.locked(conversation.id), let canonicalRepository,
+              let index = conversations.firstIndex(where: { $0.id == conversation.id }), conversations[index].isPersisted else { return }
+        let id = conversation.id, ticket = UUID(), shown = conversations[index].shelf
+        shelfWrites[id] = ticket
+        conversationOperationError = nil
+        conversations[index].shelf = shown.applying(change)
+        sortConversations()
+        canonicalRepository.enqueueShelfChange(conversationID: id, change) { [weak self] result in
+            guard let self, let index = self.conversations.firstIndex(where: { $0.id == id }) else { return }
+            let isLatest = self.shelfWrites[id] == ticket
+            if isLatest { self.shelfWrites[id] = nil }
+            switch result {
+            case .success(let saved):
+                if self.conversations[index].configurationRevision == saved.previous {
+                    self.conversations[index].configurationRevision = saved.revision
+                }
+                if isLatest { self.conversations[index].shelf = saved.shelf }
+            case .failure(let error):
+                if isLatest { self.conversations[index].shelf = shown }
+                self.conversationOperationError = error.localizedDescription
+            }
+            self.sortConversations()
         }
+    }
+
+    private func sortConversations() {
+        conversations.sort { $0.isPinned != $1.isPinned ? ($0.isPinned && !$1.isPinned) : ($0.updatedAt > $1.updatedAt) }
     }
 
     func deleteConversation(_ conversation: MacConversation) {

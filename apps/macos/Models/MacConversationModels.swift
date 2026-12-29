@@ -331,6 +331,9 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var workspaceRoot: String? = nil
     var createdAt: Date? = nil
     var lastUserMessageAt: Date? = nil
+    var isArchived: Bool? = nil
+    /// Automatic archiving counts from here.
+    var idleSinceMs: Int64? = nil
     var botId: String? = nil
     var botName: String? = nil
     var botAvatarColor: String? = nil
@@ -338,6 +341,14 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var botModelOverride: String? = nil
     var botReasoningEffort: String? = nil
     var botEnabled: Bool? = nil
+
+    var shelf: AppleConversationShelf {
+        get {
+            AppleConversationShelf(isPinned: isPinned, isArchived: isArchived ?? false,
+                idleSinceMs: idleSinceMs ?? Int64((lastUserMessageAt ?? createdAt ?? updatedAt).timeIntervalSince1970 * 1_000))
+        }
+        set { isPinned = newValue.isPinned; isArchived = newValue.isArchived; idleSinceMs = newValue.idleSinceMs }
+    }
 
     var botReplyIdentity: AppleBotReplyIdentity? {
         guard let id = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }

@@ -223,6 +223,7 @@ class ModelsViewModel @Inject constructor(
     @ApplicationContext private val context: Context
 ) : ViewModel() {
     private val connections = ModelConnectionRepository(applicationRuntime)
+    private val defaultModel = com.nola.data.local.AppDefaultModel(prefs, applicationRuntime)
 
     internal suspend fun providerPresets() = withContext(Dispatchers.IO) { connections.providerPresets() }
 
@@ -384,7 +385,7 @@ class ModelsViewModel @Inject constructor(
         val currentSelected = _uiState.value.selectedModelId
         if (currentSelected?.startsWith("chatgpt-plan:") == true) {
             viewModelScope.launch {
-                prefs.clearDefaultModelSelection()
+                defaultModel.forget(ModelInfo.ModelSource.Cloud)
                 _uiState.update { it.copy(selectedModelId = null, selectedModelSource = null) }
             }
         }
@@ -625,7 +626,7 @@ class ModelsViewModel @Inject constructor(
             val localRecords = deviceModelStore.installedModels()
             val unlistedFiles = deviceModelStore.unlistedFiles()
             val localModels = localRecords.map { ModelInfo(it.id, it.displayName, ModelInfo.ModelSource.Local) }
-            val savedDefault = prefs.defaultModelSelection(configuredModels + localModels + listOfNotNull(hostModel))
+            val savedDefault = defaultModel.current(configuredModels + localModels + listOfNotNull(hostModel))
 
             // Publish the saved selection and forms without waiting for the
             // computer. Its status stays unverified until the probe finishes.
@@ -743,7 +744,7 @@ class ModelsViewModel @Inject constructor(
                     publishStatus(context.getString(R.string.models_error_web_host_config_required), false); return@launchCancellable
                 }
             }
-            prefs.saveDefaultModelSelection(model)
+            defaultModel.choose(model)
             _uiState.update {
                 it.copy(
                     configuredApiModels = if (isPlan) it.configuredApiModels.filterNot { old -> old.selectionId == model.selectionId } + model
@@ -858,7 +859,7 @@ class ModelsViewModel @Inject constructor(
             _uiState.update { it.copy(configuredApiModels = configuredModels) }
             val resolved = requireNotNull(modelRepo.getApiModelConfigFor(configured)) { context.getString(R.string.models_saved_not_published) }
             configureOpenAiProvider(resolved, configured, "cloud")
-            prefs.saveDefaultModelSelection(configured)
+            defaultModel.choose(configured)
             _uiState.update {
                 it.copy(
                     selectedModelId = configured.selectionId, selectedModelSource = configured.source,
@@ -893,7 +894,7 @@ class ModelsViewModel @Inject constructor(
         ) {
             localLlamaProvider.start(record, modelParametersStore.loadLocalParameters(model.id, record.contextWindow))
             modelService.reconfigure(localLlamaProvider, model.id, "local")
-            prefs.saveDefaultModelSelection(model)
+            defaultModel.choose(model)
             _uiState.update {
                 it.copy(
                     selectedModelId = model.selectionId, selectedModelSource = ModelInfo.ModelSource.Local, runningLocalModelId = model.id,
@@ -926,8 +927,9 @@ class ModelsViewModel @Inject constructor(
             localLlamaProvider.stopAsync()
             if (_uiState.value.selectedModelSource == ModelInfo.ModelSource.Local) {
                 modelService.usePlaceholder()
-                prefs.clearDefaultModelSelection()
+                defaultModel.forget(ModelInfo.ModelSource.Local)
                 _uiState.update { it.copy(selectedModelId = null, selectedModelSource = null) }
+                loadModels(silent = true)
             }
         }
     }
@@ -944,7 +946,7 @@ class ModelsViewModel @Inject constructor(
             modelInventoryJob?.cancel()
             val configuredModels = modelRepo.listConfiguredModels()
             val wasSelected = _uiState.value.selectedModelId == model.selectionId && _uiState.value.selectedModelSource == ModelInfo.ModelSource.Cloud
-            if (wasSelected) { openAiProvider.config = null; modelService.usePlaceholder(); prefs.clearDefaultModelSelection() }
+            if (wasSelected) { openAiProvider.config = null; modelService.usePlaceholder(); defaultModel.forget(ModelInfo.ModelSource.Cloud) }
             _uiState.update {
                 it.copy(
                     configuredApiModels = configuredModels,
@@ -966,10 +968,10 @@ class ModelsViewModel @Inject constructor(
     fun deleteLocalModel(model: ModelInfo) {
         launchCancellable(onError = { publishStatus(context.getString(R.string.models_delete_failed_format, it.message.orEmpty()), false) }) {
             deviceModelStore.delete(model.id, _uiState.value.runningLocalModelId)
-            val matchesDefault = prefs.defaultModelSelection(listOf(model)) != null
+            val matchesDefault = defaultModel.current(listOf(model)) != null
             val wasSelected = _uiState.value.selectedModelId == model.selectionId && _uiState.value.selectedModelSource == ModelInfo.ModelSource.Local
             if (wasSelected) modelService.usePlaceholder()
-            if (wasSelected || matchesDefault) prefs.clearDefaultModelSelection()
+            if (wasSelected || matchesDefault) defaultModel.forget(ModelInfo.ModelSource.Local)
             withContext(Dispatchers.IO) { applicationRuntime.deleteModelProfile(model.profileId ?: model.id, System.currentTimeMillis()) }
             loadModels()
         }

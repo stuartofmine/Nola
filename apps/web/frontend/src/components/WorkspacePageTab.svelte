@@ -74,7 +74,7 @@
         scrollbar-gutter: stable;
     }
     .page-tab :global(.page-header) { padding-block: 16px 12px; gap: 10px; }
-    .page-tab :global(.page-header .muted) { font-size: 13px; line-height: 1.5; margin: 3px 0 0; }
+    .page-tab :global(.page-header .muted) { font-size: var(--text-detail); line-height: 1.5; margin: 3px 0 0; }
     .page-tab :global(.page-header + .content) { padding-top: 6px; }
     .page-tab :global(.content) { min-width: 0; }
     @media (pointer: fine) {

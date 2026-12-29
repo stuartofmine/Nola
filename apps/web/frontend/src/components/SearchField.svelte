@@ -27,7 +27,7 @@
     .search-field :global(svg) { flex: none; }
     .search-field input {
         flex: 1; align-self: stretch; width: auto; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 0; outline: none;
-        background: transparent; box-shadow: none; color: var(--content); font-size: 13px;
+        background: transparent; box-shadow: none; color: var(--content); font-size: var(--text-detail);
     }
     .search-field input::-webkit-search-cancel-button { display: none; }
     .search-clear {

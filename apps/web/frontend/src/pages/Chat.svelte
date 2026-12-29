@@ -84,6 +84,11 @@
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
     import { INSPECTOR_REGIONS, type InspectorRegion } from '../lib/inspectorTabs';
+    import CommandPalette from '../components/CommandPalette.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
+    import { isShortcut, shortcutLabel, type PaletteCommand } from '../lib/commandPalette';
+    import { utilityDestinations, workspaceDestinations } from '../lib/workspaceDestinations';
+    import { settingsCategories, settingsCategoryIcons } from '../lib/settingsCategories';
     import DesktopPluginNavigation from '../components/DesktopPluginNavigation.svelte';
     import { desktopPluginPath, extractPluginPageId, localizedPluginPageTitle, openChatWithPromptEvent, type DesktopPluginPage, type OpenChatWithPromptDetail } from '../lib/desktopPluginPages';
     import PanelResizeHandle from '../components/PanelResizeHandle.svelte';
@@ -132,6 +137,57 @@
         }, 350);
     }
 
+    let palette = $state<CommandPalette>();
+    let runInChat = $state.raw<() => void>();
+    const inDesktopApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+    const paletteCommands = $derived.by((): PaletteCommand[] => {
+        const conversation = t($locale, 'commandPalette.sectionActions'), view = t($locale, 'commandPalette.sectionView');
+        const go = t($locale, 'commandPalette.sectionDestinations'), settings = t($locale, 'shell.settings');
+        const inChat = (run: () => void) => () => { if (!isConversationTabActive) handleSelectContentTab(conversationTabKey); runInChat = run; };
+        return [
+            { id: 'new', section: conversation, label: t($locale, 'shell.conversations.new'), icon: 'edit', keywords: 'new',
+                shortcut: inDesktopApp ? shortcutLabel('N') : undefined, run: () => void createFromSidebar() },
+            ...(shielded ? [] : [{ id: 'write', section: conversation, label: t($locale, 'commandPalette.focusComposer'), icon: 'chat', keywords: 'message', run: inChat(() => void focusComposerEnd()) }] as const),
+            ...(active && !shielded ? [
+                { id: 'find', section: conversation, label: t($locale, 'chatPage.searchConversation'), icon: 'search', keywords: 'find', run: inChat(openTranscriptSearch) },
+                { id: 'side', section: conversation, label: t($locale, 'chatConversations.sideTitle'), icon: 'question', keywords: 'btw', run: inChat(() => openSideQuestion()) },
+            ] as const : []),
+            ...(viewportWidth > 760 ? [{ id: 'sidebar', section: view, label: t($locale, 'shell.toggleSidebar'), icon: 'sidebar', keywords: 'sidebar', shortcut: shortcutLabel('B'),
+                run: () => { sidebarOpen = !sidebarOpen; } }] as const : []),
+            ...(shielded ? [] : INSPECTOR_REGIONS.map(region => ({ id: region.id, section: view, label: t($locale, region.labelKey), icon: inspectorIcons[region.id], keywords: region.id,
+                run: inChat(() => toggleInspectorRegion(region.id)) }))),
+            { id: 'appearance', section: view, label: t($locale, 'shell.toggleAppearance'), icon: $darkAppearance ? 'sun' : 'moon', keywords: 'theme dark light', run: toggleAppearance },
+            // Settings are listed one by one below.
+            ...[...workspaceDestinations, utilityDestinations.connections].map(({ path, icon, labelKey }) => ({ id: path, section: go, label: t($locale, labelKey), icon, keywords: path, run: () => openManagementTab(path) })),
+            // Connections already have a page of their own above.
+            ...settingsCategories.filter(category => category !== 'connections').map(category => ({ id: `settings-${category}`, section: settings,
+                label: t($locale, `settings.category.${category}`), icon: settingsCategoryIcons[category], keywords: `settings ${category}`,
+                shortcut: category === 'general' ? shortcutLabel(',') : undefined, run: () => openManagementTab(`/settings?section=${category}`) })),
+        ];
+    });
+    function paletteChats(query: string): PaletteCommand[] {
+        return (conversationManager?.find(query, query ? 8 : 5) ?? []).map(({ conversation, title, preview }) => ({
+            id: `chat-${conversation.conversationId}`, section: t($locale, 'commandPalette.conversations'), label: title, detail: preview,
+            icon: conversation.botId ? conceptIcons.bots : conceptIcons.chats, run: () => {
+                if (!isConversationTabActive) handleSelectContentTab(conversationTabKey);
+                const opened = conversation.conversationId === active?.conversationId ? Promise.resolve() : openConversation(conversation);
+                void Promise.resolve(opened).then(() => { runInChat = () => void focusComposerEnd(); });
+            },
+        }));
+    }
+    /** Returns whether the key was one of ours. */
+    function runShortcut(event: KeyboardEvent): boolean {
+        if (isShortcut(event, 'k')) { if (!document.querySelector('dialog:modal:not(.command-palette)')) palette?.toggle(); }
+        else if (document.querySelector('dialog:modal')) return false;
+        else if (isShortcut(event, 'b') && viewportWidth > 760) sidebarOpen = !sidebarOpen;
+        else if (isShortcut(event, ',')) openManagementTab('/settings?section=general');
+        // Browsers keep this one for a new window.
+        else if (inDesktopApp && isShortcut(event, 'n')) void createFromSidebar();
+        else return false;
+        return true;
+    }
+
+    const inspectorIcons = { tasks: conceptIcons.tasks, artifacts: conceptIcons.artifacts, context: conceptIcons.context } as const satisfies Record<InspectorRegion, string>;
     function toggleInspectorRegion(region: InspectorRegion) {
         if (inspectorOpen && inspectorTab === region) closeInspector();
         else { inspectorTab = region; inspectorOpen = true; }
@@ -793,6 +849,7 @@
     let selectedExternalModelId = $state(initialExternalDefault?.modelId ?? '');
     let defaultPermissionProfile = $state<V2PermissionProfile | null>(null);
     let newChatPermissionTouched = $state(false);
+    let newChatRuntimeTouched = false;
     let permissionProfile = $state<V2PermissionProfile | null>(null);
     // Keep an unconfirmed edit attached to its owner, even when navigating away during a write.
     const permissionChanges = new SvelteMap<string, { profile: V2PermissionProfile; request?: Promise<V2ConversationRuntimeSnapshot> }>();
@@ -1268,6 +1325,13 @@
             }
             handoff.show(visible);
         });
+    });
+    // The chat takes no input until its owner is known, which is checked again
+    // each time it comes back into view.
+    $effect(() => {
+        const run = runInChat;
+        if (!run || !isConversationTabActive || handoff.checking) return;
+        untrack(() => { runInChat = undefined; if (!shielded) void tick().then(run); });
     });
     const activeTabTitle = $derived(displayConversationTitle(active?.title, t($locale, 'shell.conversations.new')));
     const ownerKey = $derived(active?.conversationId ?? 'workspace');
@@ -1812,6 +1876,8 @@
         }
         if (streaming) explicitLiveFollow = true;
         void scrollToBottom(true);
+        // The button goes away. A touch screen would open its keyboard here.
+        if (!window.matchMedia('(pointer: coarse)').matches) composerEl?.focus({ preventScroll: true });
     }
 
     /** Stop observing without accidentally cancelling the Host run. */
@@ -2551,7 +2617,7 @@
         const previous = { backend: selectedExecutionBackend, model: selectedExternalModelId, effort: reasoningEffort };
         if (backend !== selectedExecutionBackend) applyBackendPrefs(backend, true);
         if (model !== undefined) selectedExternalModelId = model;
-        if (!active) return;
+        if (!active) { newChatRuntimeTouched = true; return; }
         const id = active.conversationId, serial = generation;
         const selected = backend === 'nola' ? selectedModelId : selectedExternalModelId;
         const source = backend === 'nola' ? resolveModelSource(selected) : '';
@@ -2811,7 +2877,7 @@
         attachedRoom = conv ? availableRooms.find(r => r.sessionId === conv.conversationId) ?? null : null;
         runtimeSnapshot = null;
         conversationPlan = { enabled: false, status: 'idle', steps: [] };
-        newChatPermissionTouched = false;
+        newChatPermissionTouched = newChatRuntimeTouched = false;
         hasPerConversationReasoningOverride = false;
         restoreDraftForKey(currentDraftKey());
     }
@@ -4203,7 +4269,12 @@
                     }
                 }
             }],
-            ['nola:preferences-changed', () => { cachedSendShortcut = readWebPreferences().sendShortcut; enabledExternalModelIds = readEnabledExternalModelIds(); if (!active) applyBackendPrefs(undefined, true); }],
+            ['nola:preferences-changed', () => {
+                cachedSendShortcut = readWebPreferences().sendShortcut;
+                enabledExternalModelIds = readEnabledExternalModelIds();
+                // A new chat follows the defaults until its engine is chosen by hand.
+                if (!active && !newChatRuntimeTouched) applyBackendPrefs(undefined, true);
+            }],
             [openChatWithPromptEvent, event => {
                 if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail !== 'object') return;
                 const detail = event.detail as OpenChatWithPromptDetail;
@@ -4321,13 +4392,16 @@
         if (expertPickerOpen && !expertPopupEl?.contains(target) && !expertToggleBtnEl?.contains(target) && !composerEl?.contains(target)) closeExpertPicker();
     }}
     onkeydown={event => {
-        if (event.defaultPrevented || shielded || pickingHandoff) return;
+        if (event.defaultPrevented || pickingHandoff) return;
+        if (runShortcut(event)) { event.preventDefault(); return; }
+        if (shielded) return;
         if (event.key === 'Escape') {
             if (accessOpen) { event.preventDefault(); accessOpen = false; accessButton?.focus(); }
             else if (slashPickerOpen) { event.preventDefault(); closeSlashPicker(true); }
             else if (expertPickerOpen) { event.preventDefault(); closeExpertPicker(true); }
             else if (transcriptSearchOpen) { event.preventDefault(); closeTranscriptSearch(); }
             else if (confirmEditIndex !== null) { event.preventDefault(); confirmEditIndex = null; }
+            else if (streaming && !cancelling && !event.isComposing && event.target === composerEl) { event.preventDefault(); void cancelActiveRun(); }
         } else if (
             (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home')
             && !event.metaKey && !event.ctrlKey && !event.altKey && isPinnedToBottom && lastScrollTop > 0
@@ -4340,6 +4414,7 @@
     }}
 />
 <svelte:head><title>{activeTabTitle} — Nola</title></svelte:head>
+<CommandPalette bind:this={palette} commands={paletteCommands} chats={paletteChats} />
 {#key handoff.locked}<ConfirmationDialog bind:this={confirmation} />{/key}
 {#if pickingHandoff}
     <ChatHandoffPicker hostName={hostDisplayName} ownedId={handoff.owned ? active?.conversationId : undefined}
@@ -4560,9 +4635,10 @@
                     bind:this={conversationManager}
                     bind:writing={conversationWriting}
                     layout="sidebar"
+                    oncommands={() => palette?.toggle()}
                     onhandoff={canPickHandoff ? () => { pickingHandoff = true; } : undefined}
                     hostName={hostDisplayName}
-                    activePreview={shielded ? '' : activeSidebarPreview}
+                    activePreview={shielded ? '' : streaming ? t($locale, 'chatPage.working') : activeSidebarPreview}
                     activeLocked={shielded ? true : handoff.available ? false : undefined}
                     activeId={active?.conversationId ?? null}
                     highlightSelection={!managementContentSelected}
@@ -4601,7 +4677,7 @@
                 title={t($locale, 'settings.connections.tabTitle')} aria-label={t($locale, 'settings.connections.tabTitle')}
                 data-testid="sidebar-connections"
                 onclick={() => openManagementTab('/connections')}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg>
+                <PrototypeIcon name={utilityDestinations.connections.icon} size={16} />
                 {#if sidebarOpen}<span>{t($locale, 'settings.connections.tabTitle')}</span>{/if}
             </button>
             <button type="button" class="sidebar-action sidebar-footer-item"
@@ -4760,7 +4836,7 @@
                                 {@const activeRegion = inspectorOpen && inspectorTab === region.id}
                                 {@const regionLabel = t($locale, region.labelKey)}
                                 <button type="button" id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined} class={compact ? "topbar-pill topbar-icon-pill" : "topbar-inspector-seg"} class:active={activeRegion} data-testid={`inspector-toggle-${region.id}`} title={regionLabel} aria-label={regionLabel} aria-pressed={activeRegion} onclick={() => { if (compact) moreActions?.close(); toggleInspectorRegion(region.id); }}>
-                                    <PrototypeIcon name={region.id === 'tasks' ? 'progress' : region.id === 'artifacts' ? 'artifacts' : 'overview'} size={14} />
+                                    <PrototypeIcon name={inspectorIcons[region.id]} size={14} />
                                     {#if compact || (inspectorOpen && !inspectorOverlay)}
                                         <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
                                     {/if}
@@ -5117,7 +5193,7 @@
                                                 </button>
                                             {/if}
                                             {@const stopLabel = t($locale, cancellationNotice ?? 'chatPage.stop')}
-                                            <button type="button" class="composer-stop-btn" disabled={cancelling} title={stopLabel} aria-label={stopLabel} aria-busy={cancelling} onclick={() => void cancelActiveRun()}>
+                                            <button type="button" class="composer-stop-btn" disabled={cancelling} title={`${stopLabel} (Esc)`} aria-label={stopLabel} aria-keyshortcuts="Escape" aria-busy={cancelling} onclick={() => void cancelActiveRun()}>
                                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /></svg>
                                             </button>
                                         {:else}
@@ -5242,7 +5318,7 @@
     .chat-sidebar :global(:is(button:enabled, a[href], summary):not([aria-disabled="true"], [draggable="true"])) { cursor: pointer; }
     .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: var(--topbar-height, 52px); min-height: var(--topbar-height, 52px); margin: 0 -10px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--hairline); flex: none; }
     .sidebar-top .icon-btn { width: 30px; height: 30px; }
-    .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 18px; font-weight: 650; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
+    .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 1.125rem; font-weight: 650; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
     .sidebar-brand:hover { opacity: 0.84; }
     .chat-shell.sidebar-collapsed .sidebar-top { flex-direction: column; align-items: center; justify-content: flex-start; height: auto; min-height: 0; width: 100%; margin: 0; padding: 10px 0 10px; gap: 6px; }
     .sidebar-tools { display: flex; align-items: center; gap: 4px; }
@@ -5254,7 +5330,7 @@
     .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
     .chat-shell.sidebar-collapsed .sidebar-footer { margin-top: auto; width: 100%; align-items: center; }
     .chat-shell.sidebar-collapsed .sidebar-footer-item { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; justify-content: center; }
-    .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: 14px; font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+    .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: var(--text-panel); font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
     .sidebar-footer-item :global(svg) { color: var(--content); transition: color 140ms ease; }
     .sidebar-footer-item.active :global(svg), .sidebar-footer-item.active:hover:not(:disabled) :global(svg) { color: var(--accent, var(--primary)); }
     .sidebar-footer-item:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: transparent; color: var(--content); }
@@ -5267,16 +5343,16 @@
     .workspace-topbar { position: relative; z-index: 15; display: flex; align-items: center; min-height: var(--topbar-height, 54px); height: var(--topbar-height, 54px); padding: 0 16px; border-bottom: 1px solid var(--hairline); background: var(--canvas); gap: 8px; flex: none; overflow: visible; }
     .workspace-topbar .icon-btn { background: var(--glass-bg); border: 1px solid var(--glass-rim); box-shadow: var(--surface-shadow); color: var(--content); transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; padding-block: 4px; margin-block: -4px; }
-    .topbar-pill, .toolbar-btn, .toolbar-select { width: auto; height: 30px; min-height: 30px; min-width: 0; padding: 0 11px; border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content); font-size: 12px; font-weight: 500; cursor: pointer; transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
+    .topbar-pill, .toolbar-btn, .toolbar-select { width: auto; height: 30px; min-height: 30px; min-width: 0; padding: 0 11px; border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content); font-size: var(--text-caption); font-weight: 500; cursor: pointer; transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .topbar-pill { max-width: 220px; height: 32px; min-height: 32px; border-radius: 10px; border: 1px solid var(--hairline); background: transparent; }
     .toolbar-btn, .toolbar-select { max-width: 200px; border: 1px solid transparent; white-space: nowrap; flex: 0 0 auto; }
     .toolbar-btn { display: inline-flex; align-items: center; gap: 5px; line-height: 1.2; }
     .toolbar-select { line-height: normal; padding: 0 24px 0 11px; background-image: var(--select-chevron); background-repeat: no-repeat; background-position: right 8px center; background-size: 12px 12px; }
     .toolbar-btn:hover:not(:disabled), .toolbar-select:hover:not(:disabled) { background-color: var(--composer-pill-hover-bg); border-color: var(--glass-rim); color: var(--content); }
     .composer-context-bar { display: flex; align-items: center; flex-wrap: nowrap; min-height: 28px; min-width: 0; gap: 2px; flex: 0 1 auto; }
-    .composer-context-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; min-width: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--content); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
+    .composer-context-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; min-width: 28px; padding: 0 9px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--content); font-size: var(--text-detail); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .composer-context-pill svg { flex: none; }
-    .context-at { font-size: 16px; line-height: 1; }
+    .context-at { font-size: 1rem; line-height: 1; }
     .composer-context-pill:not(.workspace-pill-btn) { flex: none; }
     .composer-context-pill:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
     .permission-control:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: var(--border); }
@@ -5284,13 +5360,13 @@
     .permission-control.active { background: var(--sidebar-active-bg); border-color: var(--border); }
 
     .access-mode,
-    .toolset-popover summary { padding: 10px; font-size: 13px; color: var(--content); }
+    .toolset-popover summary { padding: 10px; font-size: var(--text-detail); color: var(--content); }
     .access-mode { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .access-mode select { max-width: 60%; }
     .access-mode + details { border-top: 1px solid var(--hairline); }
     .toolset-popover summary { cursor: pointer; }
-    .toolset-popover summary small { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-    .toolset-note { padding: 4px 10px; font-size: 12px; color: var(--muted); }
+    .toolset-popover summary small { display: block; margin-top: 4px; font-size: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
+    .toolset-note { padding: 4px 10px; font-size: var(--text-caption); color: var(--muted); }
     p.toolset-note { margin: 0 0 4px; line-height: 1.5; }
     .toolset-note.missing, .permission-control .set-name.missing { color: var(--warning); }
     .composer-permission-anchor { position: relative; display: inline-flex; align-items: center; flex: none; }
@@ -5302,13 +5378,13 @@
     .slash-picker-popup { left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30; background: var(--dialog-bg, var(--surface)); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); animation: slashPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: bottom center; }
     @keyframes slashPopIn { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
     .slash-picker-header { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--hairline); }
-    .slash-header-badge { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-family: var(--font-code); font-size: 11px; font-weight: 700; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 14%, transparent); }
-    .slash-header-title { font-size: 12px; font-weight: 600; color: var(--content); }
-    .slash-header-count { margin-inline-start: auto; font-size: 11px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: var(--surface-subtle, var(--control-bg)); }
+    .slash-header-badge { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; font-family: var(--font-code); font-size: var(--text-micro); font-weight: 700; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 14%, transparent); }
+    .slash-header-title { font-size: var(--text-caption); font-weight: 600; color: var(--content); }
+    .slash-header-count { margin-inline-start: auto; font-size: var(--text-micro); font-weight: 550; font-variant-numeric: tabular-nums; color: var(--muted); padding: 1px 7px; border-radius: 999px; background: var(--surface-subtle, var(--control-bg)); }
     .slash-picker-list { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: min(296px, 42dvh); }
-    .slash-picker-footer { padding: 7px 12px; border-top: 1px solid var(--hairline); font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--surface-subtle, var(--control-bg)) 55%, transparent); }
-    .slash-key-hint { margin-inline-start: auto; flex: none; padding: 2px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 550; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 12%, transparent); }
-    .composer-slash-btn { font-family: var(--font-code); font-size: 14px; font-weight: 650; transition: background-color 140ms ease, color 140ms ease, transform 120ms ease; }
+    .slash-picker-footer { padding: 7px 12px; border-top: 1px solid var(--hairline); font-size: var(--text-micro); color: var(--muted); background: color-mix(in srgb, var(--surface-subtle, var(--control-bg)) 55%, transparent); }
+    .slash-key-hint { margin-inline-start: auto; flex: none; padding: 2px 7px; border-radius: 6px; font-size: var(--text-micro); font-weight: 550; color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 12%, transparent); }
+    .composer-slash-btn { font-family: var(--font-code); font-size: var(--text-panel); font-weight: 650; transition: background-color 140ms ease, color 140ms ease, transform 120ms ease; }
     .composer-slash-btn.active { color: var(--accent, var(--content)); background: color-mix(in srgb, var(--accent, var(--content)) 16%, transparent); }
     .slash-result-card { margin-bottom: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-float); display: flex; flex-direction: column; gap: 8px; animation: slashPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1); transform-origin: bottom center; }
     .slash-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--hairline); font-size: 0.8125rem; color: var(--muted); }
@@ -5324,12 +5400,12 @@
     .toolset-popover-item.selected { background: var(--accent-subtle); border-color: var(--glass-rim); }
     .toolset-popover-item.selected .toolset-popover-title::before { content: "✓ "; }
     .toolset-popover-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
-    .toolset-popover-title { font-size: 12.5px; font-weight: 600; color: var(--content); }
-    .toolset-popover-badge { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 35%, transparent); }
-    .toolset-popover-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
-    .toolset-popover-empty { padding: 10px; font-size: 12px; color: var(--muted); }
+    .toolset-popover-title { font-size: var(--text-detail); font-weight: 600; color: var(--content); }
+    .toolset-popover-badge { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 35%, transparent); }
+    .toolset-popover-desc { font-size: var(--text-caption); color: var(--muted); line-height: 1.35; }
+    .toolset-popover-empty { padding: 10px; font-size: var(--text-caption); color: var(--muted); }
     .toolset-popover-foot { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--glass-rim); }
-    .toolset-popover-manage { width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12px; text-align: left; cursor: pointer; }
+    .toolset-popover-manage { width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: var(--text-caption); text-align: left; cursor: pointer; }
     .toolset-popover-manage:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
 
     .composer-footer-spacer { flex: 1 1 auto; min-width: 6px; position: relative; display: grid; place-items: center; }
@@ -5371,7 +5447,7 @@
     .topbar-pill:hover:not(:disabled) { border-color: var(--border); background: var(--sidebar-hover-bg); }
     .bg-tasks-pill { gap: 6px; padding-inline: 10px; font-variant-numeric: tabular-nums; color: var(--content); background: var(--surface-elevated); border-color: var(--border); }
     .bg-tasks-dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; opacity: 0.85; animation: bgTasksPulse 1.8s ease-in-out infinite; }
-    .bg-tasks-count { font-size: 12px; font-weight: 600; line-height: 1; }
+    .bg-tasks-count { font-size: var(--text-caption); font-weight: 600; line-height: 1; }
     @keyframes bgTasksPulse { 0%, 100% { opacity: 0.35; transform: scale(0.88); } 50% { opacity: 1; transform: scale(1.08); } }
 
     /* Main stage flex containers */
@@ -5384,13 +5460,13 @@
     .chat-stage { position: relative; isolation: isolate; }
     .chat-stage-columns.protected { filter: blur(16px); user-select: none; pointer-events: none; opacity: .48; overflow: hidden; }
     .handoff-mask { position: absolute; inset: 0; z-index: 5; display: grid; align-items: center; justify-items: center; padding: 20px; overflow-y: auto; background: color-mix(in srgb, var(--canvas) 48%, transparent); }
-    .handoff-note { text-align: center; width: min(100%, 380px); font-size: 15px; line-height: 1.55; overflow-wrap: anywhere; }
+    .handoff-note { text-align: center; width: min(100%, 380px); font-size: var(--text-section); line-height: 1.55; overflow-wrap: anywhere; }
     .handoff-note > span { display: block; margin-bottom: 8px; }
-    .handoff-note strong { font-size: 19px; }
+    .handoff-note strong { font-size: 1.1875rem; }
     .handoff-note p { margin: 8px 0 18px; }
     .handoff-note button { min-height: 42px; }
     .topbar-lock { margin-inline: 6px; }
-    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: 13px; font-weight: 550; }
+    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: var(--text-detail); font-weight: 550; }
     .handoff-action.owned { background: var(--content); color: var(--canvas); }
     @media (max-width: 480px) {
         .handoff-action { min-height: 44px; min-width: 44px; justify-content: center; padding-inline: 10px; gap: 0; }
@@ -5404,7 +5480,7 @@
     .inspector-split-wrap.overlay { position: relative; z-index: 50; }
     .chat-conversation-column { --transcript-width: 960px; --transcript-inset: 28px; min-width: 0; position: relative; }
     .transcript-stage { position: relative; }
-    .transcript { --reply-detail-limit: max(3lh, 100cqh * var(--reply-detail-fraction)); overflow-y: auto; overflow-anchor: none; padding: 24px var(--transcript-inset) 32px; contain: layout style; container-type: size; }
+    .transcript { --reply-detail-limit: max(3lh, 100cqh * var(--reply-detail-fraction)); overflow-y: auto; scrollbar-gutter: stable both-edges; overflow-anchor: none; padding: 24px var(--transcript-inset) 32px; contain: layout style; container-type: size; }
     .scroll-anchor-bar { position: absolute; left: 0; right: 0; bottom: 12px; z-index: 10; display: flex; justify-content: flex-end; padding: 0 18px; pointer-events: none; }
     .scroll-latest-btn {
         pointer-events: auto;
@@ -5428,7 +5504,7 @@
     .messages-list > .toolbar-btn { align-self: center; }
     .messages-list { width: 100%; max-width: var(--transcript-width); margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
     .attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-    .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12px; }
+    .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: var(--text-caption); }
     .attachment-chip.has-thumb { border-radius: 10px; padding: 4px 8px 4px 4px; }
     .chip-preview-btn { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; min-width: 0; min-height: 0; }
     .attachment-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; }
@@ -5454,7 +5530,7 @@
     .composer-box { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 14px 12px 10px; border: 1px solid var(--composer-border); border-radius: 20px; background: var(--composer-bg); box-shadow: var(--composer-shadow); transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring), background-color var(--motion-fast) ease; }
     .composer-box.drag-over { border-color: var(--info); background: color-mix(in srgb, var(--info) 8%, var(--composer-bg)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 24%, transparent); }
     .composer-box:focus-within { border-color: var(--composer-focus-border); box-shadow: var(--composer-focus-shadow); }
-    #chat-composer { width: 100%; min-width: 0; min-height: 34px; max-height: 152px; field-sizing: content; padding: 2px 4px 0; border-radius: 0; resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-family: var(--font-reading, var(--font-interface)); font-size: 16px; line-height: 1.5; }
+    #chat-composer { width: 100%; min-width: 0; min-height: 34px; max-height: 152px; field-sizing: content; padding: 2px 4px 0; border-radius: 0; resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-family: var(--font-reading, var(--font-interface)); font-size: max(16px, 1rem); line-height: 1.5; }
     #chat-composer::placeholder { color: var(--ink-muted); }
     #chat-composer:focus, #chat-composer:hover { border: none; outline: none; box-shadow: none; }
     .composer-actions { flex: none; display: flex; align-items: center; gap: 6px; }
@@ -5467,11 +5543,11 @@
     .composer-send-btn:disabled { background: var(--composer-pill-bg); border-color: transparent; color: var(--muted); opacity: 0.72; box-shadow: none; }
     .composer-stop-btn:not(:disabled):hover { background: var(--danger-solid-hover); border-color: var(--danger-solid-hover); color: var(--on-danger-solid); }
     .composer-stop-btn:not(:disabled):active { background: color-mix(in srgb, var(--danger-solid-hover) 88%, #000000); border-color: var(--danger-solid-hover); color: var(--on-danger-solid); }
-    .notice.queue-hint { font-size: 14px; line-height: 1.45; color: var(--content); }
-    .notice { margin: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); font-size: 13px; }
+    .notice.queue-hint { font-size: var(--text-panel); line-height: 1.45; color: var(--content); }
+    .notice { margin: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); font-size: var(--text-detail); }
     .conversation-recovery { display: grid; gap: 16px; margin: auto; text-align: center; color: var(--content); }
     .conversation-recovery > div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
-    .settings-recovery { display: flex; align-items: center; gap: 12px; padding: 3px 8px; font-size: 14px; line-height: 1.45; color: var(--content); }
+    .settings-recovery { display: flex; align-items: center; gap: 12px; padding: 3px 8px; font-size: var(--text-panel); line-height: 1.45; color: var(--content); }
     .settings-recovery span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .settings-recovery button, .conversation-recovery button { flex: none; min-height: 34px; }
     @media (pointer: coarse), (max-width: 760px) { .settings-recovery button, .conversation-recovery button { min-height: 44px; } }
@@ -5503,14 +5579,14 @@
     }
     .workspace-picker-row:hover { background: var(--hover); }
     .workspace-picker-hint { margin: 0; font-size: 0.78rem; }
-    .host-status-pill { max-width: 260px; gap: 6px; padding: 4px 12px; border-color: color-mix(in srgb, var(--success) 34%, transparent); background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); font-size: 12px; font-weight: 550; }
+    .host-status-pill { max-width: 260px; gap: 6px; padding: 4px 12px; border-color: color-mix(in srgb, var(--success) 34%, transparent); background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); font-size: var(--text-caption); font-weight: 550; }
     .host-status-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--success) 52%, transparent); background: color-mix(in srgb, var(--success) 20%, transparent); }
     .host-status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--success); flex: none; }
     .workspace-sandbox-banner { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-size: 0.84rem; line-height: 1.45; }
 
     .slash-option {
         display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 6px 10px; border: 1px solid transparent; border-radius: 10px;
-        background: transparent; color: var(--content); text-align: left; cursor: pointer; font: inherit; font-size: 13px;
+        background: transparent; color: var(--content); text-align: left; cursor: pointer; font: inherit; font-size: var(--text-detail);
         transition: background-color 120ms ease, border-color 120ms ease;
     }
     .slash-option:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
@@ -5520,7 +5596,7 @@
     }
     .slash-option:disabled { opacity: 0.5; cursor: not-allowed; }
     .slash-command-name { font-weight: 600; color: var(--content); flex: none; }
-    .slash-command-desc { color: var(--muted); font-size: 12.5px; }
+    .slash-command-desc { color: var(--muted); font-size: var(--text-detail); }
 
     .topbar-icon-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; border-radius: 50%; border: 1px solid var(--hairline); background: transparent; color: var(--muted); transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
     .topbar-icon-btn:hover { background: var(--sidebar-hover-bg); color: var(--content); border-color: var(--border); }
@@ -5528,31 +5604,31 @@
     .topbar-inspector-segments { display: inline-flex; align-items: center; height: 36px; gap: 2px; padding: 2px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); box-shadow: var(--surface-shadow); box-sizing: border-box; }
     .topbar-inspector-seg {
         display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; min-height: 30px; min-width: 32px; padding: 0 8px; border: 1px solid transparent; border-radius: 999px;
-        background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+        background: transparent; color: var(--muted); font-size: var(--text-caption); font-weight: 500; cursor: pointer; white-space: nowrap;
         transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     }
     .topbar-inspector-seg:hover { background: var(--sidebar-hover-bg); color: var(--content); }
     .topbar-inspector-seg.active { background: var(--row-selected); border-color: var(--hairline); color: var(--content); font-weight: 600; }
 
     .transcript-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none; }
-    .transcript-search-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--canvas); color: var(--content); font-size: 12.5px; }
-    .transcript-search-count { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .transcript-search-btn { width: 26px; height: 26px; min-width: 26px; min-height: 26px; border: 1px solid var(--hairline); background: transparent; color: var(--content); font-size: 12px; }
+    .transcript-search-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--canvas); color: var(--content); font-size: var(--text-detail); }
+    .transcript-search-count { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .transcript-search-btn { width: 26px; height: 26px; min-width: 26px; min-height: 26px; border: 1px solid var(--hairline); background: transparent; color: var(--content); font-size: var(--text-caption); }
     .transcript-search-btn:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .transcript-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .messages-list { transition: opacity 160ms ease-out; }
     .messages-list.transcript-hydrating { opacity: 0; pointer-events: none; transition: none; }
-    .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: var(--glass-pill-shadow, none); margin: auto; }
+    .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: var(--glass-pill-shadow, none); margin: auto; }
     .transcript-opening-loader.checking { animation: show-model-check 120ms ease-out 220ms backwards; }
     @keyframes show-model-check { from { opacity: 0; } to { opacity: 1; } }
     .opening-loader-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent, var(--info)); animation: nola-opening-pulse 1.1s ease-in-out infinite; }
     @keyframes nola-opening-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }
 
-    .composer-quote-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--surface-subtle, var(--canvas)); border: 1px solid var(--hairline); font-size: 12px; }
+    .composer-quote-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--surface-subtle, var(--canvas)); border: 1px solid var(--hairline); font-size: var(--text-caption); }
     .composer-quote-accent { width: 3px; align-self: stretch; border-radius: 999px; background: var(--accent, var(--info)); flex: none; }
     .composer-quote-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
-    .composer-quote-label { font-size: 11px; font-weight: 600; color: var(--muted); }
-    .composer-quote-excerpt { color: var(--content); font-size: 13px; }
+    .composer-quote-label { font-size: var(--text-micro); font-weight: 600; color: var(--muted); }
+    .composer-quote-excerpt { color: var(--content); font-size: var(--text-detail); }
     .composer-quote-bar .chip-remove { display: grid; place-items: center; min-width: 32px; min-height: 32px; margin: -4px -6px -4px 0; border-radius: 50%; color: var(--content); }
     .composer-quote-bar .chip-remove:hover { background: var(--composer-pill-hover-bg); }
     @media (pointer: coarse), (max-width: 760px) {
@@ -5561,7 +5637,7 @@
     .composer-effort-pill {
         width: auto; height: 28px; min-height: 28px; max-width: 156px; padding: 0 24px 0 11px; background-position: right 8px center;
         border: 1px solid var(--hairline); border-radius: 999px; background-color: var(--composer-pill-bg); color: var(--content);
-        font-size: 12px; font-weight: 500; cursor: pointer; flex: none; text-overflow: ellipsis; box-sizing: border-box;
+        font-size: var(--text-caption); font-weight: 500; cursor: pointer; flex: none; text-overflow: ellipsis; box-sizing: border-box;
     }
     .composer-effort-pill:hover:not(:disabled) { background-color: var(--composer-pill-hover-bg); }
 
@@ -5575,7 +5651,7 @@
     }
     @container (max-width: 545px) {
         .composer-context-bar .expert-label { display: none; }
-        .composer-context-bar .context-at { font-size: 19px; }
+        .composer-context-bar .context-at { font-size: 1.1875rem; }
         .composer-context-bar .workspace-pill-btn { max-width: 35cqi; }
         .composer-context-bar .workspace-sandbox-tag { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
     }

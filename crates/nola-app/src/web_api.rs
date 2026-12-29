@@ -12,7 +12,7 @@ use chrono::Utc;
 use nola_modules::scheduler::{ automation_stats_summary, next_scheduled_at_ms_for_raw, parse_automation_value, };
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
-use nola_types::{new_id, now_ms, PermissionProfile, Session};
+use nola_types::{new_id, now_ms, presentation::ConversationShelf, PermissionProfile, Session};
 use serde_json::{json, Value};
 
 use crate::config::{load_active_config, redacted_llm_config, AppliedConfig};
@@ -649,18 +649,6 @@ pub(crate) fn workspace_display_name(workspace_root: &str) -> Option<String> {
     cleaned.rsplit(['/', '\\']).find(|segment| !segment.is_empty()).map(ToString::to_string)
 }
 
-pub(crate) fn compute_is_auto_archived(
-    auto_archive_days: u16,
-    is_pinned: bool,
-    last_user_message_at_ms: Option<i64>,
-    created_at_ms: i64,
-) -> bool {
-    if auto_archive_days == 0 || is_pinned { return false; }
-    let ref_ms = last_user_message_at_ms.unwrap_or(created_at_ms);
-    let threshold_ms = i64::from(auto_archive_days) * nola_types::presentation::ARCHIVE_DAY_MS;
-    ref_ms > 0 && now_ms().saturating_sub(ref_ms) >= threshold_ms
-}
-
 fn preview_from_session_state(state: Option<&Value>) -> Option<String> {
     let history = state?.get("history")?.as_array()?;
     for msg in history.iter().rev() {
@@ -753,8 +741,6 @@ fn session_header_json_inner(
             (&owned_meta, &owned_bot)
         }
     };
-    let is_pinned = meta.bool_any(&["isPinned"]).unwrap_or(false);
-    let is_archived = meta.bool_any(&["isArchived", "is_archived"]).unwrap_or(false);
     let revision = session_revision(meta);
     let config_rev = meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1);
     let has_bot = bot.id.is_some();
@@ -804,7 +790,7 @@ fn session_header_json_inner(
     };
     let last_user_ms = match preloaded_last_user_ms { Some(ts) => ts, None => store.last_user_message_at_ms(&s.id).ok().flatten(), };
     let auto_archive_days = preloaded_auto_archive_days.unwrap_or_else(|| store.get_conversation_auto_archive_days());
-    let is_auto_archived = compute_is_auto_archived(auto_archive_days, is_pinned, last_user_ms, s.created_at_ms);
+    let shelf = ConversationShelf::read(meta, last_user_ms, s.created_at_ms);
     let ws_display_name = workspace_display_name(&s.workspace_root);
     let preview = meta.str_non_empty(&["preview", "lastMessagePreview", "last_message_preview"])
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty()).or_else(|| {
@@ -823,7 +809,8 @@ fn session_header_json_inner(
         }).ok().flatten().flatten()
     });
     let mut out = json!({
-        "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
+        "conversationId": s.id, "id": s.id, "title": display_title, "preview": preview, "isPinned": shelf.pinned, "isArchived": shelf.archived,
+        "idleSinceMs": shelf.idle_since_ms, "is_auto_archived": shelf.auto_archived(auto_archive_days, now_ms()),
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
         "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339), "selectedModelSource": s.model_connection.as_deref().unwrap_or(""),
         "selectedModelId": selected_model_id,

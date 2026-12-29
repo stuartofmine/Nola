@@ -124,6 +124,6 @@
         .queued-item-actions .chip-remove { flex: none; }
         .queued-steer-btn { white-space: normal; text-wrap: balance; overflow-wrap: anywhere; padding-inline: 6px; }
         .queued-item-actions button { min-width: 44px; min-height: 44px; margin: 0; }
-        .queued-steer-btn { border-color: transparent; background: transparent; font-size: 13px; font-weight: 600; }
+        .queued-steer-btn { border-color: transparent; background: transparent; font-size: var(--text-detail); font-weight: 600; }
     }
 </style>

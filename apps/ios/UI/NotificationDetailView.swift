@@ -158,7 +158,7 @@ struct NotificationDetailView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous).fill(sourceColor.opacity(0.13)).frame(width: 44, height: 44)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).fill(sourceColor.opacity(0.13)).frame(width: 44, height: 44)
                     Image(systemName: sourceIcon).font(.system(size: 18, weight: .semibold)).foregroundStyle(sourceColor)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -191,10 +191,10 @@ struct NotificationDetailView: View {
             }
             VStack(spacing: 12) {
                 if let dt = canonicalCreatedAt ?? (ev.metadata["createdAt"].flatMap(AppleJSONCodec.parseISO8601Date)) {
-                    TimelineRow(icon: "clock.arrow.circlepath", title: L10n.timelineAddedTime, time: dt, color: .blue)
+                    TimelineRow(icon: "clock.arrow.circlepath", title: L10n.timelineAddedTime, time: dt, color: DesignTokens.infoColor)
                 }
                 if let sched = notificationScheduledAt {
-                    TimelineRow(icon: "bell.badge", title: L10n.timelineScheduledNotification, time: sched, color: .orange)
+                    TimelineRow(icon: "bell.badge", title: L10n.timelineScheduledNotification, time: sched, color: DesignTokens.warningColor)
                 }
             }
         }
@@ -206,7 +206,7 @@ struct NotificationDetailView: View {
         if hasPendingNotification {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Image(systemName: "bell.badge.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(.orange)
+                    Image(systemName: "bell.badge.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(DesignTokens.warningColor)
                     Text(L10n.notificationPendingTitle).font(.headline)
                     Spacer()
                 }
@@ -235,7 +235,7 @@ struct NotificationDetailView: View {
             .notificationCard(fill: DesignTokens.warningColor.opacity(0.08), border: DesignTokens.warningColor.opacity(0.22))
         } else {
             HStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green)
+                Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(DesignTokens.successColor)
                 Text(L10n.notificationCompleteItem).font(.subheadline.weight(.semibold))
                 Spacer()
             }
@@ -248,8 +248,8 @@ struct NotificationDetailView: View {
         Button { UIApplication.shared.open(url) } label: {
             HStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DesignTokens.infoColor.opacity(0.12)).frame(width: 40, height: 40)
-                    Image(systemName: "link").font(.system(size: 16, weight: .semibold)).foregroundStyle(.blue)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).fill(DesignTokens.infoColor.opacity(0.12)).frame(width: 40, height: 40)
+                    Image(systemName: "link").font(.system(size: 16, weight: .semibold)).foregroundStyle(DesignTokens.infoColor)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.notificationOpenRaw).font(.subheadline).fontWeight(.semibold).foregroundColor(.primary)
@@ -280,7 +280,7 @@ struct NotificationDetailView: View {
             .padding(.top, 8)
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "info.circle.fill").foregroundColor(.blue)
+                Image(systemName: "info.circle.fill").foregroundColor(DesignTokens.infoColor)
                 Text(L10n.notificationDetails).font(.subheadline).fontWeight(.semibold)
             }
         }

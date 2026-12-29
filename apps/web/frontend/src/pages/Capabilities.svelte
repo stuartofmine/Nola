@@ -26,6 +26,7 @@
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
     import HarnessPlugins from '../components/HarnessPlugins.svelte';
     import SearchField from '../components/SearchField.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
 
     const api = workspacePageApi(unscopedApi), pageElements = workspaceElements(), ownDialog = workspaceDialog(), pageLocation = workspacePageLocation();
@@ -36,7 +37,7 @@
     const builtInCategories = ['documents', 'data-analysis', 'design-presentations', 'communication', 'planning-automation', 'knowledge-research'] as const;
 
     const requestedTab = $derived.by((): CapabilityTab => {
-        const raw = pageLocation.read().searchParams.get('tab');
+        const url = pageLocation.read(), raw = url.searchParams.get('tab') ?? (url.pathname === '/experts' ? 'experts' : null);
         return allTabs.includes(raw as CapabilityTab) ? (raw as CapabilityTab) : 'skills';
     });
     let activeTab = $state<CapabilityTab>(untrack(() => requestedTab));
@@ -374,7 +375,7 @@
                         <span class="tools-full">{t($locale, tabLabelKeys[value])}</span>
                         <span class="tools-compact">{t($locale, 'capability.compactTools')}</span>
                     {:else}{t($locale, tabLabelKeys[value])}{/if}
-                </button>
+                </button>{' '}
             {/each}
         </div>
         {#if isCapabilityListTab && hasEntries}{@render listActions()}{/if}
@@ -383,7 +384,7 @@
         {#if visitedTabs.plugins}<HarnessPlugins />{/if}
     </div>
     <div class="capability-panel" role="tabpanel" id="capability-panel-experts" aria-labelledby="capability-experts" hidden={!experts}>
-        {#if visitedTabs.experts}<ExpertRoomManager standalone={true} />{/if}
+        {#if visitedTabs.experts}<ExpertRoomManager standalone />{/if}
     </div>
     <div class="capability-panel" role="tabpanel" id="capability-panel-toolsets" aria-labelledby="capability-toolsets" hidden={!toolsetsTab}>
         {#if visitedTabs.toolsets}<CustomToolsAndToolsets />{/if}
@@ -409,7 +410,7 @@
                         <div class="card capability"><div class="capability-row">
                             <button type="button" class="capability-open" data-index={index} onclick={() => edit(item, index)} disabled={busy}>
                                 <span class="capability-title-row">
-                                    <span class="capability-icon" class:connection={mode === 'mcp'} data-tone={mode === 'skills' ? skillTone(item) : undefined}><PrototypeIcon name={mode === 'mcp' ? 'link' : 'puzzle'} size={17} /></span>
+                                    <span class="capability-icon" class:connection={mode === 'mcp'} data-tone={mode === 'skills' ? skillTone(item) : undefined}><PrototypeIcon name={mode === 'mcp' ? conceptIcons.mcp : conceptIcons.capabilities} size={17} /></span>
                                     <strong>{displayName(item)}</strong>
                                 </span>
                                 <span class="summary muted">{displayDescription(item)}</span>
@@ -442,7 +443,7 @@
                     {:else if !error}
                         <div class="capability-empty">
                             <span class="nola-empty-icon" aria-hidden="true">
-                                <PrototypeIcon name={mode === 'mcp' ? 'link' : 'puzzle'} size={22} />
+                                <PrototypeIcon name={mode === 'mcp' ? conceptIcons.mcp : conceptIcons.capabilities} size={22} />
                             </span>
                             <h2>{t($locale, mode === 'mcp' ? 'capability.noMcp' : 'capability.noSkills')}</h2>
                             {#if mode === 'mcp'}<p>{t($locale, 'capability.mcpHelp')}</p>{/if}
@@ -595,7 +596,7 @@
 <style>
     .retained-settings:empty, .capability-panel[hidden], .capability-list-panel[hidden] { display: none; }
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
-    .capabilities-toolbar .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
+    .capabilities-toolbar .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: var(--text-detail); }
     .capabilities-toolbar .actions button.primary:not(:disabled), .capability-panel :global(button.primary:not(:disabled)) { background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     @media (hover: hover) {
         .capabilities-toolbar .actions button.primary:not(:disabled):hover, .capability-panel :global(button.primary:not(:disabled):hover) { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
@@ -618,13 +619,13 @@
         overflow-wrap: anywhere;
     }
     .capability-empty h2, .capability-empty p { margin: 0; max-width: 45ch; text-wrap: balance; }
-    .capability-empty h2 { font-size: 17px; font-weight: 600; }
-    .capability-empty p { font-size: 14px; line-height: 1.55; }
+    .capability-empty h2 { font-size: var(--text-dialog); font-weight: 600; }
+    .capability-empty p { font-size: var(--text-panel); line-height: 1.55; }
     .capability-empty .actions { justify-content: center; margin-top: 4px; min-width: 0; max-width: 100%; }
     .capability-empty button { min-height: var(--control-hit-size); max-width: 100%; white-space: normal; }
     .category { display: grid; gap: 10px; margin-bottom: 24px; }
-    .category h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--content); }
-    .category h2 .muted { font-size: 13px; margin-inline-start: 6px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    .category h2 { margin: 0; font-size: var(--text-section); font-weight: 600; color: var(--content); }
+    .category h2 .muted { font-size: var(--text-detail); margin-inline-start: 6px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(306px, 100%), 1fr)); gap: 12px; }
     .hosted-in-workspace { padding-top: 16px; gap: 14px; }
     .gallery .capability {
@@ -668,7 +669,7 @@
     @container capabilityToolbar (max-width: 35rem) {
         /* Balance whole controls across lines when translated labels exceed
            the available width. A wrapped fifth tab must not span a row alone. */
-        .capabilities-toolbar > .tabs { display: block; width: 100%; text-align: center; text-wrap: balance; line-height: 0; }
+        .capabilities-toolbar > .tabs { display: block; width: 100%; text-align: justify; text-align-last: justify; text-wrap: balance; font-size: 0; line-height: 0; }
         .capabilities-toolbar > .tabs button {
             display: inline-flex;
             align-items: center;
@@ -676,13 +677,13 @@
             vertical-align: middle;
             padding-inline: clamp(3px, 1.1cqi, 8px);
             font-weight: 600;
-            font-size: clamp(12px, 3.7cqi, 14px);
+            font-size: clamp(.75rem, 3.7cqi, .875rem);
             min-width: min(100%, max(44px, 18%));
             line-height: 1.3;
         }
         .tools-compact { display: inline; }
         .tools-full { display: none; }
-        .capabilities-toolbar > .actions { width: 100%; justify-content: end; }
+        .capabilities-toolbar > .actions { width: 100%; justify-content: start; }
     }
     #capability-panel, .capability-panel { min-width: 0; } .capability-list-panel { display: contents; }
     .capability-open {
@@ -705,7 +706,7 @@
     .capability-title-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
     .capability-title-row strong { flex: 1; min-width: 0; font-size: var(--text-panel, 0.875rem); font-weight: 600; line-height: 1.35; letter-spacing: -0.008em; overflow-wrap: anywhere; }
     .capability-category { font-size: .8125rem; } .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
-    .capability .summary { font-size: 14px; font-weight: 400; line-height: 1.5; }
+    .capability .summary { font-size: var(--text-panel); font-weight: 400; line-height: 1.5; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     .capability-editor { --editor-inset: clamp(16px, 4vw, 24px); padding: 0; overflow: hidden; }
     .capability-editor form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 34px); }
@@ -715,10 +716,10 @@
     .editor-fields input, .editor-fields textarea { font-weight: 400; }
     .editor-fields input:not([type="checkbox"]) { min-height: var(--control-hit-size); }
     .enable-setting { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-hit-size); padding: 10px 0 0; border-radius: 0; border-top: 1px solid var(--row-divider); cursor: pointer; }
-    .enable-hint { font-size: 14px; line-height: 1.5; margin: -6px 0 0; }
+    .enable-hint { font-size: var(--text-panel); line-height: 1.5; margin: -6px 0 0; }
     .capability-catalog { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--row-divider); }
     .capability-catalog h3 { font-size: var(--text-section); margin: 0; }
-    .capability-editor .error { padding: 8px var(--editor-inset); max-height: 22dvh; overflow: auto; margin: 0; font-size: 14px; flex: none; }
+    .capability-editor .error { padding: 8px var(--editor-inset); max-height: 22dvh; overflow: auto; margin: 0; font-size: var(--text-panel); flex: none; }
     .capability-editor .actions { flex: none; border-top: 1px solid var(--row-divider); padding: 14px var(--editor-inset); }
     .capability-editor .actions button { min-width: 74px; min-height: var(--control-hit-size); }
     .capability-editor .alternative { margin-inline-end: auto; }
@@ -735,16 +736,16 @@
     .github-result-head a { font-weight: 600; color: var(--content); text-decoration: none; overflow-wrap: anywhere; } .github-result-head a:hover { text-decoration: underline; }
     .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
     .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .scope-disclosure { border: 0; border-radius: var(--field-radius); background: var(--group-bg); padding: 0 14px; font-size: 14px; }
+    .scope-disclosure { border: 0; border-radius: var(--field-radius); background: var(--group-bg); padding: 0 14px; font-size: var(--text-panel); }
     .scope-disclosure-summary { display: flex; align-items: center; width: 100%; color: var(--content); cursor: pointer; font-weight: 550; user-select: none; min-height: 44px; padding-block: 6px; }
-    .scope-disclosure-body { padding: 10px 0 14px; border-top: 1px solid var(--row-divider); display: grid; gap: 6px; } .scope-disclosure-body p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--content); }
+    .scope-disclosure-body { padding: 10px 0 14px; border-top: 1px solid var(--row-divider); display: grid; gap: 6px; } .scope-disclosure-body p { margin: 0; font-size: var(--text-panel); line-height: 1.55; color: var(--content); }
     .capability-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; color: var(--tone-other-fg); background: var(--tone-other-bg); border: 0; border-radius: 10px; }
     .capability-icon[data-tone='code'] { color: var(--tone-code-fg); background: var(--tone-code-bg); }
     .capability-icon[data-tone='research'] { color: var(--tone-research-fg); background: var(--tone-research-bg); }
     .capability-icon[data-tone='writing'] { color: var(--tone-writing-fg); background: var(--tone-writing-bg); }
     .capability-icon.connection { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
     .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-inline: 16px; padding-block: 4px 6px; border-top: 1px solid var(--row-divider); }
-    .capability-footer .capability-badge { display: inline-flex; align-items: center; gap: 5px; padding: 0; border-radius: 0; background: transparent; border: 0; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 1.4; }
+    .capability-footer .capability-badge { display: inline-flex; align-items: center; gap: 5px; padding: 0; border-radius: 0; background: transparent; border: 0; color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.4; }
     .capability-badge-icon { flex: none; opacity: 0.78; }
     .capability-row { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
     @media (pointer: coarse), (max-width: 760px) {

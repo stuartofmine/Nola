@@ -650,8 +650,11 @@ final class MacCanonicalConversationRepository {
     private static let sidebarLimit = 200
 
     nonisolated private static func sidebarStamp(_ summary: MacCanonicalConversationSummary) -> String {
-        "\(summary.revision)/\(summary.updatedAtMs)/\(summary.title)"
+        "\(summary.revision)/\(summary.configurationRevision ?? 0)/\(summary.updatedAtMs)/\(summary.title)"
     }
+
+    /// This change could not be taken over yet. Report the row again next time.
+    func rereadSidebarRow(_ id: String) { sidebarStamps[id] = nil }
 
     /// Rows that differ from the last read, and the ids Core still lists. The ids
     /// are nil when the list is full and a missing row may just be an old one.
@@ -695,6 +698,7 @@ final class MacCanonicalConversationRepository {
         if let ws = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty { conversation.workspaceRoot = ws }
         conversation.createdAt = Self.date(milliseconds: summary.createdAtMs)
         conversation.lastUserMessageAt = summary.lastUserMessageAtMs.map { Self.date(milliseconds: $0) }
+        if summary.isPinned != nil { conversation.shelf = summary.shelf }
         if let latestUserText = messages.last(where: { $0.role == .user })?.text { conversation.preview = String(latestUserText.prefix(120)) }
         return MacStoredConversation(conversation: conversation, messages: messages, knowledge: metadata?.knowledge,
             estimatedUsedTokens: estimatedUsedTokens, contextUsage: contextUsage)
@@ -863,6 +867,9 @@ final class MacCanonicalConversationRepository {
         // composer metadata must never submit an unconfirmed permission draft.
         fields.removeValue(forKey: "permissionModeRawValue")
         fields.removeValue(forKey: "version")
+        // So does the place in the list. An old copy here must not undo a pin
+        // set on another device.
+        fields.removeValue(forKey: "isPinned")
         // Browser snapshots are a device presentation, never configuration.
         fields.removeValue(forKey: "browserSnapshot")
         // Knowledge is shared with other clients. A metadata-only save must
@@ -870,7 +877,7 @@ final class MacCanonicalConversationRepository {
         // Other absent optional Mac fields retain their explicit reset meaning.
         for key in StoredMetadata.CodingKeys.allCases {
             if key == .modelSelectionID || key == .modelOverrides || key == .executionHostRawValue || key == .permissionModeRawValue { continue }
-            if key == .version || key == .browserSnapshot { continue }
+            if key == .version || key == .browserSnapshot || key == .isPinned { continue }
             if key == .knowledge && owned[key.rawValue] == nil { continue }
             if owned[key.rawValue] == nil { fields[key.rawValue] = NSNull() }
         }
@@ -908,6 +915,29 @@ final class MacCanonicalConversationRepository {
               let revision = try JSONSerialization.jsonObject(with: JSONEncoder().encode(["v": revisionValue])) as? [String: NSNumber],
               let current = revision["v"]?.int64Value else { throw MacApplicationPortError.invalidResponse }
         return (expectedRevision, current)
+    }
+
+    /// Pin or archive a conversation. Resolves to its shelf and revision in Core.
+    func enqueueShelfChange(
+        conversationID: String, _ change: AppleConversationShelf.Change,
+        completion: @escaping @MainActor @Sendable (Result<(shelf: AppleConversationShelf, previous: Int64, revision: Int64), Error>) -> Void
+    ) {
+        enqueueOnMetadataQueue({ store in
+            guard let revision = try store.loadConversationMetadata(conversationID)?.configurationRevision else {
+                throw MacApplicationPortError.invalidResponse
+            }
+            let snapshot = try store.patchConversationConfiguration(.init(
+                conversationID: conversationID, expectedRevision: revision,
+                patchJSON: String(decoding: JSONEncoder().encode(change.patch), as: UTF8.self), updatedAtMs: Self.milliseconds(.now)
+            )).committedSnapshot()
+            guard change.patch.allSatisfy({ snapshot[$0.key] == .bool($0.value) }),
+                  case .bool(let pinned)? = snapshot["isPinned"], case .bool(let archived)? = snapshot["isArchived"],
+                  let idle = snapshot["idleSinceMs"]?.journalInt64,
+                  let committed = snapshot["configurationRevision"]?.journalInt64 else {
+                throw MacApplicationPortError.invalidResponse
+            }
+            return (AppleConversationShelf(isPinned: pinned, isArchived: archived, idleSinceMs: idle), revision, committed)
+        }, completion: completion)
     }
 
     /// Use the same queue as metadata saves, imports and deletion. Read the

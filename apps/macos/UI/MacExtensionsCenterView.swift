@@ -1265,9 +1265,9 @@ private struct MacExtensionDetail: View {
                         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
                     Group {
                         if hasUnsavedChanges {
-                            Label(macExtensionsText("mac.extensions.detail.unsaved", "Unsaved Changes"), systemImage: "circle.fill").foregroundStyle(.orange)
+                            Label(macExtensionsText("mac.extensions.detail.unsaved", "Unsaved Changes"), systemImage: "circle.fill").foregroundStyle(MacDesignColor.warning)
                         } else if showsSavedConfirmation {
-                            Label(macExtensionsText("mac.extensions.detail.saved", "Saved"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                            Label(macExtensionsText("mac.extensions.detail.saved", "Saved"), systemImage: "checkmark.circle.fill").foregroundStyle(MacDesignColor.success)
                         }
                     }
                     .font(.system(size: 9.5, weight: .medium)).frame(width: 116, alignment: .leading)
@@ -1926,7 +1926,7 @@ private struct MacGitHubSkillInstallSheet: View {
                     Text(result.repo).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let stars = result.stars {
                         HStack(spacing: 3) {
-                            Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                            Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(MacDesignColor.warning)
                             Text("\(stars)").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }

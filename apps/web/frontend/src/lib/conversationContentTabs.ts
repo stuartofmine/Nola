@@ -12,7 +12,7 @@ const pageTitles: Record<string, string> = {
     '/device-collaboration': 'settings.connections.tabTitle',
     '/connections': 'settings.connections.tabTitle',
     '/automation-session': 'settings.connections.automationTabFallback',
-    '/bots': 'shell.nav.bots',
+    '/bots': 'botEditor.title',
     '/experts': 'rooms.manageExperts',
     '/models': 'shell.nav.models', '/model-test': 'modelTest.title', '/capabilities': 'shell.quickNav.expertsSkills',
     '/activity': 'chatInspector.list.activity', '/data-sources': 'shell.information',

@@ -227,7 +227,7 @@
     }
     .worktrees-panel.compact { padding: 0 12px 12px; }
     .wt-head, .wt-form { min-width: 0; }
-    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--content); font-size: var(--text-detail); overflow-wrap: anywhere; }
     .wt-form input { min-width: 0; }
     .wt-branch { overflow-wrap: anywhere; }
     .wt-path { white-space: pre-wrap; }
@@ -242,7 +242,7 @@
     }
     .wt-head h3 {
         margin: 0;
-        font-size: 13px;
+        font-size: var(--text-detail);
         font-weight: 600;
         color: var(--content);
     }
@@ -258,14 +258,14 @@
         border-radius: var(--radius-control);
         background: var(--input-bg);
         color: var(--content);
-        font-size: 13px;
+        font-size: var(--text-detail);
     }
     .wt-btn {
         min-height: var(--control-hit-size);
         max-width: 100%;
         min-width: 0;
         padding: 4px 12px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         border-radius: 999px;
         align-self: flex-start;
     }
@@ -287,7 +287,7 @@
         border: 1px solid var(--glass-rim);
         border-radius: 16px;
         background: var(--surface);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     .wt-meta {
         display: flex;
@@ -303,13 +303,13 @@
     }
     .wt-branch {
         font-family: var(--font-code, monospace);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     .wt-badge {
         padding: 2px 8px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
-        font-size: 10px;
+        font-size: var(--text-micro);
         color: var(--muted);
     }
     .wt-badge.warn {
@@ -318,7 +318,7 @@
     }
     .wt-head-sha,
     .wt-path {
-        font-size: 11px;
+        font-size: var(--text-micro);
         color: var(--muted);
         overflow-wrap: anywhere;
     }
@@ -329,7 +329,7 @@
     }
     .wt-muted {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
     .wt-notice {
@@ -338,7 +338,7 @@
         border: 1px solid var(--glass-rim);
         border-radius: 14px;
         background: var(--surface);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     .wt-error {
         margin: 0;
@@ -347,9 +347,9 @@
         background: var(--danger-bg);
         border-radius: 14px;
         color: var(--danger);
-        font-size: 12px;
+        font-size: var(--text-caption);
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .wt-form input { font-size: 16px; }
+        .wt-form input { font-size: max(16px, 1rem); }
     }
 </style>

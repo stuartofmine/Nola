@@ -14,7 +14,7 @@ use nola_engine::{
 };
 use nola_engine::conversation_title::{first_title, read_settings};
 use nola_store::Store;
-use nola_types::{now_ms, PermissionProfile};
+use nola_types::{now_ms, presentation::ConversationShelf, PermissionProfile};
 use serde_json::{json, Value};
 
 use crate::web_api::session_meta_key;
@@ -1151,12 +1151,7 @@ pub(crate) fn configure_with_settings(
             meta["revision"] = json!(next);
         }
         let pinned = body.bool_any(&["isPinned"]);
-        if let Some(pin) = pinned {
-            meta["isPinned"] = json!(pin);
-        }
-        if let Some(archived) = body.bool_any(&["isArchived", "is_archived"]) {
-            meta["isArchived"] = json!(archived);
-        }
+        ConversationShelf::write(&mut meta, pinned, body.bool_any(&["isArchived", "is_archived"]), now_ms());
         if let Some(backend) = body.get("executionBackend").or_else(|| body.get("execution_backend")) {
             let backend = parse_execution_backend(backend)
                 .ok_or_else(|| abort("invalid_argument", "invalid execution_backend".into()))?;
@@ -1213,7 +1208,7 @@ pub(crate) fn configure_with_settings(
             record["updatedAt"] = json!(now_ms());
             tx.set_kv(&k, &record)?;
         }
-        let settings_changed = is_native && body["pinOnly"] != true
+        let settings_changed = is_native && body["shelfOnly"] != true
             || patch != json!({})
             || body.get("executionBackend").is_some() || body.get("execution_backend").is_some()
             || body.get("selectedModelSource").is_some()

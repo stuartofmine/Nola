@@ -10,7 +10,7 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     let wiki: String
     var sourceID: String? = nil
     var revision: Int64 = 0
-    var isPinned = false
+    var shelf = AppleConversationShelf()
     var configurationRevision: Int64?
     var hostBaseURL: String?
     var hostCertificate: String?
@@ -81,7 +81,7 @@ nonisolated enum IOSWorkspaceReadFacts {
                 lastActiveAt: Date(timeIntervalSince1970: Double(summary.updatedAtMs) / 1000),
                 knowledgePoints: knowledge?["keyPointsMarkdown"] as? String ?? "",
                 wiki: knowledge?["wikiMarkdown"] as? String ?? "", sourceID: summary.id,
-                revision: summary.revision, isPinned: summary.isPinned ?? false,
+                revision: summary.revision, shelf: summary.shelf,
                 configurationRevision: summary.configurationRevision,
                 hostBaseURL: binding?["baseURL"] as? String,
                 hostCertificate: binding?["tlsCertificateSHA256"] as? String,

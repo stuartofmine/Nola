@@ -219,9 +219,7 @@ nonisolated enum MacMarkdownTextParser {
 
     static func plainText(_ source: String) -> String {
         func inline(_ source: String) -> String {
-            guard let parsed = try? AttributedString(markdown: source,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return source }
-            return String(parsed.characters)
+            AttributedString(inlineMarkdown: source).map { String($0.characters) } ?? source
         }
         func render(_ blocks: [MacMarkdownTextBlock]) -> String {
             blocks.map { block in

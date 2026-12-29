@@ -371,7 +371,7 @@ struct ModelsView: View {
             VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
                 HStack(alignment: .top, spacing: DesignTokens.spacing_md) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
                             .fill(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.22 : 0.12))
                         Image(systemName: "key.fill")
                             .font(.system(size: 17, weight: .semibold))
@@ -409,7 +409,7 @@ struct ModelsView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
                 }
 
                 Button {
@@ -2320,7 +2320,7 @@ struct IOSChatGPTAccountCard: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -2348,7 +2348,7 @@ struct IOSChatGPTAccountCard: View {
                                         }
                                         .padding(.horizontal, 12).padding(.vertical, 9)
                                         .frame(minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
-                                        .background(isCurrent ? DesignTokens.accentSubtleColor : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                        .background(isCurrent ? DesignTokens.accentSubtleColor : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
                                 }

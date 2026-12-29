@@ -87,6 +87,7 @@ import com.nola.data.remote.sse.SseEvent
 import com.nola.data.remote.dto.HOST_PERMISSION_PROTOCOL_VERSION
 import com.nola.domain.model.ChatRole
 import com.nola.domain.model.Conversation
+import com.nola.domain.model.ConversationShelf
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.CustomDataSourceConfig
 import com.nola.domain.model.DataSourceCatalogBuilder
@@ -218,6 +219,7 @@ class ChatViewModel @Inject constructor(
     private val applicationRuntime: com.nola.data.local.AndroidApplicationRuntime,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
+    private val defaultModel = com.nola.data.local.AppDefaultModel(prefs, applicationRuntime)
 
     internal data class HostConversationTarget(
         val owner: String?,
@@ -1916,31 +1918,19 @@ class ChatViewModel @Inject constructor(
     val conversationActivity = MutableStateFlow<Map<String, ChatUiState>>(emptyMap())
     private var directoryGeneration = 0L
     private val organizationWrites = mutableSetOf<String>()
-    val archivedConversationIds: StateFlow<Set<String>> = prefs.archivedConversationIds.stateIn(
-        viewModelScope,
-        kotlinx.coroutines.flow.SharingStarted.Eagerly,
-        emptySet(),
-    )
-
-    fun toggleConversationPinned(convId: String) = organize(convId, archive = false)
-
-    fun toggleConversationArchived(convId: String) = organize(convId, archive = true)
-
-    private suspend fun setPin(row: Conversation, pinned: Boolean) {
+    private suspend fun setShelf(row: Conversation, change: ConversationShelf.Change) {
         val binding = row.executionHostBinding
         if (binding != null) {
             val host = resolveBoundHost(binding)
             val pins = webAgentProvider.conversationPins(host)
             val remoteId = readHostSession(host.expectedHostId, row.id) ?: row.id
-            val pin = requireNotNull(pins.read(listOf(remoteId))[remoteId])
-            check(pin.pinned == row.isPinned)
-            pins.set(remoteId, pin.revision, pinned)
+            pins.set(remoteId, requireNotNull(pins.read(listOf(remoteId))[remoteId]).revision, change)
         } else {
             val snapshot = withContext(Dispatchers.IO) {
                 applicationRuntime.patchConversationConfiguration(row.id, row.configurationRevision,
-                    buildJsonObject { put("isPinned", pinned) }.toString()).requireCommitted()
+                    buildJsonObject { put(change.field, change.on) }.toString()).requireCommitted()
             }
-            check(snapshot["isPinned"] == JsonPrimitive(pinned))
+            check(snapshot[change.field] == JsonPrimitive(change.on))
             _uiState.update { state ->
                 if (state.conversationId == row.id && state.configurationRevision == row.configurationRevision)
                     state.copy(configurationRevision = row.configurationRevision + 1) else state
@@ -1948,17 +1938,13 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    private fun organize(id: String, archive: Boolean) {
+    /** Pin or archive. Core keeps the two apart and tells every other client. */
+    fun shelve(id: String, change: ConversationShelf.Change) {
         val row = conversationCatalog.value?.firstOrNull { it.id == id } ?: return
         if (!organizationWrites.add(id)) return
         viewModelScope.launch {
             val failure = try {
-                val archived = id in prefs.archivedConversationIds.first()
-                withContext(Dispatchers.IO) {
-                    val willArchive = archive && (!archived || row.isPinned)
-                    if (!archive || (willArchive && row.isPinned)) setPin(row, !archive && !row.isPinned)
-                    if (archived != willArchive) prefs.toggleConversationArchived(id)
-                }
+                withContext(Dispatchers.IO) { setShelf(row, change) }
                 null
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1970,6 +1956,31 @@ class ChatViewModel @Inject constructor(
             refreshDirectory(failure)
         }
     }
+
+    /**
+     * Hand the chats archived on this phone alone to Core, once each. Only the
+     * [ready] rows show their state in Core. A chat on a computer that is out of
+     * reach waits for a later refresh.
+     */
+    private suspend fun moveLocalArchiveToCore(rows: List<Conversation>, ready: Set<String>) {
+        val saved = prefs.localArchive()
+        if (saved.isEmpty() || !movingLocalArchive.compareAndSet(false, true)) return
+        try {
+            val waiting = saved.toMutableSet().apply { retainAll(rows.mapTo(mutableSetOf()) { it.id }) }
+            var moved = false
+            for (row in rows) {
+                if (row.id !in waiting || row.id !in ready) continue
+                if (!row.shelf.archived && !row.shelf.pinned) {
+                    if (runCancellable { withContext(Dispatchers.IO) { setShelf(row, ConversationShelf.Change.archived(true)) } }.isFailure) continue
+                    moved = true
+                }
+                waiting -= row.id
+            }
+            prefs.keepLocalArchive(waiting)
+            if (moved) refreshDirectory(null)
+        } finally { movingLocalArchive.set(false) }
+    }
+    private val movingLocalArchive = java.util.concurrent.atomic.AtomicBoolean()
 
     private suspend fun loadConversationExpertReplies(conversationId: String) {
         if (withContext(Dispatchers.IO) { conversationRepo.getConversation(conversationId)?.executionHostBinding != null }) {
@@ -2279,6 +2290,7 @@ class ChatViewModel @Inject constructor(
                 it.copy(currentModel = restored.model, currentParameters = restored.parameters, contextMaxTokens = restored.parameters.maxContextTokens, executionHostBinding = restored.hostBinding)
             }
             loadAvailableModels()
+            refreshDefaults()
             runStartupStep("loadPreferences") { loadPreferences() }
             runStartupStep("loadConversations") {
                 refreshDirectory(null, restoreLast = conversationLoads.isCurrent(initialLoad))
@@ -2301,8 +2313,6 @@ class ChatViewModel @Inject constructor(
         }
         launchCancellable(onError = { Log.w("ChatViewModel", "loadPreferences failed", it) }) {
             val agentMode = prefs.isAgentModeEnabled.first()
-            defaultPermissionMode = prefs.agentPermissionMode.first()
-            val autoCompact = memoryProfileDataStore.autoCompactTriggerPercent.first()
             val documents = memoryProfileDataStore.documentEditor()
             val profile = chatRepo.getMemoryProfile().copy(uploadedDocuments = documents.documents)
             documentEditorSnapshot = documents; memoryEditorSnapshot = profile
@@ -2311,14 +2321,32 @@ class ChatViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     agentMode = agentMode,
-                    permissionMode = if (it.conversationId == null && !it.permissionBlocksSubmission) defaultPermissionMode else it.permissionMode,
-                    autoCompactTriggerPercent = autoCompact, longTermMemory = profile.longTermMemory.joinToString("\n"),
+                    longTermMemory = profile.longTermMemory.joinToString("\n"),
                     userPreferences = profile.userPreferences.joinToString("\n"), uploadedSkills = profile.uploadedSkills,
                     uploadedDocuments = profile.uploadedDocuments, mcpServers = profile.mcpServers, dataSources = dataSources, customDataSources = profile.customDataSources,
                 )
             }
         }
     }
+
+    /** Defaults for new chats. Settings can change them while a draft is open. */
+    fun refreshDefaults() {
+        launchCancellable(onError = { Log.w("ChatViewModel", "Defaults could not be read", it) }) {
+            val (permission, autoCompact) = withContext(Dispatchers.IO) {
+                val saved = prefs.takeSavedPermissionDefault()
+                // The old value only covered new chats. Never widen the default for everything else with it.
+                if (saved != null && saved != com.nola.core.AndroidAgentPermissionMode.AllowAll && applicationRuntime.defaultPermissionMode() == null)
+                    applicationRuntime.saveDefaultPermissionMode(saved)
+                (applicationRuntime.defaultPermissionMode() ?: com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto) to
+                    memoryProfileDataStore.autoCompactTriggerPercent.first()
+            }
+            defaultPermissionMode = permission
+            _uiState.update { it.copy(autoCompactTriggerPercent = autoCompact,
+                permissionMode = if (it.conversationId == null && !it.permissionBlocksSubmission) draftPermissionMode() else it.permissionMode) }
+        }
+    }
+
+    private fun draftPermissionMode() = composerDrafts.pendingConfiguration()?.permissionMode ?: defaultPermissionMode
 
     fun loadAvailableModels() {
         val request = ++modelCatalogGeneration
@@ -2343,7 +2371,7 @@ class ChatViewModel @Inject constructor(
         }
         val activeModel = models.firstOrNull { it.id == modelService.currentModelId && it.profileId == modelService.currentProfileId && it.source == modelService.currentModelSource.toModelSource() }
             ?: models.firstOrNull { it.source == ModelInfo.ModelSource.Local && modelService.currentProfileId == null && it.profileId == null && it.id == modelService.currentModelId }
-            ?: prefs.defaultModelSelection(models)
+            ?: defaultModel.current(models)
         val activeParameters = activeModel?.let { modelParamsStore.loadParameters(it.parameterProfileId) }
         val defaultHostBinding = if (activeModel?.source == ModelInfo.ModelSource.WebHost && host != null) com.nola.domain.model.ExecutionHostBinding(host.address, host.pin.takeIf(String::isNotBlank)) else null
         if (request != modelCatalogGeneration) return
@@ -2392,9 +2420,11 @@ class ChatViewModel @Inject constructor(
             val rows = withContext(Dispatchers.IO) { conversationRepo.getAllConversations().filter { it.agentRoomOwner == null } }
             if (generation != directoryGeneration) return@launchCancellable
             val previous = conversationCatalog.value.orEmpty().associateBy { it.id }
+            val unmoved = prefs.localArchive()
             val current = rows.map { row ->
                 val old = previous[row.id]
-                if (row.executionHostBinding != null && old?.executionHostBinding == row.executionHostBinding) row.copy(isPinned = old.isPinned) else row
+                if (row.executionHostBinding != null && old?.executionHostBinding == row.executionHostBinding) row.copy(shelf = old.shelf)
+                else if (row.executionHostBinding != null && row.id in unmoved) row.copy(shelf = row.shelf.copy(archived = true)) else row
             }
             directory.value = current
             conversationListError.value = writeError
@@ -2406,6 +2436,7 @@ class ChatViewModel @Inject constructor(
                 runCancellable { loadConversation(current.first().id) }
                     .onFailure { Log.w("ChatViewModel", "loadLastConversation failed", it) }
             }
+            moveLocalArchiveToCore(current, current.filter { it.executionHostBinding == null }.mapTo(mutableSetOf()) { it.id })
             val active = prefs.pairedWebHost() ?: return@launchCancellable
             val remote = rows.filter { it.executionHostBinding?.let { b -> b.baseURL == active.address && b.tlsCertificateSHA256.orEmpty() == active.pin } == true }
             if (remote.isEmpty()) return@launchCancellable
@@ -2419,8 +2450,9 @@ class ChatViewModel @Inject constructor(
             val pins = runCancellable { webAgentProvider.conversationPins(config).read(remoteIds.values.filterNotNull().distinct()) }.getOrNull() ?: return@launchCancellable
             if (prefs.pairedWebHost()?.identity != config.expectedHostId || generation != directoryGeneration) return@launchCancellable
             directory.update { list ->
-                list?.map { row -> remoteIds[row.id]?.let(pins::get)?.let { row.copy(isPinned = it.pinned) } ?: row }
+                list?.map { row -> remoteIds[row.id]?.let(pins::get)?.let { row.copy(shelf = it.shelf.copy(idleSinceMs = it.shelf.idleSinceMs.takeIf { ms -> ms > 0 } ?: row.shelf.idleSinceMs)) } ?: row }
             }
+            directory.value?.let { moveLocalArchiveToCore(it, remoteIds.filterValues { id -> id in pins }.keys) }
         }
     }
 
@@ -2492,7 +2524,7 @@ class ChatViewModel @Inject constructor(
     private suspend fun prepareOpening(convId: String, mark: (String) -> Unit): OpeningPresentation? =
         withContext(Dispatchers.IO) {
             mark("Worker started")
-            val (header, storedParameters) = conversationRepo.getConversationWithParameters(convId) ?: return@withContext null
+            val header = conversationRepo.getConversation(convId) ?: return@withContext null
             mark("Header ready")
             val sourceOwner = applicationRuntime.conversationSourceOwner(convId)
             val local = sourceOwner == com.nola.data.local.ConversationSourceOwner.Local
@@ -2501,16 +2533,10 @@ class ChatViewModel @Inject constructor(
             val fallback = if (local && header.botId != null && header.executionHostBinding == null && header.executionBackend == "nola" &&
                 header.selectedModelInfo == null && header.botModelOverride.isNullOrBlank()) {
                 val models = modelRepo.listDirectModels()
-                prefs.defaultModelSelection(models) ?: models.firstOrNull()
+                defaultModel.current(models) ?: models.firstOrNull()
             } else null
-            val parameters = fallback?.let { model ->
-                if (model.source == ModelInfo.ModelSource.Local) {
-                    val window = deviceModelStore.installedModels().firstOrNull { it.id == model.id }?.contextWindow ?: 4096
-                    modelParamsStore.loadLocalParameters(model.id, window)
-                } else {
-                    modelParamsStore.loadParameters(model.parameterProfileId)
-                }
-            } ?: storedParameters
+            val parameters = fallback?.let { modelSettings(it) }
+                ?: header.selectedModelInfo?.let { conversationRepo.modelParameters(convId, it, modelSettings(it)) }
             val conv = fallback?.let {
                 header.copy(selectedModelInfo = it, modelSelectionID = com.nola.data.repository.conversationModelIdentity(it))
             } ?: header
@@ -3640,7 +3666,6 @@ class ChatViewModel @Inject constructor(
                 runCancellable { composerDrafts.remove(convId) }.onFailure { conversationListError.value = it.localizedMessage ?: it.toString() }
                 conversationPreviews.update { it - convId }; conversationExperts.update { it - convId }; conversationActivity.update { it - convId }
                 directory.update { rows -> rows?.filterNot { it.id == convId } }
-                prefs.removeConversationOrganization(convId)
                 if (displayedState.value.conversationId == convId) newConversation()
             }.onFailure { error ->
                 if (error is CancellationException) throw error
@@ -3782,8 +3807,10 @@ class ChatViewModel @Inject constructor(
                 }) { context.getString(R.string.chat_permission_state_failed) }
                 committedRevision = committed.configurationRevision
             } else {
-                prefs.setAgentPermissionMode(mode)
-                defaultPermissionMode = mode
+                val draft = _uiState.value
+                composerDrafts.savePendingConfiguration(composerDrafts.ownerKey(null), (composerDrafts.pendingConfiguration()
+                    ?: ConversationDraftRepository.Configuration(draft.currentModel, draft.currentParameters, userConfigured = false, hostBinding = draft.executionHostBinding))
+                    .copy(permissionMode = mode))
             }
             _uiState.update {
                 if (it.conversationId == conversationId) it.copy(
@@ -3924,6 +3951,13 @@ class ChatViewModel @Inject constructor(
         return matchingSaved?.let { buildHostConfig(it) }
     }
 
+    /** A chat has no settings of its own for a model that its Bot, another device or a backup chose. */
+    private suspend fun modelSettings(model: ModelInfo): ModelParameters =
+        if (model.source == ModelInfo.ModelSource.Local) {
+            val window = deviceModelStore.installedModels().firstOrNull { it.id == model.id }?.contextWindow ?: 4096
+            modelParamsStore.loadLocalParameters(model.id, window)
+        } else modelParamsStore.loadParameters(model.parameterProfileId)
+
     fun setModel(model: ModelInfo) {
         if (preparingExpertPicker.value) return
         val requestedConversationId = _uiState.value.conversationId
@@ -3942,13 +3976,8 @@ class ChatViewModel @Inject constructor(
                 composerDrafts.ownerKey(requestedConversationId) == requestedDraftOwner
             if (model.source != ModelInfo.ModelSource.WebHost) com.nola.data.repository.conversationModelIdentity(model)
             var hostConfiguration: WebAgentProvider.Config? = null
-            val params = requestedConversationId?.let { conversationRepo.modelParameters(it, model) }
-                ?: if (model.source == ModelInfo.ModelSource.Local) {
-                    val window = deviceModelStore.installedModels().firstOrNull { it.id == model.id }?.contextWindow ?: 4096
-                    modelParamsStore.loadLocalParameters(model.id, window)
-                } else {
-                    modelParamsStore.loadParameters(model.parameterProfileId)
-                }
+            val settings = modelSettings(model)
+            val params = requestedConversationId?.let { conversationRepo.modelParameters(it, model, settings) } ?: settings
             if (!current()) return@launchCancellable
             when (model.source) {
                 ModelInfo.ModelSource.Local -> if ((localLlamaProvider.state.value as? LocalModelRuntimeState.Ready)?.modelId != model.id) {
@@ -5325,10 +5354,10 @@ class ChatViewModel @Inject constructor(
                     if (submittedDraftCapture != null) { session.submittedDraft = composerDrafts.prepareSubmission(submittedDraftCapture); session.submittedDraftRunId = submissionId }
                     val convId = ensureConversation(state, submittedDraftOwner)
                     val conv = conversationRepo.getConversation(convId) ?: error(context.getString(R.string.chat_conversation_unavailable))
-                    check(state.conversationId == null || state.configurationRevision == conv.configurationRevision) { "Conversation configuration changed. Reload before submitting; your draft is retained." }
-                    val model = capturedExpertModel?.model ?: checkNotNull(conv.selectedModelInfo) { "Conversation model is missing" }
-                    check(model.source != ModelInfo.ModelSource.Local || runRegistry.acquireLocal(session)) { "Waiting for the device execution resource. Your draft is retained." }
-                    val baseParameters = capturedExpertModel?.parameters ?: checkNotNull(conversationRepo.modelParameters(convId, model)) { "Conversation model parameters are missing" }
+                    check(state.conversationId == null || state.configurationRevision == conv.configurationRevision) { context.getString(R.string.chat_error_config_changed) }
+                    val model = capturedExpertModel?.model ?: checkNotNull(conv.selectedModelInfo) { context.getString(R.string.chat_error_select_model_before_starting) }
+                    check(model.source != ModelInfo.ModelSource.Local || runRegistry.acquireLocal(session)) { context.getString(R.string.chat_error_waiting_execution_resource_draft_retained) }
+                    val baseParameters = capturedExpertModel?.parameters ?: conversationRepo.modelParameters(convId, model, modelSettings(model))
                     val liveBotEffort = if (conv.botId != null && baseParameters.reasoningPreference.isNullOrBlank()) {
                         withContext(Dispatchers.IO) {
                             runCatching { applicationRuntime.conversationRuntimeSnapshot(convId).control.reasoningEffort }.getOrNull()
@@ -5339,7 +5368,7 @@ class ChatViewModel @Inject constructor(
                     } else baseParameters
                     val frozenHost = if (model.source == ModelInfo.ModelSource.WebHost) resolveBoundHost(checkNotNull(conv.executionHostBinding)) else null
                     if (selectedExpertContext != null) {
-                        require(if (frozenHost == null) selectedExpertSource == null else selectedExpertSource?.host == frozenHost.expectedHostId) { "The selected expert Host changed; reopen the expert picker" }
+                        require(if (frozenHost == null) selectedExpertSource == null else selectedExpertSource?.host == frozenHost.expectedHostId) { context.getString(R.string.expert_profile_changed) }
                         if (frozenHost != null) withContext(Dispatchers.IO) { mainExpertDirectory(expertRoomRepository(convId, selectedExpertSource?.epoch), inline = inlineMentions.isNotEmpty()) }
                     }
                     check(remoteQueuedConfiguration == null || frozenHost == remoteQueuedConfiguration) { "The queued UI command's Host connection changed; reload the original conversation" }
@@ -7044,9 +7073,11 @@ class ChatViewModel @Inject constructor(
 
     private suspend fun ensureConversation(state: ChatUiState, draftOwner: String): String = conversationCreationMutex.withLock {
         state.conversationId?.let { return@withLock it }
-        // The UI has a display default even before the user selects a mode. Leave an
-        // unset preference absent so the Core that will execute the turn can decide.
-        val selected = prefs.configuredAgentPermissionMode.first()
+        // Use the mode the composer showed when this was sent. With nothing chosen,
+        // here or in Settings, leave it absent so the Core that runs the chat decides.
+        val default = withContext(Dispatchers.IO) { applicationRuntime.defaultPermissionMode() }
+        val selected = composerDrafts.pendingConfiguration()?.takeIf { composerDrafts.ownerKey(null) == draftOwner }?.permissionMode
+            ?: state.permissionMode.takeIf { it != (default ?: AndroidAgentPermissionMode.WorkspaceAuto) } ?: default
         val id = preparedDraftConversations[draftOwner] ?: UUID.fromString(draftOwner.removePrefix("draft:")).toString()
         val prepared = conversationRepo.getConversation(id)
         val conv = when {

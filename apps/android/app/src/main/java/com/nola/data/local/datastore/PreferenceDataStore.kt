@@ -74,7 +74,9 @@ class PreferenceDataStore @Inject constructor(
     val fontScale: Flow<FontScalePreference> = store.data.map { p -> FontScalePreference.entries.firstOrNull { it.raw == p[KEY_FONT_SCALE] } ?: FontScalePreference.Standard }
     suspend fun setFontScale(value: FontScalePreference) = setPref(KEY_FONT_SCALE, value.raw)
 
-    suspend fun saveDefaultModelSelection(model: ModelInfo) {
+    // A paired computer or a model file on this phone as the default for new
+    // chats. Every other default belongs to Core; read both with AppDefaultModel.
+    suspend fun saveDeviceDefault(model: ModelInfo) {
         store.edit { prefs -> setDefaultModelSelection(prefs, model) }
     }
 
@@ -89,13 +91,24 @@ class PreferenceDataStore @Inject constructor(
         }.toString()
     }
 
-    suspend fun clearDefaultModelSelection() { store.edit { it.remove(KEY_DEFAULT_MODEL_SELECTION) } }
+    suspend fun clearDeviceDefault() { store.edit { it.remove(KEY_DEFAULT_MODEL_SELECTION) } }
+    suspend fun hasDeviceDefault(): Boolean = savedDefault(store.data.first()) != null
+    suspend fun deviceDefault(models: List<ModelInfo>): ModelInfo? = deviceDefault(store.data.first(), models)
 
-    suspend fun defaultModelSelection(models: List<ModelInfo>): ModelInfo? =
-        defaultModelSelection(store.data.first(), models)
+    /** Earlier versions kept a model profile here too. Returns it once. */
+    suspend fun takeSavedProfileDefault(): String? {
+        fun saved(p: Preferences) = savedDefault(p)?.takeIf { it.str("source") == ModelInfo.ModelSource.Cloud.name }?.str("selection_id")
+        if (saved(store.data.first()) == null) return null
+        var id: String? = null
+        store.edit { p -> id = saved(p); if (id != null) p.remove(KEY_DEFAULT_MODEL_SELECTION) }
+        return id
+    }
 
-    private fun defaultModelSelection(snap: Preferences, models: List<ModelInfo>): ModelInfo? {
-        val value = snap[KEY_DEFAULT_MODEL_SELECTION]?.let { runCatching { NolaJson.Default.parseToJsonElement(it) as? JsonObject }.getOrNull() } ?: return null
+    private fun savedDefault(p: Preferences): JsonObject? =
+        p[KEY_DEFAULT_MODEL_SELECTION]?.let { runCatching { NolaJson.Default.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+
+    private fun deviceDefault(snap: Preferences, models: List<ModelInfo>): ModelInfo? {
+        val value = savedDefault(snap) ?: return null
         val model = models.singleOrNull { it.source.name == value.str("source") && it.selectionId == value.str("selection_id") } ?: return null
         if (model.source == ModelInfo.ModelSource.WebHost &&
             (value.str("host_id").isNullOrBlank() || value.str("host_id") != snap[KEY_WEB_HOST_ID] ||
@@ -121,7 +134,7 @@ class PreferenceDataStore @Inject constructor(
         val profile = if (active == null) saved.firstOrNull() else saved.firstOrNull { it.identity == active }
         val address = profile?.address ?: p[KEY_WEB_HOST_BASE_URL]?.takeIf { active != null && it.isNotBlank() }
         val name = profile?.computerName ?: address?.let(::defaultWebHostDisplayName)
-        val isDefault = active != null && name != null && defaultModelSelection(
+        val isDefault = active != null && name != null && deviceDefault(
             p, listOf(ModelInfo("web-host", name, ModelInfo.ModelSource.WebHost)),
         ) != null
         val names = saved.associate { it.identity to it.computerName }
@@ -130,10 +143,6 @@ class PreferenceDataStore @Inject constructor(
     val webHostCertificateSha256: Flow<String> = prefFlow(KEY_WEB_HOST_CERTIFICATE_SHA256, "")
     val clientUuid: Flow<String> = prefFlow(KEY_CLIENT_UUID, "")
     val isAgentModeEnabled: Flow<Boolean> = prefFlow(KEY_AGENT_MODE_ENABLED, false)
-    val configuredAgentPermissionMode: Flow<AndroidAgentPermissionMode?> = store.data.map { preferences ->
-        preferences[KEY_AGENT_PERMISSION_PROFILE]?.let { AndroidAgentPermissionMode.fromWireValue(it) }
-    }
-    val agentPermissionMode: Flow<AndroidAgentPermissionMode> = configuredAgentPermissionMode.map { it ?: AndroidAgentPermissionMode.WorkspaceAuto }
 
     internal data class HostDeviceGrants(val identity: String, val enabled: Boolean, val capabilities: Set<String>)
     internal val hostDeviceGrants: Flow<HostDeviceGrants> = store.data.map { p ->
@@ -142,7 +151,6 @@ class PreferenceDataStore @Inject constructor(
 
     val hybridDeviceToolsEnabled: Flow<Boolean> = prefFlow(KEY_HYBRID_DEVICE_TOOLS_ENABLED, false)
     val hybridDeviceCapabilities: Flow<Set<String>> = prefFlow(KEY_HYBRID_DEVICE_CAPABILITIES, emptySet())
-    val archivedConversationIds: Flow<Set<String>> = prefFlow(KEY_ARCHIVED_CONVERSATION_IDS, emptySet()).distinctUntilChanged()
 
     suspend fun setOnboardingCompleted() = setPref(KEY_HAS_COMPLETED_ONBOARDING, true)
     suspend fun completeOnboarding(runtimeChoice: String, selectedSources: Set<String>) {
@@ -362,12 +370,16 @@ class PreferenceDataStore @Inject constructor(
 
     private fun clearHostGrantsAndDefault(prefs: MutablePreferences) {
         prefs.remove(KEY_HYBRID_DEVICE_TOOLS_ENABLED); prefs.remove(KEY_HYBRID_DEVICE_CAPABILITIES)
-        val selection = prefs[KEY_DEFAULT_MODEL_SELECTION]?.let { runCatching { NolaJson.Default.parseToJsonElement(it) }.getOrNull() as? JsonObject }
-        if (selection?.str("source") == ModelInfo.ModelSource.WebHost.name) prefs.remove(KEY_DEFAULT_MODEL_SELECTION)
+        if (savedDefault(prefs)?.str("source") == ModelInfo.ModelSource.WebHost.name) prefs.remove(KEY_DEFAULT_MODEL_SELECTION)
     }
 
     suspend fun setAgentModeEnabled(enabled: Boolean) = setPref(KEY_AGENT_MODE_ENABLED, enabled)
-    suspend fun setAgentPermissionMode(mode: AndroidAgentPermissionMode) = setPref(KEY_AGENT_PERMISSION_PROFILE, mode.wireValue)
+    /** Earlier versions kept a second default for new chats here. Returns it once; Core holds the only one now. */
+    suspend fun takeSavedPermissionDefault(): AndroidAgentPermissionMode? {
+        val saved = store.data.first()[KEY_AGENT_PERMISSION_PROFILE] ?: return null
+        store.edit { it.remove(KEY_AGENT_PERMISSION_PROFILE) }
+        return AndroidAgentPermissionMode.entries.firstOrNull { it.wireValue == saved }
+    }
     suspend fun setHybridDeviceToolsEnabled(enabled: Boolean) = setPref(KEY_HYBRID_DEVICE_TOOLS_ENABLED, enabled)
 
     suspend fun setHybridDeviceCapability(capability: String, enabled: Boolean) {
@@ -378,19 +390,10 @@ class PreferenceDataStore @Inject constructor(
         }
     }
 
-    suspend fun toggleConversationArchived(conversationId: String) {
-        store.edit { p ->
-            val archived = p[KEY_ARCHIVED_CONVERSATION_IDS]?.toMutableSet() ?: mutableSetOf()
-            if (!archived.remove(conversationId)) archived += conversationId
-            p[KEY_ARCHIVED_CONVERSATION_IDS] = archived
-        }
-    }
-
-    suspend fun removeConversationOrganization(conversationId: String) {
-        store.edit { p ->
-            val archived = p[KEY_ARCHIVED_CONVERSATION_IDS]?.toMutableSet()
-            if (archived != null && archived.remove(conversationId)) p[KEY_ARCHIVED_CONVERSATION_IDS] = archived
-        }
+    /** Chats that earlier versions archived on this phone only. Core keeps the archive now. */
+    suspend fun localArchive(): Set<String> = store.data.first()[KEY_ARCHIVED_CONVERSATION_IDS].orEmpty()
+    suspend fun keepLocalArchive(waiting: Set<String>) {
+        store.edit { p -> if (waiting.isEmpty()) p.remove(KEY_ARCHIVED_CONVERSATION_IDS) else p[KEY_ARCHIVED_CONVERSATION_IDS] = waiting }
     }
 
     suspend fun getOrCreateClientUuid(): String {

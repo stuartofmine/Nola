@@ -333,9 +333,9 @@
     .dot.live { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent); }
     .dot.running { background: var(--info); }
     .dot.failed { background: var(--danger, #ef4444); }
-    .status-pill { font-size: 10.5px; font-weight: 550; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--muted); }
+    .status-pill { font-size: var(--text-micro); font-weight: 550; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--muted); }
     .status-pill.live { background: color-mix(in srgb, var(--success) 8%, transparent); color: var(--success); }
-    .ext-sid { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: var(--accent-subtle); color: var(--muted); }
+    .ext-sid { font-size: var(--text-micro); padding: 2px 7px; border-radius: 999px; background: var(--accent-subtle); color: var(--muted); }
     .ext-terminal-actions { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
     .subtle-btn, .keycap, .icon-close { padding: 4px 10px; font-size: .8125rem; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--content); cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
     .subtle-btn:hover, .keycap:hover, .icon-close:hover { background: var(--composer-pill-hover-bg); }
@@ -345,7 +345,7 @@
     .icon-close { padding: 4px 8px; border-color: transparent; background: transparent; color: var(--muted); }
     .ext-terminal-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 14px; font-size: .875rem; overflow-wrap: anywhere; background: #30261A; color: #FFCE82; border-bottom: 1px solid #584222; }
     .ext-terminal-error button { background: transparent; border: 0; color: inherit; cursor: pointer; }
-    .ext-terminal-screen { flex: 1; color-scheme: dark; margin: 0; padding: 14px; overflow: auto; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+    .ext-terminal-screen { flex: 1; color-scheme: dark; margin: 0; padding: 14px; overflow: auto; font-family: var(--font-mono, monospace); font-size: var(--text-caption); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
     .ext-terminal-empty { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px; min-height: 0; overflow: auto; justify-content: safe center; text-align: center; }
     .ext-terminal-empty .empty-icon { display: inline-flex; color: rgb(255 255 255 / .55); }
     .ext-terminal-empty h4 { margin: 0; font-size: 1rem; font-weight: 600; color: #F5F5F7; }
@@ -370,7 +370,7 @@
         .ext-terminal-empty .primary-btn { border-color: ButtonText; }
     }
     .ext-terminal-input { display: flex; align-items: center; gap: 6px; padding: 9px 12px; background: var(--surface-elevated); border-top: 1px solid var(--hairline); }
-    .ext-terminal-input input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--content); font-family: var(--font-mono, monospace); font-size: 12px; }
+    .ext-terminal-input input { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--content); font-family: var(--font-mono, monospace); font-size: var(--text-caption); }
     .ext-terminal-screen { min-height: 0; min-width: 0; overscroll-behavior: contain; }
     .ext-terminal-screen.interactive { container-type: size; white-space: pre; word-break: normal; font-variant-ligatures: none; }
     /* Fit the previous VT frame while the host and CLI redraw for a narrower viewport. */
@@ -380,7 +380,7 @@
         line-height: 1.5;
     }
     @container (max-width: 330px) {
-        .ext-terminal-screen { padding-inline: 6px; font-size: 11px; }
+        .ext-terminal-screen { padding-inline: 6px; font-size: var(--text-micro); }
     }
     .ext-terminal button:disabled { cursor: wait; opacity: 0.6; }
     @container (max-width: 580px) {

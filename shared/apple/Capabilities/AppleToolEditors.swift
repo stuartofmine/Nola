@@ -26,7 +26,7 @@ private final class AppleToolSubmission {
         if isSaving { ProgressView().controlSize(.small) }
         else if let failure {
             ScrollView {
-                Text(verbatim: failure).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text(verbatim: failure).font(.caption).foregroundStyle(Color("NolaDanger")).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(height: 48).padding(.horizontal)
         }
@@ -396,10 +396,10 @@ struct AppleTestCustomToolSheet: View {
                 }.buttonStyle(.nolaProminent).disabled(isRunning)
                 Spacer()
             }
-            if let errorMessage { Text(errorMessage).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
+            if let errorMessage { Text(errorMessage).font(.callout).foregroundStyle(Color("NolaDanger")).textSelection(.enabled) }
             if let result {
                 HStack(spacing: 8) {
-                    Image(systemName: result.ok ? "checkmark.circle.fill" : "xmark.octagon.fill").foregroundStyle(result.ok ? Color.green : Color.red)
+                    Image(systemName: result.ok ? "checkmark.circle.fill" : "xmark.octagon.fill").foregroundStyle(result.ok ? Color("NolaSuccess") : Color("NolaDanger"))
                     Text(result.ok ? toolsText("tools.test.passed", "Succeeded") : toolsText("tools.test.failed", "Failed")).font(.subheadline.weight(.semibold))
                     if !result.display.isEmpty { Text("· \(result.display)").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 }
@@ -422,7 +422,7 @@ struct AppleTestCustomToolSheet: View {
                         if isRunning { ProgressView() } else { Label(toolsText("tools.action.run_test", "Run Test"), systemImage: "play.fill") }
                     }.disabled(isRunning)
                 }
-                if let errorMessage { Section { Text(errorMessage).font(.footnote).foregroundStyle(.red) } }
+                if let errorMessage { Section { Text(errorMessage).font(.footnote).foregroundStyle(Color("NolaDanger")) } }
                 if let result {
                     Section(result.ok ? toolsText("tools.test.passed", "Succeeded") : toolsText("tools.test.failed", "Failed")) {
                         if !result.display.isEmpty { Text(result.display).font(.footnote).foregroundStyle(.secondary) }

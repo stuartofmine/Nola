@@ -1154,7 +1154,7 @@
     <string name="conversation_pin">ピン留め</string>
     <string name="conversation_unpin">ピン留めを解除</string>
     <string name="conversation_archive">アーカイブ</string>
-    <string name="conversation_unarchive">アーカイブ解除</string>
+    <string name="conversation_unarchive">アーカイブを解除</string>
     <string name="conversations_filter">会話を絞り込む</string>
     <string name="conversations_section_recent">最近の会話</string>
     <string name="conversations_section_pinned">ピン留め済み</string>

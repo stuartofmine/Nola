@@ -31,7 +31,7 @@ impl TuiLocale {
         Self::De, Self::Es, Self::Fr, Self::Ru,
     ];
 
-    pub(super) fn code(self) -> &'static str { LOCALE_CODES[self as usize] }
+    pub(crate) fn code(self) -> &'static str { LOCALE_CODES[self as usize] }
     pub(super) fn native_name(self) -> &'static str { LOCALE_NAMES[self as usize] }
 
     pub(crate) fn detect() -> Self {
@@ -500,6 +500,13 @@ impl TuiLocale {
         ]))
     }
 
+    pub(super) fn exit_hint(self) -> &'static str {
+        self.pick([
+            "Press Ctrl+C again to exit", "再按一次 Ctrl+C 退出", "再按一次 Ctrl+C 離開", "もう一度 Ctrl+C で終了", "Ctrl+C를 다시 누르면 종료",
+            "Strg+C erneut drücken zum Beenden", "Pulsa Ctrl+C otra vez para salir", "Appuyez encore sur Ctrl+C pour quitter", "Нажмите Ctrl+C ещё раз для выхода",
+        ])
+    }
+
     pub(super) fn format_scrollback_pill(self, lines: usize) -> String {
         let n = lines.to_string();
         self.fmt([
@@ -526,14 +533,14 @@ impl TuiLocale {
                 let (c2, d2) = (SHORTCUTS[row * 2 + 1].0, self.pick(SHORTCUTS[row * 2 + 1].1));
                 let pad = 20usize.saturating_sub(super::str_display_width(d1)).max(2);
                 format!(
-                    "   \x1b[38;5;250m{c1:<9}\x1b[0m \x1b[38;5;242m{d1}{}\x1b[38;5;250m{c2:<10}\x1b[0m \x1b[38;5;242m{d2}\x1b[0m",
+                    "   \x1b[38;5;250m{c1:<9}\x1b[0m \x1b[38;5;245m{d1}{}\x1b[38;5;250m{c2:<10}\x1b[0m \x1b[38;5;245m{d2}\x1b[0m",
                     " ".repeat(pad)
                 )
             }).collect()
         } else {
             SHORTCUTS[..4].iter().map(|(c, rows)| {
                 let d = self.pick(*rows);
-                format!("   \x1b[38;5;250m{c:<10}\x1b[0m \x1b[38;5;242m{d}\x1b[0m")
+                format!("   \x1b[38;5;250m{c:<10}\x1b[0m \x1b[38;5;245m{d}\x1b[0m")
             }).collect()
         }
     }
@@ -796,46 +803,45 @@ impl TuiLocale {
             "Commandes slash (complétion Tab ; commandes à chaud pendant l'exécution) :",
             "Слэш-команды (автодополнение по Tab; смена на лету во время выполнения):",
         ]);
-        let sec_session = self.pick(["Session & Composer:", "会话与编辑：", "工作階段與編輯：", "セッションと編集：", "세션 및 편집:", "Sitzung & Eingabe:", "Sesión y editor:", "Session et saisie :", "Сессия и ввод:"]);
-        let sec_model = self.pick(["Model, Language & Live Controls:", "模型、语言与实时控制：", "模型、語言與即時控制：", "モデル・言語・ライブ制御：", "모델, 언어 및 실시간 제어:", "Modell, Sprache & Steuerung:", "Modelo, idioma y control en vivo:", "Modèle, langue et contrôles :", "Модель, язык и управление:"]);
-        let sec_git = self.pick(["Checkpoints & Git:", "代码检查点与 Git：", "程式碼檢查點與 Git：", "チェックポイントと Git：", "체크포인트 및 Git:", "Prüfpunkte & Git:", "Puntos de control y Git:", "Points de contrôle et Git :", "Точки восстановления и Git:"]);
-        let sec_agents = self.pick(["Agents, Mission Control & Integrations:", "多智能体、任务边栏与知识库：", "多智慧體、任務邊欄與知識庫：", "エージェント・サイドバー・連携：", "에이전트, 사이드바 및 통합:", "Agenten, Übersicht & Integrationen:", "Agentes, panel e integraciones:", "Agents, panneau et intégrations :", "Агенты, панель и интеграции:"]);
-        let d = |cmd: &str| slash_command_description(cmd, self);
-        format!(
-            "{header}\n  {sec_session}\n    \
-             /new | /resume [id] | /sessions [n]    {}\n    \
-             /compact | /clear | /history [n]       {}\n    \
-             /btw <question>                        {}\n    \
-             /continue [msg] | /export | /edit      {}\n    \
-             /attach | /paste | /copy | /mouse      {}\n    \
-             /status | /config | /verbose           {}\n  \
-             {sec_model}\n    \
-             /model [id] [effort] | /thinking       {}\n    \
-             /lang [code|system]                    {}\n    \
-             /guide <text> | /now [text]            {}\n    \
-             /allow [workspace_auto|cautious|allow_all] {}\n    \
-             /plan [on|off|show|approve]            {}\n  \
-             {sec_git}\n    \
-             /checkpoint [label] | /checkpoints     {}\n    \
-             /undo | /redo                          {}\n    \
-             /diff [--staged]                       {}\n    \
-             /worktree [list|create|remove|integrate] {}\n  \
-             {sec_agents}\n    \
-             /sidebar [on|off] | Ctrl+B             {}\n    \
-             /focus [main|<task_id>] | Ctrl+J/P     {}\n    \
-             /delegate <@expert> <task>             {}\n    \
-             /experts | /agent [name|clear]         {}\n    \
-             /tasks [id] | /jobs | /stop [id]       {}\n    \
-             /goal | /sources | /mcp | /memory      {}\n    \
-             /room <id> <msg> | /skills | /tools    {}\n    \
-             /quit | /exit | //<text>               {}",
-            d("/resume"), d("/compact"), d("/btw"), d("/export"), d("/copy"), d("/status"),
-            d("/model"), d("/lang"), d("/guide"), d("/allow"), d("/plan"),
-            d("/checkpoint"), d("/undo"), d("/diff"), d("/worktree"),
-            d("/sidebar"), d("/focus"), d("/delegate"), d("/experts"),
-            d("/tasks"), d("/goal"), d("/room"), d("/exit"),
-        )
+        let mut lines = vec![header.to_string()];
+        for (title, commands) in COMMAND_GROUPS {
+            lines.push(format!("\n  {}", self.pick(*title)));
+            lines.extend(commands.iter().map(|(name, usage)| {
+                let command = if usage.is_empty() { (*name).to_string() } else { format!("{name} {usage}") };
+                format!("    {command:<32} {}", slash_command_description(name, self))
+            }));
+        }
+        lines.join("\n")
     }
+}
+
+/// Every command of the terminal: its group, name and arguments. A command
+/// whose arguments start with `<` cannot run without them.
+pub(super) const COMMAND_GROUPS: &[([&str; 9], &[(&str, &str)])] = &[
+    (["Session & Composer", "会话与编辑", "工作階段與編輯", "セッションと編集", "세션 및 편집", "Sitzung & Eingabe", "Sesión y editor", "Session et saisie", "Сессия и ввод"], &[
+        ("/new", ""), ("/resume", "[id]"), ("/sessions", "[n]"), ("/continue", "[msg]"), ("/btw", "<question>"), ("/compact", ""),
+        ("/clear", ""), ("/history", "[n]"), ("/edit", "[seq]"), ("/cancel-edit", ""), ("/export", "[path]"),
+        ("/attach", "[path|list|clear]"), ("/paste", ""), ("/copy", ""), ("/mouse", "[on|off]"), ("/verbose", "[on|off]"),
+        ("/status", ""), ("/config", ""), ("/help", ""), ("/exit", ""), ("/quit", ""),
+    ]),
+    (["Model, Language & Live Controls", "模型、语言与实时控制", "模型、語言與即時控制", "モデル・言語・ライブ制御", "모델, 언어 및 실시간 제어", "Modell, Sprache & Steuerung", "Modelo, idioma y control en vivo", "Modèle, langue et contrôles", "Модель, язык и управление"], &[
+        ("/model", "[id] [effort]"), ("/thinking", "[effort]"), ("/allow", "[mode]"), ("/plan", "[on|off|show|approve]"),
+        ("/lang", "[code|system]"), ("/guide", "<text>"), ("/now", "[text]"), ("/stop", "[id]"), ("/questions", ""),
+    ]),
+    (["Checkpoints & Git", "代码检查点与 Git", "程式碼檢查點與 Git", "チェックポイントと Git", "체크포인트 및 Git", "Prüfpunkte & Git", "Puntos de control y Git", "Points de contrôle et Git", "Точки восстановления и Git"], &[
+        ("/diff", "[--staged]"), ("/checkpoint", "[label]"), ("/checkpoints", ""), ("/undo", ""), ("/redo", ""),
+        ("/worktree", "[list|create|remove|integrate]"),
+    ]),
+    (["Agents, Mission Control & Integrations", "多智能体、任务边栏与知识库", "多智慧體、任務邊欄與知識庫", "エージェント・サイドバー・連携", "에이전트, 사이드바 및 통합", "Agenten, Übersicht & Integrationen", "Agentes, panel e integraciones", "Agents, panneau et intégrations", "Агенты, панель и интеграции"], &[
+        ("/tasks", "[id]"), ("/jobs", ""), ("/sidebar", "[on|off]"), ("/focus", "[main|task]"), ("/experts", ""),
+        ("/agent", "[name|clear]"), ("/delegate", "<@expert> <task>"), ("/rooms", ""), ("/room", "<id> <message>"),
+        ("/goal", "[objective]"), ("/goals", ""), ("/sources", "[list|add|search]"), ("/mcp", "[list|tools|auth]"),
+        ("/memory", "[list|search|save]"), ("/skills", ""), ("/tools", ""),
+    ]),
+];
+
+pub(crate) fn slash_commands() -> impl Iterator<Item = &'static str> {
+    COMMAND_GROUPS.iter().flat_map(|(_, commands)| commands.iter().map(|(name, _)| *name))
 }
 
 const SLASH_DESCRIPTIONS: &[(&str, [&str; 9])] = &[
@@ -917,13 +923,12 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("  filter› ", ["  篩選› ", "  検索› ", "  필터› ", "  Filter› ", "  filtrar› ", "  filtre› ", "  фильтр› "]),
     ("Ask anything…", ["輸入訊息…", "何でも聞いてください…", "무엇이든 입력하세요…", "Frag etwas…", "Pregunta lo que quieras…", "Posez une question…", "Спросите что угодно…"]),
     ("Running… /guide <msg> or Esc to stop", ["執行中… 輸入 /guide 引導或按 Esc 停止", "実行中… /guide で指示または Esc で停止", "실행 중… /guide 로 안내하거나 Esc로 중지", "Läuft… /guide <Text> oder Esc zum Stoppen", "En curso… /guide <msg> o Esc para detener", "En cours… /guide <msg> ou Échap pour arrêter", "Выполняется… /guide <текст> или Esc для отмены"]),
-    ("Type to filter...", ["輸入關鍵字過濾...", "キーワードで絞り込み...", "필터링할 키워드 입력...", "Zum Filtern tippen...", "Escribe para filtrar...", "Tapez pour filtrer...", "Введите для фильтрации..."]),
+    ("Type to filter…", ["輸入關鍵字過濾…", "キーワードで絞り込み…", "필터링할 키워드 입력…", "Zum Filtern tippen…", "Escribe para filtrar…", "Tapez pour filtrer…", "Введите для фильтрации…"]),
     ("Type option number or answer...", ["輸入選項編號或回答...", "番号または回答を入力...", "옵션 번호 또는 답변 입력...", "Nummer oder Antwort eingeben...", "Escribe el número o respuesta...", "Numéro d'option ou réponse...", "Введите номер варианта или ответ..."]),
-    ("↑↓ Select · Enter Confirm · 1/2/3/n shortcuts", ["↑↓ 選擇 · Enter 確認 · 1/2/3/n 快捷回應", "↑↓ 選択 · Enter 決定 · 1/2/3/n ショートカット", "↑↓ 선택 · Enter 확인 · 1/2/3/n 단축키", "↑↓ Auswählen · Enter Bestätigen · 1/2/3/n", "↑↓ Elegir · Enter Confirmar · atajos 1/2/3/n", "↑↓ Choisir · Entrée Valider · raccourcis 1/2/3/n", "↑↓ Выбор · Enter Подтвердить · 1/2/3/n"]),
     ("↑↓ Select · Tab Complete · Enter Run · Esc Dismiss", ["↑↓ 選擇 · Tab 補全 · Enter 執行 · Esc 收起", "↑↓ 選択 · Tab 補完 · Enter 実行 · Esc 閉じる", "↑↓ 선택 · Tab 완성 · Enter 실행 · Esc 닫기", "↑↓ Wählen · Tab Ergänzen · Enter Ausführen · Esc", "↑↓ Elegir · Tab Completar · Enter Ejecutar · Esc", "↑↓ Choisir · Tab Compléter · Entrée Lancer · Échap", "↑↓ Выбор · Tab Дополнить · Enter Выполнить · Esc"]),
     ("↑↓ Model · ←→ Thinking · Type to filter · Enter Next · Esc Cancel", ["↑↓ 選擇模型 · ←→ 切換思考強度 · 輸入過濾 · Enter 下一步 · Esc 取消", "↑↓ モデル · ←→ 思考強度 · 絞り込み · Enter 次へ · Esc キャンセル", "↑↓ 모델 · ←→ 사고 강도 · 필터 입력 · Enter 다음 · Esc 취소", "↑↓ Modell · ←→ Denken · Filtern · Enter Weiter · Esc", "↑↓ Modelo · ←→ Pensar · Filtrar · Enter Siguiente · Esc", "↑↓ Modèle · ←→ Réflexion · Filtrer · Entrée Suivant · Échap", "↑↓ Модель · ←→ Мышление · Фильтр · Enter Далее · Esc"]),
+    ("↑↓ Select · Type to filter · Enter Run · Esc Close", ["↑↓ 選擇 · 輸入過濾 · Enter 執行 · Esc 關閉", "↑↓ 選択 · 絞り込み入力 · Enter 実行 · Esc 閉じる", "↑↓ 선택 · 필터 입력 · Enter 실행 · Esc 닫기", "↑↓ Auswählen · Filtern · Enter Ausführen · Esc Schließen", "↑↓ Elegir · Filtrar · Enter Ejecutar · Esc Cerrar", "↑↓ Choisir · Filtrer · Entrée Lancer · Échap Fermer", "↑↓ Выбор · Фильтр · Enter Выполнить · Esc Закрыть"]),
     ("↑↓ Select · Type to filter · Enter Confirm · Esc Cancel", ["↑↓ 選擇 · 輸入關鍵字過濾 · Enter 確認切換 · Esc 取消", "↑↓ 選択 · 絞り込み入力 · Enter 決定 · Esc キャンセル", "↑↓ 선택 · 필터 입력 · Enter 확인 · Esc 취소", "↑↓ Auswählen · Filtern · Enter Bestätigen · Esc Abbrechen", "↑↓ Elegir · Filtrar · Enter Confirmar · Esc Cancelar", "↑↓ Choisir · Filtrer · Entrée Valider · Échap Annuler", "↑↓ Выбор · Фильтр · Enter Подтвердить · Esc Отмена"]),
-    ("↑↓ Select · Enter Confirm · 1/y 2/a 3/r/Esc 4/n", ["↑↓ 選擇 · Enter 確認 · 快捷鍵 1/y 2/a 3/r/Esc 4/n", "↑↓ 選択 · Enter 決定 · 1/y 2/a 3/r/Esc 4/n", "↑↓ 선택 · Enter 확인 · 단축키 1/y 2/a 3/r/Esc 4/n", "↑↓ Wählen · Enter Bestätigen · 1/y 2/a 3/r/Esc 4/n", "↑↓ Elegir · Enter Confirmar · 1/y 2/a 3/r/Esc 4/n", "↑↓ Choisir · Entrée Valider · 1/y 2/a 3/r/Échap 4/n", "↑↓ Выбор · Enter Подтвердить · 1/y 2/a 3/r/Esc 4/n"]),
     ("Type option number or answer · Enter Submit · Esc Cancel", ["輸入選項編號或內容 · Enter 提交 · Esc 取消", "番号または回答を入力 · Enter 送信 · Esc キャンセル", "번호 또는 답변 입력 · Enter 제출 · Esc 취소", "Nummer/Antwort eingeben · Enter Senden · Esc", "Número o respuesta · Enter Enviar · Esc Cancelar", "Option ou réponse · Entrée Envoyer · Échap Annuler", "Номер или ответ · Enter Отправить · Esc Отмена"]),
     ("No matching items", ["沒有符合項目", "一致する項目がありません", "일치하는 항목 없음", "Keine Treffer", "Sin coincidencias", "Aucun élément correspondant", "Совпадений не найдено"]),
     ("Permission Approval", ["權限審批", "権限の承認", "권한 승인", "Berechtigungsanfrage", "Aprobación de permisos", "Approbation de permission", "Подтверждение доступа"]),
@@ -989,7 +994,6 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("interrupted", ["已中斷", "中断", "중단됨", "unterbrochen", "interrumpido", "interrompu", "прервано"]),
     ("running", ["執行中", "実行中", "실행 중", "läuft", "en curso", "en cours", "выполняется"]),
     ("exited", ["已結束", "終了", "종료됨", "beendet", "finalizado", "terminé", "завершён"]),
-    ("Cancelling active turn...", ["正在中斷目前執行輪次...", "現在のターンを中断しています...", "현재 턴을 취소하는 중...", "Aktiver Lauf wird abgebrochen...", "Cancelando turno activo...", "Annulation du tour en cours...", "Отмена текущего хода..."]),
     ("Turn cancelled.", ["目前輪次已中斷。", "ターンを中断しました。", "현재 턴이 취소되었습니다.", "Lauf abgebrochen.", "Turno cancelado.", "Tour annulé.", "Ход отменён."]),
     ("Turn ended without a final reply (a tool call was blocked or declined).", ["本輪未產生最終回覆（工具呼叫被攔截或已取消）。", "最終応答なしで終了しました（ツール実行がブロックまたは拒否されました）。", "최종 응답 없이 종료되었습니다 (도구 호출이 차단되거나 거부됨).", "Lauf ohne Antwort beendet (Tool-Aufruf blockiert oder abgelehnt).", "El turno terminó sin respuesta final (herramienta bloqueada o denegada).", "Tour terminé sans réponse finale (outil bloqué ou refusé).", "Ход завершён без ответа (вызов инструмента заблокирован или отклонён)."]),
     ("Loaded recent messages", ["已載入最近訊息", "最近のメッセージを読み込みました", "최근 메시지 불러옴", "Letzte Nachrichten geladen", "Mensajes recientes cargados", "Messages récents chargés", "Загружены недавние сообщения"]),
@@ -1100,8 +1104,7 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("No previous session found for this workspace; started a new session.", ["目前工作區暫無可恢復的歷史工作階段，已開啟新工作階段。", "このワークスペースに再開可能な履歴がないため、新しいセッションを開始しました。", "이 워크스페이스에 이전 세션이 없어 새 세션을 시작했습니다.", "Keine frühere Sitzung für diesen Workspace gefunden; neue Sitzung gestartet.", "No se encontró una sesión anterior; se inició una nueva sesión.", "Aucune session précédente trouvée ; nouvelle session démarrée.", "Предыдущая сессия для рабочей области не найдена; начата новая."]),
     ("Command unavailable while a turn is running. Live mid-run commands: /model, /thinking, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear.", ["執行中無法使用該命令。可用即時命令：/model、/thinking、/lang、/guide、/stop、/tasks、/sidebar、/focus、/delegate、/experts、/jobs、/status、/questions、/verbose、/mouse、/copy、/plan show、/clear。", "実行中は使用できません。実行中コマンド：/model, /thinking, /lang, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear", "실행 중에는 사용할 수 없는 명령입니다. 실행 중 명령: /model, /thinking, /lang, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear", "Während eines Laufs nicht verfügbar. Live-Befehle: /model, /thinking, /lang, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear", "No disponible durante un turno. Comandos en vivo: /model, /thinking, /lang, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear", "Indisponible pendant un tour. Commandes à chaud : /model, /thinking, /lang, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear", "Недоступно во время хода. Доступны: /model, /thinking, /lang, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear"]),
     ("Type option number or answer · Enter Submit · PgUp/PgDn Scroll · Esc Cancel", ["輸入選項編號或內容 · Enter 提交 · PgUp/PgDn 捲動 · Esc 取消", "番号または回答を入力 · Enter 送信 · PgUp/PgDn スクロール · Esc キャンセル", "번호 또는 답변 입력 · Enter 제출 · PgUp/PgDn 스크롤 · Esc 취소", "Nummer/Antwort eingeben · Enter Senden · Bild↑/↓ Scrollen · Esc", "Número o respuesta · Enter Enviar · RePág/AvPág Desplazar · Esc", "Option ou réponse · Entrée Envoyer · PgPréc/PgSuiv Défiler · Échap", "Номер или ответ · Enter Отправить · PgUp/PgDn Прокрутка · Esc"]),
-    ("↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/2/3/n shortcuts", ["↑↓ 選擇 · Enter 確認 · PgUp/PgDn 捲動 · 1/2/3/n 快捷回應", "↑↓ 選択 · Enter 決定 · PgUp/PgDn スクロール · 1/2/3/n ショートカット", "↑↓ 선택 · Enter 확인 · PgUp/PgDn 스크롤 · 1/2/3/n 단축키", "↑↓ Wählen · Enter Bestätigen · Bild↑/↓ Scrollen · 1/2/3/n", "↑↓ Elegir · Enter Confirmar · RePág/AvPág Desplazar · 1/2/3/n", "↑↓ Choisir · Entrée Valider · PgPréc/PgSuiv Défiler · 1/2/3/n", "↑↓ Выбор · Enter Подтвердить · PgUp/PgDn Прокрутка · 1/2/3/n"]),
-    ("↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/y 2/a 3/r/Esc 4/n 5/s", ["↑↓ 選擇 · Enter 確認 · PgUp/PgDn 捲動 · 快捷鍵 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ 選択 · Enter 決定 · PgUp/PgDn スクロール · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ 선택 · Enter 확인 · PgUp/PgDn 스크롤 · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ Wählen · Enter Bestätigen · Bild↑/↓ Scrollen · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ Elegir · Enter Confirmar · RePág/AvPág Desplazar · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ Choisir · Entrée Valider · PgPréc/PgSuiv Défiler · 1/y 2/a 3/r/Échap 4/n 5/s", "↑↓ Выбор · Enter Подтвердить · PgUp/PgDn Прокрутка · 1/y 2/a 3/r/Esc 4/n 5/s"]),
+    ("↑↓ Select · Enter Confirm · 1/y 2/a 3/r/Esc 4/n 5/s", ["↑↓ 選擇 · Enter 確認 · 快捷鍵 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ 選択 · Enter 決定 · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ 선택 · Enter 확인 · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ Wählen · Enter Bestätigen · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ Elegir · Enter Confirmar · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ Choisir · Entrée Valider · 1/y 2/a 3/r/Échap 4/n 5/s", "↑↓ Выбор · Enter Подтвердить · 1/y 2/a 3/r/Esc 4/n 5/s"]),
     ("⠋ Compacting context in the background… (you can keep working; the result will be reported here)", ["⠋ 正在背景壓縮上下文…（可繼續工作，完成後會在此回報結果）", "⠋ バックグラウンドでコンテキストを圧縮中…（作業を続けられます）", "⠋ 백그라운드에서 컨텍스트를 압축하는 중… (계속 작업할 수 있습니다)", "⠋ Kontext wird im Hintergrund komprimiert… (Sie können weiterarbeiten)", "⠋ Compactando el contexto en segundo plano… (puedes seguir trabajando)", "⠋ Compaction du contexte en arrière-plan… (vous pouvez continuer)", "⠋ Сжатие контекста в фоне… (можно продолжать работу)"]),
     // Additional TUI command & fallback strings
     ("Usage: /worktree create <path> [branch]", ["用法：/worktree create <路徑> [分支]", "使用法：/worktree create <パス> [ブランチ]", "사용법: /worktree create <경로> [브랜치]", "Verwendung: /worktree create <Pfad> [Branch]", "Uso: /worktree create <ruta> [rama]", "Usage : /worktree create <chemin> [branche]", "Использование: /worktree create <путь> [ветка]"]),

@@ -266,49 +266,21 @@ function normalizeSafeInlineHtml(source: string): string {
     return parts.join('');
 }
 
-function repairCjkStrong(nodes: InlineNode[]): InlineNode[] {
-    return nodes.flatMap((node): InlineNode[] => {
-        if (node.kind === 'strong' || node.kind === 'em' || node.kind === 'del') {
-            return [{ ...node, children: repairCjkStrong(node.children) }];
-        }
-        if (node.kind === 'link') {
-            return [{ ...node, children: repairCjkStrong(node.children) }];
-        }
-        if (node.kind !== 'text' || !node.text.includes('**')) return [node];
-        const out: InlineNode[] = [];
-        const re = /\*\*(\S(?:[^\n]*?\S)?)\*\*/g;
-        let last = 0;
-        let match: RegExpExecArray | null;
-        while ((match = re.exec(node.text)) !== null) {
-            if (match.index > last) {
-                out.push({ kind: 'text', text: node.text.slice(last, match.index) });
-            }
-            out.push({ kind: 'strong', children: [{ kind: 'text', text: match[1] }] });
-            last = re.lastIndex;
-        }
-        if (last === 0) return [node];
-        if (last < node.text.length) {
-            out.push({ kind: 'text', text: node.text.slice(last) });
-        }
-        return out;
-    });
-}
-
 function tableCellInlines(cell: Tokens.TableCell): InlineNode[] {
     const rawText = cell.text ?? '';
     if (/<(b|strong|i|em|code|s|del)>/i.test(rawText)) {
-        const normalized = delimitBareWebURLs(normalizeSafeInlineHtml(rawText));
+        const normalized = prepareMarkdown(normalizeSafeInlineHtml(rawText));
         try {
             const reparsed = markdownParser.lexer(normalized);
             const first = reparsed[0];
             if (first && 'tokens' in first && Array.isArray((first as Tokens.Paragraph).tokens)) {
-                return repairCjkStrong(inline((first as Tokens.Paragraph).tokens));
+                return inline((first as Tokens.Paragraph).tokens);
             }
         } catch {
             // Fall through to original tokens.
         }
     }
-    return repairCjkStrong(inline(cell.tokens));
+    return inline(cell.tokens);
 }
 
 function inlineNodesToMarkdown(nodes: readonly InlineNode[]): string {
@@ -357,8 +329,8 @@ function inline(tokens: Token[], depth = 0): InlineNode[] {
             case 'checkbox': return [];
             case 'strong': case 'em': case 'del':
                 return [{ kind: token.type, children: inline((token as Tokens.Strong).tokens, depth + 1) }];
-            case 'codespan': return [{ kind: 'code', text: (token as Tokens.Codespan).text }];
-            case 'mathInline': return [{ kind: 'math', text: (token as MathToken).text }];
+            case 'codespan': return [{ kind: 'code', text: withoutJoiners((token as Tokens.Codespan).text) }];
+            case 'mathInline': return [{ kind: 'math', text: withoutJoiners((token as MathToken).text) }];
             case 'br': return [{ kind: 'br' }];
             case 'html': {
                 if (/^<br\s*\/?>$/i.test((token.raw || '').trim())) {
@@ -377,13 +349,8 @@ function inline(tokens: Token[], depth = 0): InlineNode[] {
             case 'text': {
                 const text = token as Tokens.Text;
                 if (text.tokens) return inline(text.tokens, depth + 1);
-                // CommonMark leaves punctuation before a closing delimiter literal
-                // when CJK prose follows without a space. Keep escapes and code intact.
-                const value = decodeHTML(text.text);
-                if (text.text.includes('**') && /[：，。！？）】」』]\*\*[\p{L}\p{N}]/u.test(text.text)) {
-                    return repairCjkStrong([{ kind: 'text', text: value }]);
-                }
-                return [{ kind: 'text', text: value }];
+                const value = decodeHTML(withoutJoiners(text.text));
+                return value ? [{ kind: 'text', text: value }] : [];
             }
             // HTML is deliberately text, never an innerHTML/{@html} sink.
             case 'escape': return [{ kind: 'text', text: (token as Tokens.Escape).text }];
@@ -569,8 +536,117 @@ export function delimitBareWebURLs(source: string): string {
     return out;
 }
 
+const EMPHASIS_JOINER = '\u200B';
+
+function withoutJoiners(text: string): string {
+    return text.includes(EMPHASIS_JOINER) ? text.replaceAll(EMPHASIS_JOINER, '') : text;
+}
+
+function closingBackticks(text: string, at: number, run: number): number {
+    for (;;) {
+        at = text.indexOf('`', at);
+        if (at < 0) return -1;
+        let end = at + 1;
+        while (text[end] === '`') end++;
+        if (end - at === run) return end;
+        at = end;
+    }
+}
+
+function isSpace(char: string): boolean {
+    return char === '' || /\s/.test(char);
+}
+
+function isPunctuation(char: string): boolean {
+    return !isSpace(char) && char !== EMPHASIS_JOINER && !/[\p{Alphabetic}\p{N}]/u.test(char);
+}
+
+/** End of a complete formula in any of its notations. */
+function formulaEnd(text: string, start: number): number {
+    const close = ({ '$$': '$$', '\\(': '\\)', '\\[': '\\]' } as Record<string, string>)[text.slice(start, start + 2)];
+    if (!close) return text[start] === '$' ? inlineMathEnd(text, start) : -1;
+    const at = text.indexOf(close, start + 2);
+    return at < 0 ? -1 : at + 2;
+}
+
+function addEmphasisJoiners(text: string, start: number, joiners: number[]) {
+    const open: { marker: string; run: number; end: number; blocked: boolean }[] = [];
+    let i = start;
+    while (i < text.length) {
+        const marker = text[i];
+        const formula = marker === '$' || marker === '\\' ? formulaEnd(text, i) : -1;
+        if (formula > 0) { i = formula; continue; }
+        if (marker === '\\') { i += 2; continue; }
+        if (marker !== '*' && marker !== '~' && marker !== '`') { i++; continue; }
+        let end = i + 1;
+        while (text[end] === marker) end++;
+        const run = end - i;
+        if (marker === '`') {
+            const close = closingBackticks(text, end, run);
+            i = close < 0 ? end : close;
+            continue;
+        }
+        if (run <= 3 && (marker === '*' || run === 2)) {
+            const before = /.$/su.exec(text.slice(Math.max(start, i - 2), i))?.[0] ?? '';
+            const after = end < text.length ? String.fromCodePoint(text.codePointAt(end)!) : '';
+            let opened = open.length - 1;
+            while (opened >= 0 && (open[opened].marker !== marker || open[opened].run !== run)) opened--;
+            if (opened >= 0) {
+                if (!isSpace(before)) {
+                    if (open[opened].blocked) joiners.push(open[opened].end);
+                    open.length = opened;
+                    if (isPunctuation(before) && !isSpace(after) && !isPunctuation(after)) joiners.push(i);
+                }
+            } else if (!isSpace(after)) {
+                open.push({ marker, run, end, blocked: isPunctuation(after) && !isSpace(before) && !isPunctuation(before) });
+            }
+        }
+        i = end;
+    }
+}
+
+/**
+ * CommonMark leaves the asterisks in `这是**“重点”**内容`, because its rules expect
+ * spaces next to punctuation. A joiner without width makes them read as emphasis.
+ * The same rules as `readable_emphasis` in `crates/nola-types/src/markdown.rs`.
+ */
+export function readableEmphasis(source: string): string {
+    if (!source.includes('*') && !source.includes('~~')) return source;
+    const joiners: number[] = [];
+    let fence = '';
+    let paragraph = 0;
+    let pos = 0;
+    while (pos < source.length) {
+        const newline = source.indexOf('\n', pos);
+        const next = newline < 0 ? source.length : newline + 1;
+        const content = source.slice(pos, next).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+        const run = /^[`~]*/.exec(content)![0].length;
+        if (content === '' || run >= 3 || fence) {
+            if (!fence) addEmphasisJoiners(source.slice(0, pos), paragraph, joiners);
+            if (!fence && run >= 3) fence = content.slice(0, run);
+            else if (fence && run === content.length && content.startsWith(fence)) fence = '';
+            paragraph = next;
+        }
+        pos = next;
+    }
+    if (!fence) addEmphasisJoiners(source, paragraph, joiners);
+    if (joiners.length === 0) return source;
+    joiners.sort((a, b) => a - b);
+    let out = '';
+    let from = 0;
+    for (const at of joiners) {
+        out += source.slice(from, at) + EMPHASIS_JOINER;
+        from = at;
+    }
+    return out + source.slice(from);
+}
+
+function prepareMarkdown(source: string): string {
+    return readableEmphasis(delimitBareWebURLs(source));
+}
+
 export function parseMarkdown(source: string): MarkdownBlock[] {
-    try { return blocks(markdownParser.lexer(delimitBareWebURLs(source))); }
+    try { return blocks(markdownParser.lexer(prepareMarkdown(source))); }
     catch { return [{ kind: 'paragraph', children: [{ kind: 'text', text: source }] }]; }
 }
 
@@ -691,6 +767,138 @@ function findSafeFreezeSpaceIndex(tokens: readonly Token[]): number {
     return -1;
 }
 
+// What part of a live reply can be shown. This is the web copy of
+// crates/nola-types/src/markdown.rs. Keep both the same.
+const INLINE_WINDOW = 1200, MAX_LABEL = 240;
+const lineBody = (line: string) => line.replace(/^[ \t>]+/, '');
+const UNFORMED_LINE = /^(?:=+|#{1,6}|(?:[-+*]+|\d{1,9}[.)])[ \t]*(?:\[[ xX]?\]?)?)[ \t]*$/;
+
+/** Length without a last line whose block type is still open. */
+function unformedLineStart(text: string): number {
+    const lineStart = text.lastIndexOf('\n') + 1, dropped = Math.max(0, lineStart - 1);
+    const line = lineBody(text.slice(lineStart));
+    if (UNFORMED_LINE.test(line) || /^\[[^\]]+\]:/.test(line)) return dropped;
+    // "3" on its own line is most often the start of "3. ".
+    if (lineStart > 0 && /^\d{1,3}$/.test(line)) return dropped;
+    if (lineStart === 0) return line.startsWith('|') ? 0 : text.length;
+    const aboveStart = text.lastIndexOf('\n', dropped - 1) + 1;
+    const above = dropped > 0 ? lineBody(text.slice(aboveStart, dropped)) : '';
+    if (line.startsWith('|') && !above.startsWith('|')) return dropped;
+    if (above.startsWith('|') && /^[|:\- \t]*$/.test(line)) {
+        // Only the header and part of the delimiter row have arrived.
+        const headerEnd = Math.max(0, aboveStart - 1);
+        const before = headerEnd > 0 ? lineBody(text.slice(text.lastIndexOf('\n', headerEnd - 1) + 1, headerEnd)) : '';
+        if (!before.startsWith('|')) return headerEnd;
+    }
+    // A row appears whole. Its columns would move with every word.
+    if (line.startsWith('|')) return lineStart;
+    return text.length;
+}
+
+/** End of a complete `$x$` on one line. Prices such as "$5 and $6" are not math. */
+function inlineMathEnd(text: string, start: number): number {
+    if (!startsMath(text, start)) return -1;
+    for (let at = start + 1; at < text.length && text[at] !== '\n'; at++) {
+        if (text[at] === '\\') { at++; continue; }
+        if (text[at] !== '$') continue;
+        return !/[ \t]/.test(text[at - 1]) && !/[\d$]/.test(text[at + 1] ?? '') && at > start + 1 ? at + 1 : -1;
+    }
+    return -1;
+}
+const startsMath = (text: string, start: number) =>
+    !/[A-Za-z0-9]/.test(text[start - 1] ?? '') && /^[^ \t\r\n\f$]/.test(text[start + 1] ?? '');
+function opensMath(text: string, start: number): boolean {
+    const rest = text.slice(start + 1);
+    if (!rest) return true;
+    if (!startsMath(text, start) || rest.length > 160 || /^[\d{]/.test(rest) || /[\n$]/.test(rest)) return false;
+    // $HOME and other shell variables are ordinary text.
+    const name = /^[A-Z_]*/.exec(rest)![0].length;
+    return name < 2 || /[A-Za-z0-9]/.test(rest[name] ?? '');
+}
+
+/** Start of trailing inline syntax that can still turn into something else. */
+function unformedInlineStart(text: string): number {
+    // A blank line ends every inline span.
+    const blank = text.lastIndexOf('\n\n');
+    for (let i = blank < 0 ? 0 : blank + 2; i < text.length; i++) {
+        const ch = text[i];
+        if (!'`\\$![<&'.includes(ch)) continue;
+        const nearEnd = text.length - i <= INLINE_WINDOW, rest = nearEnd ? text.slice(i) : '';
+        if (ch === '`') {
+            let run = 1; while (text[i + run] === '`') run++;
+            let at = i + run, length = 0;
+            while (length !== run) {
+                at = text.indexOf('`', at + length);
+                if (at < 0) return text.length;
+                length = 1; while (text[at + length] === '`') length++;
+            }
+            i = at + run - 1;
+        } else if (ch === '\\') {
+            const next = text[i + 1];
+            if (next === undefined) return i;
+            if (next === '(' || next === '[') {
+                const close = text.indexOf(next === '(' ? '\\)' : '\\]', i + 2);
+                if (close >= 0) { i = close + 1; continue; }
+                if (next === '[' || (nearEnd && !rest.includes('\n'))) return i;
+            }
+            i++;
+        } else if (ch === '$') {
+            if (text[i + 1] === '$') {
+                const close = text.indexOf('$$', i + 2);
+                if (close < 0) return i;
+                i = close + 1; continue;
+            }
+            const end = inlineMathEnd(text, i);
+            if (end > 0) i = end - 1;
+            else if (nearEnd && opensMath(text, i)) return i;
+        } else if (!nearEnd) continue;
+        else if (ch === '!' ? /^!(?:\[[^\]\n]{0,240}(?:\](?:\([^)\n]*)?)?)?$/.test(rest)
+            : ch === '[' ? new RegExp(`^\\[[^\\]\\n]{0,${MAX_LABEL}}\\]?$`).test(rest)
+                : ch === '<' ? /^<(?:[a-zA-Z/][^\s<>]*|br[ /]*)?$/i.test(rest)
+                    : /^&[a-zA-Z0-9#]{0,9}$/.test(rest)) return i;
+    }
+    return text.length;
+}
+
+/** Part of a closing fence is not code. */
+const dropPartialFence = (body: string, char: string) => body.replace(char === '~' ? /(^|\n)[ \t]*~+[ \t]*$/ : /(^|\n)[ \t]*`+[ \t]*$/, '$1');
+
+type OpenFence = { char: string; len: number; indent: string };
+
+/** The part of a live reply that can be shown, and where its last closed fence ends. */
+export function settledMarkdown(text: string): { shown: string; fence: OpenFence | null; bodyStart: number } {
+    let fence: OpenFence | null = null, bodyStart = 0, pos = 0;
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!fence) {
+            // A fence can sit inside a list item, so any indent counts.
+            const open = /^([ \t]*)(`{3,}|~{3,})(.*)$/.exec(line);
+            if (open && (open[2][0] === '~' || !open[3].includes('`'))) {
+                // The language is still arriving.
+                if (i === lines.length - 1) return { shown: text.slice(0, Math.max(0, pos - 1)), fence, bodyStart: Math.min(bodyStart, Math.max(0, pos - 1)) };
+                fence = { char: open[2][0], len: open[2].length, indent: open[1] };
+            }
+        } else {
+            const close = /^[ \t]*(`+|~+)[ \t]*$/.exec(line);
+            if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
+                fence = null;
+                bodyStart = Math.min(text.length, pos + line.length + 1);
+            }
+        }
+        pos += line.length + 1;
+    }
+    if (fence) return { shown: dropPartialFence(text, fence.char), fence, bodyStart };
+
+    let body = text.slice(bodyStart);
+    for (let before = -1; before !== body.length;) {
+        before = body.length;
+        body = body.slice(0, unformedLineStart(body)).replace(/[*_~`]+$/, '');
+        body = body.slice(0, unformedInlineStart(body));
+    }
+    return { shown: text.slice(0, bodyStart) + body, fence, bodyStart };
+}
+
 /**
  * Stabilizes an active streaming Markdown tail so incomplete syntax (unclosed
  * code fences, dangling openers, partial links, or open inline spans) renders
@@ -698,30 +906,11 @@ function findSafeFreezeSpaceIndex(tokens: readonly Token[]): number {
  * frozen prefix blocks.
  */
 export function stabilizeStreamingTail(tail: string): string {
-    if (!tail) return tail;
-    const lines = tail.split('\n');
-    let openFence: { char: '`' | '~'; len: number } | null = null;
-    let lastClosedFenceLine = -1;
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (!openFence) {
-            const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-            if (m && (m[1][0] === '~' || !m[2].includes('`'))) openFence = { char: m[1][0] as '`' | '~', len: m[1].length };
-        } else {
-            const m = /^[ \t]{0,3}(`+|~+)[ \t]*$/.exec(line);
-            if (m && m[1][0] === openFence.char && m[1].length >= openFence.len) { openFence = null; lastClosedFenceLine = i; }
-        }
-    }
-    if (openFence) return (tail.endsWith('\n') ? tail : `${tail}\n`) + openFence.char.repeat(openFence.len);
-
-    let result = tail.replace(/(^|\n)[ \t]{0,3}`{1,2}$/, '$1').replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]*$/, '$1');
+    const { shown: result, fence, bodyStart } = settledMarkdown(tail);
+    // A closing fence at the margin would end a list and open a second, empty block.
+    if (fence) return (result.endsWith('\n') ? result : `${result}\n`) + fence.indent + fence.char.repeat(fence.len);
     if (!result) return result;
-    let activeStart = 0;
-    if (lastClosedFenceLine >= 0) {
-        let offset = 0;
-        for (let i = 0; i <= lastClosedFenceLine && i < lines.length; i++) offset += lines[i].length + 1;
-        if (offset <= result.length) activeStart = offset;
-    }
+    let activeStart = bodyStart;
     const lastBlank = result.lastIndexOf('\n\n');
     if (lastBlank >= activeStart) activeStart = lastBlank + 2;
     const head = result.slice(0, activeStart);
@@ -977,7 +1166,7 @@ export class StreamingMarkdownCache {
                 const closingRe = new RegExp(`^ {0,3}${fenceChar}{${fence.length},}[ \\t]*$`, 'm');
                 if (!closingRe.test(body)) {
                     const lang = info.split(/\s+/)[0] ?? '';
-                    const block: MarkdownBlock = { kind: 'code', language: lang, text: body };
+                    const block: MarkdownBlock = { kind: 'code', language: lang, text: dropPartialFence(body, fenceChar) };
                     const stableBase = this.stableBlocks.length;
                     this.blockIds.set(block, `${this.blockEpoch}:${stableBase}`);
                     const metric = indexSingleBlock(block, this.stableTextLength, this.nodeOffsets);
@@ -1030,7 +1219,7 @@ export class StreamingMarkdownCache {
                     && mutableInput.endsWith(tailRaw)
                 ) {
                     const frozenChunkSource = mutableInput.slice(0, cutOffset);
-                    const delimitedFrozen = delimitBareWebURLs(frozenChunkSource);
+                    const delimitedFrozen = prepareMarkdown(frozenChunkSource);
                     const frozenTokens = delimitedFrozen === frozenChunkSource
                         ? tailTokens.slice(0, cutSpaceIndex + 1)
                         : (() => {
@@ -1072,7 +1261,7 @@ export class StreamingMarkdownCache {
         }
 
         if (mutableInput.length > 0) {
-            const preparedTail = delimitBareWebURLs(streaming ? stabilizeStreamingTail(mutableInput) : mutableInput);
+            const preparedTail = prepareMarkdown(streaming ? stabilizeStreamingTail(mutableInput) : mutableInput);
             if (preparedTail !== mutableInput) {
                 const tailLexer = new Lexer(markdownParser.defaults);
                 if (this.stableLinkCount > 0) {

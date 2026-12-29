@@ -204,14 +204,14 @@
     }
     .sq-title-group { min-width: 0; flex: 1; }
     .sq-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    h2 { margin: 0; font-size: 16.5px; font-weight: 640; line-height: 1.3; }
+    h2 { margin: 0; font-size: var(--text-dialog); font-weight: 640; line-height: 1.3; }
     .sq-cmd-pill {
         padding: 2px 8px; border-radius: 999px;
         background: var(--surface-subtle, var(--control-bg));
         border: 1px solid var(--hairline);
-        font-family: var(--font-code); font-size: 11.5px; font-weight: 550; color: var(--muted);
+        font-family: var(--font-code); font-size: var(--text-caption); font-weight: 550; color: var(--muted);
     }
-    .explain { margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+    .explain { margin: 4px 0 0; font-size: var(--text-detail); line-height: 1.5; color: var(--muted); }
     button.close {
         margin-inline-start: auto; flex: none;
         width: 32px; height: 32px; min-width: 32px; min-height: 32px;
@@ -236,22 +236,22 @@
     textarea {
         width: 100%; resize: none; min-height: 68px; max-height: 28dvh;
         border: 0; outline: none; background: transparent; box-shadow: none;
-        font: inherit; font-size: 14.5px; line-height: 1.55; color: var(--content);
+        font: inherit; font-size: var(--text-section); line-height: 1.55; color: var(--content);
         padding: 2px;
     }
     textarea:focus { outline: none; box-shadow: none; }
     .sq-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .sq-kbd-hint { font-size: 11.5px; color: var(--muted); }
+    .sq-kbd-hint { font-size: var(--text-caption); color: var(--muted); }
     .sq-ask-btn {
         display: inline-flex; align-items: center; gap: 6px;
         min-height: 32px; padding: 0 12px; border-radius: 999px;
-        font-size: 13px; font-weight: 600;
+        font-size: var(--text-detail); font-weight: 600;
     }
 
     .sq-error {
         margin-top: 12px; padding: 10px 12px; border-radius: 11px;
         display: flex; align-items: flex-start; gap: 8px;
-        font-size: 13px; line-height: 1.45; color: var(--danger);
+        font-size: var(--text-detail); line-height: 1.45; color: var(--danger);
         background: color-mix(in srgb, var(--danger) 10%, transparent);
         border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
     }
@@ -271,15 +271,15 @@
         width: 20px; height: 20px; border-radius: 50%; flex: none;
         display: grid; place-items: center;
         background: var(--content); color: var(--canvas);
-        font-size: 11px; font-weight: 700;
+        font-size: var(--text-micro); font-weight: 700;
     }
-    .sq-nola-name { font-size: 12.5px; font-weight: 600; color: var(--content); }
+    .sq-nola-name { font-size: var(--text-detail); font-weight: 600; color: var(--content); }
     .sq-copy-btn {
         margin-inline-start: auto;
         display: inline-flex; align-items: center; gap: 5px;
         min-height: 28px; padding: 0 10px; border-radius: 999px;
         border: 1px solid var(--hairline); background: transparent;
-        color: var(--muted); font-size: 12px; font-weight: 500; box-shadow: none;
+        color: var(--muted); font-size: var(--text-caption); font-weight: 500; box-shadow: none;
     }
     .sq-copy-btn:hover { background: var(--row-hover); color: var(--content); border-color: var(--border); }
     .sq-copy-btn.copied { color: var(--success); border-color: color-mix(in srgb, var(--success) 38%, transparent); }
@@ -287,9 +287,9 @@
         padding: 12px 14px 14px;
         max-height: min(320px, 38dvh);
         overflow-y: auto;
-        font-size: 14.5px; line-height: 1.6;
+        font-size: var(--text-section); line-height: 1.6;
     }
-    .loading { margin: 0 0 10px; color: var(--muted); font-size: 13px; }
+    .loading { margin: 0 0 10px; color: var(--muted); font-size: var(--text-detail); }
     .sq-shimmer-lines { display: flex; flex-direction: column; gap: 9px; }
     .sq-shimmer-bar {
         display: block; height: 11px; border-radius: 6px;
@@ -303,12 +303,12 @@
         margin-top: 14px;
         display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     }
-    .sq-privacy-note { font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .sq-privacy-note { font-size: var(--text-caption); color: var(--muted); line-height: 1.45; }
     .sq-promote-btn {
         margin-inline-start: auto;
         display: inline-flex; align-items: center; gap: 7px;
         min-height: 36px; padding: 0 14px; border-radius: 999px;
-        font-size: 13px; font-weight: 600;
+        font-size: var(--text-detail); font-weight: 600;
         transition: transform 140ms ease, filter 140ms ease;
     }
     .sq-promote-btn:hover:not(:disabled) { transform: translateY(-1px); }

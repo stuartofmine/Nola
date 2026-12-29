@@ -14,10 +14,10 @@ struct MacInspectorContextSummaryView: View {
             return Color.secondary.opacity(0.55)
         }
         if rate >= 0.70 {
-            return Color.green
+            return MacDesignColor.success
         }
         if rate >= 0.30 {
-            return Color.orange
+            return MacDesignColor.warning
         }
         return Color.secondary.opacity(0.75)
     }

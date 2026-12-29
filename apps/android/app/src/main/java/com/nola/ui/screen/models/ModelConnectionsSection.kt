@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nola.R
+import com.nola.domain.model.ExternalAgents
 
 @Composable
 internal fun ModelConnectionsSection(
@@ -42,19 +43,8 @@ internal fun ModelConnectionsSection(
         )
         state.connectionInventory?.let { inventory ->
             inventory.connections.forEach { connection ->
-                val sourceLabel = when (connection.source.lowercase()) {
-                    "open_code", "opencode" -> "OpenCode"
-                    "dsh", "deepseek_harness", "deepseek-harness" -> "DeepSeek Harness"
-                    "claude_code" -> "Claude Code"
-                    "codex" -> "Codex"
-                    "antigravity", "antigravity_cli", "antigravity-cli", "agy" -> "Antigravity CLI"
-                    "cursor_agent", "cursor-agent", "cursor_cli", "cursor-cli", "cursor" -> "Cursor Agent"
-                    "kimi_code", "kimi-code", "kimi", "kimi_cli", "kimi-cli" -> "Kimi Code"
-                    "qwen_code", "qwen-code", "qwen" -> "Qwen Code"
-                    "copilot_cli", "copilot-cli", "github_copilot", "copilot" -> "GitHub Copilot CLI"
-                    "goose", "goose_cli", "goose-cli" -> "Goose"
-                    else -> connection.source.replace('_', ' ').replaceFirstChar { it.uppercase() }
-                }
+                val sourceLabel = ExternalAgents.find(connection.source)?.name
+                    ?: connection.source.replace('_', ' ').replaceFirstChar { it.uppercase() }
                 val account = inventory.accounts.find { it.id == connection.accountId }?.let {
                     "${it.name} · " + it.state.replace('_', ' ').replaceFirstChar { c -> c.uppercase() }
                 }

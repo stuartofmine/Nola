@@ -9,6 +9,7 @@ use std::time::Duration;
 use nola_store::Store;
 use serde_json::{json, Value};
 
+use super::output::{command_for, facts, say, say_with, text, translate};
 use crate::relay::{
     cmd_relay_configure, cmd_relay_pair_create, cmd_relay_pair_revoke, cmd_relay_status,
     local_proxy::RelayClientTunnel, parse_relay_pairing_url,
@@ -48,17 +49,12 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
             if json_mode || rest.iter().any(|a| a == "--json") {
                 println!("{val}");
             } else {
-                println!("Relay enabled : {}", val["enabled"]);
-                println!("Room ID       : {}", val["room_id"].as_str().unwrap_or(""));
-                println!("Epoch         : {}", val["epoch"]);
-                println!("App URL       : {}", val["app_url"].as_str().unwrap_or(""));
-                if let Some(arr) = val["relays"].as_array() {
-                    let list: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
-                    println!("Relays        : {}", list.join(", "));
-                }
-                if let Some(devs) = val["paired_devices"].as_array() {
-                    println!("Paired devices: {}", devs.len());
-                }
+                let relays: Vec<&str> = val["relays"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                facts(&[
+                    ("Remote access", say(if val["enabled"] == true { "on" } else { "off" }).to_owned()),
+                    ("Room", text(&val["room_id"], "")), ("Epoch", val["epoch"].to_string()), ("App address", text(&val["app_url"], "")),
+                    ("Relays", relays.join(if json_mode || !std::io::stdout().is_terminal() { ", " } else { "\n" })), ("Paired devices", val["paired_devices"].as_array().map_or(0, Vec::len).to_string()),
+                ]);
             }
             Ok(0)
         }
@@ -95,11 +91,8 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
             if json_mode || rest.iter().any(|a| a == "--json") {
                 println!("{val}");
             } else {
-                println!(
-                    "Distributed relay {} (room_id: {})",
-                    if enabled { "enabled" } else { "disabled" },
-                    val["room_id"].as_str().unwrap_or("")
-                );
+                let text = if enabled { "Remote access is on. Room: {id}" } else { "Remote access is off. Room: {id}" };
+                println!("{}", say_with(text, &[("{id}", val["room_id"].as_str().unwrap_or(""))]));
             }
             Ok(0)
         }
@@ -166,22 +159,17 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
                         println!("{qr_txt}");
                     }
                 }
-                println!("Role      : {}", val["role"].as_str().unwrap_or(""));
-                println!("Device ID : {}", val["device_id"].as_str().unwrap_or(""));
-                println!("Room ID   : {}", val["room_id"].as_str().unwrap_or(""));
                 if is_worker {
-                    println!("Node ID   : {}", val["worker_node_id"].as_str().unwrap_or(""));
-                    println!("Target OS : {}", val["worker_os"].as_str().unwrap_or("auto"));
-                    println!(
-                        "\nmacOS / Linux:\n  {}",
-                        val["worker_posix_command"].as_str().unwrap_or("")
-                    );
-                    println!(
-                        "\nWindows (PowerShell):\n  {}",
-                        val["worker_powershell_command"].as_str().unwrap_or("")
-                    );
+                    facts(&[
+                        ("Computer", text(&val["worker_node_id"], "")), ("System", text(&val["worker_os"], "auto")),
+                        ("Device", text(&val["device_id"], "")), ("Room", text(&val["room_id"], "")),
+                    ]);
+                    println!("\n{}", say("Run this on the other computer:"));
+                    command_for("macOS / Linux", &text(&val["worker_posix_command"], ""));
+                    command_for("Windows (PowerShell)", &text(&val["worker_powershell_command"], ""));
                 } else {
-                    println!("Pairing   : {}", val["pairing_url"].as_str().unwrap_or(""));
+                    println!("{}\n", say("Scan the code with your phone, or open the link there."));
+                    facts(&[("Device", text(&val["device_id"], "")), ("Room", text(&val["room_id"], "")), ("Link", text(&val["pairing_url"], ""))]);
                 }
             }
             Ok(0)
@@ -199,7 +187,7 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
             if json_mode || rest.iter().any(|a| a == "--json") {
                 println!("{val}");
             } else {
-                println!("Relay pairing updated: {val}");
+                super::output::print_value(&val);
             }
             Ok(0)
         }
@@ -228,7 +216,7 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
                 return Err("provide the relay pairing URL via --stdin (never argv)".into());
             }
             if std::io::stdin().is_terminal() {
-                eprint!("Paste relay pairing URL and press Enter: ");
+                eprint!("{}", translate("Paste the pairing link and press Enter: "));
                 let _ = std::io::Write::flush(&mut std::io::stderr());
             }
             let mut raw = String::new();
@@ -246,12 +234,8 @@ pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) 
             if out_json {
                 println!("{info}");
             } else {
-                println!(
-                    "Nola Relay local proxy listening at {} (room: {}, relay: {})",
-                    tunnel.local_origin,
-                    tunnel.session.pairing.room_id,
-                    tunnel.session.active_relay_url()
-                );
+                println!("{}", say_with("Connected. Open {url} on this computer. Ctrl+C disconnects.", &[("{url}", &tunnel.local_origin)]));
+                facts(&[("Room", tunnel.session.pairing.room_id.clone()), ("Relay", tunnel.session.active_relay_url().to_string())]);
             }
             let stop = Arc::new(AtomicBool::new(false));
             #[cfg(unix)]

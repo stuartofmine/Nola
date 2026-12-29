@@ -136,13 +136,13 @@
     h2 {
         min-width: 0;
         margin: 0;
-        font-size: 16px;
+        font-size: 1rem;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
     .reader-subtitle {
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
         overflow: hidden;
         text-overflow: ellipsis;
@@ -196,7 +196,7 @@
         border: 1px solid var(--glass-rim);
         border-radius: 14px;
         font-family: var(--font-code, monospace);
-        font-size: 13px;
+        font-size: var(--text-detail);
         line-height: 1.6;
     }
     .reader-notices {
@@ -206,7 +206,7 @@
     .snapshot-note,
     .copy-status {
         margin: 0;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
     .copy-status {

@@ -210,7 +210,7 @@
         min-width: 0;
     }
     .suggestion-title {
-        font-size: 14.5px;
+        font-size: var(--text-section);
         font-weight: 600;
         letter-spacing: -0.01em;
         line-height: 1.35;
@@ -245,7 +245,7 @@
         background: var(--surface-subtle);
     }
     .suggestion-text {
-        font-size: 14px;
+        font-size: var(--text-panel);
         font-weight: 400;
         line-height: 1.5;
         color: var(--muted);

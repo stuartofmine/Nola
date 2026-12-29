@@ -1,5 +1,6 @@
 <script lang="ts">
     import { locale, t } from '../lib/i18n';
+    import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let { page, computer = '/connections', models = '/models?tab=api' }: {
@@ -11,11 +12,11 @@
     const second = $derived(page === 'models' || page === 'library');
     const connections = $derived(page === 'computer' || page === 'models');
     const items = $derived(connections ? [
-        { page: 'computer', href: computer, label: 'shell.mobileComputer', icon: 'host' },
-        { page: 'models', href: models, label: 'shell.mobileProviders', icon: 'models' },
+        { page: 'computer', href: computer, label: 'shell.mobileComputer', icon: conceptIcons.computers },
+        { page: 'models', href: models, label: 'shell.mobileProviders', icon: conceptIcons.models },
     ] as const : [
-        { page: 'activity', href: '/activity', label: 'shell.mobileActivity', icon: 'clock' },
-        { page: 'library', href: '/data-sources', label: 'shell.mobileInformation', icon: 'folder' },
+        { page: 'activity', href: '/activity', label: 'shell.mobileActivity', icon: conceptIcons.activity },
+        { page: 'library', href: '/data-sources', label: 'shell.mobileInformation', icon: conceptIcons.sources },
     ] as const);
 </script>
 

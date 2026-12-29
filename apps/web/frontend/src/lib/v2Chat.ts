@@ -1,3 +1,4 @@
+import { findExternalAgent } from './externalAgents';
 import { isRelayTransportActive } from './relayTransport';
 import { conversationResourceUrl, parseConversationResource, MAX_PDF_BYTES } from './chatResources';
 import { get } from 'svelte/store';
@@ -1172,7 +1173,7 @@ function parseExpertItem(raw: unknown): V2Expert | null {
     const defaultsExec = defaults ? pickObj(defaults, 'expertExecutor') : undefined;
     const rawBackend = pickStr(o, 'executionBackend', 'execution_backend')
         ?? (defaultsExec ? pickStr(defaultsExec, 'backend') : undefined);
-    const executionBackend = rawBackend?.toLowerCase() === 'open_code' ? 'opencode' : rawBackend;
+    const executionBackend = findExternalAgent(rawBackend)?.id ?? rawBackend;
     return {
         id, defaults, revision: pickNum(o, 'revision'), name, description: pickStr(o, 'description', 'responsibilities'),
         role: pickStr(o, 'role'), systemPrompt: pickStr(o, 'systemPrompt', 'system_prompt') ?? (defaults ? pickStr(defaults, 'systemPrompt') : undefined),

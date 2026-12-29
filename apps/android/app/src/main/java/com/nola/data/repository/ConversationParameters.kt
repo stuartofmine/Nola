@@ -24,12 +24,19 @@ internal fun conversationHostSelection(binding: com.nola.domain.model.ExecutionH
         put("kind", "host")
         put("binding", Json.encodeToJsonElement(com.nola.domain.model.ExecutionHostBinding.serializer(), binding))
         put("parameters", parameterFields(value))
-        put("presentation", buildJsonObject {
-            put("responseStyle", value.responseStyle); put("showThinking", value.enableThinking)
-            put("enableRetrieval", value.enableRetrieval); put("streamOutput", value.streamOutput)
-            put("customSystemPrompt", value.customSystemPrompt)
-        })
+        put("presentation", parameterPresentation(value))
     }
+}
+
+/** A chat that its Bot, another client or a backup started can hold no settings, or only
+ * some, for its model. The model's own settings fill the gaps. */
+internal fun readConversationParameters(stored: String?, model: ModelInfo, inherited: ModelParameters): ModelParameters {
+    readConversationParameters(stored, model)?.let { return it }
+    val root = stored?.let { Json.parseToJsonElement(it).jsonObject } ?: return inherited
+    val key = conversationParameterKey(model)
+    val overrides = ((root["modelOverrides"] as? JsonObject)?.get(key) as? JsonObject).orEmpty().filterValues { it != JsonNull }
+    val presentation = parameterPresentation(inherited) + ((root["clientModelPresentation"] as? JsonObject)?.get(key) as? JsonObject).orEmpty()
+    return checkNotNull(readParameterFields(JsonObject(parameterFields(inherited) + overrides), JsonObject(presentation)))
 }
 
 internal fun readConversationParameters(stored: String?, model: ModelInfo): ModelParameters? {
@@ -89,11 +96,7 @@ internal fun initialHostSettings(binding: com.nola.domain.model.ExecutionHostBin
     validateExecutionHostBinding(binding)
     put("executionHostBinding", Json.encodeToJsonElement(com.nola.domain.model.ExecutionHostBinding.serializer(), binding))
     put("clientHostParameters", parameterFields(value))
-    put("clientModelPresentation", buildJsonObject { put("execution-host", buildJsonObject {
-        put("responseStyle", value.responseStyle); put("showThinking", value.enableThinking)
-        put("enableRetrieval", value.enableRetrieval); put("streamOutput", value.streamOutput)
-        put("customSystemPrompt", value.customSystemPrompt)
-    }) })
+    put("clientModelPresentation", buildJsonObject { put("execution-host", parameterPresentation(value)) })
 }
 
 internal fun writeConversationParameters(stored: String?, model: ModelInfo, value: ModelParameters): String {
@@ -105,11 +108,15 @@ internal fun writeConversationParameters(stored: String?, model: ModelInfo, valu
     models[key] = JsonObject(fields); root["modelOverrides"] = JsonObject(models)
     val clients = root["clientModelPresentation"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
     val options = clients[key]?.jsonObject?.toMutableMap() ?: mutableMapOf()
-    options.putAll(mapOf("responseStyle" to JsonPrimitive(value.responseStyle),
-        "showThinking" to JsonPrimitive(value.enableThinking), "enableRetrieval" to JsonPrimitive(value.enableRetrieval),
-        "streamOutput" to JsonPrimitive(value.streamOutput), "customSystemPrompt" to JsonPrimitive(value.customSystemPrompt)))
+    options.putAll(parameterPresentation(value))
     clients[key] = JsonObject(options); root["clientModelPresentation"] = JsonObject(clients)
     return JsonObject(root).toString()
+}
+
+private fun parameterPresentation(value: ModelParameters): JsonObject = buildJsonObject {
+    put("responseStyle", value.responseStyle); put("showThinking", value.enableThinking)
+    put("enableRetrieval", value.enableRetrieval); put("streamOutput", value.streamOutput)
+    put("customSystemPrompt", value.customSystemPrompt)
 }
 
 private fun parameterFields(value: ModelParameters): JsonObject = buildJsonObject {

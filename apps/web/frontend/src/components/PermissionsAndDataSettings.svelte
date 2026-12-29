@@ -600,7 +600,7 @@
     .policy-section h3,
     .policy-section p,
     .dir-picker-header h3 { margin: 0; }
-    .small { font-size: 12.5px; line-height: 1.45; }
+    .small { font-size: var(--text-detail); line-height: 1.45; }
     .segmented {
         display: inline-flex; align-items: center; gap: 2px; padding: 3px;
         border-radius: 999px; border: 1px solid var(--hairline);
@@ -610,11 +610,11 @@
     .segmented { flex-shrink: 0; flex-wrap: wrap; max-width: 100%; }
     .subtab-bar button {
         display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-        padding: 5px 12px; border-radius: var(--tab-radius); font-size: 13px; font-weight: 600; text-wrap: balance;
+        padding: 5px 12px; border-radius: var(--tab-radius); font-size: var(--text-detail); font-weight: 600; text-wrap: balance;
     }
-    .subtab-count { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
-    .status-line { margin: 0; font-size: 13px; color: var(--muted); }
-    .notice-banner { margin: 0; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+    .subtab-count { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
+    .status-line { margin: 0; font-size: var(--text-detail); color: var(--muted); }
+    .notice-banner { margin: 0; padding: 8px 12px; border-radius: 8px; font-size: var(--text-detail); }
     .save-status { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
     .notice-banner.error { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
     .tier-comparison { border-top: 1px solid var(--hairline); padding-top: 4px; }
@@ -653,7 +653,7 @@
     .mode-card { text-align: start; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, var(--content) 4%, transparent); box-shadow: none; }
     .mode-card.selected { border-color: var(--accent); background: var(--accent-subtle); }
     .mode-card.danger-mode.selected { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
-    .trust-badge { display: inline-flex; align-items: center; width: fit-content; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+    .trust-badge { display: inline-flex; align-items: center; width: fit-content; padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); font-weight: 600; }
     .trust-badge[data-tone='trusted'] { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); }
     .trust-badge[data-tone='controlled'] { background: color-mix(in srgb, var(--info) 14%, transparent); color: var(--info); }
     .trust-badge[data-tone='isolated'] { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
@@ -678,13 +678,13 @@
     }
     .policy-row-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; }
     .policy-row-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .segmented button { padding: 5px 11px; border-radius: 999px; border: 0; background: transparent; box-shadow: none; font-size: 12.5px; color: var(--muted); min-height: 30px; }
+    .segmented button { padding: 5px 11px; border-radius: 999px; border: 0; background: transparent; box-shadow: none; font-size: var(--text-detail); color: var(--muted); min-height: 30px; }
     .segmented button.selected { background: var(--glass-pill-bg, var(--surface)); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow, 0 1px 2px rgba(0, 0, 0, 0.08)); }
     .segmented button.selected[data-decision='allow'] { color: var(--success); }
     .segmented button.selected[data-decision='deny'] { color: var(--danger); }
     .field-group { display: grid; gap: 8px; }
     .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .sandbox-badge { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); font-weight: 500; }
+    .sandbox-badge { font-size: var(--text-caption); padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); font-weight: 500; }
     .dir-input-row,
     .dir-picker-nav { display: flex; gap: 8px; flex-wrap: wrap; }
     .dir-input-row input { flex: 1 1 220px; min-width: 0; }
@@ -694,14 +694,14 @@
         display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px;
         border: 1px solid var(--hairline); background: var(--surface-subtle, rgba(128, 128, 128, 0.06)); max-width: 100%;
     }
-    .dir-chip-path { font-size: 12px; overflow-wrap: anywhere; }
+    .dir-chip-path { font-size: var(--text-caption); overflow-wrap: anywhere; }
     .dir-chip-remove { padding: 0 4px; min-height: 22px; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
-    .rule-tool { font-size: 12.5px; font-weight: 600; }
-    .rule-action-pill { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); text-transform: uppercase; }
-    .rule-resource { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .rule-tool { font-size: var(--text-detail); font-weight: 600; }
+    .rule-action-pill { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); text-transform: uppercase; }
+    .rule-resource { font-size: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
     .danger-subtle { color: var(--danger-button-text, var(--danger)); border-color: color-mix(in srgb, var(--danger) 30%, transparent); background: transparent; }
     .danger-subtle:hover:not(:disabled) { background: var(--danger-hover-bg); }
-    textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; }
+    textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-detail); }
     .actions { display: flex; justify-content: flex-end; gap: 8px; }
     .dir-picker-dialog { max-width: min(560px, 92vw); width: 100%; border-radius: 14px; border: 1px solid var(--hairline); padding: 0; }
     .dir-picker-modal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }

@@ -168,7 +168,7 @@ struct ChatTopBar: View {
     var onOpenBotSettings: (() -> Void)? = nil
 
     private var actionForeground: Color {
-        colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+        DesignTokens.contentColor
     }
 
     @ViewBuilder private var collaborationIndicator: some View {
@@ -195,7 +195,7 @@ struct ChatTopBar: View {
             HStack(spacing: 4) {
                 collaborationIndicator
                 Button(action: onShowResources) {
-                    Image("nola-file").renderingMode(.template).resizable().scaledToFit()
+                    NolaConcept.artifacts.image
                         .foregroundStyle(actionForeground)
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
                 }
@@ -203,7 +203,7 @@ struct ChatTopBar: View {
                 .help(String(localized: "inspector.resources", table: "ConversationInspector"))
                 .accessibilityIdentifier("chat.inspector.resources")
                 Button(action: onShowRooms) {
-                    Image("nola-person").renderingMode(.template).resizable().scaledToFit()
+                    NolaConcept.experts.image
                         .foregroundStyle(actionForeground)
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
                 }
@@ -678,7 +678,7 @@ struct ChatTopBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.primary)
                 .frame(width: 44, height: 44)
-                .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)

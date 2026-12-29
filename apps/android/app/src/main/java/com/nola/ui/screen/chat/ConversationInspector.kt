@@ -34,6 +34,7 @@ import com.nola.ui.components.*
 import com.nola.ui.screen.scheduled.ScheduleTimeFields
 import com.nola.ui.screen.scheduled.ScheduleTimeValidation
 import com.nola.ui.screen.scheduled.validateScheduleTime
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonObject
@@ -682,7 +683,7 @@ internal fun ConversationResourcesPanel(
             }
             if (selectedDataSources.isNotEmpty()) {
                 NolaCard {
-                    NolaSectionTitle(icon = NolaIcons.Data, title = stringResource(R.string.data_sources_screen_title))
+                    NolaSectionTitle(icon = NolaConcepts.Sources, title = stringResource(R.string.data_sources_screen_title))
                     selectedDataSources.forEachIndexed { index, source ->
                         if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         Text(source.name, style = MaterialTheme.typography.bodyMedium)

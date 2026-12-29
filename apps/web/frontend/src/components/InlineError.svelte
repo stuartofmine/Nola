@@ -78,7 +78,7 @@
         color: var(--content);
         background: color-mix(in srgb, #e99a28 10%, transparent);
         border-radius: 12px;
-        font-size: 14px;
+        font-size: var(--text-panel);
         line-height: 1.45;
     }
     .host-recovery .chat-error-icon { stroke: var(--content); margin-top: 0; }
@@ -140,7 +140,7 @@
         box-shadow: none;
         background: transparent;
         color: var(--muted);
-        font-size: 15px;
+        font-size: var(--text-section);
         line-height: 1;
         cursor: pointer;
     }
@@ -162,7 +162,7 @@
             height: 44px;
             min-width: 44px;
             min-height: 44px;
-            font-size: 18px;
+            font-size: 1.125rem;
         }
     }
     .inline-error.read-error {

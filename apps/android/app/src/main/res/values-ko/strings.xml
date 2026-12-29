@@ -902,7 +902,7 @@
     <string name="models_web_host_invalid_setup">컴퓨터의 Nola에서 페어링 링크나 연결 설정을 복사해 여기에 붙여넣으세요.</string>
     <string name="permission_review_unavailable">작업 세부 정보를 확인할 수 없습니다. 이 요청을 거부하거나 호스트에 검토 가능한 작업 정보를 요청하세요.</string>
     <string name="settings_group_preferences">환경설정</string>
-    <string name="settings_group_connections">Bot 및 기능</string>
+    <string name="settings_group_connections">봇 및 기능</string>
     <string name="settings_group_security">보안</string>
     <string name="chat_sources_title">출처</string>
     <string name="chat_sources_all">출처 모두 보기</string>
@@ -1607,7 +1607,7 @@
     <string name="models_host_relay_manage">릴레이로 연결한 경우 컴퓨터의 Nola에서 모델과 플러그인을 관리하세요.</string>
     <string name="handoff_directory">컴퓨터 대화</string>
     <string name="handoff_directory_hint">컴퓨터의 대화를 선택하고 확인하면 휴대폰에서 이어갈 수 있어요.</string>
-    <string name="handoff_search">대화, Bot, 프로젝트 검색</string>
+    <string name="handoff_search">대화, 봇, 프로젝트 검색</string>
     <string name="handoff_available">이어받기 가능</string>
     <string name="handoff_confirm">이 대화를 이어받을까요?</string>
     <string name="handoff_release_hint">컴퓨터로 제어권을 돌려줬습니다. 실행 중인 작업은 계속됩니다.</string>

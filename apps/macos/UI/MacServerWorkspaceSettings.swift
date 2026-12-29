@@ -53,7 +53,7 @@ struct MacServerWorkspaceSettings: View {
         VStack(alignment: .leading, spacing: embedded ? 14 : 12) {
             if let issue {
                 HStack {
-                    Text(issue).font(feedbackFont).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    Text(issue).font(feedbackFont).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("mac.server.workspaceError")
                     Spacer()
                     Button(AppleWorkerText(locale)("refresh")) { Task { await load() } }
@@ -62,7 +62,7 @@ struct MacServerWorkspaceSettings: View {
             }
             if saved {
                 Label(String(localized: "Host workspace settings saved."), systemImage: "checkmark.circle.fill")
-                    .font(feedbackFont).foregroundStyle(.green)
+                    .font(feedbackFont).foregroundStyle(MacDesignColor.success)
             }
             if let settings {
                 directories(settings).disabled(loading || saving || issue != nil)

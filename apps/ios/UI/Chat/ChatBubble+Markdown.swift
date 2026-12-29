@@ -340,10 +340,7 @@ private enum ChatMarkdownInlineCache {
         let breakNormalized = ChatMarkdownDisplayNormalizer.replaceHTMLBreaks(value)
         let normalized = AppleInlineReferenceStyle.delimitBareWebURLs(
             ChatMarkdownDisplayNormalizer.preservingSoftLineBreaks(in: breakNormalized))
-        let parsed = (try? AttributedString(
-            markdown: normalized,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
-        )) ?? AttributedString(breakNormalized)
+        let parsed = AttributedString(inlineMarkdown: normalized) ?? AttributedString(breakNormalized)
         var styled = AppleInlineReferenceStyle.applying(to: parsed, color: AppleInlineReferenceStyle.linkColor)
         if breakNormalized.contains("\n\n") {
             let characters = styled.characters
@@ -547,7 +544,7 @@ private struct ChatMarkdownTableBlock: View {
         Button { copyMarkdown() } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(copied ? Color.green : iconForeground)
+                .foregroundStyle(copied ? DesignTokens.successColor : iconForeground)
                 .contentTransition(.symbolEffect(.replace))
                 .nolaTouchTarget()
         }

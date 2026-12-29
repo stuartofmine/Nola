@@ -612,7 +612,7 @@ private struct MacAutomationEditor: View {
                     Text(autoText("Automatic")).tag(Optional<MacBuiltInSkillID>.none)
                     ForEach(activeSkills) { Text($0.title).tag(Optional($0.id)) }
                 }
-                if let skillLoadError { Label(skillLoadError, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
+                if let skillLoadError { Label(skillLoadError, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(MacDesignColor.warning) }
                 Picker(autoText("Frequency"), selection: $frequency) {
                     ForEach(MacAutomation.Frequency.allCases) { Text($0.title).tag($0) }
                 }
@@ -684,7 +684,7 @@ private struct MacAutomationEditor: View {
             HStack {
                 if let validationMessage {
                     Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10.5)).foregroundStyle(.orange)
+                        .font(.system(size: 10.5)).foregroundStyle(MacDesignColor.warning)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 320, alignment: .leading)
                 }
                 Spacer()
@@ -875,7 +875,7 @@ private struct MacAutomationFilterBar: View {
                 Text(String(format: autoText("%d of %d automations"), visibleCount, totalCount))
                 if runningCount > 0 {
                     Text("·")
-                    Label(autoText("Running"), systemImage: "waveform.path").foregroundStyle(.orange)
+                    Label(autoText("Running"), systemImage: "waveform.path").foregroundStyle(MacDesignColor.warning)
                 }
             }
             .font(.system(size: 11.5, weight: .medium)).monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 2)

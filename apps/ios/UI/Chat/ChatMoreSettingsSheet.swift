@@ -283,9 +283,9 @@ struct ChatMoreSettingsSheet: View {
                     let verified = hostCheck?.pairing != nil
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: verified ? "desktopcomputer.and.macbook" : "exclamationmark.triangle")
-                            .font(.system(size: 17, weight: .semibold)).foregroundStyle(verified ? DesignTokens.successColor : .orange)
+                            .font(.system(size: 17, weight: .semibold)).foregroundStyle(verified ? DesignTokens.successColor : DesignTokens.warningColor)
                             .frame(width: 38, height: 38)
-                            .background((verified ? DesignTokens.successColor : DesignTokens.warningColor).opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .background((verified ? DesignTokens.successColor : DesignTokens.warningColor).opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
                             Text(hostDisplayName(url)).font(.subheadline.weight(.semibold)).lineLimit(1)
                             Text(iosTransportTitle(IOSPairedHostRoster.transportLabel(for: url)))
@@ -296,7 +296,7 @@ struct ChatMoreSettingsSheet: View {
                             verified ? tr("chat.host_pairing.verified", "Verified", comment: "Verified host identity status") : tr("chat.host_pairing.unverified", "Not verified", comment: "Unverified host identity status"),
                             systemImage: verified ? "checkmark.shield.fill" : "exclamationmark.shield"
                         )
-                        .font(.caption.weight(.semibold)).foregroundStyle(verified ? DesignTokens.successColor : .orange)
+                        .font(.caption.weight(.semibold)).foregroundStyle(verified ? DesignTokens.successColor : DesignTokens.warningColor)
                     }
                     .padding(.vertical, 6).listRowSeparator(.hidden).accessibilityElement(children: .combine).accessibilityIdentifier("chat.host.connection.summary")
                 }

@@ -12,6 +12,7 @@
     import { onMount, onDestroy } from 'svelte';
     import { api as baseApi, errorMessage } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { onCoreChange } from '../lib/changes';
     const api = workspacePageApi(baseApi);
     import { locale, t } from '../lib/i18n';
     import Markdown from './Markdown.svelte';
@@ -44,6 +45,7 @@
         return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     }
     onMount(() => { void check(false); });
+    onCoreChange(['updates'], () => check(false), () => busy);
 </script>
 <section class="card" aria-busy={busy}>
     <h2>{t($locale,'softwareUpdate.title')}</h2>

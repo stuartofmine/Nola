@@ -283,7 +283,7 @@ struct ChatContextSheet: View {
                 if displayMode == .context && selectedContextPane == .tools { toolsPaneSections }
                 if displayMode == .skills { skillsModeSections }
                 if !(displayMode == .context && selectedContextPane == .overview) {
-                    if let errorMessage, !errorMessage.isEmpty { Section { Text(errorMessage).font(.footnote).foregroundColor(.red) } }
+                    if let errorMessage, !errorMessage.isEmpty { Section { Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor) } }
                     if let noticeMessage, !noticeMessage.isEmpty { Section { Text(noticeMessage).font(.footnote).foregroundColor(.secondary) } }
                 }
             }
@@ -379,7 +379,7 @@ struct ChatContextSheet: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                     compactContextButton(identifier: "chat.context.compact.now")
-                    if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.footnote).foregroundColor(.red) }
+                    if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor) }
                     else if let noticeMessage, !noticeMessage.isEmpty { Text(noticeMessage).font(.footnote).foregroundColor(.secondary) }
                     ForEach(contextUsage.suggestionDetails, content: contextSuggestionCard)
                 }.padding(.vertical, 4)
@@ -393,7 +393,7 @@ struct ChatContextSheet: View {
 
         Section {
             if let errorMessage, !errorMessage.isEmpty {
-                Text(errorMessage).font(.footnote).foregroundColor(.red).accessibilityIdentifier("chat.context.maintenance.error")
+                Text(errorMessage).font(.footnote).foregroundColor(DesignTokens.dangerColor).accessibilityIdentifier("chat.context.maintenance.error")
             }
             if let noticeMessage, !noticeMessage.isEmpty {
                 Text(noticeMessage).font(.footnote).foregroundColor(.secondary).accessibilityIdentifier("chat.context.maintenance.notice")
@@ -435,7 +435,7 @@ struct ChatContextSheet: View {
                 .accessibilityIdentifier("chat.context.search.start")
             }
             if let memorySearchFailure {
-                Text(memorySearchFailure).font(.subheadline).foregroundStyle(.red)
+                Text(memorySearchFailure).font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
             } else if let memorySearchResults {
                 if memorySearchResults.isEmpty {
                     Text("chat.context.search.empty").font(.subheadline).foregroundStyle(.secondary)
@@ -722,7 +722,7 @@ struct ChatContextSheet: View {
         HStack(spacing: 12) {
             Image(systemName: cache.tier == .empty ? "bolt.slash" : "bolt.fill")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(tint).frame(width: 32, height: 32)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(NSLocalizedString("chat.context.cache.card_title", value: "Prompt Cache Hit Rate", comment: "Prompt cache hit rate card title"))
                     .font(.caption.weight(.semibold)).foregroundStyle(.primary)
@@ -994,7 +994,7 @@ struct ChatContextSheet: View {
     private func skillCategoryIcon(_ category: SkillVisualCategory) -> some View {
         let meta = skillCategoryMeta(category)
         return Image(systemName: meta.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(meta.tint)
-            .frame(width: 36, height: 36).background(meta.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(width: 36, height: 36).background(meta.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
     }
 
     private func skillDisplayName(_ item: UserUploadedContextItem) -> String {
@@ -1192,8 +1192,8 @@ struct ChatContextSheet: View {
                     HStack(spacing: 10) {
                         Text(verbatim: "n").font(.caption.weight(.bold)).foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
                             .frame(width: 26, height: 26)
-                            .background(DesignTokens.choiceSelectedFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1))
+                            .background(DesignTokens.choiceSelectedFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(NSLocalizedString("inspector.main_session", value: "Main Session · Nola", comment: "Main session node")).font(.caption.weight(.semibold))
                             Text(runningTasks.isEmpty

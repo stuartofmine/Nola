@@ -1555,6 +1555,12 @@ struct ChatView: View {
             .onCoreChange([.models, .agents, .conversations, .conversationState], refresh: refreshCoreModelSelection)
             .onCoreChange([.models], refresh: refreshAvailableChatModels)
             .onCoreChange([.agents], refresh: refreshLocalExpertDirectory)
+            .onCoreChange([.permissions, .settings]) {
+                autoCompactTriggerPercent = (try? IOSChatPreferences.load().autoCompactTriggerPercent) ?? autoCompactTriggerPercent
+                if container.chatManager.currentConversationId == nil, permissionChangeID == nil {
+                    permissionMode = container.chatManager.draftPermissionMode
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NolaIOSBotDidChange")).receive(on: RunLoop.main)) { _ in
                 reloadActiveBotIdentity()
             }
@@ -1820,7 +1826,7 @@ struct ChatView: View {
             }
             if let expertSendError {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(expertSendError).font(.callout).foregroundStyle(.red)
+                    Text(expertSendError).font(.callout).foregroundStyle(DesignTokens.dangerColor)
                     if !composerDrafts.current.mentions.isEmpty {
                         Button(String(localized: "Keep names as plain text")) {
                             composerDrafts.current.mentions = []; self.expertSendError = nil
@@ -2125,31 +2131,7 @@ struct ChatView: View {
     }
 
     private func externalBackendAccent(_ id: String) -> Color {
-        let isDark = colorScheme == .dark
-        switch id {
-        case "codex":
-            return isDark ? Color(red: 45 / 255, green: 212 / 255, blue: 191 / 255) : Color(red: 0.05, green: 0.58, blue: 0.53)
-        case "claude_code":
-            return isDark ? Color(red: 232 / 255, green: 139 / 255, blue: 104 / 255) : Color(red: 0.79, green: 0.39, blue: 0.26)
-        case "antigravity":
-            return isDark ? Color(red: 129 / 255, green: 140 / 255, blue: 248 / 255) : Color(red: 0.31, green: 0.27, blue: 0.90)
-        case "opencode":
-            return isDark ? Color(red: 165 / 255, green: 180 / 255, blue: 252 / 255) : Color(red: 0.39, green: 0.40, blue: 0.95)
-        case "dsh":
-            return isDark ? Color(red: 96 / 255, green: 165 / 255, blue: 250 / 255) : Color(red: 0.15, green: 0.39, blue: 0.92)
-        case "cursor_agent":
-            return isDark ? Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255) : Color(red: 2 / 255, green: 132 / 255, blue: 199 / 255)
-        case "kimi_code":
-            return isDark ? Color(red: 34 / 255, green: 211 / 255, blue: 238 / 255) : Color(red: 8 / 255, green: 145 / 255, blue: 178 / 255)
-        case "qwen_code":
-            return isDark ? Color(red: 192 / 255, green: 132 / 255, blue: 252 / 255) : Color(red: 124 / 255, green: 58 / 255, blue: 237 / 255)
-        case "copilot_cli":
-            return isDark ? Color(red: 96 / 255, green: 165 / 255, blue: 250 / 255) : Color(red: 37 / 255, green: 99 / 255, blue: 235 / 255)
-        case "goose":
-            return isDark ? Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255) : Color(red: 217 / 255, green: 119 / 255, blue: 6 / 255)
-        default:
-            return DesignTokens.actionColor
-        }
+        NolaExternalAgent.find(id)?.accent(colorScheme) ?? DesignTokens.actionColor
     }
 
     private var activeExecutionBackendDescriptor: WebAgentProvider.HostAgentSettings.ExecutionBackend? {
@@ -2644,7 +2626,7 @@ struct ChatView: View {
                 Image(systemName: permissionSymbol)
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor :
-                        (permissionMode == .allowAll ? Color.orange : Color.primary))
+                        (permissionMode == .allowAll ? DesignTokens.warningColor : Color.primary))
                     .overlay(alignment: .bottomTrailing) {
                         if ["checking", "saving", "pending"].contains(permissionApplicationStatus) {
                             Image(systemName: "clock.fill")
@@ -2800,7 +2782,7 @@ struct ChatView: View {
     private var chatComposer: some View {
         VStack(alignment: .leading, spacing: 0) {
             IOSPendingEditAction(owner: container.chatManager.currentConversationId, ownerIsRunning: processingState.blocksInput)
-            if let composerReasoningError { Text(composerReasoningError).font(.footnote).foregroundStyle(.red).padding(.horizontal) }
+            if let composerReasoningError { Text(composerReasoningError).font(.footnote).foregroundStyle(DesignTokens.dangerColor).padding(.horizontal) }
             if let commandError {
                 Text(commandError).font(.callout).foregroundStyle(DesignTokens.dangerColor).padding(.horizontal)
                     .accessibilityIdentifier("chat.command.error")
@@ -2947,7 +2929,7 @@ struct ChatView: View {
     }
 
     private var iosQueuedMessagesTray: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
         let reviewPending = displayedPermissionRequest != nil || hasPendingUserQuestion
         let compact = horizontalSizeClass == .compact && (composerFocused || dynamicTypeSize.isAccessibilitySize)
         let visibleRows = reviewPending ? (compact && queuedMessages.count > 2 ? 1 : 2) : 3
@@ -2972,7 +2954,7 @@ struct ChatView: View {
                 }.buttonStyle(.plain).accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("chat.queue.remove.\(item.id)")
             }
             .padding(.leading, 8)
-            .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035), in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .glassSurface(in: shape, strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.75, interactive: false)
@@ -3553,7 +3535,7 @@ struct ChatView: View {
                 selectCandidate(agent, range: insertionRange, choosingDirectoryVersion: true)
                 activeSheet = nil
             }, embeddedInNavigationStack: embeddedInNavigationStack)
-            if let expertDirectoryError { Text(expertDirectoryError).foregroundStyle(.red).padding() }
+            if let expertDirectoryError { Text(expertDirectoryError).foregroundStyle(DesignTokens.dangerColor).padding() }
         }.task { await reloadExpertDirectory() }
     }
 
@@ -5103,7 +5085,7 @@ struct IOSQuestionCard: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .frame(minWidth: 44, minHeight: 44)
-                            .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 12))
+                            .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.nolaTactileControl)
@@ -5141,7 +5123,7 @@ struct IOSQuestionCard: View {
                 .accessibilityLabel(submitting ? Text("chat.v2.question.sending") : Text("chat.v2.question.submit"))
                 .accessibilityIdentifier("chat.v2.question.submit")
             }
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(DesignTokens.borderColor))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md).strokeBorder(DesignTokens.borderColor))
             if let error = error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
@@ -5230,7 +5212,7 @@ private struct IOSConversationAccessSheet: View {
                         }
                     }.disabled(blocked == nil)
                 }
-                if permissionFailureSource == nil, let failure { Text(failure).foregroundStyle(.red) }
+                if permissionFailureSource == nil, let failure { Text(failure).foregroundStyle(DesignTokens.dangerColor) }
             }
             .toggleStyle(NolaFullRowToggleStyle()).navigationTitle(Text("chat.access.title")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.close) { dismiss() } } }
@@ -5390,8 +5372,8 @@ struct IOSHostWorkspacePickerSheet: View {
 
     private func tabButton(_ tab: Tab, title: String) -> some View {
         let isSelected = selectedTab == tab
-        let primaryFg = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-        let secondaryFg = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
+        let primaryFg = DesignTokens.contentColor
+        let secondaryFg = DesignTokens.secondaryContentColor
         return Button { selectedTab = tab; errorMessage = nil } label: {
             VStack(spacing: 8) {
                 Text(title).font(.subheadline.weight(isSelected ? .semibold : .medium)).foregroundStyle(isSelected ? primaryFg : secondaryFg).lineLimit(1)
@@ -5439,10 +5421,10 @@ struct IOSHostWorkspacePickerSheet: View {
 
                 if let errorMessage, !errorMessage.isEmpty {
                     HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
-                        Text(errorMessage).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.dangerColor)
+                        Text(errorMessage).font(.footnote).foregroundStyle(DesignTokens.dangerColor).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                    }.padding(.horizontal, 16).padding(.vertical, 10).background(Color.red.opacity(0.10))
+                    }.padding(.horizontal, 16).padding(.vertical, 10).background(DesignTokens.dangerColor.opacity(0.10))
                 }
 
                 if selectedTab == .workspace { workspaceTabContent } else { modelsTabContent }
@@ -5623,26 +5605,13 @@ struct IOSHostWorkspacePickerSheet: View {
     }
 
     private func backendAccent(_ id: String) -> Color {
-        let isDark = colorScheme == .dark
-        switch id {
-        case "codex": return isDark ? Color(red: 45 / 255, green: 212 / 255, blue: 191 / 255) : Color(red: 0.05, green: 0.58, blue: 0.53)
-        case "claude_code": return isDark ? Color(red: 232 / 255, green: 139 / 255, blue: 104 / 255) : Color(red: 0.79, green: 0.39, blue: 0.26)
-        case "antigravity": return isDark ? Color(red: 129 / 255, green: 140 / 255, blue: 248 / 255) : Color(red: 0.31, green: 0.27, blue: 0.90)
-        case "opencode": return isDark ? Color(red: 165 / 255, green: 180 / 255, blue: 252 / 255) : Color(red: 0.39, green: 0.40, blue: 0.95)
-        case "dsh": return isDark ? Color(red: 0.486, green: 0.580, blue: 1.000) : Color(red: 0.302, green: 0.420, blue: 0.996)
-        case "cursor_agent": return isDark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.008, green: 0.518, blue: 0.780)
-        case "kimi_code": return isDark ? Color(red: 0.133, green: 0.827, blue: 0.933) : Color(red: 0.031, green: 0.569, blue: 0.698)
-        case "qwen_code": return isDark ? Color(red: 0.753, green: 0.518, blue: 0.988) : Color(red: 0.486, green: 0.227, blue: 0.929)
-        case "copilot_cli": return isDark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922)
-        case "goose": return isDark ? Color(red: 0.984, green: 0.749, blue: 0.141) : Color(red: 0.851, green: 0.467, blue: 0.024)
-        default: return DesignTokens.primaryColor
-        }
+        NolaExternalAgent.find(id)?.accent(colorScheme) ?? DesignTokens.primaryColor
     }
 
     private var modelsTabContent: some View {
         let isExternal = activeBackendID != "nola"
         let tone = backendAccent(activeBackendID)
-        let extModels = activeBackend?.models ?? []
+        let extModels = activeBackend?.modelChoices ?? []
         let filteredExtModels: [WebAgentProvider.HostAgentSettings.ExecutionBackend.Model] = {
             let q = externalModelQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !q.isEmpty else { return extModels }
@@ -5881,12 +5850,12 @@ private struct IOSRuntimePickerSheetView: View {
 
     private var activeBackend: WebAgentProvider.HostAgentSettings.ExecutionBackend? { backends.first { $0.id == currentExecutionBackend } }
     private var isExternal: Bool { currentExecutionBackend != "nola" }
-    private var activeModels: [WebAgentProvider.HostAgentSettings.ExecutionBackend.Model] { activeBackend?.models ?? [] }
+    private var activeModels: [WebAgentProvider.HostAgentSettings.ExecutionBackend.Model] { activeBackend?.modelChoices ?? [] }
     private var activeModel: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model? {
         activeModels.first { $0.id == selectedExternalModelID } ?? activeModels.first { $0.id == activeBackend?.default_model_id } ?? activeModels.first
     }
-    private var primaryFg: Color { colorScheme == .dark ? .white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255) }
-    private var secondaryFg: Color { colorScheme == .dark ? .white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255) }
+    private var primaryFg: Color { DesignTokens.contentColor }
+    private var secondaryFg: Color { DesignTokens.secondaryContentColor }
     private var unselectedFill: Color { colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.05) }
 
     var body: some View {
@@ -5944,7 +5913,7 @@ private struct IOSRuntimePickerSheetView: View {
                 if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone) }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(selected ? tone.opacity(0.14) : (colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.04)), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(selected ? tone.opacity(0.14) : (colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.04)), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
         }.buttonStyle(.plain)
     }
 

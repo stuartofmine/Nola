@@ -143,7 +143,7 @@
         background: var(--content); color: var(--canvas); border-radius: 9px;
         font: italic 600 20px/1 Georgia, serif;
     }
-    .wordmark { font-size: 20px; font-weight: 650; letter-spacing: -.015em; }
+    .wordmark { font-size: var(--text-heading); font-weight: 650; letter-spacing: -.015em; }
     .language-selector { min-width: 0; font-size: var(--text-detail); color: var(--muted); }
     .language-selector select {
         width: auto; min-width: 0; min-height: 44px; color: var(--content); text-overflow: ellipsis;

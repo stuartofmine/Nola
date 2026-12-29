@@ -1152,7 +1152,7 @@
     <string name="conversation_pin">Закрепить</string>
     <string name="conversation_unpin">Открепить</string>
     <string name="conversation_archive">Архивировать</string>
-    <string name="conversation_unarchive">Разархивировать</string>
+    <string name="conversation_unarchive">Вернуть из архива</string>
     <string name="conversations_filter">Фильтр диалогов</string>
     <string name="conversations_section_recent">Недавние диалоги</string>
     <string name="conversations_section_pinned">Закреплённые</string>

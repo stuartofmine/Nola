@@ -82,8 +82,8 @@
     dl { margin: 0; padding: 4px 14px; }
     dl div { display: grid; gap: 4px; padding-block: 10px; }
     dl div + div { border-top: 1px solid var(--hairline); }
-    dt { font-size: 12px; font-weight: 550; color: var(--muted); }
-    dd { margin: 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+    dt { font-size: var(--text-caption); font-weight: 550; color: var(--muted); }
+    dd { margin: 0; font-size: var(--text-detail); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
     .actions { padding-top: 4px; gap: 10px; flex-wrap: wrap; }
     .with-details .actions button { height: auto; min-height: 36px; padding-block: 6px; white-space: normal; }
     @media (pointer: coarse), (max-width: 760px) {

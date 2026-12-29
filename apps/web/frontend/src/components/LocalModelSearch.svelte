@@ -11,6 +11,7 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { latestRequest } from '../lib/latestRequest';
     import { t, locale } from '../lib/i18n';
+    import SearchField from './SearchField.svelte';
     import {
         downloadActive, engineName, sourceName, modelByteSize, modelMemorySize,
         targetContextTokens, contextLimitation, repositoryUrl, unslothQuantization,
@@ -169,8 +170,7 @@
         }
     }
 
-    function editQuery(event: Event) {
-        const raw = (event.currentTarget as HTMLInputElement).value;
+    function editQuery(raw: string) {
         const parsed = parseDirectModelInput(raw);
         if (parsed?.source && parsed.source !== source) {
             source = parsed.source;
@@ -289,8 +289,7 @@
 
 <section class="acquisition" aria-label={t($locale, 'local.find')}>
     <form class="search-bar" onsubmit={search}>
-        <label class="sr-only" for="local-model-query">{t($locale, 'local.modelName')}</label>
-        <input id="local-model-query" type="search" value={query} oninput={editQuery} maxlength="256"
+        <SearchField id="local-model-query" bind:value={() => query, editQuery} maxlength={256} label={t($locale, 'local.modelName')}
             title={t($locale, 'local.searchPlaceholder')} placeholder={t($locale, 'local.searchCompact')} />
         <button class="primary search-btn" disabled={looking}>{t($locale, looking ? 'local.searching' : query.trim() ? 'local.search' : results ? 'local.refreshRecommendations' : 'local.recommend')}</button>
     </form>
@@ -449,8 +448,7 @@
     .tabular { font-variant-numeric: tabular-nums; }
     .acquisition { display: grid; gap: 14px; padding-block: 8px 20px; }
     .search-bar { display: flex; gap: 8px; align-items: stretch; }
-    .search-bar input { flex: 1; min-width: 0; min-height: 42px; }
-    .search-btn { flex: none; min-height: 42px; padding-inline: 18px; border-radius: var(--field-radius); }
+    .search-btn { flex: none; padding-inline: 18px; }
     .info-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; font-size: .8125rem; }
     .host-summary { min-width: 0; overflow-wrap: anywhere; }
     .inline-retry { min-height: 28px; padding: 2px 10px; border-radius: 999px; font-size: .75rem; margin-inline-start: 6px; }
@@ -496,7 +494,7 @@
     .attribution { margin: 4px 0 0; font-size: .75rem; color: var(--muted); }
     .attribution a { color: inherit; text-decoration: underline; }
     @media (pointer: coarse), (max-width: 760px) {
-        .search-bar input, .search-btn, .source-toggle button, .engine-select select { min-height: 44px; }
+        .search-btn, .source-toggle button, .engine-select select { min-height: 44px; }
     }
     @media (max-width: 760px) {
         .search-bar { flex-direction: column; }

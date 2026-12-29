@@ -26,6 +26,7 @@ nonisolated enum AppleCommandContract {
         "agent_room.submission",
         "agent_room.submissions",
         "archive_directory_revision",
+        "assistant_defaults",
         "assistant_journal_reception_state",
         "automation.definition.get",
         "automation.definition.list",

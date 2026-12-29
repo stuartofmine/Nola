@@ -60,21 +60,14 @@ struct SettingsView: View {
             }
         }
         var detailKey: String { titleKey + ".detail" }
-        var systemSymbol: String? {
+        var concept: NolaConcept {
             switch self {
-            case .bots: "cpu"
-            case .agent: "puzzlepiece.extension"
-            case .permissionsAndData: "shield"
-            case .about: "info.circle"
-            default: nil
-            }
-        }
-        var assetIcon: String {
-            switch self {
-            case .general, .about: "nola-settings"
-            case .bots, .agents: "nola-person"
-            case .agent: "nola-execution"
-            case .permissionsAndData: "nola-review"
+            case .general: .settings
+            case .bots: .bots
+            case .agents: .experts
+            case .agent: .capabilities
+            case .permissionsAndData: .permissions
+            case .about: .about
             }
         }
     }
@@ -100,7 +93,7 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
+                    .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), showShadow: true)
                 }
             }
         }
@@ -117,15 +110,11 @@ struct SettingsView: View {
 
     private func categoryLabel(_ category: Category) -> some View {
         HStack(spacing: 12) {
-            Group {
-                if let symbol = category.systemSymbol {
-                    Image(systemName: symbol).font(.system(size: 17, weight: .regular))
-                } else {
-                    Image(category.assetIcon).renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19)
-                }
-            }
-            .foregroundStyle(DesignTokens.contentColor)
-            .frame(width: 22, height: 22)
+            category.concept.image
+                .frame(width: 19, height: 19)
+                .foregroundStyle(DesignTokens.contentColor)
+                .frame(width: 22, height: 22)
+                .accessibilityHidden(true)
             Text(LocalizedStringKey(category.titleKey)).font(.body).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
             Image("nola-chevron").renderingMode(.template).resizable().scaledToFit().frame(width: 13, height: 13).foregroundStyle(.secondary)
         }
@@ -149,7 +138,7 @@ struct SettingsView: View {
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(DesignTokens.actionColor)
                                 .frame(width: 28, height: 28)
-                                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                             Text(NSLocalizedString("settings.language", value: "Language", comment: "Language row")).font(.body).foregroundStyle(DesignTokens.contentColor)
                             Spacer()
                             Text(Locale.current.localizedString(forLanguageCode: Locale.current.language.languageCode?.identifier ?? "") ?? Locale.current.identifier)
@@ -191,7 +180,7 @@ struct SettingsView: View {
                             Text(verbatim: "iOS \(UIDevice.current.systemVersion)").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Divider().padding(.leading, 34)
-                        aboutRow(icon: Image(systemName: "info.circle"), title: Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))) {
+                        aboutRow(icon: NolaConcept.about.image.frame(width: 19, height: 19), title: Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))) {
                             Text(appVersionLabel).font(.subheadline).foregroundStyle(.secondary)
                         }
                         Divider().padding(.leading, 34)
@@ -204,7 +193,7 @@ struct SettingsView: View {
                         Divider().padding(.leading, 34)
                         NavigationLink { LogViewerView() } label: {
                             aboutRow(
-                                icon: Image("nola-execution").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19),
+                                icon: NolaConcept.diagnostics.image.frame(width: 19, height: 19),
                                 title: Text(NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"))
                             ) {
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -216,7 +205,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.diagnostics.logs")
                     }
                     .padding(.horizontal, 14)
-                    .glassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous), strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.7, interactive: false)
+                    .glassSurface(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.7, interactive: false)
 
                     AppleSoftwareUpdateSection()
                     Spacer(minLength: 24)
@@ -578,7 +567,7 @@ private struct NolaSettingsCard<Content: View>: View {
     init(tint: Color? = nil, @ViewBuilder content: () -> Content) { self.tint = tint; self.content = content() }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous)
         return VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipShape(shape)
@@ -593,7 +582,7 @@ private struct NolaSettingsIconTile: View {
     var body: some View {
         Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(tint)
             .frame(width: 34, height: 34)
-            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
     }
 }
 
@@ -613,7 +602,7 @@ struct NolaSettingsLinkLabel: View {
         return layout {
             if isBusy {
                 ProgressView().controlSize(.small).frame(width: 34, height: 34)
-                    .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
                     .accessibilityLabel(title)
             } else {
                 NolaSettingsIconTile(icon: icon, tint: tint)
@@ -1072,7 +1061,7 @@ private struct IOSBotsSettingsView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
+        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), showShadow: true)
     }
 
     private func loadBots() async {
@@ -1393,7 +1382,7 @@ struct IOSBotSettingsEditorSheet: View {
                     .tint(.white)
                     .scaleEffect(1.2)
                     .padding(22)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md))
             }
         }
         if let img = pendingCropImage {

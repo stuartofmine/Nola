@@ -35,6 +35,7 @@ import com.nola.ui.screen.intelligence.*
 import com.nola.ui.screen.models.ConnectionSection
 import com.nola.ui.screen.models.ModelsScreen
 import com.nola.ui.screen.settings.SettingsScreen
+import com.nola.ui.theme.NolaConcepts
 
 enum class NolaTab(val route: String, val labelRes: Int) {
     Chat("chat", R.string.tab_chat),
@@ -265,16 +266,17 @@ private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Bo
 
 @Composable
 private fun NolaTabIcon(tab: NolaTab, contentDescription: String?, tint: Color? = null, showBadgeDot: Boolean = false, modifier: Modifier = Modifier) {
-    val iconRes = when (tab) {
-        NolaTab.Chat -> R.drawable.nola_chat
-        NolaTab.Workbench, NolaTab.Information -> R.drawable.nola_folder
-        NolaTab.Intelligence -> R.drawable.nola_execution
-        NolaTab.Connections -> R.drawable.nola_link
-        NolaTab.Models -> R.drawable.nola_models
-        NolaTab.Settings -> R.drawable.nola_settings
+    val icon = when (tab) {
+        NolaTab.Chat -> NolaConcepts.Chats
+        NolaTab.Workbench -> NolaConcepts.Workspace
+        NolaTab.Information -> NolaConcepts.Sources
+        NolaTab.Intelligence -> NolaConcepts.Capabilities
+        NolaTab.Connections -> NolaConcepts.Connections
+        NolaTab.Models -> NolaConcepts.Models
+        NolaTab.Settings -> NolaConcepts.Settings
     }
     Box(contentAlignment = Alignment.Center) {
-        Icon(painterResource(iconRes), contentDescription, tint = tint ?: LocalContentColor.current, modifier = modifier)
+        Icon(icon, contentDescription, tint = tint ?: LocalContentColor.current, modifier = modifier)
         if (showBadgeDot) Box(Modifier.align(Alignment.TopEnd).size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error).testTag("navigation.activity.badge"))
     }
 }

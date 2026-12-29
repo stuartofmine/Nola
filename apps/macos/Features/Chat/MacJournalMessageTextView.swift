@@ -1869,7 +1869,7 @@ private struct MacJournalFailureView: View {
                 Text("Error")
             } icon: {
                 Image(systemName: "exclamationmark.circle")
-            }.foregroundStyle(.red)
+            }.foregroundStyle(MacDesignColor.danger)
             if let summary = MacJournalFailurePresentation.message(for: failure.code) {
                 Text(verbatim: summary).textSelection(.enabled)
                 if MacJournalFailurePresentation.canOpenModelSettings(for: failure.code) {

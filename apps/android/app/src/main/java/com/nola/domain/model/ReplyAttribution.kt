@@ -39,20 +39,7 @@ data class ReplyAttribution(
 
         fun displayNameForBackend(backendId: String?): String? {
             val trimmed = backendId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            return when (trimmed.lowercase()) {
-                KIND_NOLA -> null
-                "codex" -> "Codex"
-                "antigravity", "antigravity_cli", "antigravity-cli", "agy" -> "Antigravity CLI"
-                "claude_code", "claude-code", "claude" -> "Claude Code"
-                "opencode", "open_code", "open-code" -> "OpenCode"
-                "dsh", "deepseek_harness", "deepseek-harness" -> "DeepSeek Harness"
-                "cursor_agent", "cursor-agent", "cursor_cli", "cursor-cli", "cursor" -> "Cursor Agent"
-                "kimi_code", "kimi-code", "kimi", "kimi_cli", "kimi-cli" -> "Kimi Code"
-                "qwen_code", "qwen-code", "qwen" -> "Qwen Code"
-                "copilot_cli", "copilot-cli", "github_copilot", "copilot" -> "GitHub Copilot CLI"
-                "goose", "goose_cli", "goose-cli" -> "Goose"
-                else -> trimmed
-            }
+            return if (trimmed.equals(KIND_NOLA, ignoreCase = true)) null else ExternalAgents.find(trimmed)?.name ?: trimmed
         }
 
         fun derive(

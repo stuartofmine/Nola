@@ -4,7 +4,6 @@
 //! sessions, TUI, WebHost, and UDS daemon.
 
 use std::collections::{BTreeMap, BTreeSet};
-use crate::daemon::live_journal::format_tool_display_title;
 use std::fs;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -50,10 +49,12 @@ use crate::tui::TuiLaunchOptions;
 mod agent_cmd;
 mod domain_cmds;
 mod channel_cmd;
+mod help;
 mod mcp_serve_cmd;
 mod model_cmd;
 mod model_import;
 pub(crate) mod model_siwc;
+mod output;
 mod plugin_cmd;
 mod relay_cmd;
 mod run_turn;
@@ -176,6 +177,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         return worker_cmd::handle_worker_cmd(rest);
     }
     let opts = parse_args(args)?;
+    if opts.json_mode { output::use_json(); }
 
     if let Some(cmd) = opts.positional.first().map(String::as_str) {
         let rest = &opts.positional[1..];
@@ -189,15 +191,11 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
         if opts.double_dash_pos.is_none() && rest.len() == 1 && matches!(rest[0].as_str(), "--help" | "-h")
             && cmd.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
         {
-            print_help();
+            print_command_help(cmd, opts.lang.as_deref());
             return Ok(0);
         }
         match cmd {
-            "help" if rest == ["worker"] => {
-                print_command_help("worker", opts.lang.as_deref());
-                return Ok(0);
-            }
-            "help" | "--help" | "-h" => { print_help(); return Ok(0); }
+            "help" | "--help" | "-h" => { print_command_help(rest.first().map_or("", String::as_str), opts.lang.as_deref()); return Ok(0); }
             "version" | "--version" | "-V" => {
                 let ver = env!("CARGO_PKG_VERSION");
                 if opts.json_mode {
@@ -324,9 +322,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             other if other.starts_with("--") && opts.double_dash_pos != Some(0) => {
                 Err(format!("unknown option '{other}'. Run 'nola --help' for usage."))
             }
-            other => Err(format!(
-                "unknown command '{other}'. Direct prompts from command-line arguments are not supported; run 'nola' to open the interactive TUI, or 'nola --help' for available commands."
-            )),
+            other => Err(help::unknown(other, TuiLocale::from_env_or_override(opts.lang.as_deref(), None))),
         };
     }
 
@@ -746,19 +742,19 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
             let path = resolve_default_config_path(workspace);
             if path.exists() {
                 if let Ok(cfg) = validate_config_file(&path) {
-                    println!("{}", serde_json::to_string_pretty(&json!({
+                    output::print_value(&json!({
                         "ok": true, "valid": true, "path": path.display().to_string(),
                         "default_model": cfg.llm.default_model, "connections": cfg.llm.connections.len()
-                    })).unwrap());
+                    }));
                     return Ok(0);
                 }
             }
             let active = load_active_config(store);
             if !active.llm.connections.is_empty() && active.llm.default_model.is_some() {
-                println!("{}", serde_json::to_string_pretty(&json!({
+                output::print_value(&json!({
                     "ok": true, "valid": true, "source": "store",
                     "default_model": active.llm.default_model, "connections": active.llm.connections.len()
-                })).unwrap());
+                }));
                 return Ok(0);
             }
             let force_interactive = std::env::var("NOLA_FORCE_INTERACTIVE_CONFIG").ok().is_some_and(|v| !v.trim().is_empty() && v.trim() != "0");
@@ -770,10 +766,10 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
         Some("check") => {
             let path = args.get(1).map(PathBuf::from).unwrap_or_else(|| resolve_default_config_path(workspace));
             let cfg = validate_config_file(&path)?;
-            println!("{}", serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                 "ok": true, "valid": true, "path": path.display().to_string(),
                 "default_model": cfg.llm.default_model, "connections": cfg.llm.connections.len()
-            })).unwrap());
+            }));
             Ok(0)
         }
         Some("apply") => {
@@ -791,7 +787,7 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
                 "protocol": route.protocol.as_str(), "endpoint": route.endpoint
             });
             if dry_run { out["dry_run"] = json!(true); }
-            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+            output::print_value(&out);
             Ok(0)
         }
         Some("edit") => {
@@ -820,42 +816,10 @@ fn handle_config_cmd(store: &Store, workspace: &Path, args: &[String], lang: Opt
     }
 }
 
-const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
-         Interactive & Execution:\n  \
-           nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
-           nola tui [--resume] [--session <id>] [-m <model>] [--lang <locale>]\n  \
-           nola run --prompt <text> [--session <id>] [-m <model>] [--json]\n  \
-           nola sessions [list [--limit N] [-q query] [-w [dir]] [--all] | show <id> | delete <id> | backup <dest>]\n\n\
-         Multi-Agent & Orchestration:\n  \
-           nola agent [status | bots | experts | templates | rooms | room-show <id> | room-create --name <name> | orch | orch-diff <id> | orch-cancel <id>] [--json]\n  \
-           nola room [show <id> | create --name <name>] [--json]\n  \
-           nola orch [runs | diff <work_id> | cancel <run_id>] [--json]\n\n\
-         Cross-Network & Heterogeneous Verify:\n  \
-           nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
-           nola server [--host 127.0.0.1] [--port 5001] [--json]\n  \
-           nola relay [status | account <challenge> | enable [--relays <urls>] | disable | pair [--role mobile|worker] [--os auto|windows|macos|linux] | revoke <id>|--rotate-room | connect --stdin]\n  \
-           nola verify [nodes | runs | show <run_id> | cancel <run_id> | pair [--relay|--lan] [--os auto|windows|macos|linux] [--cap default|gui|headless]] [--json]\n  \
-           nola worker [--relay-stdin | --pair <ip:port> | --host <url> --token <nola_wrk_...>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated] [--share-bot <id>]...\n\n\
-         Platform & Extensions:\n  \
-           nola model [list | connections | discover | configure | import | probe | apply-config | stop | local | acquire]\n  \
-           nola memory [list | create | add | revise | delete]\n  \
-           nola plugin [list | install | enable | disable | remove]\n  \
-           nola channel [list | add <telegram|feishu|weixin> ... | approve <id> <code> | remove <id> | run]\n  \
-           nola scheduler [list | tick | run]\n  \
-           nola mcp-serve\n  \
-           nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
-           nola update [check [manifest_url] | download <dest_dir>]\n  \
-           nola version [--json]\n  \
-           nola help";
-
-fn print_help() { println!("{CLI_USAGE}"); }
-
 fn print_command_help(cmd: &str, lang: Option<&str>) {
-    let prefix = format!("nola {cmd} ");
-    if let Some(line) = CLI_USAGE.lines().map(str::trim).find(|s| s.starts_with(&prefix)) { println!("{line}"); } else { print_help(); }
-    if cmd == "worker" {
-        worker_cmd::print_help(TuiLocale::from_env_or_override(lang, None));
-    }
+    let locale = TuiLocale::from_env_or_override(lang, None);
+    print!("{}", help::command(cmd, locale).unwrap_or_else(|| help::overview(locale)));
+    if cmd == "worker" { worker_cmd::print_help(locale); }
 }
 
 fn resolve_workspace_root(project_opt: Option<&Path>) -> PathBuf {

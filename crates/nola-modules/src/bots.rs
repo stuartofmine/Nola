@@ -500,7 +500,7 @@ pub fn try_list_bots_filtered(
     store: &Store, mobile_only: bool, tag: Option<&str>,
 ) -> Result<Vec<BotRecord>, nola_store::StoreError> {
     let tag_filter = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
-    let mut bots: Vec<BotRecord> = store
+    Ok(store
         .list_module_records::<BotRecord>(KIND_BOT)?
         .into_iter()
         .filter(|b| !mobile_only || (b.enabled && b.mobile_accessible))
@@ -509,9 +509,7 @@ pub fn try_list_bots_filtered(
                 .as_ref()
                 .is_none_or(|needle| b.tags.iter().any(|t| t.to_ascii_lowercase() == *needle))
         })
-        .collect();
-    bots.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.name.cmp(&b.name)));
-    Ok(bots)
+        .collect())
 }
 
 /// The durable binding lives in conversation metadata. Settings alone must

@@ -210,7 +210,7 @@ private struct MacWebSourceDetail: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let error = source.lastError {
                         Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                            .font(.callout).foregroundStyle(MacDesignColor.warning).textSelection(.enabled)
                             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                             .background(MacDesignColor.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                             .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1) }
@@ -357,9 +357,9 @@ struct MacWebSourceEditor: View {
                             Text(macWebSourcesText("mac.web_sources.testing", "Testing connection…")).foregroundStyle(.secondary)
                         }
                     } else if let validationError {
-                        Label(validationError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                        Label(validationError, systemImage: "exclamationmark.triangle.fill").foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true)
                     } else if let inputValidationMessage {
-                        Label(inputValidationMessage, systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        Label(inputValidationMessage, systemImage: "exclamationmark.circle.fill").foregroundStyle(MacDesignColor.warning).fixedSize(horizontal: false, vertical: true)
                     }
                 }.font(.system(size: 11.5)).frame(maxWidth: 300, minHeight: 34, alignment: .leading)
                 Spacer()

@@ -105,7 +105,7 @@ struct HealthDashboardView: View {
             } else if let error = store.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DesignTokens.warningColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(tr("health.dashboard.no_readable_data", "No readable Health data is available yet."))
@@ -121,7 +121,7 @@ struct HealthDashboardView: View {
             if let error = store.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DesignTokens.warningColor)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {

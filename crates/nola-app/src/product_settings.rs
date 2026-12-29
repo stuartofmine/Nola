@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 const PERMISSION: &str = "assistant.default_permission_profile";
 const MEMORY: &str = "assistant.memory.enabled";
+const DEFAULT_BACKEND: &str = "assistant.default_execution_backend";
+const DEFAULT_EFFORT: &str = "assistant.default_reasoning_effort";
 const PREFERENCES: &[(&str, &str)] = &[
     (PERMISSION, "permission_profile"),
     (MEMORY, "auto_recall_memory"),
@@ -28,6 +30,10 @@ pub(crate) fn validate(key: &str, value: &Value) -> Result<(), String> {
     if key == PERMISSION {
         nola_types::PermissionProfile::parse_strict(scalar.as_str().ok_or("invalid permission profile")?)
             .map_err(|e| e.to_string())?;
+    } else if key == DEFAULT_BACKEND {
+        backend_id(scalar).ok_or("unknown execution backend")?;
+    } else if key == DEFAULT_EFFORT {
+        effort_level(scalar).ok_or("unknown reasoning effort")?;
     } else if key == WORKSPACE_ORDER && organization::workspace_order(scalar).is_none() {
         return Err("workspace order must contain only workspace keys".into());
     } else if key == ARCHIVE_DAYS && organization::archive_days(scalar).is_none() {
@@ -36,6 +42,61 @@ pub(crate) fn validate(key: &str, value: &Value) -> Result<(), String> {
         return Err(format!("{key} requires a boolean"));
     }
     Ok(())
+}
+
+fn backend_id(value: &Value) -> Option<&'static str> {
+    let id = value.as_str()?.trim();
+    if id.eq_ignore_ascii_case("nola") { return Some("nola"); }
+    nola_types::ExternalAgentId::parse(id).map(|agent| agent.as_str())
+}
+
+fn effort_level(value: &Value) -> Option<String> {
+    let level = value.as_str()?.trim().to_ascii_lowercase();
+    if matches!(level.as_str(), "" | "auto" | "automatic" | "default") { return Some("automatic".into()); }
+    crate::runtime_state::normalize_reasoning_effort(Some(&level))
+}
+
+/// What a new chat starts with. Every client of this Core reads and writes
+/// the same choices. A null one has never been made.
+pub(crate) fn assistant_defaults(store: &Store) -> Value {
+    let saved = |key| store.get_product_setting(key);
+    json!({
+        "default_execution_backend": saved(DEFAULT_BACKEND).as_ref().map(scalar).and_then(backend_id),
+        "default_reasoning_effort": saved(DEFAULT_EFFORT).as_ref().map(scalar).and_then(effort_level),
+        "external_agents": crate::execution_backends::external_agent_defaults(store),
+    })
+}
+
+/// Changes only the submitted choices, after checking all of them.
+pub(crate) fn patch_assistant_defaults(store: &Store, patch: &Value, ts: i64) -> Result<Value, (&'static str, String)> {
+    let invalid = |message: String| ("invalid_argument", message);
+    let mut settings = Vec::new();
+    for (key, field) in [(DEFAULT_BACKEND, "default_execution_backend"), (DEFAULT_EFFORT, "default_reasoning_effort")] {
+        let Some(value) = patch.get(field) else { continue };
+        let value = if key == DEFAULT_BACKEND { backend_id(value).map(ToString::to_string) } else { effort_level(value) }
+            .ok_or_else(|| invalid(format!("invalid {field}")))?;
+        settings.push((key, json!({"schemaVersion":1, "value":value})));
+    }
+    let agents = match patch.get("external_agents") {
+        None => Vec::new(),
+        Some(value) => value.as_object().ok_or_else(|| invalid("external_agents must be an object".into()))?.iter()
+            .map(|(id, choice)| match nola_types::ExternalAgentId::parse(id) {
+                Some(agent) if choice.is_object() => Ok((agent.as_str(), choice)),
+                _ => Err(invalid(format!("invalid external agent '{id}'"))),
+            }).collect::<Result<Vec<_>, _>>()?,
+    };
+    if settings.is_empty() && agents.is_empty() { return Err(invalid("nothing to change".into())); }
+    for (key, value) in settings {
+        let text = value.to_string();
+        write(store, key, Some((value, text)), None, false, ts)?;
+    }
+    for (id, choice) in agents {
+        let models: serde_json::Map<String, Value> = ["default_model_id", "enabled_model_ids", "default_reasoning_effort"]
+            .into_iter().filter_map(|field| Some((field.to_string(), choice.get(field)?.clone()))).collect();
+        crate::execution_backends::set_external_agent_profile(store, id, &Value::Object(models))
+            .map_err(|message| ("storage_error", message))?;
+    }
+    Ok(assistant_defaults(store))
 }
 
 fn project_agent_value(

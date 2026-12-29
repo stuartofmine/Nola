@@ -2987,7 +2987,7 @@
 "chat.image.share" = "分享";
 "chat.image.tap_to_zoom" = "以全螢幕檢視圖片";
 "chat.model.unavailable_notice" = "此對話的模型已無法使用。請選擇其他模型繼續，對話記錄已保留。";
-"Bots" = "機器人";
+"Bots" = "Bot";
 
 "verify.no_workers" = "還沒有連接協作裝置";
 

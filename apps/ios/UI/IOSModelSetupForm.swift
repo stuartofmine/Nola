@@ -107,7 +107,7 @@ struct IOSModelSetupForm: View {
                 .foregroundStyle(DesignTokens.contentColor)
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                 .contentShape(Rectangle())
             }
             .disabled(presets.isEmpty || busy || draft.savedModel != nil)

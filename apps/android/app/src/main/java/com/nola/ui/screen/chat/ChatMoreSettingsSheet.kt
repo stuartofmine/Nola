@@ -26,6 +26,7 @@ import com.nola.R
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.domain.model.*
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.*
 
@@ -426,11 +427,11 @@ fun ChatMoreSettingsScreen(
                         Spacer(Modifier.height(NolaSpacing.sm))
                         NolaCard {
                             SettingsNavigationRow(
-                                NolaIcons.Grid, stringResource(R.string.chat_open_skill_library),
+                                NolaConcepts.Capabilities, stringResource(R.string.chat_open_skill_library),
                                 stringResource(R.string.chat_global_libraries_summary, enabledSkillCount, enabledMcpCount, enabledDocumentCount),
                             ) { requestLeave(onOpenSkillLibrary) }
                             NolaDivider()
-                            SettingsNavigationRow(NolaIcons.Data, stringResource(R.string.personal_intelligence_title),
+                            SettingsNavigationRow(NolaConcepts.Memory, stringResource(R.string.personal_intelligence_title),
                                 stringResource(R.string.chat_personal_intelligence_manage_desc)) { showPersonalIntelligence = true }
                         }
                         Spacer(Modifier.height(NolaSpacing.xxl))

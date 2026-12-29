@@ -43,6 +43,7 @@ use nola_modules::{
 };
 use nola_store::{EventPage, Store, Vault};
 use nola_tools::{ BrowserManager, NativeBrowserBridge, PtyManager, ShellExecutionPipeline, ToolContext, };
+use nola_types::presentation::ConversationShelf;
 use nola_types::{
     new_id, now_ms, sha256_hex, HostCapabilities, PermissionProfile,
     PluginRecord, Session,
@@ -1797,17 +1798,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let Some(key) = value.as_str().filter(|k| !k.is_empty() && k.len() <= 256) else {
                         return reply_err(req, 400, "invalid_pin_ids", crypto_tok);
                     };
-                    match store.get_session(key) {
+                    let created = match store.get_session(key) {
                         Ok(None) => continue,
-                        Ok(Some(_)) => {}
+                        Ok(Some(session)) => session.created_at_ms,
                         Err(_) => return reply_err(req, 500, "storage_error", crypto_tok),
-                    }
-                    let Ok(meta) = store.get_kv(&session_meta_key(key)) else {
+                    };
+                    let (Ok(meta), Ok(last_user)) = (store.get_kv(&session_meta_key(key)), store.last_user_message_at_ms(key)) else {
                         return reply_err(req, 500, "storage_error", crypto_tok);
                     };
                     let meta = meta.unwrap_or(Value::Null);
+                    let shelf = ConversationShelf::read(&meta, last_user, created);
                     pins.insert(key.to_string(), json!({
-                        "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
+                        "isPinned": shelf.pinned, "isArchived": shelf.archived, "idleSinceMs": shelf.idle_since_ms,
                         "configurationRevision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1)
                     }));
                 }
@@ -1945,8 +1947,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match crate::runtime_state::configure_session(&store, conversation_runtime, &id, &config, create) {
                 Ok((sess, next_cfg_rev)) => {
                     let snapshot = conversation_configuration_json(&store, &sess);
-                    let resp_val = if paired && body.get("isPinned").is_some() {
-                        wrap_paired_result(&store, host_id, &body, json!({"conversation_id": id, "configurationRevision": next_cfg_rev, "isPinned": snapshot["isPinned"]}))
+                    let resp_val = if paired && (body.get("isPinned").is_some() || body.get("isArchived").is_some()) {
+                        wrap_paired_result(&store, host_id, &body, json!({"conversation_id": id, "configurationRevision": next_cfg_rev,
+                            "isPinned": snapshot["isPinned"], "isArchived": snapshot["isArchived"], "idleSinceMs": snapshot["idleSinceMs"]}))
                     } else if paired {
                         let perm = snapshot.str_or(&["permissionProfile"], "workspace_auto");
                         wrap_paired_result(&store, host_id, &body, paired_inactive_perm_cfg(&id, next_cfg_rev, perm, build_agent_settings_snapshot(&store, &suite)))
@@ -3572,6 +3575,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(_) => reply_err(req, 500, "storage_error", crypto_tok),
             }
         }
+        (Method::Get, "/api/settings/assistant") => core_command(req, "assistant_defaults", json!({})),
+        (Method::Patch, "/api/settings/assistant") => core_err_msg(req, "assistant_defaults_set", body),
         (Method::Get, "/api/settings/hooks") => {
             let user_hooks = nola_engine::hooks::read_user_hooks(suite.user_home.as_deref());
             let ws_root = crate::web_api::host_effective_default_workspace(&store, &suite);

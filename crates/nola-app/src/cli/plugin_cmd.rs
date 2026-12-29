@@ -230,7 +230,7 @@ pub(super) fn handle_plugin_cmd(
     match args.first().map(String::as_str) {
         Some("list") | None => {
             let catalog = list_harness_plugins(Some(store), &suite.workspace_root);
-            println!("{}", serde_json::to_string_pretty(&catalog).unwrap());
+            output::print_value(&catalog);
             Ok(0)
         }
         Some("desktop-pages") => {
@@ -240,17 +240,13 @@ pub(super) fn handle_plugin_cmd(
                     .into_iter()
                     .find(|p| p.str_any(&["id"]) == Some(page_id.as_str()))
                     .ok_or_else(|| format!("desktop plugin page '{page_id}' not found"))?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
+                output::print_value(&json!({
                         "id": page.get("id").cloned().unwrap_or(Value::Null),
                         "title": page.get("title").cloned().unwrap_or(Value::Null),
                         "html": page.get("html").cloned().unwrap_or_else(|| json!(""))
-                    }))
-                    .unwrap()
-                );
+                    }));
             } else {
-                println!("{}", serde_json::to_string_pretty(&pages).unwrap());
+                output::print_value(&pages);
             }
             Ok(0)
         }
@@ -262,15 +258,11 @@ pub(super) fn handle_plugin_cmd(
                 catalog.get("profiles").cloned().unwrap_or_else(|| json!([])),
                 scanned_profiles,
             );
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "plugins": catalog.get("plugins").cloned().unwrap_or_else(|| json!([])),
                     "profiles": profiles,
                     "pages": pages
-                }))
-                .unwrap()
-            );
+                }));
             Ok(0)
         }
         Some("desktop-manage") => {
@@ -416,9 +408,7 @@ pub(super) fn handle_plugin_cmd(
                 .unwrap_or(false)
                 || !packages.is_empty();
 
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "ok": true,
                     "runtime": runtime,
                     "profile": profile,
@@ -429,9 +419,7 @@ pub(super) fn handle_plugin_cmd(
                     "plugins": catalog.get("plugins").cloned().unwrap_or_else(|| json!([])),
                     "pages": pages,
                     "reconciled": reconciled
-                }))
-                .unwrap()
-            );
+                }));
             Ok(0)
         }
         Some(runtime @ ("pi" | "dsh")) if args.len() > 1 => {
@@ -463,11 +451,7 @@ pub(super) fn handle_plugin_cmd(
                         .collect()
                 })
                 .unwrap_or_default();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({"runtime": runtime, "profiles": profiles}))
-                    .unwrap()
-            );
+            output::print_value(&json!({"runtime": runtime, "profiles": profiles}));
             Ok(0)
         }
         Some("install") => {
@@ -522,10 +506,7 @@ pub(super) fn handle_plugin_cmd(
             };
             suite.store.with_write_tx(|tx| nola_modules::local_models_plugins::bundle::set_enabled(tx, &rec))
                 .map_err(|e| e.to_string())?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({"ok": true, "plugin": rec})).unwrap()
-            );
+            output::print_value(&json!({"ok": true, "plugin": rec}));
             Ok(0)
         }
         Some("enable") | Some("disable") => {
@@ -538,10 +519,7 @@ pub(super) fn handle_plugin_cmd(
             rec.enabled = enable;
             suite.store.with_write_tx(|tx| nola_modules::local_models_plugins::bundle::set_enabled(tx, &rec))
                 .map_err(|e| e.to_string())?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({"ok": true, "plugin": rec})).unwrap()
-            );
+            output::print_value(&json!({"ok": true, "plugin": rec}));
             Ok(0)
         }
         Some("remove") => {

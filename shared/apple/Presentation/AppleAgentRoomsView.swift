@@ -401,7 +401,7 @@ struct AppleResumableExpertMessageCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(LocalizedStringKey("room.pending_expert_message")).font(.caption).foregroundStyle(.secondary)
             Text(previewText).font(.callout).lineLimit(3)
-            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(Color("NolaDanger")) }
             Button(LocalizedStringKey("room.resume_complete_experts"), action: onResume)
                 #if os(iOS)
                 .frame(minHeight: 44)

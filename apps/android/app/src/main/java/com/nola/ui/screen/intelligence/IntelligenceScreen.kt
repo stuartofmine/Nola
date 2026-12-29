@@ -42,6 +42,7 @@ import com.nola.domain.model.McpServerConfig
 import com.nola.domain.model.UploadedContent
 import com.nola.ui.components.*
 import com.nola.ui.screen.models.HostPairingSheet
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
 import java.net.URI
 import java.util.UUID
@@ -228,7 +229,7 @@ fun IntelligenceScreen(
                 CapabilitySection.PLUGINS -> item(key = "plugins") {
                     val connected = pluginHost.isNotBlank()
                     NolaEmptyState(
-                        NolaIcons.Puzzle, stringResource(R.string.intelligence_plugins_title),
+                        NolaConcepts.Capabilities, stringResource(R.string.intelligence_plugins_title),
                         if (connected) runCatching { URI(pluginHost).host }.getOrNull() else stringResource(R.string.harness_device_note),
                     ) {
                         NolaEmptyAction(
@@ -487,7 +488,7 @@ private fun <T> LazyListScope.managedCapabilityLibrary(
     if (visible.isEmpty()) {
         item(key = "$kind.empty") {
             NolaEmptyState(
-                if (skills) NolaIcons.Puzzle else NolaIcons.Data,
+                if (skills) NolaConcepts.Capabilities else NolaConcepts.Mcp,
                 stringResource(if (skills) R.string.intelligence_capability_empty_title else R.string.chat_no_mcp_endpoints),
                 stringResource(if (skills) R.string.intelligence_skills_help else R.string.mcp_mobile_http_execution),
             ) {

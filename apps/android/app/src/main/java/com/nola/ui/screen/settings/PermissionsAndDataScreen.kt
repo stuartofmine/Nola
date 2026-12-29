@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -65,7 +66,7 @@ enum class AndroidToolCapabilityDomain(val wireKey: String, @StringRes val title
     Files("files", R.string.permissions_domain_files, R.string.permissions_domain_files_detail, NolaIcons.File),
     Shell("shell", R.string.permissions_domain_shell, R.string.permissions_domain_shell_detail, NolaIcons.Execution),
     Network("network", R.string.permissions_domain_network, R.string.permissions_domain_network_detail, NolaIcons.Globe),
-    Mcp("mcp", R.string.permissions_domain_mcp, R.string.permissions_domain_mcp_detail, NolaIcons.Puzzle),
+    Mcp("mcp", R.string.permissions_domain_mcp, R.string.permissions_domain_mcp_detail, NolaConcepts.Mcp),
     BrowserDesktop("browser_desktop", R.string.permissions_domain_browser_desktop, R.string.permissions_domain_browser_desktop_detail, NolaIcons.Host),
     ExternalAgents("external_agents", R.string.permissions_domain_external_agents, R.string.permissions_domain_external_agents_detail, NolaIcons.Chip),
 }

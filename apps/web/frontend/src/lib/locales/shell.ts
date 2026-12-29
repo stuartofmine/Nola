@@ -49,7 +49,6 @@ const entries: Record<string, Translations> = {
     'shell.conversations.auth_error': ['会话服务拒绝访问，请检查登录状态和权限。', 'Conversation access denied. Check your sign-in status and permissions.', 'Zugriff auf Unterhaltungen verweigert. Anmeldung und Berechtigungen prüfen.', 'Acceso denegado a las conversaciones. Comprueba la sesión y los permisos.', 'Accès aux conversations refusé. Vérifiez votre connexion et vos droits.', '会話へのアクセスが拒否されました。ログイン状態と権限を確認してください。', 'Доступ к диалогам запрещён. Проверьте вход и разрешения.', '對話服務拒絕存取，請檢查登入狀態與權限。', '대화 접근이 거부되었습니다. 로그인 상태와 권한을 확인하세요.'],
     'shell.workspace': ['工作区', 'Workspace', 'Arbeitsbereich', 'Espacio de trabajo', 'Espace de travail', 'ワークスペース', 'Рабочая область', '工作區', '작업 공간'],
     'shell.nav.automation': ['自动化中心', 'Automations', 'Automatisierungen', 'Automatizaciones', 'Automatisations', 'オートメーション', 'Автоматизация', '自動化中心', '자동화'],
-    'shell.nav.bots': ['机器人', 'Bots', 'Bots', 'Bots', 'Bots', 'ボット', 'Боты', '機器人', '봇'],
     'shell.nav.models': ['模型中心', 'Model Center', 'Modellzentrum', 'Centro de modelos', 'Centre des modèles', 'モデルセンター', 'Центр моделей', '模型中心', '모델 센터'],
     'shell.quickNav.label': ['核心工作区', 'Primary workspaces', 'Hauptbereiche', 'Espacios principales', 'Espaces principaux', '主要ワークスペース', 'Основные разделы', '核心工作區', '주요 작업 공간'],
     'shell.quickNav.expertsSkills': ['能力库', 'Capability library', 'Funktionsbibliothek', 'Biblioteca de capacidades', 'Bibliothèque de capacités', '機能ライブラリ', 'Библиотека возможностей', '能力庫', '기능 라이브러리'],

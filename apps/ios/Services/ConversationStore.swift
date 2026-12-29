@@ -170,6 +170,11 @@ nonisolated struct IOSConversationPermissionError: LocalizedError {
 }
 
 extension IOSApplicationRuntime {
+    /// What a chat without a mode of its own uses.
+    func defaultPermissionMode() -> IOSPermissionMode {
+        (try? AppleDirectoryPreference(key: "assistant.default_permission_profile", fallback: IOSPermissionMode.workspaceAuto).read(from: self).value) ?? .workspaceAuto
+    }
+
     func effectivePermissions(for owner: String) throws -> IOSPermissionMode {
         guard let control: AppleConversationControlState = try? executeQuery(
             AppleDynamicRPCCommand(type: "conversation_control_get", ["conversation_id": owner])
@@ -208,7 +213,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         try queue.sync {
             let now = Date()
             let conversation = Conversation(title: title, createdAt: now, lastActiveAt: now, language: language,
-                                            persistenceEnabled: true, permissionMode: permission ?? .workspaceAuto)
+                                            persistenceEnabled: true, permissionMode: permission ?? applicationRuntime.defaultPermissionMode())
             return try create(conversation, settings: settingsJSON(conversation, initialPermission: permission), permission: permission)
         }
     }
@@ -271,7 +276,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
             let now = Date()
             var conversation = Conversation(id: hostBot?.conversationID ?? UUID(), title: title, createdAt: now,
                                             lastActiveAt: now, language: language, persistenceEnabled: true,
-                                            permissionMode: permission ?? .workspaceAuto)
+                                            permissionMode: permission ?? applicationRuntime.defaultPermissionMode())
             conversation.selectedModelInfo = model.redactedForPersistence
             let key = IOSConversationGenerationOverride.modelKey(for: model)
             let initial = try settingsJSON(conversation, initialPermission: permission)

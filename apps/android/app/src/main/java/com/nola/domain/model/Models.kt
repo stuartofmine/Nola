@@ -49,7 +49,7 @@ data class Conversation(
     val promptResponseStyle: String? = null, val permissionMode: String? = null,
     val executionBackend: String = "nola", val workspaceRoot: String? = null, val lastUserMessageAt: Long? = null,
     val externalExecutionSessions: Map<String, String> = emptyMap(), val persistenceEnabled: Boolean = true,
-    val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(), @Transient val isPinned: Boolean = false,
+    val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(), @Transient val shelf: ConversationShelf = ConversationShelf(),
     val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
     val botModelOverride: String? = null, val botReasoningEffort: String? = null, val botEnabled: Boolean? = null,
 )

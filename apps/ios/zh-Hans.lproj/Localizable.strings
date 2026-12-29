@@ -3343,7 +3343,7 @@
 "chat.image.share" = "分享";
 "chat.image.tap_to_zoom" = "全屏查看图片";
 "chat.model.unavailable_notice" = "此会话的模型已不可用。请选择其他模型继续，历史消息已保留。";
-"Bots" = "机器人";
+"Bots" = "Bot";
 
 "verify.no_workers" = "还没有连接协作设备";
 

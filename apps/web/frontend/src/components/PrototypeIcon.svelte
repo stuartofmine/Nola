@@ -1,9 +1,12 @@
 <script lang="ts">
+    import archive from '../../../../../assets/icons/archive.svg?raw';
     import arrow from '../../../../../assets/icons/arrow.svg?raw';
     import artifacts from '../../../../../assets/icons/artifacts.svg?raw';
     import automation from '../../../../../assets/icons/automation.svg?raw';
     import back from '../../../../../assets/icons/back.svg?raw';
     import bell from '../../../../../assets/icons/bell.svg?raw';
+    import bolt from '../../../../../assets/icons/bolt.svg?raw';
+    import bot from '../../../../../assets/icons/bot.svg?raw';
     import brain from '../../../../../assets/icons/brain.svg?raw';
     import calendar from '../../../../../assets/icons/calendar.svg?raw';
     import chat from '../../../../../assets/icons/chat.svg?raw';
@@ -61,11 +64,14 @@
     import tune from '../../../../../assets/icons/tune.svg?raw';
     import warning from '../../../../../assets/icons/warning.svg?raw';
     const icons = {
+        archive,
         arrow,
         artifacts,
         automation,
         back,
         bell,
+        bolt,
+        bot,
         brain,
         calendar,
         chat,

@@ -48,6 +48,7 @@ import com.nola.ui.screen.activity.ActivityViewModel
 import com.nola.ui.screen.intelligence.IntelligenceScreen
 import com.nola.ui.screen.intelligence.IntelligenceSection
 import com.nola.ui.screen.scheduled.ScheduledActionsScreen
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.nolaSurface
@@ -239,7 +240,7 @@ internal fun InformationOverview(
                         NolaValueRow(
                             stringResource(R.string.information_sources_and_connections),
                             if (overview.connectedSourceCount > 0) stringResource(R.string.information_connected_count, overview.connectedSourceCount) else "",
-                            { onOpen(0) }, Modifier.testTag("information.category.0"), icon = NolaIcons.Folder, opensPage = true,
+                            { onOpen(0) }, Modifier.testTag("information.category.0"), icon = NolaConcepts.Sources, opensPage = true,
                         )
                         overview.dataSources.take(5).forEach { source ->
                             NolaGroupDivider(inset = INFORMATION_TEXT_INSET)
@@ -255,7 +256,7 @@ internal fun InformationOverview(
                                 pairing?.defaultForNewChats == true -> stringResource(R.string.host_roster_active_badge)
                                 else -> stringResource(R.string.information_host_paired)
                             },
-                            { onOpenHost?.invoke() ?: onOpen(0) }, Modifier.testTag("information.host"), icon = NolaIcons.Host, opensPage = true,
+                            { onOpenHost?.invoke() ?: onOpen(0) }, Modifier.testTag("information.host"), icon = NolaConcepts.Computers, opensPage = true,
                         )
                     }
                 }
@@ -263,10 +264,10 @@ internal fun InformationOverview(
                 item(key = "info_counter_grid", contentType = "counter_grid") {
                     NolaGroup {
                         NolaValueRow(stringResource(R.string.workspace_memory), overview.memoryCount.toString(), { onOpen(1) },
-                            Modifier.testTag("information.category.1"), icon = NolaIcons.Brain, opensPage = true)
+                            Modifier.testTag("information.category.1"), icon = NolaConcepts.Memory, opensPage = true)
                         NolaGroupDivider(inset = INFORMATION_TEXT_INSET)
                         NolaValueRow(stringResource(R.string.workspace_knowledge), overview.knowledgeCount.toString(), { onOpen(4) },
-                            Modifier.testTag("information.category.4"), icon = NolaIcons.File, opensPage = true)
+                            Modifier.testTag("information.category.4"), icon = NolaConcepts.Knowledge, opensPage = true)
                     }
                 }
 
@@ -524,7 +525,7 @@ internal fun DataSourcesContent(
             }
             if (state.customSources.isEmpty()) item {
                 NolaGroup(stringResource(R.string.data_sources_section_readable)) {
-                    NolaCompactEmptyState(NolaIcons.Link, stringResource(R.string.data_sources_empty_title), stringResource(R.string.data_sources_empty_detail)) {
+                    NolaCompactEmptyState(NolaConcepts.Sources, stringResource(R.string.data_sources_empty_title), stringResource(R.string.data_sources_empty_detail)) {
                         NolaActionButton(addSource, Modifier.testTag("data.sources.empty.add")) { Text(stringResource(R.string.data_sources_action_add)) }
                     }
                 }

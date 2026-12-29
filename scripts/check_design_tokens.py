@@ -786,6 +786,16 @@ def check_typography_alignment(root: Path, tokens: dict, errors: list[str]) -> N
         if "text-autospace" not in css:
             errors.append("apps/web/frontend/src/theme.css: missing text-autospace rule for CJK-Latin rhythm")
 
+    # A size in px ignores the "Font size" setting, which scales the root. The
+    # wordmark is a picture, and max(16px, ...) stops iOS from zooming a field.
+    px_size = re.compile(r"\bfont(?:-size)?:(?! italic)[^;}]*\dpx")
+    for path in sorted((root / "apps/web/frontend/src").rglob("*")):
+        if path.suffix not in (".css", ".svelte") or "vendor" in path.parts:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if px_size.search(line.replace("max(16px, 1rem)", "")):
+                errors.append(f"{path.relative_to(root)}:{number}: write font sizes as var(--text-*) or rem, not px")
+
     mac_chrome_path = root / "apps/macos/UI/MacPageChrome.swift"
     if mac_chrome_path.is_file():
         mac_swift = mac_chrome_path.read_text(encoding="utf-8")

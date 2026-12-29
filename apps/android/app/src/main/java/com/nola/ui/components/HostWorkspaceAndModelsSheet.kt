@@ -29,6 +29,7 @@ import com.nola.data.remote.api.HostWorkspaceDirectoryListing
 import com.nola.data.remote.dto.ExecutionBackendAvailability
 import com.nola.data.remote.dto.ExecutionBackendDto
 import com.nola.data.remote.dto.HostModelProfileDto
+import com.nola.domain.model.ExternalAgents
 import com.nola.ui.screen.chat.reasoningEffortLabel
 import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.flow.collectLatest
@@ -299,6 +300,11 @@ private fun HostDirectoryTab(
     if (onSelectWorkspace != null) Text(stringResource(R.string.host_workspace_scope_note), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
 }
 
+/** The color of an external agent, or the primary color for Nola itself. */
+@Composable
+internal fun externalAgentAccent(id: String): Color =
+    ExternalAgents.find(id)?.let { Color(if (NolaColors.isDark) it.dark else it.light) } ?: MaterialTheme.colorScheme.primary
+
 @Composable
 private fun HostModelsTab(
     hostModels: List<HostModelProfileDto>, hostDefaultModelName: String?, activeHostModelOverride: String?,
@@ -310,31 +316,17 @@ private fun HostModelsTab(
     onSelectReasoningEffort: ((String) -> Unit)?,
     onSelectModel: ((String?) -> Unit)?, onManageHostModels: (() -> Unit)?,
 ) {
-    val isDark = NolaColors.isDark
-    val primaryColor = MaterialTheme.colorScheme.primary
-    fun backendAccent(id: String): Color = when (id) {
-        "codex" -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-        "claude_code" -> if (isDark) Color(0xFFE88B68) else Color(0xFFC96442)
-        "antigravity" -> if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
-        "opencode" -> if (isDark) Color(0xFFA5B4FC) else Color(0xFF6366F1)
-        "dsh" -> if (isDark) Color(0xFF7C94FF) else Color(0xFF4D6BFE)
-        "cursor_agent" -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
-        "kimi_code" -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
-        "qwen_code" -> if (isDark) Color(0xFFC084FC) else Color(0xFF7C3AED)
-        "copilot_cli" -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
-        "goose" -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
-        else -> primaryColor
-    }
     val isExternal = currentExecutionBackend != "nola"
     val activeBackend = executionBackends.firstOrNull { it.id == currentExecutionBackend }
-    val runtimeAccent = backendAccent(currentExecutionBackend)
+    val isDark = NolaColors.isDark
+    val runtimeAccent = externalAgentAccent(currentExecutionBackend)
 
     if (executionBackends.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             executionBackends.forEach { backend ->
                 val selected = backend.id == currentExecutionBackend
                 val enabled = backend.availabilityState == ExecutionBackendAvailability.Available && onSelectBackend != null
-                val chipTone = backendAccent(backend.id)
+                val chipTone = externalAgentAccent(backend.id)
                 Surface(
                     onClick = { if (enabled) onSelectBackend?.invoke(backend.id) },
                     enabled = backend.availabilityState == ExecutionBackendAvailability.Available && onSelectBackend != null,
@@ -355,7 +347,7 @@ private fun HostModelsTab(
     }
 
     if (isExternal) {
-        val backendModels = activeBackend?.models.orEmpty()
+        val backendModels = remember(activeBackend) { activeBackend?.modelChoices.orEmpty() }
         if (backendModels.isEmpty()) {
             Text(stringResource(R.string.host_overview_no_models), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
         } else {

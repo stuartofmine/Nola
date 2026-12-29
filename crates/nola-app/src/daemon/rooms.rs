@@ -24,7 +24,8 @@ fn ensure_default_experts_seeded(store: &Store) -> Result<(), nola_store::StoreE
         if tx.get_kv(KEY)? == Some(json!(true)) { return Ok(()); }
         if tx.list_module_record_ids("expert_peer")?.is_empty() {
             let ts = now_ms();
-            for t in role_templates() {
+            // Lists show the newest first, so the first template goes in last.
+            for t in role_templates().iter().rev() {
                 let id = match t.str_or(&["role_id"], "") {
                     "code_writer" => "33333333-3333-4333-8333-333333333301",
                     "architect" => "33333333-3333-4333-8333-333333333302",

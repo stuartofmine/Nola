@@ -185,6 +185,8 @@ pub(super) fn dispatch_projection_snapshot(
                     "workspace_root": s.workspace_root,
                     "workspace_display_name": c.get("workspace_display_name").cloned().unwrap_or(Value::Null),
                     "is_auto_archived": c.get("is_auto_archived").cloned().unwrap_or(json!(false)),
+                    "isPinned": c["isPinned"], "isArchived": c["isArchived"], "idleSinceMs": c["idleSinceMs"],
+                    "configurationRevision": c["configurationRevision"],
                     "last_user_message_at_ms": c.get("last_user_message_at_ms").cloned().unwrap_or(Value::Null),
                     "revision": rev as i64,
                     "message_count": msg_count,

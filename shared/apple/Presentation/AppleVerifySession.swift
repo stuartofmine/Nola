@@ -253,7 +253,7 @@ struct AppleCollaborationGlyph: View {
             }
         }
         .frame(width: 24, height: 24)
-        .foregroundStyle(unavailable ? Color.orange : shared || active ? Color.accentColor : Color.secondary)
+        .foregroundStyle(unavailable ? Color("NolaWarning") : shared || active ? Color.accentColor : Color.secondary)
         .accessibilityHidden(true)
     }
 }

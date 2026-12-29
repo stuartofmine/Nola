@@ -1209,7 +1209,7 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithText(item.name).performProductScrollTo().assertIsDisplayed().performProductClick()
         composeRule.waitUntil(12_000) {
             val selected = runtime.modelProfile(item.id)?.toConfiguredModelInfo() ?: return@waitUntil false
-            runBlocking { prefs.defaultModelSelection(listOf(selected)) }?.id == item.id
+            runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(listOf(selected)) }?.id == item.id
         }
         composeRule.waitUntil(12_000) {
             composeRule.onAllNodes(hasText(item.name) and isSelected()).fetchSemanticsNodes().size == 1
@@ -1221,7 +1221,7 @@ class RealModelE2EAndroidTest {
 
         val store = MemoryProfileDataStore(app, SecureTokenStore(app), runtime)
         val repository = com.nola.data.repository.ModelRepositoryImpl(store, com.nola.llm.local.DeviceModelStore(app))
-        val model = checkNotNull(runBlocking { prefs.defaultModelSelection(repository.listConfiguredModels()) })
+        val model = checkNotNull(runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(repository.listConfiguredModels()) })
         val config = checkNotNull(runBlocking { repository.getApiModelConfigFor(model) })
         assertTrue(config.apiKey.isEmpty())
         assertEquals(item.id, config.model)
@@ -1354,7 +1354,7 @@ class RealModelE2EAndroidTest {
             assertEquals(endpoint, Json.parseToJsonElement(profile.sourceJson).jsonObject.getValue("baseURL").jsonPrimitive.content)
             assertTrue(profile.selected && store.resolveApiProfile(profile).second.isBlank())
             val item = profile.toConfiguredModelInfo()
-            assertEquals(item, runBlocking { prefs.defaultModelSelection(listOf(item)) })
+            assertEquals(item, runBlocking { com.nola.data.local.AppDefaultModel(prefs, runtime).current(listOf(item)) })
             node(MODEL_ROW_TEST_TAG_PREFIX + profile.id).performProductScrollTo().assertIsDisplayed()
             captureScreenshot(image)
             return profile
@@ -1838,7 +1838,7 @@ class RealModelE2EAndroidTest {
             val secondOwner = runBlocking {
                 val firstProfile = requireNotNull(prefs.activeWebHostProfileId())
                 assertEquals(expectedId, prefs.pairedWebHost()?.identity)
-                assertEquals(null, prefs.defaultModelSelection(listOf(desktopModel)))
+                assertEquals(null, prefs.deviceDefault(listOf(desktopModel)))
                 assertEquals(secondId, peer.getAgentSettings(secondUrl, secondToken).hostIdentity?.id)
                 prefs.saveWebHostConfig(secondUrl, secondToken, verifiedHostId = secondId)
                 prefs.renameWebHost(requireNotNull(prefs.activeWebHostProfileId()), studioName)
@@ -1869,7 +1869,7 @@ class RealModelE2EAndroidTest {
                 assertFalse(peer.handoffStatus(host, owner).active)
                 assertFalse(peer.handoffStatus(host, busy).active)
                 assertEquals(expectedId, prefs.pairedWebHost()?.identity)
-                assertEquals(desktopModel, prefs.defaultModelSelection(listOf(desktopModel)))
+                assertEquals(desktopModel, prefs.deviceDefault(listOf(desktopModel)))
             }
             shown("chat.handoff.choose").performProductClick()
             shown("chat.handoff.row.$owner")
@@ -3512,7 +3512,7 @@ class RealModelE2EAndroidTest {
             AndroidApplicationRuntime(context, v2Db).use { runtime ->
                 runtime.createConversation(convId, "Android v2 Roundtrip", now, now, null)
                 val row = runtime.listRootConversationHeaders().single { it.id == convId }
-                assertTrue(!row.isPinned)
+                assertTrue(!row.shelf.pinned)
                 runtime.patchConversationConfiguration(convId, requireNotNull(row.configurationRevision),
                     """{"isPinned":true}""").requireCommitted()
                 runtime.upsertModelProfile(
@@ -3554,11 +3554,11 @@ class RealModelE2EAndroidTest {
                 assertNotNull("Conversation must survive cold SQLite reopen", conversation)
                 assertEquals("Android v2 Roundtrip", conversation?.title)
                 val pinned = reopened.listRootConversationHeaders().single { it.id == convId }
-                assertTrue("Pinned state must survive cold SQLite reopen", pinned.isPinned)
+                assertTrue("Pinned state must survive cold SQLite reopen", pinned.shelf.pinned)
                 assertEquals("Pinning must not change last activity", now, pinned.updatedAtMs)
                 reopened.patchConversationConfiguration(convId, requireNotNull(pinned.configurationRevision),
                     """{"isPinned":false}""").requireCommitted()
-                assertTrue(!reopened.listRootConversationHeaders().single { it.id == convId }.isPinned)
+                assertTrue(!reopened.listRootConversationHeaders().single { it.id == convId }.shelf.pinned)
 
                 val profile = reopened.listModelProfiles().singleOrNull { it.id == modelId }
                 assertNotNull("Model profile must survive cold SQLite reopen", profile)
@@ -3648,7 +3648,7 @@ class RealModelE2EAndroidTest {
                     memoryProfile.updateModelExecutionCapabilities(requireNotNull(configured.profileId),
                         requireNotNull(configured.profileRevision), configured.executionCapabilities.copy(toolCalls = true))
                 }
-                preferences.saveDefaultModelSelection(configured)
+                com.nola.data.local.AppDefaultModel(preferences, runtime).choose(configured)
             }
     }
 

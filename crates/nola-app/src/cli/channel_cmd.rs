@@ -55,11 +55,7 @@ pub(super) fn handle_channel_cmd(
                 })
                 .collect::<Result<_, nola_store::StoreError>>()
                 .map_err(|e| e.to_string())?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({ "channels": items }))
-                    .unwrap_or_else(|_| "{}".into())
-            );
+            output::print_value(&json!({ "channels": items }));
             Ok(0)
         }
         Some("add") => handle_channel_add(store, suite, db_path, &args[1..]),
@@ -75,15 +71,11 @@ pub(super) fn handle_channel_cmd(
                 .filter(|s| !s.trim().is_empty())
                 .ok_or("usage: nola channel approve <channel_id> <pairing_code|sender_id>")?;
             let sender = approve_pairing_or_sender(store, channel_id, code_or_sender)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "ok": true,
                     "channel_id": channel_id,
                     "approved_sender": sender,
-                }))
-                .unwrap_or_else(|_| "{}".into())
-            );
+                }));
             Ok(0)
         }
         Some("remove") | Some("delete") => {
@@ -94,15 +86,11 @@ pub(super) fn handle_channel_cmd(
                 .ok_or("usage: nola channel remove <channel_id>")?;
             let vault = Vault::open(default_vault_path(db_path)).map_err(|e| e.to_string())?;
             let deleted = remove_messaging_channel(store, &vault, channel_id).map_err(|e| e.to_string())?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "ok": true,
                     "deleted": deleted,
                     "id": channel_id,
-                }))
-                .unwrap_or_else(|_| "{}".into())
-            );
+                }));
             Ok(0)
         }
         Some("run") | Some("gateway") => {
@@ -145,12 +133,12 @@ pub(super) fn handle_channel_cmd(
                 Some(extra_tools),
             );
 
-            eprintln!("Nola IM gateway running (Telegram / Feishu WS / WeChat iLink). Press Ctrl+C to stop.");
+            eprintln!("{}", output::translate("Listening for messages from Telegram, Feishu and Weixin. Ctrl+C stops."));
             while !shutdown.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(200));
             }
             let _ = handle.join();
-            eprintln!("Nola IM gateway stopped.");
+            eprintln!("{}", output::translate("Stopped."));
             Ok(0)
         }
         Some(other) => Err(format!(
@@ -252,16 +240,12 @@ fn handle_channel_add(
                 ..Default::default()
             };
             save_im_channel_config(store, &ch.id, &cfg)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "ok": true,
                     "channel": ch,
                     "open_dm": cfg.open_dm,
                     "allowed_users": cfg.allowed_users,
-                }))
-                .unwrap_or_else(|_| "{}".into())
-            );
+                }));
             Ok(0)
         }
         "feishu" | "lark" => {
@@ -309,18 +293,14 @@ fn handle_channel_add(
                 ..Default::default()
             };
             save_im_channel_config(store, &ch.id, &cfg)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            output::print_value(&json!({
                     "ok": true,
                     "channel": ch,
                     "feishu_app_id": cfg.feishu_app_id,
                     "feishu_domain": cfg.feishu_domain,
                     "open_dm": cfg.open_dm,
                     "allowed_users": cfg.allowed_users,
-                }))
-                .unwrap_or_else(|_| "{}".into())
-            );
+                }));
             Ok(0)
         }
         "weixin" | "wechat" => {
@@ -355,23 +335,21 @@ fn handle_channel_add(
             save_im_channel_config(store, &ch.id, &cfg)?;
 
             if no_poll {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
+                output::print_value(&json!({
                         "ok": true,
                         "channel_id": ch.id,
                         "qrcode": qrcode,
                         "qrcode_img_content": qr_url,
                         "status": "pending_scan",
-                    }))
-                    .unwrap_or_else(|_| "{}".into())
-                );
+                    }));
                 return Ok(0);
             }
 
-            eprintln!("Scan this WeChat iLink QR URL with your phone WeChat app:");
-            eprintln!("  {qr_url}");
-            eprintln!("Waiting for confirmation...");
+            eprintln!("{}", output::translate("Scan with Weixin on your phone:"));
+            if io::stderr().is_terminal() {
+                if let Ok(code) = crate::relay::qr::encode_qr_bytes(qr_url.as_bytes()) { eprintln!("\n{}", code.to_terminal_unicode()); }
+            }
+            eprintln!("  {qr_url}\n{}", output::translate("Waiting for you to confirm on the phone…"));
             let mut poll_base = base;
             for _ in 0..12 {
                 let st = weixin_ilink_poll_qr_status(
@@ -399,15 +377,11 @@ fn handle_channel_add(
                     suite
                         .upsert_record(KIND_MESSAGING, &enabled_ch.id, &enabled_ch)
                         .map_err(|e| e.to_string())?;
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
+                    output::print_value(&json!({
                             "ok": true,
                             "channel": enabled_ch,
                             "login": st,
-                        }))
-                        .unwrap_or_else(|_| "{}".into())
-                    );
+                        }));
                     return Ok(0);
                 }
                 if status == "expired" {

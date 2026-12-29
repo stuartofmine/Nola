@@ -72,7 +72,9 @@ struct DesignTokens {
     static let spacing_lg: CGFloat = 16
     static let spacing_xl: CGFloat = 24
 
+    static let radius_xs: CGFloat = 6
     static let radius_sm: CGFloat = 8
+    static let radius_control: CGFloat = 10
     static let radius_md: CGFloat = 12
     static let radius_lg: CGFloat = 16
     static let radius_xl: CGFloat = 18

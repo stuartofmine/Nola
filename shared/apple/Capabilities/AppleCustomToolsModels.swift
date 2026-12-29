@@ -254,7 +254,7 @@ struct AppleExpertToolsets: View {
             ForEach(selection.filter { id in !options.contains { $0.id == id } }, id: \.self) { id in
                 Button { selection.removeAll { $0 == id } } label: { Label(String(localized: "tools.ui.unavailable") + " · " + id, systemImage: "minus.circle") }
             }
-            if let failure { Text(failure).foregroundStyle(.red) }
+            if let failure { Text(failure).foregroundStyle(Color("NolaDanger")) }
             Text("tools.ui.strict").font(.caption).foregroundStyle(.secondary)
         } label: { Text(String(localized: "tools.ui.sets") + " · " + String(selection.count)) }
         .disclosureGroupStyle(AppleFullRowDisclosureStyle())

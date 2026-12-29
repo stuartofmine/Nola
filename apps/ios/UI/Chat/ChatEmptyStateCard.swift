@@ -176,7 +176,7 @@ struct ChatEmptyStateCard: View {
                 ForEach(items) { item in
                     suggestionButton(item, verticalCard: false)
                         .padding(.horizontal, 14)
-                        .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), showShadow: false)
+                        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous), showShadow: false)
                 }
             }
         }
@@ -215,7 +215,7 @@ struct ChatEmptyStateCard: View {
             .padding(.horizontal, verticalCard ? 14 : 0)
             .background {
                 if verticalCard {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous)
                         .fill(DesignTokens.surfaceColor)
                 }
             }

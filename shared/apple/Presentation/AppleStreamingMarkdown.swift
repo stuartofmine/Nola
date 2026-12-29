@@ -3,6 +3,7 @@
 import Foundation
 import Combine
 import SwiftUI
+import NolaCore
 #if os(macOS)
 import AppKit
 #elseif canImport(UIKit)
@@ -408,246 +409,30 @@ enum AppleStreamingMarkdownPartitioner {
     }
 }
 
+/// The Markdown rules of Core. `live` text is still arriving: Core holds back
+/// syntax whose meaning is open and closes the open spans.
+private nonisolated func coreMarkdown(_ source: String, live: Bool) -> String {
+    var text = source
+    guard !source.isEmpty,
+          let result = text.withUTF8({ nola_core_markdown($0.baseAddress, $0.count, live) }) else { return source }
+    defer { nola_core_free_c_string(result) }
+    return String(cString: result)
+}
+
 enum AppleStreamingMarkdownTailNormalizer {
-    private struct OpenFence { let marker: Character; let count: Int }
-    private struct InlineScanState {
-        var openBacktickCount = 0; var openBacktickHasContent = false
-        var strongStarOpen = false; var strongUnderOpen = false; var strikeOpen = false; var emStarOpen = false
-    }
-    static func stabilize(_ source: String) -> String {
-        guard !source.isEmpty else { return source }
-        let (openFence, lastClosedSplit) = scanFences(in: source)
-        if let openFence { return closeOpenFence(in: source, fence: openFence.marker, count: openFence.count) }
-        let prefix = String(source[..<lastClosedSplit]), activeTail = String(source[lastClosedSplit...])
-        guard !activeTail.isEmpty else { return source }
-        var tail = replaceIncompleteTailLink(in: activeTail)
-        tail = stripIncompleteTrailingSyntax(in: tail)
-        tail = closeOpenInlineSpans(in: tail)
-        return prefix + tail
-    }
-    private static func scanFences(in source: String) -> (openFence: OpenFence?, lastClosedEnd: String.Index) {
-        var openFence: OpenFence?
-        var splitIndex = source.startIndex, lineStart = source.startIndex
-        while lineStart < source.endIndex {
-            let lineEnd = source[lineStart...].firstIndex(of: "\n") ?? source.endIndex
-            let nextLineStart = lineEnd < source.endIndex ? source.index(after: lineEnd) : source.endIndex
-            let trimmed = source[lineStart..<lineEnd].drop(while: { $0 == " " || $0 == "\t" })
-            if let first = trimmed.first, first == "`" || first == "~" {
-                let count = trimmed.prefix(while: { $0 == first }).count
-                if count >= 3 {
-                    if let current = openFence {
-                        if first == current.marker, count >= current.count,
-                           trimmed.dropFirst(count).allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
-                            openFence = nil; splitIndex = nextLineStart
-                        }
-                    } else { openFence = OpenFence(marker: first, count: count) }
-                }
-            }
-            lineStart = nextLineStart
-        }
-        return (openFence, splitIndex)
-    }
-    private static func closeOpenFence(in source: String, fence: Character, count: Int) -> String {
-        if let lastNewline = source.lastIndex(of: "\n") {
-            let trimmed = source[source.index(after: lastNewline)...].drop(while: { $0 == " " || $0 == "\t" })
-            if !trimmed.isEmpty, trimmed.count < count, trimmed.allSatisfy({ $0 == fence }) {
-                return source + String(repeating: fence, count: count - trimmed.count)
-            }
-        }
-        return source + (source.hasSuffix("\n") ? "" : "\n") + String(repeating: fence, count: count)
-    }
-    private static func replaceIncompleteTailLink(in source: String) -> String {
-        var index = source.startIndex, openBackticks = 0
-        while index < source.endIndex {
-            let ch = source[index]
-            if openBackticks == 0, ch == "\\" {
-                let next = source.index(after: index)
-                index = next < source.endIndex ? source.index(after: next) : source.endIndex; continue
-            }
-            if ch == "`" {
-                let runEnd = source[index...].firstIndex(where: { $0 != "`" }) ?? source.endIndex
-                let runCount = source.distance(from: index, to: runEnd)
-                if openBackticks == 0 { openBackticks = runCount } else if runCount == openBackticks { openBackticks = 0 }
-                index = runEnd; continue
-            }
-            if openBackticks == 0, ch == "[", let label = matchIncompleteTailLink(from: index, in: source) {
-                var replaceStart = index
-                if index > source.startIndex {
-                    let prev = source.index(before: index)
-                    if source[prev] == "!", !isEscaped(at: prev, in: source) { replaceStart = prev }
-                }
-                return String(source[..<replaceStart]) + label
-            }
-            index = source.index(after: index)
-        }
-        return source
-    }
-    private static func matchIncompleteTailLink(from openBracket: String.Index, in source: String) -> String? {
-        var cursor = source.index(after: openBracket), bracketDepth = 1, closeBracket: String.Index?
-        while cursor < source.endIndex {
-            let ch = source[cursor]
-            if ch == "\n" { return nil }
-            if ch == "\\" {
-                let next = source.index(after: cursor); cursor = next < source.endIndex ? source.index(after: next) : source.endIndex; continue
-            }
-            if ch == "[" { bracketDepth += 1 }
-            else if ch == "]" { bracketDepth -= 1; if bracketDepth == 0 { closeBracket = cursor; break } }
-            cursor = source.index(after: cursor)
-        }
-        guard let closeBracket else { return nil }
-        let afterClose = source.index(after: closeBracket)
-        guard afterClose < source.endIndex, source[afterClose] == "(" else { return nil }
-        var parenDepth = 1, urlCursor = source.index(after: afterClose)
-        while urlCursor < source.endIndex {
-            let ch = source[urlCursor]
-            if ch == "\n" { return nil }
-            if ch == "\\" {
-                let next = source.index(after: urlCursor); urlCursor = next < source.endIndex ? source.index(after: next) : source.endIndex; continue
-            }
-            if ch == "(" { parenDepth += 1 }
-            else if ch == ")" { parenDepth -= 1; if parenDepth == 0 { return nil } }
-            urlCursor = source.index(after: urlCursor)
-        }
-        return parenDepth > 0 ? String(source[source.index(after: openBracket)..<closeBracket]) : nil
-    }
-    private static func stripIncompleteTrailingSyntax(in source: String) -> String {
-        var result = source
-        while !result.isEmpty {
-            if let stripped = stripTrailingIncompleteHeading(in: result) { result = stripped; continue }
-            if let stripped = stripTrailingIncompleteListMarker(in: result) { result = stripped; continue }
-            let state = scanInlineState(result)
-            if state.openBacktickCount > 0, !state.openBacktickHasContent { result.removeLast(min(state.openBacktickCount, result.count)); continue }
-            guard state.openBacktickCount == 0 else { break }
-            if result.hasSuffix("``") {
-                let start = result.index(result.endIndex, offsetBy: -2)
-                if !isEscaped(at: start, in: result), start == result.startIndex || result[result.index(before: start)] != "`",
-                   scanInlineState(String(result[..<start])).openBacktickCount == 0 {
-                    result.removeLast(2); continue
-                }
-            }
-            if let lastChar = result.last {
-                let runCount = trailingUnescapedRunCount(of: lastChar, in: result)
-                if runCount > 0 {
-                    switch lastChar {
-                    case "*":
-                        if state.strongStarOpen, runCount >= 2 { result.removeLast(2); continue }
-                        if state.emStarOpen || state.strongStarOpen { result.removeLast(1); continue }
-                    case "_":
-                        if state.strongUnderOpen, runCount >= 2 { result.removeLast(2); continue }
-                        if state.strongUnderOpen { result.removeLast(1); continue }
-                        if runCount == 1 {
-                            let idx = result.index(before: result.endIndex)
-                            if idx == result.startIndex || result[result.index(before: idx)].isWhitespace { result.removeLast(1); continue }
-                        }
-                    case "~":
-                        if state.strikeOpen, runCount >= 2 { result.removeLast(2); continue }
-                        if state.strikeOpen { result.removeLast(1); continue }
-                    default: break
-                    }
-                }
-            }
-            break
-        }
-        return result
-    }
-    private static func stripTrailingIncompleteHeading(in source: String) -> String? {
-        let lastNewline = source.lastIndex(of: "\n")
-        let lineStart = lastNewline.map { source.index(after: $0) } ?? source.startIndex
-        let stripFrom = lastNewline ?? source.startIndex
-        let afterSpaces = source[lineStart...].drop(while: { $0 == " " || $0 == "\t" })
-        let hashes = afterSpaces.prefix(while: { $0 == "#" })
-        guard (1...6).contains(hashes.count), afterSpaces.dropFirst(hashes.count).allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
-        return String(source[..<stripFrom])
-    }
-    private static func stripTrailingIncompleteListMarker(in source: String) -> String? {
-        let lastNewline = source.lastIndex(of: "\n")
-        let lineStart = lastNewline.map { source.index(after: $0) } ?? source.startIndex
-        let stripFrom = lastNewline ?? source.startIndex
-        let afterSpaces = source[lineStart...].drop(while: { $0 == " " || $0 == "\t" })
-        guard let first = afterSpaces.first else { return nil }
-        if first == "-" || first == "*" || first == "+" {
-            guard afterSpaces.dropFirst().allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
-            return String(source[..<stripFrom])
-        }
-        let digits = afterSpaces.prefix(while: { $0.isASCII && $0.isNumber })
-        guard (1...9).contains(digits.count) else { return nil }
-        let afterDigits = afterSpaces.dropFirst(digits.count)
-        guard let punct = afterDigits.first, punct == "." || punct == ")",
-              afterDigits.dropFirst().allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
-        return String(source[..<stripFrom])
-    }
-    private static func closeOpenInlineSpans(in source: String) -> String {
-        guard !source.isEmpty else { return source }
-        let state = scanInlineState(source)
-        var suffix = ""
-        if state.openBacktickCount > 0 { suffix += String(repeating: "`", count: state.openBacktickCount) }
-        if state.emStarOpen { suffix += "*" }
-        if state.strongStarOpen { suffix += "**" }
-        if state.strongUnderOpen { suffix += "__" }
-        if state.strikeOpen { suffix += "~~" }
-        return source + suffix
-    }
-    private static func scanInlineState(_ source: String) -> InlineScanState {
-        var state = InlineScanState(), index = source.startIndex, atLineStart = true
-        while index < source.endIndex {
-            let ch = source[index]
-            if state.openBacktickCount == 0, ch == "\\" {
-                let next = source.index(after: index); index = next < source.endIndex ? source.index(after: next) : source.endIndex
-                atLineStart = false; continue
-            }
-            if ch == "`" {
-                let runEnd = source[index...].firstIndex(where: { $0 != "`" }) ?? source.endIndex
-                let runCount = source.distance(from: index, to: runEnd)
-                atLineStart = false
-                if state.openBacktickCount == 0 { state.openBacktickCount = runCount; state.openBacktickHasContent = false }
-                else if runCount == state.openBacktickCount { state.openBacktickCount = 0; state.openBacktickHasContent = false }
-                else { state.openBacktickHasContent = true }
-                index = runEnd; continue
-            }
-            if state.openBacktickCount > 0 {
-                state.openBacktickHasContent = true
-                if ch == "\n" { atLineStart = true } else if ch != " " && ch != "\t" { atLineStart = false }
-                index = source.index(after: index); continue
-            }
-            if ch == "\n" { atLineStart = true; index = source.index(after: index); continue }
-            if atLineStart, ch == " " || ch == "\t" { index = source.index(after: index); continue }
-            let next = source.index(after: index)
-            if atLineStart, ch == "*", next < source.endIndex, source[next] == " " || source[next] == "\t" {
-                atLineStart = false; index = next; continue
-            }
-            atLineStart = false
-            switch ch {
-            case "*":
-                if next < source.endIndex, source[next] == "*" { state.strongStarOpen.toggle(); index = source.index(after: next) }
-                else { state.emStarOpen.toggle(); index = next }
-            case "_":
-                if next < source.endIndex, source[next] == "_" { state.strongUnderOpen.toggle(); index = source.index(after: next) }
-                else { index = next }
-            case "~":
-                if next < source.endIndex, source[next] == "~" { state.strikeOpen.toggle(); index = source.index(after: next) }
-                else { index = next }
-            default: index = next
-            }
-        }
-        return state
-    }
-    private static func trailingUnescapedRunCount(of character: Character, in source: String) -> Int {
-        var cursor = source.endIndex, count = 0
-        while cursor > source.startIndex {
-            let prev = source.index(before: cursor)
-            guard source[prev] == character, !isEscaped(at: prev, in: source) else { break }
-            count += 1; cursor = prev
-        }
-        return count
-    }
-    private static func isEscaped(at index: String.Index, in source: String) -> Bool {
-        var slashCount = 0, cursor = index
-        while cursor > source.startIndex {
-            let prev = source.index(before: cursor)
-            guard source[prev] == "\\" else { break }
-            slashCount += 1; cursor = prev
-        }
-        return !slashCount.isMultiple(of: 2)
+    static func stabilize(_ source: String) -> String { coreMarkdown(source, live: true) }
+}
+
+extension AttributedString {
+    /// Inline Markdown. Core marks emphasis next to Chinese and Japanese
+    /// punctuation with U+200B, which is dropped again after parsing.
+    nonisolated init?(inlineMarkdown source: String) {
+        guard var parsed = try? AttributedString(
+            markdown: coreMarkdown(source, live: false),
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
+        ) else { return nil }
+        while let joiner = parsed.characters.firstIndex(of: "\u{200B}") { parsed.characters.remove(at: joiner) }
+        self = parsed
     }
 }
 
@@ -661,24 +446,20 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
     private(set) var initialBlockCount = 0
     private(set) var hasStreamed = false
 
-    // Adaptive display-synced pacer: decouples bursty network arrival from
-    // smooth 60/120Hz frame-aligned character reveal.
+    // Bursts from the network appear at a steady pace. Core sets it for every client.
     private var authoritativeContent: String
     private var authoritativeStreaming: Bool
     private var displayedText: String
-    private var displayedCount: Int
-    private var authoritativeCount: Int
-    private var fractionalCarry: Double = 0
+    private var paceCarry: Double = 0
     private var lastTickDate: Date?
+    private var lastArrival: Date?
+    private var hasWaitingText: Bool { displayedText.utf8.count < authoritativeContent.utf8.count }
 
     init(_ snapshot: AppleMarkdownRenderSnapshot) {
         self.snapshot = snapshot
         self.authoritativeContent = snapshot.content
         self.authoritativeStreaming = snapshot.isStreaming
         self.displayedText = snapshot.content
-        let initialCount = snapshot.content.count
-        self.displayedCount = initialCount
-        self.authoritativeCount = initialCount
         if snapshot.isStreaming { buffer.receive(snapshot.content, isStreaming: true) }
         initialBlockCount = buffer.renderBlocks(settleTail: false).count
         hasStreamed = snapshot.isStreaming
@@ -686,7 +467,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 
     private func commitVisible(_ visibleContent: String, isStreaming: Bool) {
         let next = AppleMarkdownRenderSnapshot(content: visibleContent, isStreaming: isStreaming)
-        let pendingTick = authoritativeStreaming && displayedCount < authoritativeCount
+        let pendingTick = authoritativeStreaming && hasWaitingText
         guard next != snapshot || pendingTick != needsFrameTick else { return }
         var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -705,41 +486,27 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         }
     }
 
-    private func advanceDisplayed(by step: Int) {
-        guard step > 0, displayedCount < authoritativeCount else { return }
-        let remaining = authoritativeCount - displayedCount
-        let clampedStep = min(step, remaining)
-        if clampedStep == remaining {
-            displayedText = authoritativeContent
-            displayedCount = authoritativeCount
-            return
-        }
-        // O(1) seek into contiguous UTF-8 backing storage + O(step) grapheme advance.
-        let utf8Offset = displayedText.utf8.count
-        if utf8Offset <= authoritativeContent.utf8.count {
-            let start = authoritativeContent.utf8.index(authoritativeContent.startIndex, offsetBy: utf8Offset)
-            var cursor = start
-            var moved = 0
-            while moved < clampedStep, cursor < authoritativeContent.endIndex {
-                cursor = authoritativeContent.index(after: cursor)
-                moved += 1
-            }
-            displayedText.append(contentsOf: authoritativeContent[start..<cursor])
-            displayedCount += moved
-        } else {
-            displayedText = authoritativeContent
-            displayedCount = authoritativeCount
-        }
+    /// Shows the next part of the waiting text. Returns false if it is too early for any.
+    private func reveal(elapsed: TimeInterval, at now: Date) -> Bool {
+        let content = authoritativeContent
+        let start = content.utf8.index(content.startIndex, offsetBy: displayedText.utf8.count)
+        var waiting = String(content[start...])
+        // The first words appear at once.
+        let quiet = displayedText.isEmpty ? 1 : lastArrival.map { now.timeIntervalSince($0) } ?? 1
+        var carry = paceCarry
+        let bytes = waiting.withUTF8 { nola_core_reveal_step($0.baseAddress, $0.count, elapsed, quiet, &carry) }
+        paceCarry = carry
+        guard bytes > 0 else { return false }
+        displayedText += waiting[..<waiting.utf8.index(waiting.startIndex, offsetBy: min(bytes, waiting.utf8.count))]
+        return true
     }
 
     func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
         if !next.isStreaming {
             authoritativeContent = next.content
-            authoritativeCount = next.content.count
             authoritativeStreaming = false
             displayedText = next.content
-            displayedCount = authoritativeCount
-            fractionalCarry = 0
+            paceCarry = 0
             lastTickDate = nil
             commitVisible(next.content, isStreaming: false)
             return
@@ -755,49 +522,19 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             return
         }
 
-        // Fast-path monotonic append check using UTF-8 prefix comparison.
-        if next.content.utf8.count >= displayedText.utf8.count,
-           next.content.hasPrefix(displayedText) {
-            let added = next.content.count - authoritativeCount
-            authoritativeContent = next.content
-            authoritativeCount = added > 0 ? authoritativeCount + added : next.content.count
-        } else {
-            // Non-monotonic replacement (e.g. StreamReset or upstream edit).
-            authoritativeContent = next.content
-            authoritativeCount = next.content.count
+        if !next.content.hasPrefix(displayedText) || next.content.utf8.count < displayedText.utf8.count {
+            // A retry starts again from the beginning.
             displayedText = ""
-            displayedCount = 0
-            fractionalCarry = 0
+            paceCarry = 0
         }
-
-        let backlog = authoritativeCount - displayedCount
-        guard backlog > 0 else {
-            commitVisible(displayedText, isStreaming: true)
-            return
+        authoritativeContent = next.content
+        lastArrival = now
+        if hasWaitingText, wasIdle || displayedText.isEmpty {
+            // After a pause the first words do not wait for a frame.
+            _ = reveal(elapsed: 1.0 / 60.0, at: now)
+            lastTickDate = now
         }
-
-        if displayedCount == 0 {
-            // Zero-latency first-token reveal: show initial 1-2 graphemes immediately,
-            // then let the display-linked cursor glide through the rest of the burst.
-            advanceDisplayed(by: min(2, backlog))
-            lastTickDate = now
-            fractionalCarry = 0
-            commitVisible(displayedText, isStreaming: true)
-        } else if wasIdle {
-            // Waking from an idle pause between network chunks: immediately step 1-2
-            // characters if enough time elapsed, and arm the native display link.
-            let elapsedSinceLast = lastTickDate.map { now.timeIntervalSince($0) } ?? 1.0
-            if elapsedSinceLast >= 0.012 {
-                let immediateStep = min(backlog, max(1, Int(floor(Double(backlog) * 0.12))))
-                advanceDisplayed(by: min(immediateStep, 3))
-            }
-            lastTickDate = now
-            fractionalCarry = 0
-            commitVisible(displayedText, isStreaming: true)
-        } else if !needsFrameTick {
-            lastTickDate = now
-            commitVisible(displayedText, isStreaming: true)
-        }
+        commitVisible(displayedText, isStreaming: true)
     }
 
     func tick(at now: Date) {
@@ -805,9 +542,8 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             if needsFrameTick { needsFrameTick = false }
             return
         }
-        let backlog = authoritativeCount - displayedCount
-        guard backlog > 0 else {
-            fractionalCarry = 0
+        guard hasWaitingText else {
+            paceCarry = 0
             lastTickDate = now
             if needsFrameTick { needsFrameTick = false }
             return
@@ -822,27 +558,13 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         let minCommitInterval: TimeInterval = 0.001
         #endif
         guard rawDelta >= minCommitInterval else { return }
-        let dt = min(0.064, max(0.004, rawDelta))
         lastTickDate = now
-
-        // Adaptive velocity curve (ChatGPT-style liquid glide):
-        // - Gentle 60 chars/sec floor when backlog is small (1 char @ 60Hz, smooth on 120Hz)
-        // - Proportional catch-up (backlog * 7.5 chars/sec) so bursty 40-200 char SSE
-        //   chunks stream smoothly over ~130ms without single-frame dumps or falling behind.
-        let charsPerSecond = max(60.0, Double(backlog) * 7.5)
-        let exactStep = charsPerSecond * dt + fractionalCarry
-        let step = min(backlog, Int(floor(exactStep)))
-        fractionalCarry = exactStep - Double(step)
-
-        if step > 0 {
-            advanceDisplayed(by: step)
-            commitVisible(displayedText, isStreaming: true)
-        }
+        if reveal(elapsed: rawDelta, at: now) { commitVisible(displayedText, isStreaming: true) }
     }
 
     func cancel() {
         authoritativeStreaming = false
-        fractionalCarry = 0
+        paceCarry = 0
         lastTickDate = nil
         if needsFrameTick { needsFrameTick = false }
     }
@@ -1313,7 +1035,7 @@ struct AppleMarkdownCodeBlockView<CodeContent: View>: View {
                 Button { copySource() } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.82) : Color.black.opacity(0.70)))
+                        .foregroundStyle(copied ? Color("NolaSuccess") : (colorScheme == .dark ? Color.white.opacity(0.82) : Color.black.opacity(0.70)))
                         .contentTransition(.symbolEffect(.replace))
                         #if os(iOS)
                         .frame(minWidth: 44, minHeight: 44)

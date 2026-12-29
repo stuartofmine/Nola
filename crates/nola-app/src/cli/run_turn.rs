@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::json_args::JsonValueExt;
+use crate::runtime_state::normalize_reasoning_effort;
 
 #[derive(Default)]
 pub(super) struct HostRunOverrides {
@@ -44,16 +45,11 @@ pub(super) struct HostRunOverrides {
     pub(super) automation_execution_lease: Option<Value>,
 }
 
-fn normalize_reasoning_effort(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("automatic")).then(|| trimmed.to_string())
-}
-
 pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
     req.str_non_empty(&["reasoning_effort", "reasoningEffort", "reasoning_tier", "reasoningTier"])
         .or_else(|| req.get("reasoning").and_then(|r| r.as_str().map(str::trim).filter(|s| !s.is_empty()).or_else(|| r.str_non_empty(&["effort", "value", "level"]))))
         .or_else(|| req.get("reasoning_selection").or_else(|| req.get("reasoningSelection")).and_then(|s| s.str_non_empty(&["effort", "value"])))
-        .and_then(normalize_reasoning_effort)
+        .and_then(|raw| normalize_reasoning_effort(Some(raw)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,6 +617,9 @@ pub(super) fn execute_agent_turn(
         opts.model.as_deref().is_some_and(|name| !name.trim().is_empty())
         || opts.profile.as_deref().is_some_and(|name| PermissionProfile::parse(name).is_none())
     );
+    let mut printer = crate::tui::reply_printer::ReplyPrinter::new();
+    let formatted = printer.is_formatted();
+    let mut rows = (!json_mode).then(|| crate::tui::reply_printer::ToolRows::new(crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None), workspace)).flatten();
     let res = engine.run_with_model_selection(&ctx, &effective_prompt, input.media, run_cfg, None, pin_new_model, |ev| {
         if json_mode {
             if let Ok(line) = serde_json::to_string(&ev) {
@@ -631,8 +630,14 @@ pub(super) fn execute_agent_turn(
             return;
         }
         match ev {
-            AgentEvent::TextDelta { delta } => { print!("{delta}"); let _ = io::stdout().flush(); }
-            AgentEvent::StreamReset if io::stderr().is_terminal() => {
+            AgentEvent::TextDelta { delta } => {
+                if let Some(rows) = rows.as_mut() { rows.before_text(&delta); }
+                printer.push(&delta);
+            }
+            AgentEvent::StreamReset => {
+                printer.reset();
+                let Some(rows) = rows.as_mut() else { return };
+                rows.clear();
                 let label = crate::tui::i18n::TuiLocale::detect().pick([
                     "↻ Retrying response stream…", "↻ 正在重试响应流…", "↻ 正在重試回應串流…",
                     "↻ 応答ストリームを再試行しています…", "↻ 응답 스트림을 다시 시도하는 중…",
@@ -641,41 +646,38 @@ pub(super) fn execute_agent_turn(
                 ]);
                 eprintln!("\n\x1b[2m{label}\x1b[0m");
             }
-            AgentEvent::ToolStarted { name, arguments, .. } if io::stderr().is_terminal() => {
-                let title = format_tool_display_title(&name, &arguments);
-                if matches!(name.as_str(), "spawn_agent" | "delegate_expert" | "task_control") {
-                    eprintln!("\x1b[38;5;141m↳ {title}\x1b[0m");
-                } else {
-                    eprintln!("\x1b[2m⚙ {title}\x1b[0m");
+            AgentEvent::ToolStarted { call_id, name, arguments, .. } => if let Some(rows) = rows.as_mut() {
+                printer.finish();
+                rows.started(call_id, name, &arguments);
+            },
+            AgentEvent::ToolFinished { call_id, name, is_error, cancelled, summary, .. } => {
+                if let Some(rows) = rows.as_mut() {
+                    printer.finish();
+                    rows.finished(&call_id, &name, is_error, cancelled, &summary);
+                } else if name == "computer" && (is_error || summary.starts_with('⚠')) {
+                    let message: String = summary.chars().filter(|c| !c.is_control()).take(800).collect();
+                    eprintln!("computer · {message}");
                 }
-            }
-            AgentEvent::ToolFinished { name, is_error, summary, .. } if name == "computer" && (is_error || summary.starts_with('⚠')) => {
-                let message: String = summary.chars().filter(|c| !c.is_control()).take(800).collect();
-                eprintln!("computer · {message}");
-            }
-            AgentEvent::ToolFinished { name, is_error, summary, .. }
-                if io::stderr().is_terminal() && matches!(name.as_str(), "spawn_agent" | "delegate_expert" | "task_control") =>
-            {
-                let mark = if is_error { "\x1b[31m✗\x1b[0m" } else { "\x1b[32m✓\x1b[0m" };
-                let brief: String = summary.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(96).collect();
-                eprintln!("  {mark} \x1b[2m{name}: {brief}\x1b[0m");
             }
             _ => {}
         }
-    }).map_err(|e| e.user_friendly_message())?;
+    });
+    printer.finish();
+    drop(rows);
+    let res = res.map_err(|e| e.user_friendly_message())?;
 
     ctx.pty.close_all();
     ctx.shell.close_for_conversation(&ctx.session_id);
     if let Some(ref out_path) = opts.output_file { write_turn_output_file(out_path, &res.final_text)?; }
     if res.cancelled {
-        if !json_mode && !res.final_text.is_empty() && !res.final_text.ends_with('\n') { println!(); }
+        if !json_mode && !formatted && !res.final_text.is_empty() && !res.final_text.ends_with('\n') { println!(); }
         return Ok(130);
     }
     if let Some(reason) = res.stop_reason.as_deref() {
         eprintln!("{}", crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));
         return Ok(1);
     }
-    if !json_mode && !res.final_text.ends_with('\n') { println!(); }
+    if !json_mode && !formatted && !res.final_text.ends_with('\n') { println!(); }
     Ok(0)
 }
 
@@ -1063,7 +1065,7 @@ fn run_canonical_mac_host_turn(
     let max_steps = run_cfg.max_steps;
     let run_res = if is_external_turn {
         let ext_backend = turn_execution_backend.unwrap_or("codex");
-        let norm_effort = run_cfg.route.reasoning_effort.as_deref().and_then(normalize_reasoning_effort);
+        let norm_effort = normalize_reasoning_effort(run_cfg.route.reasoning_effort.as_deref());
         let ext_policy = crate::execution_backends::ExternalTurnPolicy {
             permission_profile: run_cfg.policy.profile,
             plan_mode: run_cfg.policy.plan_mode,

@@ -543,7 +543,7 @@ internal class HostConversationPins(
     private val api: WebHostApiService,
     private val config: WebAgentProvider.Config,
 ) {
-    data class Pin(val pinned: Boolean, val revision: Long)
+    data class Pin(val shelf: ConversationShelf, val revision: Long)
 
     private suspend fun request(id: String, fields: JsonObject): JsonObject {
         require(config.expectedHostId.isNotBlank() && CONVERSATION_ID_REGEX.matches(id))
@@ -565,17 +565,18 @@ internal class HostConversationPins(
                 val fields = value.jsonObject
                 val revision = fields.getValue("configurationRevision").jsonPrimitive.content.toLong()
                 require(revision > 0)
-                put(id, Pin(fields.getValue("isPinned").jsonPrimitive.boolean, revision))
+                fields.getValue("isPinned").jsonPrimitive.boolean
+                put(id, Pin(ConversationShelf.read(fields, 0L), revision))
             }
         }
     }
 
-    suspend fun set(id: String, expectedRevision: Long, pinned: Boolean) {
+    suspend fun set(id: String, expectedRevision: Long, change: ConversationShelf.Change) {
         val result = request(id, buildJsonObject {
-            put("operation", "patch"); put("expected_revision", expectedRevision); put("isPinned", pinned)
+            put("operation", "patch"); put("expected_revision", expectedRevision); put(change.field, change.on)
         })
         require(result.getValue("conversation_id").jsonPrimitive.content == id &&
-            result.getValue("isPinned").jsonPrimitive.boolean == pinned &&
+            result.getValue(change.field).jsonPrimitive.boolean == change.on &&
             result.getValue("configurationRevision").jsonPrimitive.content.toLong() == expectedRevision + 1)
     }
 }

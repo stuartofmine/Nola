@@ -28,6 +28,7 @@
     import MemoryCenter from '../components/MemoryCenter.svelte';
     import MemoryEditor from '../components/MemoryEditor.svelte';
     import SearchField from '../components/SearchField.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import RefreshButton from '../components/RefreshButton.svelte';
 
@@ -427,11 +428,11 @@
                 {#if quickAddOpen}
                     <div class="hub-quick-menu" role="menu">
                         <button type="button" role="menuitem" onclick={() => { quickAddOpen = false; addingMemory = true; }}>
-                            <PrototypeIcon name="person" size={16} />
+                            <PrototypeIcon name={conceptIcons.memory} size={16} />
                             <span>{t($locale, 'data_sources.hub.add_memory')}</span>
                         </button>
                         <button type="button" role="menuitem" disabled={busy} onclick={() => { quickAddOpen = false; void edit(); }}>
-                            <PrototypeIcon name="folder" size={16} />
+                            <PrototypeIcon name={conceptIcons.sources} size={16} />
                             <span>{t($locale, 'data_sources.action.add')}</span>
                         </button>
                     </div>
@@ -511,7 +512,7 @@
                 <section class="hub-glass-card hub-hero-card">
                     <a class="hub-hero-head" href="/data-sources?tab=sources" onclick={e => openInformation(e, 'sources')}>
                         <span class="hub-hero-title">
-                            <PrototypeIcon name="data" size={18} />
+                            <PrototypeIcon name={conceptIcons.sources} size={18} />
                             <strong>{t($locale, 'data_sources.hub.sources_title')}</strong>
                         </span>
                         <span class="hub-hero-count">
@@ -544,7 +545,7 @@
                 <div class="hub-counters">
                     <a class="hub-glass-card hub-counter-card" href="/data-sources?tab=memory" onclick={e => openInformation(e, 'memory')}>
                         <span class="hub-counter-head">
-                            <PrototypeIcon name="brain" size={18} />
+                            <PrototypeIcon name={conceptIcons.memory} size={18} />
                             <span>{t($locale, 'memoryCenter.title')}</span>
                         </span>
                         <span class="hub-counter-foot">
@@ -554,7 +555,7 @@
                     </a>
                     <a class="hub-glass-card hub-counter-card" href="/data-sources?tab=knowledge" onclick={e => openInformation(e, 'knowledge')}>
                         <span class="hub-counter-head">
-                            <PrototypeIcon name="file" size={18} />
+                            <PrototypeIcon name={conceptIcons.knowledge} size={18} />
                             <span>{t($locale, 'chatKnowledge.knowledgePoints')}</span>
                         </span>
                         <span class="hub-counter-foot">
@@ -696,7 +697,7 @@
     /* Navigation focuses the section title for screen readers. Only the
        controls on either side of it are interactive. */
     .page-header h1[tabindex="-1"]:focus { outline: none; box-shadow: none; }
-    .page-actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
+    .page-actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: var(--text-detail); }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
     .data-panel.card { border-radius: var(--panel-radius); border: 0; padding: clamp(14px, 2vw, 22px); background: var(--surface); box-shadow: none; }
     .source { border-top: 1px solid var(--row-divider); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
@@ -708,22 +709,22 @@
     dialog form { --inset: clamp(16px, 4vw, 24px); max-height: calc(100dvh - 36px); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); gap: 0; }
     dialog form > h2 { padding: 16px var(--inset); border-bottom: 1px solid var(--hairline); margin: 0; }
     .source-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow: auto; overscroll-behavior: contain; padding: 18px var(--inset); overflow-wrap: anywhere; }
-    .source-guidance { color: var(--content); font-size: 14px; line-height: 1.5; }
+    .source-guidance { color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
     .source-footer { display: grid; gap: 10px; padding: 12px var(--inset); border-top: 1px solid var(--row-divider); }
     .source-footer .danger { margin-inline-end: auto; }
-    .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: 14px; line-height: 1.45; }
-    p { margin: 0; } .source h2 { font-size: 16px; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
-    .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: 13px; }
-    .data-panel.card > .row.between h2 { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
-    .data-panel.card > .row.between :global(button) { min-height: 30px; padding: 4px 12px; font-size: 12.5px; font-weight: 500; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
+    .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.45; }
+    p { margin: 0; } .source h2 { font-size: 1rem; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
+    .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: var(--text-detail); }
+    .data-panel.card > .row.between h2 { font-size: var(--text-section); font-weight: 600; letter-spacing: -0.01em; }
+    .data-panel.card > .row.between :global(button) { min-height: 30px; padding: 4px 12px; font-size: var(--text-detail); font-weight: 500; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     @media (hover: hover) { .data-panel.card > .row.between :global(button:hover:not(:disabled)) { background: var(--btn-ghost-hover-fill); border-color: transparent; color: var(--content); } }
     .data-toolbar { padding-bottom: 4px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
-    .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: 14px; color: var(--content); font-weight: 500; }
+    .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: var(--text-panel); color: var(--content); font-weight: 500; }
     .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }
-    .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+    .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: var(--text-detail); font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .imap-preset-pill:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
     .imap-preset-pill.active { background: var(--accent-subtle); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-    .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: 14px; line-height: 1.5; }
+    .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
     .imap-security-note :global(svg) { margin-top: 2px; color: var(--success); }
     .info-hub-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; background: transparent; border: 0; border-radius: 0; overflow: visible; }
     .hub-quick-add { position: relative; }
@@ -759,7 +760,7 @@
         border: 0;
         border-radius: var(--field-radius);
         background: transparent;
-        font-size: 14px;
+        font-size: var(--text-panel);
         text-align: start;
         overflow-wrap: anywhere;
         box-shadow: none;
@@ -775,8 +776,8 @@
     }
     .hub-hero-head { min-height: 52px; padding: 6px 0; border: 0; border-radius: 0; flex-wrap: wrap; }
     .hub-hero-title, .hub-counter-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .hub-hero-title strong { font-size: 15px; font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
-    .hub-hero-count, .hub-recent-all { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+    .hub-hero-title strong { font-size: var(--text-section); font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
+    .hub-hero-count, .hub-recent-all { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-detail); color: var(--muted); }
     .hub-hero-count { font-variant-numeric: tabular-nums; margin-inline-start: auto; }
     .hub-hero-title :global(.prototype-icon), .hub-counter-head { color: var(--muted); }
     .hub-source-row, .hub-recent-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 48px; }
@@ -785,7 +786,7 @@
     .hub-source-list { min-width: 0; }
     .hub-source-add {
         width: 100%; justify-content: flex-start; padding-inline: 0; text-align: start; color: var(--content);
-        font-size: 15px; font-weight: 500; white-space: normal; overflow-wrap: anywhere;
+        font-size: var(--text-section); font-weight: 500; white-space: normal; overflow-wrap: anywhere;
         border: 0; border-top: 1px solid var(--row-divider); border-radius: 0; background: transparent;
     }
     .hub-failure { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 12px 16px;
@@ -795,8 +796,8 @@
     .hub-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
     .hub-dot.is-ok { background: var(--success); }
     .hub-dot.is-warn { background: var(--warning); }
-    .hub-row-name, .hub-recent-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hub-row-meta, .hub-recent-time { max-width: 42%; font-size: 13px; color: var(--muted); text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .hub-row-name, .hub-recent-title { flex: 1; min-width: 0; font-size: var(--text-panel); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hub-row-meta, .hub-recent-time { max-width: 42%; font-size: var(--text-detail); color: var(--muted); text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .hub-row-meta.is-warn { color: var(--warning); font-weight: 550; }
     .hub-chevron { display: inline-flex; flex: none; color: var(--ink-muted); }
     .hub-counters { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -808,14 +809,14 @@
         gap: 14px;
         padding: 14px 16px;
     }
-    .hub-counter-head { font-size: 14px; font-weight: 550; }
+    .hub-counter-head { font-size: var(--text-panel); font-weight: 550; }
     .hub-counter-head span { min-width: 0; color: var(--content); overflow-wrap: anywhere; text-wrap: balance; }
-    .hub-counter-num { font-size: 28px; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+    .hub-counter-num { font-size: 1.75rem; line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
     .hub-recent-section { display: grid; gap: 4px; }
-    .hub-recent-head h2, .hub-group-label { font-size: 14px; font-weight: 600; color: var(--content); margin: 0; }
+    .hub-recent-head h2, .hub-group-label { font-size: var(--text-panel); font-weight: 600; color: var(--content); margin: 0; }
     .hub-recent-all { min-height: 44px; }
     .hub-recent-row { padding: 8px 14px; }
-    .hub-tag { max-width: 35%; padding: 2px 7px; border-radius: 6px; font-size: 12px; font-weight: 550; background: var(--choice-bg); overflow-wrap: anywhere; }
+    .hub-tag { max-width: 35%; padding: 2px 7px; border-radius: 6px; font-size: var(--text-caption); font-weight: 550; background: var(--choice-bg); overflow-wrap: anywhere; }
     .hub-search-results { display: grid; gap: 12px; }
     .hub-group-label { padding-block: 10px; }
     .hub-search-empty { padding: 28px 16px; text-align: center; }
@@ -824,13 +825,13 @@
         .info-hub-nav a:hover, .hub-quick-menu button:hover:not(:disabled) { background: var(--row-hover); }
     }
     .source-heading { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: 15px; margin: 0; } .source-copy .location { font-size: 12px; overflow-wrap: anywhere; }
+    .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: var(--text-section); margin: 0; } .source-copy .location { font-size: var(--text-caption); overflow-wrap: anywhere; }
     .source-icon { width: 34px; height: 34px; border-radius: 10px; background: var(--surface-subtle); display: grid; place-items: center; color: var(--muted); }
-    .source-state { font-size: 12px; font-weight: 550; color: var(--muted); }
+    .source-state { font-size: var(--text-caption); font-weight: 550; color: var(--muted); }
     .sources-panel .source { padding-block: 14px 6px; gap: 4px; }
     .source-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; margin-inline-start: 44px; }
-    .source-foot p { min-width: 0; font-size: 12.5px; } .source-foot .actions { flex: none; flex-wrap: nowrap; gap: 4px; }
-    .source-foot .actions > button { font-size: 13px; border-radius: 8px; }
+    .source-foot p { min-width: 0; font-size: var(--text-detail); } .source-foot .actions { flex: none; flex-wrap: nowrap; gap: 4px; }
+    .source-foot .actions > button { font-size: var(--text-detail); border-radius: 8px; }
     @media (max-width: 760px) {
         .data-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
         .data-tabs::-webkit-scrollbar { display: none; } .data-tabs button { flex: 0 0 auto; white-space: nowrap; }

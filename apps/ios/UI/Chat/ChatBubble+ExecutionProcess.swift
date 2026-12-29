@@ -117,7 +117,7 @@ struct ChatCoreTaskProjectionView: View {
                     }
                 }
                 .padding(11)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat.task.\(task.id)")
             }
@@ -761,7 +761,7 @@ struct IOSCompactLiveToolRow: View {
                 } else if event.status == .failed {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.red)
+                        .foregroundStyle(DesignTokens.dangerColor)
                 } else if event.status == .cancelled {
                     Image(systemName: "stop.circle")
                         .font(.system(size: 11, weight: .medium))
@@ -769,11 +769,11 @@ struct IOSCompactLiveToolRow: View {
                 } else if event.status == .permissionRequired {
                     Image(systemName: "hand.raised.fill")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(DesignTokens.warningColor)
                 } else {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.green.opacity(0.85))
+                        .foregroundStyle(DesignTokens.successColor.opacity(0.85))
                 }
             }
             .frame(width: 14, height: 14)

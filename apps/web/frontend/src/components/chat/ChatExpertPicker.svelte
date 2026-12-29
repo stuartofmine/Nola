@@ -103,7 +103,7 @@
     .expert-popup-empty {
         margin: 0;
         padding: 8px 10px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         color: var(--muted);
     }
     .expert-option {
@@ -133,7 +133,7 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 12px;
+        font-size: var(--text-caption);
         font-weight: 650;
         color: var(--expert-accent, var(--info));
         background: color-mix(in srgb, var(--expert-accent, var(--info)) 14%, transparent);
@@ -165,14 +165,14 @@
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        font-size: 13px;
+        font-size: var(--text-detail);
         font-weight: 600;
         flex-wrap: wrap;
     }
     .expert-backend-pill {
         padding: 1px 6px;
         border-radius: 999px;
-        font-size: 10.5px;
+        font-size: var(--text-micro);
         font-weight: 500;
         color: var(--muted);
         background: var(--canvas);
@@ -188,7 +188,7 @@
         min-height: 32px;
         padding: 4px 10px;
         border-radius: 7px;
-        font-size: 12px;
+        font-size: var(--text-caption);
         text-align: center;
     }
     .muted {

@@ -35,7 +35,6 @@ interface ConversationRepository {
         id: String = UUID.randomUUID().toString(),
     ): Conversation
     suspend fun getConversation(id: String): Conversation?
-    suspend fun getConversationWithParameters(id: String): Pair<Conversation, ModelParameters?>?
     suspend fun getAllConversations(): List<Conversation>
     suspend fun getProjection(id: String): ConversationProjectionV1
     suspend fun getContextUsage(id: String): ConversationProjectionV1.ContextUsage = getProjection(id).contextUsage
@@ -60,7 +59,8 @@ interface ConversationRepository {
     suspend fun updateKnowledge(id: String, knowledgePoints: String, wiki: String): Long
     suspend fun selectModel(id: String, model: ModelInfo, parameters: ModelParameters, expectedRevision: Long): Conversation
     suspend fun selectHost(id: String, binding: ExecutionHostBinding, parameters: ModelParameters, expectedRevision: Long): Conversation
-    suspend fun modelParameters(id: String, model: ModelInfo): ModelParameters?
+    /** The model settings of a chat; [inherited] fills what the chat does not say. */
+    suspend fun modelParameters(id: String, model: ModelInfo, inherited: ModelParameters): ModelParameters
     suspend fun saveModelParameters(id: String, model: ModelInfo, value: ModelParameters, expectedBaseline: ModelParameters?, expectedRevision: Long): Conversation
     suspend fun updateGenerationOverride(id: String, model: ModelInfo, value: ConversationGenerationOverride): Long
     suspend fun updateResponseStyle(id: String, style: String?): Long
@@ -152,15 +152,6 @@ class ConversationRepositoryImpl @Inject constructor(
 
     override suspend fun getConversation(id: String): Conversation? = io { applicationRuntime.loadConversationHeader(id)?.let { resolveHeader(it) } }
 
-    override suspend fun getConversationWithParameters(id: String): Pair<Conversation, ModelParameters?>? = io {
-        val header = applicationRuntime.loadConversationHeader(id) ?: return@io null
-        val conv = resolveHeader(header)
-        conv to conv.selectedModelInfo?.let { m ->
-            if (m.source == ModelInfo.ModelSource.WebHost) readHostParameters(header.settingsJson).takeIf { conv.executionHostBinding != null }
-            else readConversationParameters(header.settingsJson, m)
-        }
-    }
-
     private suspend fun resolveHeader(header: CanonicalConversation): Conversation {
         val settings = header.settings()
         val model = resolveModel(settings.modelSelectionID, settings.executionHostBinding)
@@ -235,10 +226,10 @@ class ConversationRepositoryImpl @Inject constructor(
         requireNotNull(getConversation(id))
     }
 
-    override suspend fun modelParameters(id: String, model: ModelInfo): ModelParameters? = io {
+    override suspend fun modelParameters(id: String, model: ModelInfo, inherited: ModelParameters): ModelParameters = io {
         val stored = requireHeader(id)
-        if (model.source == ModelInfo.ModelSource.WebHost) readHostParameters(stored.settingsJson).takeIf { stored.settings().executionHostBinding != null }
-        else readConversationParameters(stored.settingsJson, model)
+        if (model.source != ModelInfo.ModelSource.WebHost) readConversationParameters(stored.settingsJson, model, inherited)
+        else readHostParameters(stored.settingsJson).takeIf { stored.settings().executionHostBinding != null } ?: inherited
     }
 
     override suspend fun selectHost(id: String, binding: ExecutionHostBinding, parameters: ModelParameters, expectedRevision: Long): Conversation = io {
@@ -393,7 +384,7 @@ internal fun decodeConversationSettings(settingsJson: String?): AndroidConversat
 private fun CanonicalConversation.settings(): AndroidConversationSettings = decodeConversationSettings(settingsJson)
 
 private fun CanonicalConversation.toDomain(model: ModelInfo?, s: AndroidConversationSettings): Conversation = Conversation(
-    id = id, title = title.ifEmpty { null }, isPinned = isPinned, createdAt = createdAtMs, lastActiveAt = updatedAtMs,
+    id = id, title = title.ifEmpty { null }, shelf = shelf, createdAt = createdAtMs, lastActiveAt = updatedAtMs,
     language = s.language, sessionMemory = s.sessionMemory, knowledgePoints = s.knowledgePoints, wiki = s.wiki,
     lastCompactedAt = s.lastCompactedAt, selectedPromptTemplateId = s.selectedPromptTemplateId, dataSourceIds = s.dataSourceIds,
     modelSelectionID = s.modelSelectionID, agentRoomOwner = s.agentRoomOwner,

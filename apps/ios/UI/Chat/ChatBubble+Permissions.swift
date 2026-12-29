@@ -94,7 +94,7 @@ struct HostPermissionDecisionCard: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(tint)
                     .frame(width: 28, height: 28)
-                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
                     .accessibilityHidden(true)
 
                 Text(localizedHostToolDisplayName(request.toolName))

@@ -644,7 +644,7 @@ private enum AppleUIMarkdownCache {
         guard !raw.isEmpty else { return AttributedString() }
         let key = raw as NSString
         if let hit = storage.object(forKey: key) { return hit.attributed }
-        let parsed = (try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(raw)
+        let parsed = AttributedString(inlineMarkdown: raw) ?? AttributedString(raw)
         storage.setObject(AppleUIMarkdownCacheEntry(parsed), forKey: key, cost: max(64, raw.utf8.count))
         return parsed
     }

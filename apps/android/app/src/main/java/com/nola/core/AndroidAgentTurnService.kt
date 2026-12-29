@@ -63,6 +63,7 @@ class AndroidAgentTurnService @Inject constructor(
     internal val hostExecutor = AndroidAgentHostExecutor(context, memoryProfileDataStore)
     private val memoryWorker = AndroidCanonicalMemoryWorkerService(applicationRuntime)
     private val applicationContext = context.applicationContext
+    private val defaultModel = com.nola.data.local.AppDefaultModel(preferences, applicationRuntime)
 
     private fun localMainContext(id: String): Boolean {
         val record = applicationRuntime.loadConversationHeader(id) ?: return false
@@ -292,7 +293,7 @@ class AndroidAgentTurnService @Inject constructor(
 
     suspend fun captureActiveModel(): AndroidTurnModelSnapshot {
         if (modelService.isPlaceholder) {
-            val model = preferences.defaultModelSelection(modelRepository.listConfiguredModels())
+            val model = defaultModel.current(modelRepository.listConfiguredModels())
                 ?: error("No API model has been explicitly selected for background execution")
             return captureModel(model, modelParametersStore.loadParameters(checkNotNull(model.profileId)))
         }

@@ -255,7 +255,7 @@ struct AppleHandoffApproval: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: risk ? "exclamationmark.triangle.fill" : "checkmark.shield")
-                            .foregroundStyle(risk ? Color.red : Color.primary)
+                            .foregroundStyle(risk ? Color("NolaDanger") : Color.primary)
                         #if os(iOS)
                         Text("chat.host_tool.permission.title").font(.headline)
                         #else

@@ -94,7 +94,7 @@ struct ExpertMentionPanel: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    if let error { Text(error).font(.callout).foregroundStyle(.red).padding() }
+                    if let error { Text(error).font(.callout).foregroundStyle(Color("NolaDanger")).padding() }
                     else if candidates.isEmpty { Text("chat.mention.no_matches").font(.callout).foregroundStyle(secondaryInk).padding() }
                     ForEach(candidates) { candidate in
                         let isSelected = highlightedID == candidate.id

@@ -19,6 +19,7 @@
     import { api as base, ApiError, errorMessage } from '../lib/api';
     import { desktopPluginPath, desktopPluginsChanged } from '../lib/desktopPluginPages';
     import { locale, t } from '../lib/i18n';
+    import { anchoredPopover } from '../lib/anchoredPopover';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
     import { safeExternalHttpUrl } from '../lib/safeUrl';
     import { workspacePageApi, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
@@ -349,7 +350,7 @@
     </header>
     {#if adding}
         <form onsubmit={e => {e.preventDefault(); if(selected) void change('install',selected,draft.trim());}}>
-            <p class="muted" style="margin:0;font-size:13px;line-height:1.5">{t($locale,'plugin.addHint')}</p>
+            <p class="muted" style="margin:0;font-size:var(--text-detail);line-height:1.5">{t($locale,'plugin.addHint')}</p>
             <label>{t($locale,'plugin.source')}<input bind:this={field} bind:value={draft} placeholder="@scope/plugin · https://github.com/org/plugin · /path/to/plugin" required maxlength="512" disabled={busy} autocapitalize="off" spellcheck="false"/></label>
             <label>{t($locale,'plugin.destination')}<select bind:value={chosen} disabled={busy}>
                 <option value="auto">{autoDetectLabels[$locale] ?? 'Auto-detect (Recommended)'}</option>
@@ -406,7 +407,7 @@
                             </label>
                             <details class="row-actions" use:dismissibleDisclosure>
                                 <summary aria-label={t($locale,'plugin.more',{name:plugin.pages[0]?.title ?? plugin.links[0]?.title ?? info.name})}><PrototypeIcon name="more" size={18}/></summary>
-                                <div class="menu">
+                                <div class="menu" popover="manual" use:anchoredPopover={208}>
                                     {#if plugin.configurable && plugin.id}
                                         <button type="button" disabled={busy} onclick={event => {
                                             event.currentTarget.closest('details')?.removeAttribute('open');
@@ -451,7 +452,7 @@
     .library { max-width: none; padding: 0; }
     header,.form-actions,li,.add { display:flex;align-items:center;gap:.6rem; }
     header { flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-    h2 { margin: 0; font-size: 17px; line-height: 1.4; }
+    h2 { margin: 0; font-size: var(--text-dialog); line-height: 1.4; }
     .library button,.library input:not([role="switch"]),.library select { min-height:44px; }
     .plugin-controls { display: flex; align-items: center; gap: 8px; flex: none; max-width: 100%; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
     .plugin-toggle { display:inline-flex;align-items:center;min-height:44px;padding:0; }
@@ -464,14 +465,14 @@
     .resource strong,.page-link,.site-link { font-weight:600;line-height:1.4; }
     .plugin-title-btn { display:inline-flex; align-items:center; width:fit-content; min-height:36px; padding:0; border:0; background:transparent; color:var(--content); text-align:start; cursor:pointer; }
     .plugin-title-btn:hover { color:var(--accent); text-decoration:underline; text-underline-offset:.24em; }
-    .open-ui-link { display:inline-flex; align-items:center; min-height:36px; padding:0 12px; border-radius:var(--radius-control); background:var(--accent-subtle); color:var(--accent); font-size:13px; font-weight:600; text-decoration:none; }
+    .open-ui-link { display:inline-flex; align-items:center; min-height:36px; padding:0 12px; border-radius:var(--radius-control); background:var(--accent-subtle); color:var(--accent); font-size:var(--text-detail); font-weight:600; text-decoration:none; }
     .open-ui-link:hover { filter:brightness(0.96); }
     .resource a { display:flex;align-items:center;flex-wrap:wrap;gap:.4em;min-height:44px;width:fit-content;color:var(--content);text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:.24em; }
     .metadata,.site-link small,.empty,.feedback { color: var(--muted); }
     .plugin-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .plugin-badge {
         display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-        font-size: 11.5px; font-weight: 500; line-height: 1.4;
+        font-size: var(--text-caption); font-weight: 500; line-height: 1.4;
         background: var(--glass-track-bg); color: var(--content); border: 1px solid var(--row-divider);
     }
     .plugin-badge.is-warning {
@@ -485,7 +486,7 @@
         background: color-mix(in srgb, var(--warning, #d97706) 14%, transparent);
         color: var(--warning, #b45309);
         border: 1px solid color-mix(in srgb, var(--warning, #d97706) 38%, transparent);
-        font-size: 13px; font-weight: 600;
+        font-size: var(--text-detail); font-weight: 600;
     }
     :global(:root[data-appearance='dark']) .plugin-badge.is-warning,
     :global(:root[data-appearance='dark']) .plugin-setup-alert { color: #fbbf24; }
@@ -497,8 +498,7 @@
     .row-actions { position:relative;flex:none; }
     .row-actions summary { display:grid;place-items:center;list-style:none;cursor:pointer;width:44px;height:44px;color:var(--muted);border-radius:999px; }
     .row-actions summary::-webkit-details-marker { display:none; }
-    .menu { position:absolute;inset-inline-end:0;top:100%;z-index:40;min-width:8.5rem;padding:6px;background:var(--dialog-bg, var(--surface));border:1px solid var(--glass-rim);border-radius:16px;box-shadow:var(--dialog-shadow); }
-    li:last-child .menu { top:auto;bottom:100%; }
+    .menu { position:fixed;inset:auto;margin:0;box-sizing:border-box;color:var(--content);padding:6px;background:var(--dialog-bg, var(--surface));border:1px solid var(--glass-rim);border-radius:16px;box-shadow:var(--dialog-shadow); }
     .menu button { width:100%;text-align:start;border:0;background:transparent;border-radius:var(--radius-control); }
     .menu button.danger:hover:not(:disabled) { background:var(--danger-hover-bg); }
     @media(hover:hover){.row-actions summary:hover,.resource a:hover { color:var(--accent);background:var(--accent-subtle); }}
@@ -517,7 +517,7 @@
         padding: 40px 20px;
         border-radius: var(--panel-radius);
     }
-    dialog form > small { color: var(--content); font-size: 14px; }
+    dialog form > small { color: var(--content); font-size: var(--text-panel); }
     @media (max-width: 580px) {
         .library header button { white-space: normal; }
         .library .resource { flex: 1 1 160px; }

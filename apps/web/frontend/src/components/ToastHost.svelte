@@ -118,7 +118,7 @@
         border-radius: 999px;
         background: transparent;
         color: var(--muted);
-        font-size: 16px;
+        font-size: 1rem;
         line-height: 1;
         flex: none;
     }

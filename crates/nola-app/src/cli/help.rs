@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Help of the command line. One table lists every command, what it does and
+//! how it is called. The overview, the help of one command and the hint for a
+//! mistyped name are made from it.
+
+use std::io::IsTerminal;
+
+use crate::tui::i18n::{slash_commands, TuiLocale};
+
+type Text = [&'static str; 9];
+
+struct Command {
+    name: &'static str,
+    /// Other names for the same command.
+    aliases: &'static [&'static str],
+    text: Text,
+    usage: &'static [&'static str],
+}
+
+const GROUPS: &[(Text, &[Command])] = &[
+    (["Chat and tasks", "对话与任务", "對話與任務", "会話とタスク", "대화 및 작업", "Chat und Aufgaben", "Chat y tareas", "Discussion et tâches", "Чат и задачи"], &[
+        Command { name: "tui", aliases: &["resume", "chat"], text: ["Open the terminal interface (same as `nola`)", "打开终端界面（等同于 nola）", "開啟終端介面（等同於 nola）", "ターミナル画面を開く（nola と同じ）", "터미널 화면 열기 (nola 와 동일)", "Terminaloberfläche öffnen (wie `nola`)", "Abrir la interfaz de terminal (igual que `nola`)", "Ouvrir l’interface du terminal (comme `nola`)", "Открыть интерфейс терминала (как `nola`)"],
+            usage: &["nola tui [--resume] [--session <id>] [-m <model>]"] },
+        Command { name: "run", aliases: &["ask", "exec"], text: ["Run one task and print the reply", "执行一次任务并输出回复", "執行一次任務並輸出回覆", "タスクを一度実行して回答を出力", "작업을 한 번 실행하고 답변 출력", "Eine Aufgabe ausführen und die Antwort ausgeben", "Ejecutar una tarea y mostrar la respuesta", "Exécuter une tâche et afficher la réponse", "Выполнить одну задачу и вывести ответ"],
+            usage: &["nola run \"<task>\" [--session <id> | --continue] [-m <model>] [--reasoning-effort <level>]", "nola run \"<task>\" [--json | --json-schema <file>] [--output <file>]", "nola run \"<task>\" [--no-tools] [--max-steps <n>] [--allowed-dir <dir>] [--yes]"] },
+        Command { name: "sessions", aliases: &["session", "history"], text: ["Find, show, delete or back up chats", "查找、查看、删除或备份会话", "尋找、檢視、刪除或備份工作階段", "会話の検索・表示・削除・バックアップ", "대화 검색, 보기, 삭제, 백업", "Chats suchen, anzeigen, löschen oder sichern", "Buscar, ver, borrar o respaldar chats", "Rechercher, afficher, supprimer ou sauvegarder", "Поиск, просмотр, удаление и копия чатов"],
+            usage: &["nola sessions [list] [--limit <n>] [-q <text>] [-w [dir]] [--all]", "nola sessions show <id>", "nola sessions delete <id>", "nola sessions backup <file>"] },
+        Command { name: "memory", aliases: &["memories"], text: ["List and change what Nola remembers", "查看和修改记忆", "檢視和修改記憶", "記憶の一覧と変更", "기억 보기 및 변경", "Erinnerungen ansehen und ändern", "Ver y cambiar lo que recuerda Nola", "Voir et modifier la mémoire", "Просмотр и изменение памяти"],
+            usage: &["nola memory [list]", "nola memory add --title <title> --content <text> [--summary <text>] [--kind <kind>] [--scope <scope>] [--tags <a,b>]", "nola memory revise <id> [--title <title>] [--content <text>] …", "nola memory delete <id>"] },
+        Command { name: "scheduler", aliases: &["schedule", "automation", "automations", "cron"], text: ["List automations and run the due ones", "查看自动化并执行到期任务", "檢視自動化並執行到期任務", "自動化の一覧と期限到来分の実行", "자동화 보기 및 예정 작업 실행", "Automationen anzeigen und fällige starten", "Ver automatizaciones y ejecutar las pendientes", "Voir les automatisations et lancer celles dues", "Автоматизации: список и запуск"],
+            usage: &["nola scheduler [list | tick | run]"] },
+    ]),
+    (["Models and extensions", "模型与扩展", "模型與擴充", "モデルと拡張", "모델 및 확장", "Modelle und Erweiterungen", "Modelos y extensiones", "Modèles et extensions", "Модели и расширения"], &[
+        Command { name: "model", aliases: &["models", "provider", "providers"], text: ["Connect, test and choose models", "连接、测试和选择模型", "連接、測試和選擇模型", "モデルの接続・テスト・選択", "모델 연결, 테스트, 선택", "Modelle verbinden, testen und wählen", "Conectar, probar y elegir modelos", "Connecter, tester et choisir les modèles", "Подключение, проверка и выбор моделей"],
+            usage: &["nola model [list | connections | discover | configure | import | probe | apply-config | stop | local | acquire]"] },
+        Command { name: "config", aliases: &["settings"], text: ["Check, edit or apply the configuration file", "检查、编辑或应用配置文件", "檢查、編輯或套用設定檔", "設定ファイルの確認・編集・適用", "구성 파일 확인, 편집, 적용", "Konfigurationsdatei prüfen, bearbeiten, anwenden", "Revisar, editar o aplicar la configuración", "Vérifier, modifier ou appliquer la configuration", "Проверка, правка и применение настроек"],
+            usage: &["nola config", "nola config init [--force]", "nola config check [path]", "nola config apply [path] [--dry-run]", "nola config edit [path]", "nola config example"] },
+        Command { name: "plugin", aliases: &["plugins", "extension", "extensions"], text: ["Install and manage plugins", "安装和管理插件", "安裝和管理外掛", "プラグインの導入と管理", "플러그인 설치 및 관리", "Plugins installieren und verwalten", "Instalar y gestionar complementos", "Installer et gérer les extensions", "Установка и управление плагинами"],
+            usage: &["nola plugin [list]", "nola plugin install <package | repository | path> [--id <id>] [--version <version>] [--entry <path>]", "nola plugin <enable | disable | remove> <id>"] },
+        Command { name: "channel", aliases: &["channels", "gateway"], text: ["Chat with Nola from Telegram, Feishu or Weixin", "通过 Telegram、飞书或微信与 Nola 对话", "透過 Telegram、飛書或微信與 Nola 對話", "Telegram・Feishu・Weixin から Nola と会話", "Telegram, Feishu, Weixin 에서 Nola 와 대화", "Mit Nola über Telegram, Feishu oder Weixin chatten", "Hablar con Nola desde Telegram, Feishu o Weixin", "Parler à Nola depuis Telegram, Feishu ou Weixin", "Чат с Nola из Telegram, Feishu или Weixin"],
+            usage: &["nola channel [list]", "nola channel add <telegram | feishu | weixin> …", "nola channel approve <id> <code>", "nola channel remove <id>", "nola channel run"] },
+        Command { name: "mcp-serve", aliases: &["mcp"], text: ["Offer the tools of Nola to other programs over MCP", "通过 MCP 向其他程序提供 Nola 的工具", "透過 MCP 向其他程式提供 Nola 的工具", "MCP で Nola のツールを他のプログラムに提供", "MCP 로 다른 프로그램에 Nola 도구 제공", "Werkzeuge von Nola über MCP bereitstellen", "Ofrecer las herramientas de Nola por MCP", "Fournir les outils de Nola via MCP", "Инструменты Nola для других программ по MCP"],
+            usage: &["nola mcp-serve"] },
+    ]),
+    (["Agents and computers", "智能体与电脑", "智慧體與電腦", "エージェントとコンピューター", "에이전트 및 컴퓨터", "Agenten und Computer", "Agentes y equipos", "Agents et ordinateurs", "Агенты и компьютеры"], &[
+        Command { name: "agent", aliases: &["agents", "bot", "bots", "expert", "experts"], text: ["Bots, experts and their work", "Bot、专家及其工作", "Bot、專家及其工作", "Bot・エキスパートとその作業", "봇, 전문가 및 작업", "Bots, Experten und ihre Arbeit", "Bots, expertos y su trabajo", "Bots, experts et leur travail", "Боты, эксперты и их работа"],
+            usage: &["nola agent [status | bots | experts | templates | rooms | orch] [--json]", "nola agent room-show <id>", "nola agent room-create --name <name> [--experts <id1,id2>] [--workspace <dir>]", "nola agent <orch-diff | orch-cancel> <id>"] },
+        Command { name: "room", aliases: &["rooms"], text: ["Rooms in which experts work together", "专家协作房间", "專家協作房間", "エキスパートの共同作業ルーム", "전문가 협업 룸", "Räume, in denen Experten zusammenarbeiten", "Salas donde colaboran los expertos", "Salons où les experts collaborent", "Комнаты совместной работы экспертов"],
+            usage: &["nola room [list] [--json]", "nola room show <id>", "nola room create --name <name>"] },
+        Command { name: "orch", aliases: &["orchestrate"], text: ["Runs of external coding agents", "外部编码智能体的运行记录", "外部編碼智慧體的執行記錄", "外部コーディングエージェントの実行", "외부 코딩 에이전트 실행", "Läufe externer Coding-Agenten", "Ejecuciones de agentes externos", "Exécutions d’agents de code externes", "Запуски внешних агентов"],
+            usage: &["nola orch [runs] [--json]", "nola orch diff <work_id>", "nola orch cancel <run_id>"] },
+        Command { name: "web", aliases: &["ui"], text: ["Start the web interface", "启动 Web 界面", "啟動 Web 介面", "Web 画面を起動", "웹 화면 시작", "Weboberfläche starten", "Iniciar la interfaz web", "Démarrer l’interface web", "Запустить веб-интерфейс"],
+            usage: &["nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]"] },
+        Command { name: "server", aliases: &["serve", "daemon"], text: ["Run Nola as a service", "以服务方式运行 Nola", "以服務方式執行 Nola", "Nola をサービスとして実行", "Nola 를 서비스로 실행", "Nola als Dienst ausführen", "Ejecutar Nola como servicio", "Exécuter Nola comme service", "Запустить Nola как службу"],
+            usage: &["nola server [--host 127.0.0.1] [--port 5001] [--json]"] },
+        Command { name: "relay", aliases: &["pair"], text: ["Reach this computer from other networks", "从其他网络访问这台电脑", "從其他網路存取這台電腦", "別のネットワークからこの PC に接続", "다른 네트워크에서 이 컴퓨터에 연결", "Diesen Computer aus anderen Netzen erreichen", "Acceder a este equipo desde otras redes", "Joindre cet ordinateur depuis un autre réseau", "Доступ к этому компьютеру из других сетей"],
+            usage: &["nola relay [status]", "nola relay enable [--relays <urls>]", "nola relay disable", "nola relay pair [--role mobile|worker] [--os auto|windows|macos|linux] [--ttl <seconds>]", "nola relay revoke <id> | --rotate-room", "nola relay connect --stdin [--port <n>]", "nola relay account <challenge>"] },
+        Command { name: "verify", aliases: &["nodes", "node"], text: ["Test on other computers", "在其他电脑上验证", "在其他電腦上驗證", "他のコンピューターで検証", "다른 컴퓨터에서 검증", "Auf anderen Computern prüfen", "Comprobar en otros equipos", "Vérifier sur d’autres ordinateurs", "Проверка на других компьютерах"],
+            usage: &["nola verify [nodes] [--json]", "nola verify runs [--conversation <id>] [--limit <n>] [--json]", "nola verify show <run_id>", "nola verify cancel <run_id>", "nola verify pair [--relay | --lan] [--os auto|windows|macos|linux] [--cap default|gui|headless]", "                 [--model-source host|worker|delegated] [--name <id>] [--host <ip:port>]"] },
+        Command { name: "worker", aliases: &["workers"], text: ["Let another Nola use this computer", "让另一台 Nola 使用这台电脑", "讓另一台 Nola 使用這台電腦", "別の Nola にこの PC を使わせる", "다른 Nola 가 이 컴퓨터를 사용하도록 허용", "Diesen Computer einem anderen Nola überlassen", "Prestar este equipo a otro Nola", "Prêter cet ordinateur à un autre Nola", "Отдать компьютер другому Nola"],
+            usage: &["nola worker --host <url> --token <nola_wrk_…> [--cap <cap>] [--slots <n>]", "nola worker --relay-stdin"] },
+    ]),
+    (["Nola itself", "Nola 本身", "Nola 本身", "Nola 本体", "Nola 자체", "Nola selbst", "Nola", "Nola", "Nola"], &[
+        Command { name: "update", aliases: &["upgrade"], text: ["Look for a new version", "检查新版本", "檢查新版本", "新しいバージョンを確認", "새 버전 확인", "Nach einer neuen Version suchen", "Buscar una versión nueva", "Rechercher une nouvelle version", "Проверить обновления"],
+            usage: &["nola update [check [manifest_url]]", "nola update download <dir>"] },
+        Command { name: "version", aliases: &[], text: ["Show the version", "显示版本", "顯示版本", "バージョンを表示", "버전 표시", "Version anzeigen", "Mostrar la versión", "Afficher la version", "Показать версию"],
+            usage: &["nola version [--json]"] },
+        Command { name: "help", aliases: &["man"], text: ["Show the help of a command", "查看某个命令的帮助", "檢視某個命令的說明", "コマンドのヘルプを表示", "명령어 도움말 표시", "Hilfe zu einem Befehl anzeigen", "Mostrar la ayuda de un comando", "Afficher l’aide d’une commande", "Справка по команде"],
+            usage: &["nola help [command]"] },
+    ]),
+];
+
+const OPTIONS: &[(&str, Text)] = &[
+    ("-m, --model <id>", ["Model for this run", "本次使用的模型", "本次使用的模型", "使用するモデル", "이번에 사용할 모델", "Modell für diesen Lauf", "Modelo para esta ejecución", "Modèle pour cette exécution", "Модель для этого запуска"]),
+    ("-r, --resume", ["Continue the last chat of this folder", "继续当前目录的上次会话", "繼續目前目錄的上次工作階段", "このフォルダーの前回の会話を続ける", "이 폴더의 마지막 대화 계속", "Letzten Chat dieses Ordners fortsetzen", "Continuar el último chat de esta carpeta", "Reprendre la dernière discussion du dossier", "Продолжить последний чат этой папки"]),
+    ("--session <id>", ["Continue one chat", "继续指定会话", "繼續指定工作階段", "指定した会話を続ける", "지정한 대화 계속", "Einen bestimmten Chat fortsetzen", "Continuar un chat concreto", "Reprendre une discussion précise", "Продолжить указанный чат"]),
+    ("-C, --project <dir>", ["Folder to work in", "工作目录", "工作目錄", "作業フォルダー", "작업 폴더", "Arbeitsordner", "Carpeta de trabajo", "Dossier de travail", "Рабочая папка"]),
+    ("--permission-profile <mode>", ["workspace_auto, cautious or allow_all", "权限模式：workspace_auto、cautious 或 allow_all", "權限模式：workspace_auto、cautious 或 allow_all", "権限モード：workspace_auto・cautious・allow_all", "권한 모드: workspace_auto, cautious, allow_all", "Berechtigungen: workspace_auto, cautious oder allow_all", "Permisos: workspace_auto, cautious o allow_all", "Permissions : workspace_auto, cautious ou allow_all", "Разрешения: workspace_auto, cautious или allow_all"]),
+    ("--lang <code>", ["Language of the interface", "界面语言", "介面語言", "表示言語", "화면 언어", "Sprache der Oberfläche", "Idioma de la interfaz", "Langue de l’interface", "Язык интерфейса"]),
+    ("--db <file>", ["Database file", "数据库文件", "資料庫檔案", "データベースファイル", "데이터베이스 파일", "Datenbankdatei", "Archivo de base de datos", "Fichier de base de données", "Файл базы данных"]),
+    ("--json", ["Output for programs", "输出供程序读取的 JSON", "輸出供程式讀取的 JSON", "プログラム向けの JSON 出力", "프로그램용 JSON 출력", "Ausgabe für Programme", "Salida para programas", "Sortie pour les programmes", "Вывод для программ"]),
+];
+
+fn commands() -> impl Iterator<Item = &'static Command> { GROUPS.iter().flat_map(|(_, commands)| commands.iter()) }
+
+fn find(name: &str) -> Option<&'static Command> { commands().find(|c| c.name == name || c.aliases.contains(&name)) }
+
+/// Bold and dim text on a terminal, plain text elsewhere.
+fn style(code: &str, text: &str) -> String {
+    let styled = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    if styled { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_owned() }
+}
+
+pub(super) fn overview(locale: TuiLocale) -> String {
+    let tagline = locale.pick([
+        "Your local-first AI assistant", "本地优先的 AI 助理", "本地優先的 AI 助理", "ローカルファーストの AI アシスタント", "로컬 우선 AI 비서",
+        "Dein lokaler KI-Assistent", "Tu asistente de IA local", "Votre assistant IA local", "Локальный ИИ-помощник",
+    ]);
+    let start = locale.pick([
+        "Open the terminal interface", "打开终端界面", "開啟終端介面", "ターミナル画面を開く", "터미널 화면 열기",
+        "Terminaloberfläche öffnen", "Abrir la interfaz de terminal", "Ouvrir l’interface du terminal", "Открыть интерфейс терминала",
+    ]);
+    let options = locale.pick(["Options", "选项", "選項", "オプション", "옵션", "Optionen", "Opciones", "Options", "Параметры"]);
+    let more = locale.pick([
+        "Details of a command: nola help <command>", "查看命令详情：nola help <命令>", "檢視命令詳情：nola help <命令>", "コマンドの詳細：nola help <コマンド>",
+        "명령어 자세히 보기: nola help <명령어>", "Mehr zu einem Befehl: nola help <Befehl>", "Detalles de un comando: nola help <comando>",
+        "Détails d’une commande : nola help <commande>", "Подробнее о команде: nola help <команда>",
+    ]);
+    let row = |name: &str, width: usize, text: &str| format!("  {}{}  {text}\n", style("36", name), " ".repeat(width.saturating_sub(name.len())));
+    let mut out = format!("{} · {tagline}\n\n{}", style("1", "Nola"), row("nola", 10, start));
+    for (title, commands) in GROUPS {
+        out.push_str(&format!("\n{}\n", style("1", locale.pick(*title))));
+        for command in *commands { out.push_str(&row(command.name, 10, locale.pick(command.text))); }
+    }
+    out.push_str(&format!("\n{}\n", style("1", options)));
+    for (name, text) in OPTIONS { out.push_str(&row(name, 27, locale.pick(*text))); }
+    out.push_str(&format!("\n{}\n", style("2", more)));
+    out
+}
+
+pub(super) fn command(name: &str, locale: TuiLocale) -> Option<String> {
+    let command = find(name)?;
+    let usage: String = command.usage.iter().map(|line| format!("  {line}\n")).collect();
+    Some(format!("{}\n\n{usage}", locale.pick(command.text)))
+}
+
+/// What to say about a command that does not exist.
+pub(super) fn unknown(name: &str, locale: TuiLocale) -> String {
+    let unknown = locale.fmt([
+        "Unknown command '{0}'.", "没有「{0}」这个命令。", "沒有「{0}」這個命令。", "「{0}」というコマンドはありません。", "'{0}' 명령어가 없습니다.",
+        "Unbekannter Befehl „{0}“.", "Comando desconocido «{0}».", "Commande inconnue « {0} ».", "Неизвестная команда «{0}».",
+    ], &[("{0}", name)]);
+    let lower = name.to_ascii_lowercase();
+    let near = find(&lower).or_else(|| commands().filter(|c| distance(c.name, &lower) <= 2).min_by_key(|c| distance(c.name, &lower)));
+    let hint = if slash_commands().any(|slash| slash[1..] == lower) && find(&lower).is_none() {
+        locale.fmt([
+            "Open `nola` and type /{0}.", "请运行 nola，然后输入 /{0}。", "請執行 nola，然後輸入 /{0}。", "nola を開いて /{0} と入力してください。", "nola 를 열고 /{0} 를 입력하세요.",
+            "Öffne `nola` und gib /{0} ein.", "Abre `nola` y escribe /{0}.", "Ouvrez `nola` et tapez /{0}.", "Откройте `nola` и введите /{0}.",
+        ], &[("{0}", &lower)])
+    } else if let Some(command) = near {
+        locale.fmt([
+            "Did you mean `nola {0}`?", "你要找的是 nola {0} 吗？", "你要找的是 nola {0} 嗎？", "nola {0} のことですか？", "nola {0} 을(를) 찾으셨나요?",
+            "Meintest du `nola {0}`?", "¿Querías decir `nola {0}`?", "Vouliez-vous dire `nola {0}` ?", "Возможно, вы имели в виду `nola {0}`?",
+        ], &[("{0}", command.name)])
+    } else {
+        locale.pick([
+            "To give Nola a task, run: nola run \"<task>\"", "要交给 Nola 任务，请运行：nola run \"<任务>\"", "要交給 Nola 任務，請執行：nola run \"<任務>\"", "Nola に頼むには：nola run \"<タスク>\"",
+            "Nola 에게 작업을 맡기려면: nola run \"<작업>\"", "Für eine Aufgabe: nola run \"<Aufgabe>\"", "Para darle una tarea: nola run \"<tarea>\"",
+            "Pour confier une tâche : nola run \"<tâche>\"", "Чтобы дать задачу: nola run \"<задача>\"",
+        ]).to_owned()
+    };
+    let all = locale.pick(["All commands: nola --help", "全部命令：nola --help", "全部命令：nola --help", "すべてのコマンド：nola --help", "모든 명령어: nola --help",
+        "Alle Befehle: nola --help", "Todos los comandos: nola --help", "Toutes les commandes : nola --help", "Все команды: nola --help"]);
+    let gap = if unknown.ends_with('。') { "" } else { " " };
+    format!("{unknown}{gap}{hint}\n{all}")
+}
+
+/// Letters to add, remove or change to get from one word to the other.
+fn distance(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.bytes().enumerate() {
+        let mut corner = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.bytes().enumerate() {
+            let next = (corner + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = std::mem::replace(&mut row[j + 1], next);
+        }
+    }
+    row[b.len()]
+}

@@ -14,14 +14,14 @@ enum IOSConversationWorkDestination: String, CaseIterable, Identifiable {
         case .execution: String(localized: "work.tools.execution")
         }
     }
-    var iconAsset: String {
+    var concept: NolaConcept {
         switch self {
-        case .progress: "nola-progress"
-        case .goals: "nola-goal"
-        case .resources: "nola-folder"
-        case .context: "nola-overview"
-        case .experts: "nola-person"
-        case .execution: "nola-execution"
+        case .progress: .tasks
+        case .goals: .goals
+        case .resources: .artifacts
+        case .context: .context
+        case .experts: .experts
+        case .execution: .diagnostics
         }
     }
 }
@@ -88,7 +88,7 @@ struct IOSConversationWorkTools: View {
                         if destination != nil {
                             NavigationLink(value: item) {
                                 HStack(spacing: 12) {
-                                    Image(item.iconAsset).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22).accessibilityHidden(true)
+                                    item.concept.image.frame(width: 22, height: 22).accessibilityHidden(true)
                                     Text(item.title).foregroundStyle(.primary)
                                     Spacer(minLength: 8)
                                 }
@@ -99,7 +99,7 @@ struct IOSConversationWorkTools: View {
                         } else {
                             Button { select?(item) } label: {
                                 HStack(spacing: 12) {
-                                    Image(item.iconAsset).renderingMode(.template).resizable().scaledToFit().frame(width: 22, height: 22).accessibilityHidden(true)
+                                    item.concept.image.frame(width: 22, height: 22).accessibilityHidden(true)
                                     Text(item.title).foregroundStyle(.primary)
                                     Spacer(minLength: 8)
                                     Image("nola-chevron").renderingMode(.template).resizable().scaledToFit().frame(width: 14, height: 14).foregroundStyle(.tertiary)

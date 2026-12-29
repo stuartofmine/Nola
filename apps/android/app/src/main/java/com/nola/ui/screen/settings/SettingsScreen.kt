@@ -55,6 +55,7 @@ import com.nola.ui.screen.models.SubagentRoutingSection
 import com.nola.ui.screen.models.subagentRoutingUsesHost
 import com.nola.ui.screen.models.buildSubagentRoutingModelOptions
 import com.nola.ui.screen.notifications.NotificationCenterScreen
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
 import com.nola.util.DiagnosticLevel
@@ -283,19 +284,19 @@ internal fun SettingsContent(
             if (activeDetail == null) {
                 NolaRootPageTitle(stringResource(R.string.settings_title))
                 NolaGroup(stringResource(R.string.settings_group_preferences)) {
-                    IMSettingsRow(R.drawable.nola_settings, R.string.settings_general) { detailSection = "general" }
+                    IMSettingsRow(NolaConcepts.Settings, R.string.settings_general) { detailSection = "general" }
                 }
                 NolaGroup(stringResource(R.string.settings_group_connections)) {
-                    IMSettingsRow(NolaIcons.Bot, rememberBotEditorStrings()("title")) { detailSection = "bots" }
+                    IMSettingsRow(NolaConcepts.Bots, rememberBotEditorStrings()("title")) { detailSection = "bots" }
                     NolaGroupDivider(inset = 50.dp)
-                    IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
+                    IMSettingsRow(NolaConcepts.Experts, R.string.chat_experts, onOpenExperts)
                     NolaGroupDivider(inset = 50.dp)
-                    IMSettingsRow(NolaIcons.Puzzle, R.string.settings_capabilities, onOpenIntelligence)
+                    IMSettingsRow(NolaConcepts.Capabilities, R.string.settings_capabilities, onOpenIntelligence)
                 }
                 NolaGroup(stringResource(R.string.settings_group_security)) {
-                    IMSettingsRow(NolaIcons.Shield, R.string.settings_permissions_and_data) { detailSection = "privacy" }
+                    IMSettingsRow(NolaConcepts.Permissions, R.string.settings_permissions_and_data) { detailSection = "privacy" }
                     NolaGroupDivider(inset = 50.dp)
-                    IMSettingsRow(NolaIcons.Info, R.string.settings_about) { detailSection = "about" }
+                    IMSettingsRow(NolaConcepts.About, R.string.settings_about) { detailSection = "about" }
                 }
                 return@SettingsPage
             }
@@ -382,7 +383,7 @@ internal fun SettingsContent(
                     SoftwareUpdateControls()
                     NolaGroupDivider()
                     var showLogsDialog by rememberSaveable { mutableStateOf(false) }
-                    SettingsNavRow(stringResource(R.string.settings_diagnostic_logs), icon = NolaIcons.File) { showLogsDialog = true }
+                    SettingsNavRow(stringResource(R.string.settings_diagnostic_logs), icon = NolaConcepts.Diagnostics) { showLogsDialog = true }
                     NolaGroupDivider()
                     if (showLogsDialog) DiagnosticLogsDialog { showLogsDialog = false }
                     SettingsCopyRow(stringResource(R.string.settings_client_uuid), state.clientUuid.ifBlank { stringResource(R.string.settings_generating) }, state.clientUuid.isNotBlank()) {
@@ -782,12 +783,12 @@ internal const val SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG = "settings_notific
 @Composable
 internal fun SettingsNotificationsCard(onNotifications: () -> Unit, onNotificationSettings: () -> Unit, notificationsAllowed: Boolean) {
     NolaGroup {
-        SettingsNavRow(stringResource(R.string.notifications_title), icon = NolaIcons.Bell, modifier = Modifier.testTag(SETTINGS_NOTIFICATION_CENTER_TEST_TAG), onClick = onNotifications)
+        SettingsNavRow(stringResource(R.string.notifications_title), icon = NolaConcepts.Notifications, modifier = Modifier.testTag(SETTINGS_NOTIFICATION_CENTER_TEST_TAG), onClick = onNotifications)
         NolaGroupDivider(inset = 50.dp)
         SettingsNavRow(
             stringResource(R.string.settings_notification_permissions),
             description = stringResource(if (notificationsAllowed) R.string.settings_notification_permissions_allowed else R.string.settings_notification_permissions_blocked),
-            icon = NolaIcons.Settings,
+            icon = NolaConcepts.Permissions,
             modifier = Modifier.testTag(SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG), onClick = onNotificationSettings,
         )
     }

@@ -212,7 +212,7 @@
     .subagent-routing-settings-card { container: routing / inline-size; gap: 10px; padding: 16px; }
     .routing-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .routing-head h2 { margin: 0; }
-    .routing-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .routing-meta { display: flex; align-items: center; gap: 8px; font-size: var(--text-caption); }
     .routing-pill { padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--muted); font-variant-numeric: tabular-nums; }
     .routing-saved { color: var(--success, #16a34a); font-weight: 550; }
     .routing-grid { display: grid; grid-template-columns: minmax(0, 1fr); }

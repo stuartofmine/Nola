@@ -282,19 +282,19 @@
     .goal, form, label, .detail { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
     .goal {
         border: 1px solid var(--border); background: var(--surface); color: var(--content);
-        border-radius: var(--radius-card); padding: 14px; font-size: 13px; line-height: 1.45;
+        border-radius: var(--radius-card); padding: 14px; font-size: var(--text-detail); line-height: 1.45;
         overflow-wrap: anywhere; box-sizing: border-box;
     }
     h3, h4, p, ul { margin: 0; }
-    h3, h4, summary { font-size: 12px; font-weight: 600; }
+    h3, h4, summary { font-size: var(--text-caption); font-weight: 600; }
     .heading, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
     .heading .link { margin-inline-start: auto; }
-    .badge, .muted, label, h4, summary { color: var(--content-muted); font-size: 12px; }
+    .badge, .muted, label, h4, summary { color: var(--content-muted); font-size: var(--text-caption); }
     .badge { padding: 2px 8px; border-radius: 999px; background: var(--surface-subtle); }
     .goal[data-status="completed"] .badge { color: var(--success); }
     .goal[data-status="failed"] .badge, [role="alert"], button.danger { color: var(--danger); }
     .question { background: var(--surface-subtle); border-radius: 10px; padding: 9px 12px; }
-    strong { font-size: 14px; line-height: 1.42; }
+    strong { font-size: var(--text-panel); line-height: 1.42; }
     p, li { white-space: pre-wrap; }
     ul { padding-inline-start: 18px; }
     .detail { border-top: 1px solid var(--border); padding-top: 10px; }
@@ -304,14 +304,14 @@
         box-sizing: border-box; font: inherit; color: inherit; background: var(--surface);
         border-radius: 9px; border: 1px solid var(--border); min-width: 0; max-width: 100%;
     }
-    button { padding: 5px 10px; min-height: 32px; font-size: 12px; font-weight: 550; cursor: pointer; }
+    button { padding: 5px 10px; min-height: 32px; font-size: var(--text-caption); font-weight: 550; cursor: pointer; }
     button.link { padding-inline: 4px; border: 0; background: transparent; }
-    input, textarea { font-size: 13px; width: 100%; padding: 8px 10px; color: var(--content); resize: vertical; }
+    input, textarea { font-size: var(--text-detail); width: 100%; padding: 8px 10px; color: var(--content); resize: vertical; }
     button.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
     button:disabled { cursor: default; opacity: .56; }
     :is(button, input, textarea, summary):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     @media (hover: hover) { button:not(:disabled):not(.primary):hover { background: var(--surface-subtle); } }
-    @media (pointer: coarse) { button, input { min-height: 44px; } input, textarea { font-size: 16px; } }
+    @media (pointer: coarse) { button, input { min-height: 44px; } input, textarea { font-size: max(16px, 1rem); } }
     button { transition: background-color 130ms, transform 130ms; }
     button:not(:disabled):active { transform: scale(.97); }
     form { animation: reveal 150ms ease-out; }

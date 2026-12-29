@@ -35,7 +35,7 @@
     .compact-actions { flex: none; }
     .compact-actions > summary {
         box-sizing: border-box; width: var(--control-hit-size); height: var(--control-hit-size);
-        justify-content: center; padding: 0; font-size: 18px; line-height: 1;
+        justify-content: center; padding: 0; font-size: 1.125rem; line-height: 1;
     }
     .disclosed-actions[popover] {
         position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow: auto;

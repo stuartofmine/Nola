@@ -261,7 +261,8 @@ fn real_agent_memory_reaches_native_profile_e2e() {
 }
 
 /// Built-in experts read in the user's language in every client, until the user writes
-/// their own text. The saved name, which mentions use, never changes by itself.
+/// their own text. The saved name, which mentions use, never changes by itself, and an
+/// edited expert stays where it was in the list.
 #[test]
 fn real_builtin_expert_translations_reach_web_and_native_e2e() {
     let app = App::new();
@@ -272,8 +273,15 @@ fn real_builtin_expert_translations_reach_web_and_native_e2e() {
     let phone = |payload: &Value| find(&payload["agents"]);
     let web = || find(&app.web(Method::GET, "/api/agent-rooms", Value::Null)["experts"]);
 
+    let order = || {
+        let ids = |rows: &Value| rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        (ids(&directory()["agents"]), ids(&app.web(Method::GET, "/api/agent-rooms", Value::Null)["experts"]))
+    };
+
     let before = directory();
     let (seen, page) = (phone(&before), web());
+    let placed = order();
+    assert!(placed.0 == placed.1 && placed.0.is_sorted(), "{placed:?}");
     let chinese = seen["localized"]["name"]["zh-Hans"].as_str().unwrap_or_else(|| panic!("{seen}"));
     assert_ne!(chinese, seen["name"].as_str().unwrap(), "{seen}");
     assert_eq!((&seen["name"], &seen["localized"]), (&page["name"], &page["localized"]));
@@ -286,9 +294,11 @@ fn real_builtin_expert_translations_reach_web_and_native_e2e() {
         assert_eq!(expert["name"], "Lin", "{expert}");
         assert!(expert["localized"]["name"].is_null() && expert["localized"]["description"].is_object(), "{expert}");
     }
+    assert_eq!(order(), placed);
 }
 
-/// Built-in skill summaries are translated once, in Core. Text the user wrote is never replaced.
+/// Built-in skill summaries are translated once, in Core. Text the user wrote is never replaced,
+/// and an edited skill stays where it was in the list.
 #[test]
 fn real_builtin_skill_summaries_come_from_core_e2e() {
     let app = App::new();
@@ -297,6 +307,10 @@ fn real_builtin_skill_summaries_come_from_core_e2e() {
     let web = || app.web(Method::GET, "/api/agent/settings?view=capabilities", Value::Null)["skills"].as_array().unwrap().iter()
         .find(|row| row["name"] == "debugging").unwrap().clone();
 
+    let order = || app.native("skill", json!({"command": {"type": "list_editors"}}))["skills"].as_array().unwrap().iter()
+        .map(|row| row["record"]["id"].clone()).collect::<Vec<_>>();
+
+    let placed = order();
     let (seen, page) = (phone(), web());
     let chinese = seen["localized"]["summary"]["zh-Hans"].as_str().unwrap_or_else(|| panic!("{seen}"));
     assert_ne!(chinese, seen["summary"].as_str().unwrap(), "{seen}");
@@ -308,6 +322,7 @@ fn real_builtin_skill_summaries_come_from_core_e2e() {
     let (seen, page) = (phone(), web());
     assert_eq!((&seen["summary"], &page["description"]), (&json!("How we debug here"), &json!("How we debug here")));
     assert!(seen["localized"].is_null() && page["localized"].is_null(), "{seen}\n{page}");
+    assert_eq!(order(), placed);
 }
 
 /// The Mac app ships Skills of its own. It hands Core their translations once, and a phone
@@ -333,4 +348,71 @@ fn real_app_supplied_skill_names_reach_every_client_e2e() {
     edited["summary"] = json!("Our house style");
     app.native("skill", json!({"command": {"type": "upsert", "record": edited}}));
     assert!(phone()["localized"].is_null() && web()["localized"].is_null(), "{}", phone());
+}
+
+/// Archiving on one device files the conversation away on all of them.
+#[test]
+fn real_archive_is_shared_by_web_native_and_phone_e2e() {
+    const DAY: i64 = 86_400_000;
+    let app = App::new();
+    let id = "7c1f0a52-3f0e-4d7e-9a53-2f4f5f2c9b10";
+    let old = nola_types::now_ms() - 30 * DAY;
+    app.store.upsert_session(&nola_types::Session {
+        id: id.into(), title: "Trip notes".into(), workspace_root: String::new(),
+        model_connection: None, model_id: None, created_at_ms: old, updated_at_ms: old,
+    }).unwrap();
+    let path = format!("/api/chat/conversations/{id}/configuration");
+    let web = || app.web(Method::GET, &path, Value::Null);
+    let native = || {
+        let rows = app.native("list_root_conversations", json!({"query": {"directory_only": true}}));
+        rows["conversations"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone()
+    };
+    let host = app.store.get_kv("host_id").unwrap().unwrap();
+    let phone = |fields: Value| {
+        let mut body = json!({"expected_host_id": host, "client_id": "phone", "conversation_id": id});
+        for (key, value) in fields.as_object().unwrap() { body[key] = value.clone(); }
+        app.web(Method::POST, &path, body)["result"].clone()
+    };
+    let shelf = |row: &Value| (row["isPinned"].as_bool().unwrap(), row["isArchived"].as_bool().unwrap());
+    let seen = || {
+        let page = phone(json!({"operation": "read", "pin_ids": [id]}));
+        let all = [shelf(&web()), shelf(&native()), shelf(&page["pins"][id])];
+        assert!(all.iter().all(|one| *one == all[0]), "clients disagree: {all:?}");
+        all[0]
+    };
+    let edit = |row: Value| row["configurationRevision"].clone();
+
+    // It went quiet long ago, so every list folds it away without being told to.
+    assert_eq!((seen(), web()["is_auto_archived"].clone()), ((false, false), json!(true)));
+
+    // Taking it out must hold: the waiting period starts again from now.
+    let before = native()["updated_at_ms"].clone();
+    let taken = app.native("patch_conversation_configuration", json!({"input": {"conversation_id": id,
+        "expected_revision": edit(web()), "patch_json": "{\"isArchived\":false}"}}));
+    assert_eq!((seen(), web()["is_auto_archived"].clone()), ((false, false), json!(false)));
+    assert!(native()["idleSinceMs"].as_i64().unwrap() > old + 29 * DAY);
+
+    // The Mac shows this answer, and its list carries the same fields.
+    let list = app.native("projection_snapshot", json!({"scope": {"type": "root_conversations"}}));
+    let row = &list["records"].as_array().unwrap().iter().find(|r| r["entity_id"] == id).unwrap()["payload"];
+    for field in ["isPinned", "isArchived", "idleSinceMs", "configurationRevision"] {
+        assert!(!row[field].is_null(), "{field} missing: {row}");
+        assert_eq!(row[field], taken["snapshot"][field], "{field}: {taken}");
+    }
+
+    // A phone files it away, a pin takes it back, and neither reorders the list.
+    let cursor = app.cursor();
+    let saved = phone(json!({"operation": "patch", "expected_revision": edit(web()), "isArchived": true}));
+    assert_eq!((shelf(&saved), seen()), ((false, true), (false, true)));
+    assert!(app.topics(&cursor).contains("conversations"));
+    app.web(Method::PATCH, &path, json!({"expectedRevision": edit(web()), "isPinned": true}));
+    assert_eq!(seen(), (true, false));
+    app.web(Method::PATCH, &path, json!({"expectedRevision": edit(web()), "isArchived": true}));
+    assert_eq!(seen(), (false, true));
+    assert_eq!(native()["updated_at_ms"], before);
+
+    // Writing in it again brings it back.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    app.store.append_event(id, "user_message", json!({"text": "hello"}), 100).unwrap();
+    assert_eq!(seen(), (false, false));
 }

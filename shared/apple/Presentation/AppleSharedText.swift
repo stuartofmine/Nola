@@ -139,7 +139,7 @@ struct AppleHostConnectionNotice: View {
     var body: some View {
         let text = AppleRelayText(locale)
         HStack(spacing: 8) {
-            Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange).accessibilityHidden(true)
+            Image(systemName: "wifi.exclamationmark").foregroundStyle(Color("NolaWarning")).accessibilityHidden(true)
             Text(reason ?? text("connections.host.offline")).font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -164,7 +164,7 @@ struct AppleHostConnectionNotice: View {
         }
         .buttonStyle(.plain)
         .padding(.leading, 12).padding(.trailing, 4).padding(.vertical, 2)
-        .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color("NolaWarning").opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.host.disconnected")
     }

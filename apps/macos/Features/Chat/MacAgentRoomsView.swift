@@ -253,7 +253,7 @@ struct MacUnifiedExpertTranscript: View {
             roomErrorSection
             resumableExpertSection
             if let error = workspace.expertResumeError {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(MacDesignColor.danger)
             }
             Color.clear.frame(height: 1).background { MacTranscriptLatestAnchor(controller: scrollController) }
         }
@@ -328,12 +328,12 @@ struct MacUnifiedExpertTranscript: View {
     private var roomErrorSection: some View {
         if let association = workspace.conversationAssociation {
             if let error = workspace.errors[association.roomID] {
-                Text(error).foregroundStyle(.red).textSelection(.enabled)
+                Text(error).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                     .accessibilityIdentifier("chat.expert-execution-error")
             }
             ForEach(workspace.pending[association.roomID] ?? []) { item in
                 if let failure = item.failure {
-                    Text(failure).foregroundStyle(.red)
+                    Text(failure).foregroundStyle(MacDesignColor.danger)
                     Button("Retry expert reply") { workspace.retry(item) }
                 }
             }
@@ -700,10 +700,10 @@ struct MacExpertDirectoryManagementView: View {
                         Divider()
                         VStack(alignment: .leading, spacing: 8) {
                             if let error = workspace.directoryError {
-                                Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                                Text(error).font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                             }
                             if let configurationError {
-                                Text(configurationError).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                                Text(configurationError).font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
                             }
                             HStack(spacing: 10) {
                                 if selected != nil {
@@ -718,7 +718,7 @@ struct MacExpertDirectoryManagementView: View {
                                 if hasUnsavedChanges && !isSaving {
                                     HStack(spacing: 5) {
                                         Circle()
-                                            .fill(Color.orange)
+                                            .fill(MacDesignColor.warning)
                                             .frame(width: 6, height: 6)
                                         Text(String(localized: "Unsaved changes", table: "ExpertLibrary"))
                                             .font(.caption)
@@ -1380,7 +1380,7 @@ private struct MacBotDirectory: View {
                                         if bot.isMobileAccessible {
                                             Image(systemName: "iphone")
                                                 .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(Color.green)
+                                                .foregroundStyle(MacDesignColor.success)
                                         }
                                     }
                                     Text(bot.description.isEmpty ? bot.workspace_path : bot.description)
@@ -1523,10 +1523,10 @@ struct MacBotsCenterView: View {
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
                                         .background(
-                                            (bot.isMobileAccessible ? Color.green : Color.secondary).opacity(0.16),
+                                            (bot.isMobileAccessible ? MacDesignColor.success : Color.secondary).opacity(0.16),
                                             in: Capsule()
                                         )
-                                        .foregroundStyle(bot.isMobileAccessible ? Color.green : .secondary)
+                                        .foregroundStyle(bot.isMobileAccessible ? MacDesignColor.success : .secondary)
                                     if conversationCount > 0 {
                                         Text(botCopy("chatsCount", ["n": String(conversationCount)]))
                                             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
@@ -1791,16 +1791,7 @@ struct MacBotsCenterView: View {
                                                     .foregroundStyle(.primary)
                                                 Picker(botCopy("executionEngine"), selection: $form.backend) {
                                                     Text("Nola (Default)").tag("")
-                                                    Text(verbatim: "Codex").tag("codex")
-                                                    Text(verbatim: "Claude Code").tag("claude_code")
-                                                    Text(verbatim: "Antigravity CLI").tag("antigravity")
-                                                    Text(verbatim: "OpenCode").tag("opencode")
-                                                    Text(verbatim: "DeepSeek Harness").tag("dsh")
-                                                    Text(verbatim: "Cursor Agent").tag("cursor_agent")
-                                                    Text(verbatim: "Kimi Code").tag("kimi_code")
-                                                    Text(verbatim: "Qwen Code").tag("qwen_code")
-                                                    Text(verbatim: "GitHub Copilot CLI").tag("copilot_cli")
-                                                    Text(verbatim: "Goose").tag("goose")
+                                                    ForEach(NolaExternalAgent.all) { Text(verbatim: $0.name).tag($0.id) }
                                                 }
                                                 .labelsHidden()
                                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1896,7 +1887,7 @@ struct MacBotsCenterView: View {
                             if activeDocDirty {
                                 Text(botCopy("unsaved"))
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(Color.orange)
+                                    .foregroundStyle(MacDesignColor.warning)
                                 Button(botCopy("revert")) {
                                     confirmRevert = true
                                 }

@@ -400,7 +400,7 @@ struct AddURLDataSourceSheet: View {
     }
 
     private var imapSecurityShieldBanner: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous)
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: "checkmark.shield.fill").font(.system(size: 18, weight: .semibold)).foregroundColor(DesignTokens.successColor).padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {

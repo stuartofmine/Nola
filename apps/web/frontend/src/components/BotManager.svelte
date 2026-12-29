@@ -11,6 +11,7 @@
     import { getV2ExecutionBackendsUsage, listV2ModelChoices, type V2ExecutionBackendUsageItem, type V2ModelChoice } from '../lib/v2Chat';
     import { slideTabs } from '../lib/slideTabs';
     import SearchField from './SearchField.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import BotCapabilities, { type Capabilities } from './BotCapabilities.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -672,14 +673,14 @@
     <header class="bot-header" class:first-bot={firstBot}>
         <div class="bot-title-group">
             {#if firstBot}
-                <span class="bot-start-icon" aria-hidden="true"><PrototypeIcon name="person" size={24} /></span>
-                <h2>{t($locale, 'shell.nav.bots')}</h2>
+                <span class="bot-start-icon" aria-hidden="true"><PrototypeIcon name={conceptIcons.bots} size={24} /></span>
+                <h2>{t($locale, 'botEditor.title')}</h2>
                 <p class="bot-subtitle">{t($locale, 'botEditor.summary')}</p>
             {:else if pageLocation.key}
                 <span class="bot-muted">{t($locale, 'botEditor.botCount', { n: bots.length })}</span>
             {:else}
                 <div class="bot-title-line">
-                    <h2>{t($locale, 'shell.nav.bots')}</h2>
+                    <h2>{t($locale, 'botEditor.title')}</h2>
                     <span class="bot-count-badge">{bots.length}</span>
                 </div>
                 <p class="bot-subtitle">
@@ -705,7 +706,7 @@
     </header>
 
     {#if showingDetail}
-        <button type="button" class="mobile-back bot-back" disabled={saving} onclick={backToList}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.nav.bots')}</button>
+        <button type="button" class="mobile-back bot-back" disabled={saving} onclick={backToList}><PrototypeIcon name="back" size={18} />{t($locale, 'botEditor.title')}</button>
     {/if}
     {#if notice}<p class="bot-notice" role="status">{notice}</p>{/if}
     {#if error}<p class="bot-error" role="alert">{error}</p>{/if}
@@ -879,7 +880,7 @@
                             </div>
                         </div>
                         <label class="bot-mobile-toggle-card">
-                            <input type="checkbox" bind:checked={formMobileAccessible} disabled={saving} />
+                            <input type="checkbox" role="switch" bind:checked={formMobileAccessible} disabled={saving} />
                             <span class="bot-mobile-toggle-copy">
                                 <strong>{t($locale, 'botEditor.allowMobileToggle')}</strong>
                                 <small>{t($locale, 'botEditor.allowMobileHint')}</small>
@@ -971,7 +972,7 @@
                                     </label>
                                 </div>
                                 <label class="bot-enabled-row">
-                                    <input type="checkbox" bind:checked={formEnabled} disabled={saving} />
+                                    <input type="checkbox" role="switch" bind:checked={formEnabled} disabled={saving} />
                                     <span>{t($locale, 'botEditor.enabled')}</span>
                                 </label>
                             </div>
@@ -1129,13 +1130,13 @@
 {/if}
 
 <style>
-    .bot-mgr { box-sizing: border-box; padding: clamp(12px, 2vw, 24px); max-width: 1380px; margin-inline: auto; container: bots / inline-size; display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
+    .bot-mgr { box-sizing: border-box; padding: clamp(12px, 2vw, 24px); max-width: var(--page-width); margin-inline: auto; container: bots / inline-size; display: flex; flex-direction: column; gap: 14px; width: 100%; min-width: 0; }
     .bot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 4px; }
     .bot-title-group { display: grid; gap: 2px; }
     .bot-title-line { display: flex; align-items: center; gap: 8px; }
-    .bot-title-group h2 { margin: 0; font-size: var(--text-title, 18px); letter-spacing: -0.02em; }
-    .bot-subtitle { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
-    .bot-count-badge { font-size: 13px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .bot-title-group h2 { margin: 0; font-size: var(--text-title); letter-spacing: -0.02em; }
+    .bot-subtitle { margin: 3px 0 0; font-size: var(--text-detail); color: var(--muted); }
+    .bot-count-badge { font-size: var(--text-detail); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
     .bot-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
     .bot-header-actions .primary { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
     .bot-header.first-bot {
@@ -1161,11 +1162,11 @@
     .bot-layout.single { grid-template-columns: minmax(0, 1fr); max-width: 880px; width: 100%; margin-inline: auto; }
     .bot-layout[hidden], .bot-sidebar[hidden] { display: none; }
     .bot-advanced { border: 0; border-radius: var(--field-radius); background: var(--glass-track-bg); }
-    .bot-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; font-size: 14px; font-weight: 600; cursor: pointer; user-select: none; overflow-wrap: anywhere; }
-    .bot-advanced-meta { font-size: 11.5px; font-weight: 450; color: var(--muted); }
+    .bot-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 10px 14px; font-size: var(--text-panel); font-weight: 600; cursor: pointer; user-select: none; overflow-wrap: anywhere; }
+    .bot-advanced-meta { font-size: var(--text-caption); font-weight: 450; color: var(--muted); }
     .bot-advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; }
-    .bot-enabled-row { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--content); cursor: pointer; min-height: var(--control-hit-size); }
-    .bot-notice, .bot-error { margin: 0; padding: 10px 14px; border-radius: 12px; font-size: 12.5px; }
+    .bot-enabled-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; padding-inline: 0; font-size: var(--text-panel); color: var(--content); cursor: pointer; min-height: var(--control-hit-size); }
+    .bot-notice, .bot-error { margin: 0; padding: 10px 14px; border-radius: 12px; font-size: var(--text-detail); }
     .bot-notice { background: var(--group-bg); color: var(--content); }
     .bot-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
     .bot-layout { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -1198,24 +1199,24 @@
         border-width: 0 1.75px 1.75px 0;
         transform: rotate(45deg);
     }
-    .bot-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 650; color: #fff; background: var(--bot-accent, var(--primary)); overflow: hidden; }
-    .bot-avatar.lg { width: 42px; height: 42px; border-radius: 50%; font-size: 16px; }
+    .bot-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: var(--text-detail); font-weight: 650; color: #fff; background: var(--bot-accent, var(--primary)); overflow: hidden; }
+    .bot-avatar.lg { width: 42px; height: 42px; border-radius: 50%; font-size: 1rem; }
     .bot-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .bot-avatar-upload-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
     .bot-item-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-    .bot-item-copy strong { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bot-item-copy small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bot-item-copy strong { font-size: var(--text-panel); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bot-item-copy small { font-size: var(--text-caption); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .bot-detail { display: flex; flex-direction: column; gap: 16px; padding: 18px; border-radius: var(--panel-radius); background: var(--surface); min-width: 0; }
     .bot-detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
     .bot-detail-title { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 180px; }
-    .bot-detail-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 16px; }
-    .bot-ws-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bot-detail-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 1rem; }
+    .bot-ws-path { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-micro); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .bot-tabs { align-self: flex-start; }
     .bot-form { display: flex; flex-direction: column; gap: 12px; }
     .bot-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-    .bot-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+    .bot-field { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: var(--text-panel); }
     .bot-field > span { font-weight: 550; color: var(--content); }
-    .bot-field :is(input, select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
+    .bot-field :is(input, select, textarea) { min-width: 0; width: 100%; padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border); background-color: var(--input-bg); color: var(--content); font-size: var(--text-panel); }
     .bot-field textarea {
         font-family: inherit;
         line-height: 1.5;
@@ -1243,44 +1244,43 @@
     .bot-form-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 6px; }
     .bot-doc-editor { display: flex; flex-direction: column; gap: 10px; }
     .bot-doc-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-    .bot-doc-hint { font-size: 14px; color: var(--content); line-height: 1.5; max-width: 65ch; }
+    .bot-doc-hint { font-size: var(--text-panel); color: var(--content); line-height: 1.5; max-width: 65ch; }
     .bot-doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .bot-dirty-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-weight: 600; }
-    .bot-md-area { width: 100%; min-height: 320px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; line-height: 1.55; resize: vertical; box-sizing: border-box; }
+    .bot-dirty-pill { font-size: var(--text-micro); padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-weight: 600; }
+    .bot-md-area { width: 100%; min-height: 320px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-detail); line-height: 1.55; resize: vertical; box-sizing: border-box; }
     .bot-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 16px; text-align: center; }
     .bot-detail-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .bot-scope-badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 550; color: var(--muted); background: var(--choice-bg); }
+    .bot-scope-badge { padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); font-weight: 550; color: var(--muted); background: var(--choice-bg); }
     .bot-scope-badge.mobile { background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); }
-    .bot-meta-pill { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .bot-meta-pill { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
     .tab-dirty-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: var(--warning); margin-inline-start: 5px; vertical-align: middle; }
-    .bot-doc-stats { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .bot-doc-stats { font-size: var(--text-micro); color: var(--muted); font-variant-numeric: tabular-nums; }
     .bot-recent-chats { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--hairline); }
-    .bot-recent-chats h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); text-wrap: balance; }
+    .bot-recent-chats h4 { margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--muted); text-wrap: balance; }
     .bot-recent-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 6px; }
-    .bot-recent-item { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 0; box-shadow: none; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: 13px; text-align: start; overflow-wrap: anywhere; }
+    .bot-recent-item { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 0; box-shadow: none; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: var(--text-detail); text-align: start; overflow-wrap: anywhere; }
     .bot-recent-item:hover:not(:disabled) { background: var(--row-hover); }
     .bot-recent-arrow { color: var(--muted); }
     .bot-filters { display: flex; flex-wrap: wrap; gap: 5px; }
-    .bot-filter-pill { max-width: 100%; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: var(--choice-bg); box-shadow: none; color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .bot-filter-pill { max-width: 100%; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; background: var(--choice-bg); box-shadow: none; color: var(--content); font-size: var(--text-detail); overflow-wrap: anywhere; }
     .bot-filter-pill.active, .bot-filter-pill.active:hover:not(:disabled) { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
     .bot-field .bot-model-missing, .bot-item-copy .bot-model-missing { color: var(--warning); }
     .bot-item-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-    .bot-mobile-badge { padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); flex: none; }
+    .bot-mobile-badge { padding: 1px 6px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); flex: none; }
     .bot-item-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
-    .bot-tag-chip { max-width: 100%; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+    .bot-tag-chip { max-width: 100%; overflow-wrap: anywhere; font-size: var(--text-micro); color: var(--muted); }
     .bot-tags-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius-control, 10px); border: 1px solid var(--input-border); background: var(--input-bg); }
-    .bot-tag-pill { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--content); font-size: 13px; overflow-wrap: anywhere; }
+    .bot-tag-pill { display: inline-flex; max-width: 100%; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--content); font-size: var(--text-detail); overflow-wrap: anywhere; }
     .bot-tag-remove { display: inline-grid; place-items: center; width: 24px; height: 24px; min-width: 24px; min-height: 24px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); box-shadow: none; padding: 0; line-height: 1; }
     .bot-tag-remove:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .bot-tags-editor:focus-within { outline: 2px solid var(--info); outline-offset: 1px; }
     .bot-tag-input { border: 0 !important; background: transparent !important; padding: 2px 4px !important; flex: 1; min-width: 110px; outline: none; }
-    .bot-mobile-toggle-card { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); cursor: pointer; }
-    .bot-mobile-toggle-card input { margin-top: 2px; }
+    .bot-mobile-toggle-card { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); cursor: pointer; }
     .bot-mobile-toggle-copy { display: flex; flex-direction: column; gap: 2px; }
-    .bot-mobile-toggle-copy strong { font-size: 14px; font-weight: 550; color: var(--content); }
-    .bot-field small, .bot-mobile-toggle-copy small { font-size: 14px; color: var(--content); line-height: 1.5; text-wrap: pretty; }
-    .bot-muted { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
-    .compact-btn { min-height: 32px; padding: 5px 12px; font-size: 13px; border-radius: 8px; }
+    .bot-mobile-toggle-copy strong { font-size: var(--text-panel); font-weight: 550; color: var(--content); }
+    .bot-field small, .bot-mobile-toggle-copy small { font-size: var(--text-panel); color: var(--content); line-height: 1.5; text-wrap: pretty; }
+    .bot-muted { margin: 0; font-size: var(--text-detail); color: var(--muted); line-height: 1.5; }
+    .compact-btn { min-height: 32px; padding: 5px 12px; font-size: var(--text-detail); border-radius: 8px; }
     .bot-crop-modal { width: min(340px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 18px; margin: auto; color: inherit; background: var(--surface); }
     .bot-crop-modal::backdrop { background: rgba(0, 0, 0, 0.55); }
     .bot-crop-dialog { width: min(100%, 340px); border-radius: 18px; border: 1px solid var(--glass-rim); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35); }
@@ -1292,10 +1292,10 @@
     .bot-crop-controls { display: flex; align-items: center; gap: 12px; }
     .bot-crop-preview { width: 44px; height: 44px; flex: none; border-radius: 50%; overflow: hidden; border: 1px solid var(--glass-rim); background: #0b0c10; display: flex; align-items: center; justify-content: center; }
     .bot-crop-preview img { flex: none; max-width: none; pointer-events: none; }
-    .bot-crop-slider { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+    .bot-crop-slider { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: var(--text-caption); color: var(--muted); }
     .bot-crop-slider input { width: 100%; }
     .bot-crop-actions { display: flex; justify-content: flex-end; gap: 8px; }
-    .bot-conflict { display: grid; min-width: 0; gap: 10px; font-size: 13px; }
+    .bot-conflict { display: grid; min-width: 0; gap: 10px; font-size: var(--text-detail); }
     .bot-conflict pre { max-height: 25vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 12px; background: var(--canvas); border-radius: 10px; }
     .bot-back { display: none; }
     .bot-detail[aria-busy="true"] { cursor: progress; }
@@ -1316,7 +1316,7 @@
         .bot-tabs { width: 100%; }
         .bot-tab { flex: 1 0 auto; padding-inline: 6px; }
         .bot-doc-actions button, .bot-form-actions button, .bot-header-actions button, .bot-tab, .compact-btn, .bot-filter-pill { min-height: 44px; }
-        .bot-field :is(input, select, textarea), .bot-md-area { font-size: 16px; }
+        .bot-field :is(input, select, textarea), .bot-md-area { font-size: max(16px, 1rem); }
         .bot-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); max-width: 390px; }
         .bot-swatches .bot-swatch { width: 44px; height: 44px; justify-self: center; }
         .bot-form-row { grid-template-columns: minmax(0, 1fr); }

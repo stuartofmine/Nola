@@ -2749,7 +2749,7 @@
 "chat.conversations.pin" = "Pin";
 "chat.conversations.unpin" = "Unpin";
 "chat.conversations.archive" = "Archive";
-"chat.conversations.unarchive" = "Unarchive";
+"chat.conversations.unarchive" = "Move out of archive";
 "chat.conversations.section.pinned" = "Pinned";
 "chat.conversations.section.archived_count" = "Archived (%d)";
 "chat.message.regenerate" = "Regenerate";

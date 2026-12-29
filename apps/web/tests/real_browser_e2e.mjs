@@ -1879,7 +1879,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         await cdp.navigate(baseUrl + '/chat?conversation=' + owner);
         await ready(query(row + '.conversation[aria-current]'));
         await click(row + 'details.row-actions summary');
-        await click(row + '.row-action-buttons button:nth-child(2)');
+        await click(row + '.row-action-buttons [data-testid="rename-conversation"]');
         await fill(row + '.rename-form input', '已保存的会话');
         assert.equal(await cdp.evalJson("getComputedStyle(" + query(row + '.rename-form input') + ").cursor"), 'text');
         await cdp.send('Network.emulateNetworkConditions', {
@@ -1892,7 +1892,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         assert.notEqual(destination, owner);
         const next = '.conversation-row[data-conversation-id="' + destination + '"] ';
         await click(next + 'details.row-actions summary');
-        await click(next + '.row-action-buttons button:nth-child(2)');
+        await click(next + '.row-action-buttons [data-testid="rename-conversation"]');
         await fill(next + '.rename-form input', '暂时离线');
         await cdp.send('Network.emulateNetworkConditions', {
             offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
@@ -8508,6 +8508,292 @@ test('Real nola server 0.0.0.0 handshake & mobile pairing API roundtrip E2E', { 
         try { proc.kill('SIGKILL'); } catch {}
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     }
+});
+
+test('Real Chrome E2E: a streaming reply shows no Markdown syntax and never moves what was read', { timeout: 120000 }, async t => {
+    const section = n => [
+        `## 第 ${n} 节 检查结果`,
+        '这是**“重点”**内容，运行**`cargo test`**即可，~~旧结论。~~新结论见[使用文档](https://example.com/docs)。',
+        'Streaming words appear whole, so a sentence that reaches the end of a line keeps its line breaks while the rest of the paragraph is still arriving from the model.',
+        '- 第一项\n  - 子项 alpha\n- 第二项 **加粗**\n- 第三项 $E=mc^2$ 与 $a_1 + b_2$',
+        '| 名称 | 状态 |\n|:--|--:|\n| core | **“完成”**了 |\n| web | 完成 |',
+        '```rust\nfn main() {\n    let answer = 42;\n}\n```',
+        '$$\nS = \\sum_{i=1}^{n} x_i\n$$',
+        '普通文字\n- 紧跟着的列表\n\n结束语。',
+    ].join('\n\n');
+    const llm = await startLoopbackOpenAiSseServer([1, 2, 3].map(section).join('\n\n'), { chunkSize: 5, chunkDelayMs: 12 });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click, viewport } = pageActions(cdp);
+            const saved = await fetch(`${baseUrl}/api/models/config`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify({
+                    connection_id: 'steady', endpoint: llm.baseUrl, protocol: 'chat_completions',
+                    model: 'nola-e2e-stream-model', api_key: 'e2e-local-api-key',
+                }),
+            });
+            assert.equal(saved.status, 200, await saved.clone().text());
+            for (const [name, width, height, mobile] of [['desktop', 1280, 820, false], ['phone', 390, 844, true]]) {
+                await viewport(width, height, mobile);
+                await cdp.navigate(`${baseUrl}/chat?new=1`);
+                await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+                await fill('#chat-composer', '检查流式输出');
+                await cdp.evalJson(`(() => {
+                    const seen = window.steady = { frames: 0, raw: [], flips: [], moved: [], back: 0, shifts: [], done: false };
+                    let tags = [], places = [], scroll = 0, started = 0, after = 0;
+                    new PerformanceObserver(list => {
+                        // Sending a message rearranges the page. The reply must not.
+                        for (const entry of list.getEntries()) if (started && entry.startTime > started) seen.shifts.push(
+                            entry.value.toFixed(4) + ' ' + entry.sources.map(s => (s.node?.nodeType === 1 ? s.node : s.node?.parentElement)?.outerHTML?.slice(0, 120)).join(' | '));
+                    }).observe({ type: 'layout-shift' });
+                    const sample = () => {
+                        const view = document.querySelector('.transcript');
+                        const body = view && [...view.querySelectorAll('.message.assistant')].at(-1)?.querySelector('.markdown');
+                        if (body) {
+                            started ||= performance.now();
+                            seen.frames++;
+                            const copy = body.cloneNode(true);
+                            copy.querySelectorAll('pre, code').forEach(node => node.remove());
+                            const text = copy.textContent;
+                            for (const syntax of ['**', '~~', '](', '\`', '$', '|', '##', '\\u200B']) {
+                                if (text.includes(syntax)) seen.raw.push(syntax + ' in ' + text.slice(-60));
+                            }
+                            const blocks = [...body.children];
+                            if (blocks.length < tags.length) seen.flips.push(tags.length + ' blocks to ' + blocks.length);
+                            const top = body.getBoundingClientRect().top;
+                            blocks.forEach((block, i) => {
+                                if (tags[i] && tags[i] !== block.tagName) seen.flips.push(i + ' ' + tags[i] + ' to ' + block.tagName);
+                                tags[i] = block.tagName;
+                                if (i === blocks.length - 1) return;
+                                const box = block.getBoundingClientRect(), place = [box.top - top, box.height];
+                                if (places[i]?.some((value, at) => Math.abs(value - place[at]) > 0.6)) {
+                                    seen.moved.push(i + ' ' + block.tagName + ' ' + places[i] + ' to ' + place + ' ' + block.textContent.slice(0, 40));
+                                }
+                                places[i] = place;
+                            });
+                            if (view.scrollTop < scroll - 1) seen.back++;
+                            scroll = view.scrollTop;
+                        }
+                        if (started && !document.querySelector('.composer-stop-btn') && ++after > 40) { seen.done = true; return; }
+                        requestAnimationFrame(sample);
+                    };
+                    requestAnimationFrame(sample);
+                    return true;
+                })()`);
+                await click('.composer-send-btn');
+                await ready('window.steady.done', 45000);
+                const seen = await cdp.evalJson('window.steady');
+                assert.ok(seen.frames > 60, `${name}: the reply appeared in ${seen.frames} frames`);
+                assert.deepEqual(seen.raw.slice(0, 5), [], `${name}: Markdown syntax was visible`);
+                assert.deepEqual(seen.flips.slice(0, 5), [], `${name}: a block changed its kind`);
+                assert.deepEqual(seen.moved.slice(0, 5), [], `${name}: a finished block moved`);
+                assert.equal(seen.back, 0, `${name}: the transcript scrolled back`);
+                assert.deepEqual(seen.shifts.slice(0, 5), [], `${name}: the layout shifted`);
+                await ready('[...document.querySelectorAll(".message.assistant")].at(-1).querySelectorAll("strong").length >= 12');
+            }
+        });
+    } finally {
+        await llm.close();
+    }
+});
+
+test('Real Chrome E2E: the command palette finds chats and pages from the keyboard', { timeout: 60000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const created = [];
+        for (const title of ['季度预算复盘', 'Release checklist']) {
+            const response = await fetch(`${baseUrl}/api/chat/conversations`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify({ title }),
+            });
+            assert.ok(response.ok, await response.clone().text());
+            created.push((await response.json()).conversationId);
+        }
+        const press = async (key, code, keyCode, modifiers = 0, text) => {
+            await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, modifiers, text });
+            await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+        };
+        const control = 2, palette = () => press('k', 'KeyK', 75, control), enter = () => press('Enter', 'Enter', 13, 0, '\r');
+        const type = text => cdp.send('Input.insertText', { text });
+        const composing = 'document.activeElement?.id === "chat-composer"', open = 'document.querySelector(".command-palette").open';
+        const chosen = 'document.querySelector(".palette-row[aria-selected=true]")?.dataset.command';
+        const at = path => `new URL(location.href).searchParams.get("content") === ${JSON.stringify(path)}`;
+        await viewport(1280, 820, false);
+        await cdp.navigate(`${baseUrl}/chat?new=1`);
+        await ready('document.querySelectorAll(".conversation-row").length >= 2 && document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+        await cdp.evalJson('document.querySelector("#chat-composer").focus(),true');
+
+        // Opening it again closes it, and typing continues where it was.
+        await palette();
+        await ready(`${open} && document.activeElement?.getAttribute("role") === "combobox" && !!${chosen}`);
+        await palette();
+        await ready(`!${open} && ${composing}`);
+
+        // A chat opens ready for the next message.
+        await palette(); await type('预算');
+        await ready(`${chosen} === "chat-${created[0]}"`);
+        await enter();
+        await ready(`!${open} && new URL(location.href).searchParams.get("conversation") === "${created[0]}" && ${composing}`);
+
+        // English names of pages work in every language.
+        await palette(); await type('automations');
+        await ready(`${chosen} === "/automations"`);
+        await enter();
+        await ready(at('/automations'));
+        await press(',', 'Comma', 188, control);
+        await ready(at('/settings?section=general'));
+
+        // From a page, a chat command returns to the chat first.
+        await palette(); await type('message');
+        await ready(`${chosen} === "write"`);
+        await enter();
+        await ready(composing);
+
+        await press('b', 'KeyB', 66, control);
+        await ready('document.querySelector(".chat-shell.sidebar-collapsed")');
+        await press('b', 'KeyB', 66, control);
+        await ready('!document.querySelector(".chat-shell.sidebar-collapsed")');
+        await palette(); await type('no such thing');
+        await ready('document.querySelector(".palette-empty") && !document.querySelector(".palette-row")');
+        await enter();
+        await press('Escape', 'Escape', 27);
+        await ready(`!${open} && ${composing}`);
+    });
+});
+
+test('Real Chrome E2E: assistant defaults live in Core and reach open pages from other clients', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const endpoint = baseUrl + '/api/settings/assistant';
+        const saved = async () => (await fetch(endpoint)).json();
+        const elsewhere = async patch => {
+            const response = await fetch(endpoint, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify(patch) });
+            assert.ok(response.ok, await response.clone().text());
+        };
+        const local = "JSON.parse(localStorage.getItem('nola.web.preferences.v1') || '{}')";
+        const engine = '(document.querySelector(".runtime-pill-trigger")?.getAttribute("title") ?? "")';
+        await viewport(1280, 820, false);
+
+        // Earlier versions kept these in the browser. Core receives them once.
+        await cdp.navigate(baseUrl + '/api/health');
+        await cdp.evalJson(`localStorage.setItem('nola.web.preferences.v1', JSON.stringify({ defaultExecutionBackend: 'claude_code',
+            defaultReasoningEffort: 'high', externalAgentDefaults: { codex: { modelId: 'kept-model', enabledModelIds: ['kept-model'] } } })), true`);
+        await cdp.navigate(baseUrl + '/chat?new=1');
+        await ready(`localStorage.getItem('nola.web.assistantDefaults.moved') === '1' && ${engine}.includes('Claude Code')`);
+        assert.deepEqual(await saved(), { default_execution_backend: 'claude_code', default_reasoning_effort: 'high', external_agents: {
+            codex: { default_model_id: 'kept-model', enabled_model_ids: ['kept-model'], default_reasoning_effort: null },
+        } });
+
+        // A change made in another client reaches this open page.
+        await elsewhere({ default_execution_backend: 'codex', external_agents: { codex: { default_model_id: 'other-model' } } });
+        await ready(`${engine}.includes('Codex') && ${local}.externalAgentDefaults.codex.modelId === 'other-model'`);
+
+        // Settings shows Core's value and writes to Core.
+        await cdp.navigate(baseUrl + '/settings?section=agent');
+        const field = value => `[...document.querySelectorAll('select')].find(item => item.offsetParent && [...item.options].some(option => option.value === '${value}'))`;
+        await ready(`${field('claude_code')}?.value === 'codex' && ${field('ultra')}?.value === 'high'`);
+        await cdp.evalJson(`(() => { const select = ${field('ultra')}; select.value = 'low'; select.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+        for (let tries = 0; (await saved()).default_reasoning_effort !== 'low'; tries++) {
+            assert.ok(tries < 50, 'The new default did not reach Core');
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        await elsewhere({ default_execution_backend: 'nola', default_reasoning_effort: 'automatic' });
+        await ready(`${field('claude_code')}?.value === 'nola' && ${field('ultra')}?.value === 'automatic'`);
+
+        // The old browser copy is never offered to Core again.
+        await cdp.evalJson(`localStorage.setItem('nola.web.preferences.v1', JSON.stringify({ defaultExecutionBackend: 'opencode' })), true`);
+        await cdp.navigate(baseUrl + '/chat?new=1');
+        await ready(`${local}.defaultExecutionBackend === 'nola'`);
+        assert.equal((await saved()).default_execution_backend, 'nola');
+    });
+});
+
+test('Real Chrome E2E: archiving a chat files it away in every open client', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const send = async (method, path, body) => {
+            const response = await fetch(baseUrl + path, { method, headers: { 'Content-Type': 'application/json', Origin: baseUrl }, ...(body ? { body: JSON.stringify(body) } : {}) });
+            assert.ok(response.ok, await response.clone().text());
+            return response.json();
+        };
+        const made = await send('POST', '/api/chat/conversations', { title: 'Trip notes' });
+        await send('POST', '/api/chat/conversations', { title: 'Kept chat' });
+        const id = made.conversationId ?? made.conversation?.conversationId;
+        const path = `/api/chat/conversations/${id}/configuration`;
+        const row = `document.querySelector('[data-conversation-id="${id}"]')`;
+        const header = "document.querySelector('.archived-group-header')";
+        const choose = label => cdp.evalJson(`(() => { const menu = ${row}.querySelector('details.row-actions'); menu.open = true;
+            const item = menu.querySelector('[data-testid="archive-conversation"]'); if (item.textContent.trim() !== ${JSON.stringify(label)}) throw new Error(item.textContent); item.click(); return true; })()`);
+        await viewport(1280, 820, false);
+        await cdp.navigate(baseUrl + '/chat');
+        await ready(`${row} && !${header}`);
+
+        // Filed away: the row leaves the list and Core remembers it.
+        await choose('Archive');
+        await ready(`!${row} && ${header}?.querySelector('.group-count').textContent === '1'`);
+        assert.equal((await send('GET', path)).isArchived, true);
+
+        // Another client takes it out while this page stays open.
+        const revision = async () => (await send('GET', path)).configurationRevision;
+        await send('PATCH', path, { expectedRevision: await revision(), isArchived: false });
+        await ready(`${row} && !${header}`);
+
+        // Pinning elsewhere wins over the archive, here too.
+        await choose('Archive');
+        await ready(`!${row} && ${header}`);
+        await send('PATCH', path, { expectedRevision: await revision(), isPinned: true });
+        await ready(`${row}?.querySelector('.pin-indicator svg') && !${header}`);
+        await choose('Archive');
+        await ready(`!${row} && ${header}`);
+        await cdp.evalJson(`${header}.click(), true`);
+        await ready(row);
+        await choose('Move out of archive');
+        await ready(`${row} && !${header} && !${row}.querySelector('.pin-indicator')`);
+    });
+});
+
+test('Real Chrome E2E: the font size setting reaches every page and stays after a reload', { timeout: 90000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const response = await fetch(`${baseUrl}/api/chat/conversations`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify({ title: 'Font size' }),
+        });
+        assert.ok(response.ok, await response.clone().text());
+        const select = '[...document.querySelectorAll("select")].find(item => item.offsetParent && [...item.options].some(option => option.value === "xlarge"))';
+        const sizes = `(() => { const found = {};
+            for (const element of document.body.querySelectorAll('*')) {
+                if (!element.offsetParent || ![...element.childNodes].some(node => node.nodeType === 3 && node.data.trim())) continue;
+                const name = element.tagName + '.' + element.className + ' ' + element.textContent.trim().slice(0, 24);
+                found[name] = Math.min(found[name] ?? Infinity, parseFloat(getComputedStyle(element).fontSize));
+            }
+            return found;
+        })()`;
+        const measure = async path => {
+            await cdp.navigate(baseUrl + path);
+            await ready('document.querySelectorAll(".conversation-row").length >= 1');
+            // Pages arrive after the shell. Read once two readings agree.
+            for (let before = '';;) {
+                const now = await cdp.evalJson(sizes), names = Object.keys(now).join();
+                if (names === before) return now;
+                before = names;
+                await new Promise(resolve => setTimeout(resolve, 400));
+            }
+        };
+        const paths = ['/chat?new=1', '/bots', '/capabilities', '/automations', '/data-sources', '/connections', '/models?tab=external'];
+        await viewport(1280, 820, false);
+        const standard = new Map();
+        for (const path of paths) standard.set(path, await measure(path));
+
+        await cdp.navigate(`${baseUrl}/settings?section=general`);
+        await ready(`!!${select}`);
+        await cdp.evalJson(`(() => { const field = ${select}; field.value = 'xlarge'; field.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+        for (const path of paths) {
+            const large = await measure(path), before = standard.get(path);
+            const compared = Object.keys(before).filter(name => name in large);
+            assert.ok(compared.length > 10, `${path}: too little text to compare`);
+            assert.deepEqual(compared.filter(name => large[name] < before[name] * 1.2), [], `${path}: text ignores the setting`);
+            assert.ok(await cdp.evalJson('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1'), `${path} overflows`);
+        }
+    });
 });
 
 test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive preview, table/accordion interactions & Light/Dark screenshots', { timeout: 120000 }, async (t) => {

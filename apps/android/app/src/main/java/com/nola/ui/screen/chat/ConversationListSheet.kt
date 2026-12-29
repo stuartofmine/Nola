@@ -55,26 +55,12 @@ internal data class ConversationPreview(val text: String = "", val bookmarkHostI
 
 internal fun partitionConversations(
     conversations: List<Conversation>,
-    pinnedIds: Set<String>,
-    archivedIds: Set<String>,
     autoArchiveDays: Int = CorePresentationPolicy.autoArchiveDefault,
     currentConversationId: String? = null,
     nowMs: Long = System.currentTimeMillis(),
 ): PartitionedConversations {
-    val pinned = mutableListOf<Conversation>()
-    val active = mutableListOf<Conversation>()
-    val archived = mutableListOf<Conversation>()
-    for (conversation in conversations) {
-        val autoArchived = CorePresentationPolicy.isAutoArchived(
-            days = autoArchiveDays, pinned = conversation.id in pinnedIds, active = conversation.id == currentConversationId,
-            referenceMs = conversation.lastUserMessageAt ?: conversation.createdAt, nowMs = nowMs,
-        )
-        when {
-            conversation.id in archivedIds || autoArchived -> archived += conversation
-            conversation.id in pinnedIds -> pinned += conversation
-            else -> active += conversation
-        }
-    }
+    val (pinned, rest) = conversations.partition { it.shelf.pinned }
+    val (archived, active) = rest.partition { it.shelf.isFiled(autoArchiveDays, it.id == currentConversationId, nowMs) }
     return PartitionedConversations(pinned, active, archived)
 }
 
@@ -105,10 +91,7 @@ internal fun ConversationListScreen(
     onRetry: () -> Unit = {},
     expertChildren: @Composable (Conversation) -> Unit = {},
     onRenameConversation: (String, String) -> Unit = { _, _ -> },
-    pinnedConversationIds: Set<String> = emptySet(),
-    archivedConversationIds: Set<String> = emptySet(),
-    onTogglePinConversation: (String) -> Unit = {},
-    onToggleArchiveConversation: (String) -> Unit = {},
+    onShelve: (String, ConversationShelf.Change) -> Unit = { _, _ -> },
     onCancelSelection: (() -> Unit)? = null,
     hostDirectory: ComputerDirectory? = null,
     hostComputers: List<ComputerSource> = emptyList(),
@@ -277,8 +260,8 @@ internal fun ConversationListScreen(
                     (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id]?.text.orEmpty().contains(query, true) ||
                         draftFor(it.id).contains(query, true) || previews[it.id]?.bookmarkHostId?.let(computerNames::get)?.contains(query, true) == true)
             }
-            val partitioned = remember(visible, pinnedConversationIds, archivedConversationIds, autoArchiveDays, currentConversationId) {
-                partitionConversations(visible, pinnedConversationIds, archivedConversationIds, autoArchiveDays, currentConversationId)
+            val partitioned = remember(visible, autoArchiveDays, currentConversationId) {
+                partitionConversations(visible, autoArchiveDays, currentConversationId)
             }
             val showArchivedItems = archivedExpanded || search.isNotBlank()
             fun LazyListScope.conversationRows(list: List<Conversation>, isPinned: Boolean, isArchived: Boolean) {
@@ -293,7 +276,8 @@ internal fun ConversationListScreen(
                         isPinned = isPinned, isArchived = isArchived, showDivider = conv.id != list.lastOrNull()?.id,
                         menuExpanded = menuTargetId == conv.id, onOpenMenu = { menuTargetId = conv.id }, onDismissMenu = { menuTargetId = null },
                         onSelect = { onConversationSelected(conv.id) }, onLoadPreview = onLoadPreview,
-                        onTogglePin = { onTogglePinConversation(conv.id) }, onToggleArchive = { onToggleArchiveConversation(conv.id) },
+                        onTogglePin = { onShelve(conv.id, ConversationShelf.Change.pinned(!isPinned)) },
+                        onToggleArchive = { onShelve(conv.id, ConversationShelf.Change.archived(!isArchived)) },
                         onRename = { renameTargetId = conv.id; renameDraft = it }, onDelete = { deleteTargetId = conv.id },
                         live = activity[conv.id], draft = draftFor(conv.id), previewText = preview?.text.orEmpty(), computer = computer,
                         timeFmt = timeFmt, dayFmt = dayFmt,

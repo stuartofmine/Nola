@@ -5,6 +5,7 @@ package com.nola.ui.screen.chat
 import com.nola.ui.components.NolaTextField
 import com.nola.data.local.OnCoreChange
 import com.nola.data.local.QueuedMessageItem
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.toComposeFontFamily
 
@@ -209,6 +210,7 @@ import com.nola.ui.components.SmoothStreamingMarkdownRenderer
 import com.nola.ui.components.rememberReplyEntrance
 import com.nola.ui.components.ThinkingBlock
 import com.nola.ui.components.dismissImeOnBlankTap
+import com.nola.ui.components.externalAgentAccent
 import com.nola.ui.components.hostToolDisplayName
 import com.nola.ui.components.hostToolStatusStringRes
 import com.nola.ui.components.nolaDisclosureEnter
@@ -1216,6 +1218,7 @@ internal fun ChatScreen(
     OnCoreChange("conversations", "agents", "models") { viewModel.loadConversations() }
     OnCoreChange("data_sources", "capabilities") { viewModel.refreshDataSourceCatalog() }
     OnCoreChange("agents") { viewModel.refreshConversationExperts() }
+    OnCoreChange("permissions", "settings") { viewModel.refreshDefaults() }
 
     BackHandler(enabled = inspector != null || showExpertPicker || showContextSheetOpen) {
         when {
@@ -1428,10 +1431,6 @@ internal fun ChatScreen(
         transition.using(null)
     }) { showingList ->
     if (showingList) {
-        val pinnedConversationIds = remember(conversationCatalog) {
-            conversationCatalog.filter { it.isPinned }.mapTo(mutableSetOf()) { it.id }
-        }
-        val archivedConversationIds by viewModel.archivedConversationIds.collectAsStateWithLifecycle()
         ConversationListScreen(
             conversations = conversationCatalog,
             directoryLoaded = directorySnapshot != null,
@@ -1455,10 +1454,7 @@ internal fun ChatScreen(
             onConnectHost = if (!canHandoff) ::chooseComputerConversation else null,
             onDeleteConversation = { viewModel.deleteConversation(it) },
             onRenameConversation = viewModel::renameConversation,
-            pinnedConversationIds = pinnedConversationIds,
-            archivedConversationIds = archivedConversationIds - pinnedConversationIds,
-            onTogglePinConversation = viewModel::toggleConversationPinned,
-            onToggleArchiveConversation = viewModel::toggleConversationArchived,
+            onShelve = viewModel::shelve,
             search = conversationSearch,
             onSearchChange = { conversationSearch = it },
             listState = conversationListState,
@@ -1827,15 +1823,15 @@ internal fun ChatScreen(
                         Item(R.string.chat_v2_branch_conversation, NolaIcons.Nodes, "chat.v2.branch", draftWritable && !state.processingState.blocksInput) { viewModel.branchConversation() }
                     }
                     ChatMenuDivider()
-                    Item(ConversationInspector.Progress.label, NolaIcons.Progress) { inspect(ConversationInspector.Progress) }
-                    Item(ConversationInspector.Resources.label, NolaIcons.Artifacts) { showContextSheet = ContextDisplayMode.Context; inspect(ConversationInspector.Resources) }
+                    Item(ConversationInspector.Progress.label, NolaConcepts.Tasks) { inspect(ConversationInspector.Progress) }
+                    Item(ConversationInspector.Resources.label, NolaConcepts.Artifacts) { showContextSheet = ContextDisplayMode.Context; inspect(ConversationInspector.Resources) }
                     if (state.conversationId != null) Item(R.string.chat_v2_workspace_review, NolaIcons.Review, "chat.v2.workspace_review", presentationReady) { viewModel.openWorkspaceReview() }
                     ChatMenuDivider()
-                    Item(R.string.chat_experts, NolaIcons.Person, "chat.experts.open", draftWritable && !preparingExpertPicker) { openExpertPicker() }
-                    Item(R.string.context, NolaIcons.Brain, "chat.context.open", presentationReady) {
+                    Item(R.string.chat_experts, NolaConcepts.Experts, "chat.experts.open", draftWritable && !preparingExpertPicker) { openExpertPicker() }
+                    Item(R.string.context, NolaConcepts.Context, "chat.context.open", presentationReady) {
                         inspector = null; showContextSheet = ContextDisplayMode.Context; showContextSheetOpen = true
                     }
-                    Item(R.string.chat_access_title, NolaIcons.Shield, "chat.topbar.access", presentationReady && !composerDrafts.initializing.value) { showAccess = true }
+                    Item(R.string.chat_access_title, NolaConcepts.Permissions, "chat.topbar.access", presentationReady && !composerDrafts.initializing.value) { showAccess = true }
                     Item(ConversationInspector.Settings.label, NolaIcons.Tune) { inspect(ConversationInspector.Settings) }
                     if (isWebHostModel && handoff?.held != true && state.executionBackends.isNotEmpty()) {
                         ChatMenuDivider()
@@ -2352,22 +2348,7 @@ internal fun ChatScreen(
                 },
                 topToolbar = {
                     val isExternalRuntime = state.currentExecutionBackend != "nola"
-                    val isDarkTheme = NolaColors.isDark
-                    val primaryColor = MaterialTheme.colorScheme.primary
-                    fun backendAccentColor(id: String): Color = when (id) {
-                        "codex" -> if (isDarkTheme) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-                        "claude_code" -> if (isDarkTheme) Color(0xFFE88B68) else Color(0xFFC96442)
-                        "antigravity" -> if (isDarkTheme) Color(0xFF818CF8) else Color(0xFF4F46E5)
-                        "opencode" -> if (isDarkTheme) Color(0xFFA5B4FC) else Color(0xFF6366F1)
-                        "dsh" -> if (isDarkTheme) Color(0xFF7C94FF) else Color(0xFF4D6BFE)
-                        "cursor_agent" -> if (isDarkTheme) Color(0xFF38BDF8) else Color(0xFF0284C7)
-                        "kimi_code" -> if (isDarkTheme) Color(0xFF22D3EE) else Color(0xFF0891B2)
-                        "qwen_code" -> if (isDarkTheme) Color(0xFFC084FC) else Color(0xFF7C3AED)
-                        "copilot_cli" -> if (isDarkTheme) Color(0xFF60A5FA) else Color(0xFF2563EB)
-                        "goose" -> if (isDarkTheme) Color(0xFFFBBF24) else Color(0xFFD97706)
-                        else -> primaryColor
-                    }
-                    val runtimeAccent = backendAccentColor(state.currentExecutionBackend)
+                    val runtimeAccent = externalAgentAccent(state.currentExecutionBackend)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (isWebHostModel) {
                             ComposerToolbarPill(

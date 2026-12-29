@@ -1792,7 +1792,7 @@ fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
     // Match command names, so the supported MCP server and room manager
     // cannot be confused with the removed "mcp" and "room list" shortcuts.
     let commands: Vec<_> = help_text.lines()
-        .filter_map(|line| line.trim().strip_prefix("nola ")?.split_whitespace().next())
+        .filter_map(|line| line.strip_prefix("  ")?.split_whitespace().next())
         .collect();
     for required in ["web", "config", "mcp-serve", "room"] {
         assert!(commands.contains(&required), "missing command {required}: {help_text}");
@@ -14525,6 +14525,36 @@ echo '{{"type":"final","sessionId":"dsh-sess-1","reason":{{"kind":"completed"}},
     assert!(dsh_log_txt.contains("reasoningEffort: \"high\""), "dsh patch must include reasoningEffort: {dsh_log_txt}");
     assert!(dsh_log_txt.contains("@deepseek-ai/dsh-mcp-client") && dsh_log_txt.contains("mcp-serve"), "dsh patch must mount nola MCP bridge: {dsh_log_txt}");
 
+    // 4a. The model and effort chosen for an agent apply to every turn that names none.
+    let assistant = |patch: Value| -> Value {
+        http.patch(format!("{base}/api/settings/assistant")).header("Origin", &base).json(&patch).send().unwrap().json().unwrap()
+    };
+    let saved = assistant(json!({"external_agents": {"deepseek-harness": {"enabled_model_ids": ["deepseek-one", "deepseek-two", "deepseek-one"], "default_reasoning_effort": "low"}}}));
+    assert_eq!(saved["external_agents"]["dsh"], json!({
+        "enabled_model_ids": ["deepseek-one", "deepseek-two"], "default_model_id": "deepseek-one", "default_reasoning_effort": "low"
+    }), "the default must be one of the enabled models: {saved}");
+    let default_conv = create_conv("DSH default model E2E");
+    let default_sse = send_turn(&default_conv, json!({"content": "list tasks", "execution_backend": "dsh"}));
+    assert!(default_sse.contains("dsh-mcp-ok") && default_sse.contains("deepseek-one"), "the reply must name the default model: {default_sse}");
+    let default_log = std::fs::read_to_string(&dsh_log).expect("dsh log");
+    assert!(default_log.contains("model: \"deepseek-one\"") && default_log.contains("reasoningEffort: \"low\""),
+        "an unnamed turn must use the saved defaults: {default_log}");
+    set_profile("dsh", json!({"extra_args": []}));
+    // A refused change leaves everything as it was.
+    let refused = assistant(json!({"default_reasoning_effort": "high", "external_agents": {"unknown": {"default_model_id": "x"}}}));
+    assert_eq!(refused["error"], json!("invalid_argument"), "{refused}");
+    let current = || -> Value { http.get(format!("{base}/api/settings/assistant")).send().unwrap().json().unwrap() };
+    let unchanged = current();
+    assert_eq!(unchanged["default_reasoning_effort"], Value::Null, "{unchanged}");
+    assert_eq!(unchanged["external_agents"]["dsh"]["default_model_id"], json!("deepseek-one"), "launch settings must keep the model choices: {unchanged}");
+    // The Mac app writes the same choice from its own process.
+    let native = nola_store::Store::open(&db).unwrap();
+    let native_suite = nola_modules::ModulesSuite::new(native.clone(), ws.clone(), None);
+    nola_app::daemon::dispatch_command(&native, &native_suite, "put_product_setting", &json!({
+        "key": "assistant.default_execution_backend", "value_json": "{\"schemaVersion\":1,\"value\":\"dsh\"}"
+    })).unwrap();
+    assert_eq!(current()["default_execution_backend"], json!("dsh"));
+
     // 4b. Interactive PTY takeover for `dsh`: launches `--profile web --no-open`, delivers Vault secret via 0600 script without leaking it in preview.
     let takeover: Value = http
         .post(format!("{base}/api/chat/conversations/{dsh_conv}/external-terminal/takeover"))
@@ -15840,11 +15870,18 @@ fn real_round4_cli_and_capabilities_e2e() {
     }
 
     // 2. CLI_USAGE accurately documents real subcommands & parse_args handles --flag=value, --lang, unknown tui args.
-    let help_out = Command::new(bin).arg("--help").output().expect("nola --help");
-    assert!(help_out.status.success());
-    let help_text = String::from_utf8_lossy(&help_out.stdout);
-    assert!(help_text.contains("nola model [list | connections | discover | configure"), "CLI_USAGE must list real model subcommands");
-    assert!(help_text.contains("nola scheduler [list | tick | run]"), "CLI_USAGE must list real scheduler subcommands");
+    let help = |args: &[&str]| {
+        let out = Command::new(bin).env("NOLA_LANG", "en").args(args).output().expect("nola help");
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let overview = help(&["--help"]);
+    for line in overview.lines() { assert!(line.chars().count() <= 80, "help is too wide for a terminal: {line}"); }
+    for command in ["run", "sessions", "model", "scheduler", "worker", "version"] {
+        assert!(overview.lines().any(|line| line.trim_start().starts_with(&format!("{command} "))), "help must list {command}:\n{overview}");
+    }
+    assert!(help(&["model", "--help"]).contains("nola model [list | connections | discover | configure"), "help must list real model subcommands");
+    assert!(help(&["help", "scheduler"]).contains("nola scheduler [list | tick | run]"), "help must list real scheduler subcommands");
 
     let bad_tui = Command::new(bin)
         .args([format!("--db={}", db_path.display()), "tui".into(), "--definitely-invalid-flag".into()])

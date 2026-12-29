@@ -47,6 +47,7 @@ import com.nola.data.repository.conversationModelIdentity
 import com.nola.data.repository.expertRoleText
 import com.nola.domain.model.ModelInfo
 import com.nola.ui.screen.intelligence.localizedTitle
+import com.nola.ui.theme.NolaConcepts
 import com.nola.ui.theme.NolaIcons
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -496,7 +497,7 @@ internal fun ExpertManagementPanel(
                     directory != null && filteredAgents.isEmpty() && !busy && needle.isNotEmpty() && agents.isNotEmpty() ->
                         NolaEmptyState(NolaIcons.Search, stringResource(R.string.chat_no_matching_experts))
                     directory != null && filteredAgents.isEmpty() && !busy -> NolaEmptyState(
-                        NolaIcons.Person, stringResource(R.string.expert_empty_title), stringResource(R.string.expert_empty_message),
+                        NolaConcepts.Experts, stringResource(R.string.expert_empty_title), stringResource(R.string.expert_empty_message),
                         action = if (catalogReady) ({
                             Button({ beginCreate() }, shape = NolaDialogTokens.buttonShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
                                 elevation = nolaFlatButtonElevation(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp), modifier = Modifier.heightIn(min = 48.dp)) {

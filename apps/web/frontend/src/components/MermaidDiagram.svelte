@@ -124,17 +124,17 @@
 <style>
     .diagram { min-width: 0; margin: 1em 0; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); }
     .diagram-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--canvas); }
-    .diagram-badge { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+    .diagram-badge { font-size: var(--text-micro); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
     .diagram-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-    .diag-btn { display: inline-grid; place-items: center; padding: 0 6px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); font-size: 12px; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .diag-btn { display: inline-grid; place-items: center; padding: 0 6px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--text-caption); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     @media (pointer: coarse) { .diag-btn { min-width: 44px; min-height: 44px; } }
     .diag-btn:hover, .diag-btn:focus-visible, .diag-btn[aria-pressed='true'] { color: var(--content); background: var(--composer-pill-hover-bg); }
     .diag-btn.copied { color: var(--success); }
     .diag-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
     .diagram-stage { overflow: auto; max-height: 680px; }
     iframe { display: block; width: 100%; border: 0; background: transparent; }
-    .diag-status { margin: 0; padding: 10px 12px; color: var(--muted); font-size: 13px; }
-    .diag-code { max-height: 360px; margin: 0; padding: 12px; overflow: auto; white-space: pre; border-top: 1px solid var(--border); font-size: 12.5px; }
+    .diag-status { margin: 0; padding: 10px 12px; color: var(--muted); font-size: var(--text-detail); }
+    .diag-code { max-height: 360px; margin: 0; padding: 12px; overflow: auto; white-space: pre; border-top: 1px solid var(--border); font-size: var(--text-detail); }
     .diagram-modal { width: min(92vw, 1120px); max-height: 88vh; padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--content); box-shadow: 0 24px 64px rgba(0,0,0,.32); }
     .diagram-modal::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(4px); }
     .diagram-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--canvas); }

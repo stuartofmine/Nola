@@ -115,3 +115,35 @@ object NolaIcons {
             .build()
     }
 }
+
+/** Which shared icon stands for a part of Nola. Every app uses the same. */
+object NolaConcepts {
+    val Chats: ImageVector get() = NolaIcons.Chat
+    val Archive: ImageVector get() = NolaIcons.Archive
+    val Connections: ImageVector get() = NolaIcons.Link
+    val Computers: ImageVector get() = NolaIcons.Host
+    val Workspace: ImageVector get() = NolaIcons.Folder
+    val Activity: ImageVector get() = NolaIcons.Clock
+    val Bots: ImageVector get() = NolaIcons.Bot
+    val Experts: ImageVector get() = NolaIcons.Person
+    val Models: ImageVector get() = NolaIcons.Models
+    val Capabilities: ImageVector get() = NolaIcons.Puzzle
+    val Mcp: ImageVector get() = NolaIcons.Link
+    val Automations: ImageVector get() = NolaIcons.Automation
+    val Schedule: ImageVector get() = NolaIcons.Calendar
+    val Memory: ImageVector get() = NolaIcons.Brain
+    val Sources: ImageVector get() = NolaIcons.Data
+    val Knowledge: ImageVector get() = NolaIcons.File
+    val Settings: ImageVector get() = NolaIcons.Settings
+    val Agent: ImageVector get() = NolaIcons.Person
+    val Hooks: ImageVector get() = NolaIcons.Bolt
+    val Permissions: ImageVector get() = NolaIcons.Shield
+    val Messaging: ImageVector get() = NolaIcons.Chat
+    val Notifications: ImageVector get() = NolaIcons.Bell
+    val Diagnostics: ImageVector get() = NolaIcons.Execution
+    val About: ImageVector get() = NolaIcons.Info
+    val Tasks: ImageVector get() = NolaIcons.Progress
+    val Goals: ImageVector get() = NolaIcons.Goal
+    val Artifacts: ImageVector get() = NolaIcons.Artifacts
+    val Context: ImageVector get() = NolaIcons.File
+}

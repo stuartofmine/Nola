@@ -228,10 +228,10 @@ struct MacServerRelayWorkspacePage: View {
         if let failedKey {
             Label(relayLabel(failedKey), systemImage: "exclamationmark.triangle.fill")
                 .font(bodyFont)
-                .foregroundStyle(.red)
+                .foregroundStyle(MacDesignColor.danger)
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                .background(MacDesignColor.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
         }
 
         if let status {
@@ -309,7 +309,7 @@ struct MacServerRelayWorkspacePage: View {
                             let stateText = node.connected ? relayLabel("connected") : relayLabel("offline")
                             HStack(spacing: 6) {
                                 Circle()
-                                    .fill(node.connected ? Color.green : Color.secondary)
+                                    .fill(node.connected ? MacDesignColor.success : Color.secondary)
                                     .frame(width: 8, height: 8)
                                 Text("\(node.id.uppercased()) · \(stateText)")
                                     .font(metaFont.weight(.medium))
