@@ -145,6 +145,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.foundation.selection.selectable
 import com.nola.ui.components.NolaGroupDivider
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import com.nola.ui.components.nolaGroupItem
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
@@ -2917,6 +2920,17 @@ internal fun ChatTranscript(
         onCompactionSourceConsumed(state.compactionSourceRequest)
     }
 
+    // A card that has been answered folds away where it stood. The page does not jump by its height.
+    val waitingCard: Any? = rows.host ?: rows.local ?: rows.question
+    val lastCard = remember(owner) { arrayOfNulls<Any>(1) }
+    val answered = remember(owner, waitingCard == null) {
+        lastCard[0]?.takeIf { waitingCard == null }
+            ?.let { it to androidx.compose.animation.core.MutableTransitionState(true).apply { targetState = false } }
+    }
+    androidx.compose.runtime.SideEffect { lastCard[0] = waitingCard }
+    var folded by remember(answered) { mutableStateOf(answered == null) }
+    LaunchedEffect(answered) { delay(600); folded = true }
+
     // The view moves with a reply, and for a moment after it for the sources and actions below.
     val live = state.processingState.isGenerating || state.activeResponseId != null
     var moves by remember(listState) { mutableStateOf(false) }
@@ -3272,6 +3286,22 @@ internal fun ChatTranscript(
             // and error recovery cards so scrollToLatestContent brings bottom action buttons
             // fully into view without leaving canScrollForward stuck true.
             item(key = "chat-transcript-tail", contentType = "tail") {
+                answered?.takeUnless { folded }?.let { (card, leaving) ->
+                    androidx.compose.animation.AnimatedVisibility(leaving, exit =
+                        androidx.compose.animation.fadeOut(tween(NolaReplyMotion.handoffMs)) +
+                            androidx.compose.animation.shrinkVertically(tween(NolaReplyMotion.handoffMs, easing = androidx.compose.animation.core.FastOutSlowInEasing), Alignment.Top),
+                        modifier = Modifier.clearAndSetSemantics {}.pointerInput(Unit) {
+                            awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
+                        }) {
+                        when (card) {
+                            is com.nola.domain.model.HostAgentPermissionRequest ->
+                                HostPermissionCard(card, { _, _, _ -> }, { _, _ -> }, onAllowAlwaysHostPermission, hostDisplayName = hostDisplayName)
+                            is com.nola.core.AndroidAgentPermissionRequest -> LocalPermissionCard(card, { _, _, _ -> }, { _, _ -> })
+                            is V2UserQuestionPrompt ->
+                                UserQuestionCard(card.requestId, card.question, card.options, isSubmitting = true) { _, _ -> }
+                        }
+                    }
+                }
                 Spacer(
                     modifier = Modifier
                         .fillMaxWidth()
