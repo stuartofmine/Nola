@@ -39,6 +39,39 @@ fn ensure_work_owned_by_session(store: &Store, ctx: &ToolContext, work_id: &str)
     ensure_run_owned_by_session(store, ctx, &item.run_id)
 }
 
+/// What the coordinating model needs to know about an item. The prompt is its own
+/// text, and long outputs are only useful in part.
+fn item_report(item: &WorkItem) -> Value {
+    let mut report = json!({
+        "id": item.id, "title": item.title, "backend": item.backend, "status": item.status, "steps": item.state.steps,
+    });
+    let mut add = |key: &str, value: Value| if !value.is_null() && value != json!([]) && value != json!(0) { report[key] = value; };
+    add("model", json!(item.model));
+    add("depends_on", json!(item.depends_on));
+    add("output_summary", json!(item.output_summary));
+    add("error", json!(item.error));
+    add("active_tool", json!(item.state.active_tool));
+    add("retry_at_ms", json!(item.state.retry_at_ms));
+    add("branch", json!(item.branch));
+    add("worktree_path", json!(item.worktree_path));
+    add("files_changed", json!(item.state.files_changed));
+    if item.state.files_changed > 0 && item.branch.is_some() {
+        add("lines", json!(format!("+{} -{}", item.state.insertions, item.state.deletions)));
+    }
+    if let Some(output) = item.verify_output.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let count = output.chars().count();
+        add("verify_output_tail", json!(output.chars().skip(count.saturating_sub(1_500)).collect::<String>()));
+    }
+    report
+}
+
+fn run_report(run: &OrchestrationRun, items: &[WorkItem]) -> Value {
+    json!({
+        "run": {"id": run.id, "title": run.title, "status": run.status, "merge_policy": run.merge_policy},
+        "work_items": items.iter().map(item_report).collect::<Vec<_>>(),
+    })
+}
+
 pub fn register_orchestration_tools(registry: &mut ToolRegistry, store: Store) {
     crate::continuity::register_history_tool(registry, store.clone());
     crate::verify_runtime::register_verification_tool(registry, store.clone());
@@ -58,14 +91,14 @@ impl ToolHandler for DispatchExternalWorkTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "dispatch_external_work".into(),
-                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or supported external CLI agents with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks. This returns an orch_ ID. For paired worker nodes or target_os constraints use verify_work instead.".into(),
+                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or supported external CLI agents with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks. Worktrees start from the last commit plus the results of the tasks they depend on; uncommitted changes are not visible to them and are listed in the result. Returns at once with an orch_ ID: use await_external_work to wait. For paired worker nodes or target_os constraints use verify_work instead.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "title": { "type": "string", "description": "Short goal title for this orchestration run." },
                         "merge_policy": { "type": "string", "enum": ["cautious", "allow_all"], "description": "cautious (default) leaves verified branches ready_to_merge for review; allow_all auto-merges clean verified branches." },
                         "isolation": { "type": "string", "enum": ["auto", "worktree", "cow", "layerfs"], "description": "Default workspace isolation backend for worktree items: auto, worktree, cow (APFS/Btrfs reflink), or layerfs." },
-                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Optional max concurrent workers per backend for this run (default 16, max 64)." },
+                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Optional limit on tasks of this run that work at the same time. Each agent also has its own limit of 16 across all runs." },
                         "items": {
                             "type": "array",
                             "description": "Ordered list of work items (can mix experts, subagents, Nola built-in models, and external CLI agents in one DAG).",
@@ -197,10 +230,15 @@ impl ToolHandler for DispatchExternalWorkTool {
             specs,
             max_concurrency,
         ) {
-            Ok((run, items)) => ToolExecutionResult::ok_structured(
-                json!({ "run": run, "work_items": items }),
-                "Dispatched external-agent orchestration run",
-            ),
+            Ok((run, items)) => {
+                let mut report = run_report(&run, &items);
+                let unseen = super::uncommitted_files_for(&run, &items);
+                if !unseen.is_empty() {
+                    report["uncommitted_files"] = json!(unseen);
+                    report["warning"] = json!("The workers start from the last commit and do not see these uncommitted files. Commit them and dispatch again if a task needs them.");
+                }
+                ToolExecutionResult::ok_structured(report, "Dispatched external-agent orchestration run")
+            }
             Err(e) => ToolExecutionResult::err_structured("orchestration_dispatch_failed", &e, None),
         }
     }
@@ -246,7 +284,11 @@ impl ToolHandler for AwaitExternalWorkTool {
             timeout_secs,
             ctx.cancel.as_deref(),
         ) {
-            Ok(detail) => ToolExecutionResult::ok_structured(detail, "Retrieved orchestration run status"),
+            Ok((run, items, timed_out)) => {
+                let mut report = run_report(&run, &items);
+                report["timed_out"] = json!(timed_out);
+                ToolExecutionResult::ok_structured(report, "Retrieved orchestration run status")
+            }
             Err(e) => ToolExecutionResult::err_structured("orchestration_await_failed", &e, None),
         }
     }
@@ -261,7 +303,7 @@ impl ToolHandler for SendExternalFollowupTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "send_external_followup".into(),
-                description: "Resume an existing external-agent work item in its original worktree using its saved external_session_id to fix issues or address review feedback.".into(),
+                description: "Send another instruction to the agent of a finished, failed or stopped work item. It continues in the same worktree with its earlier conversation. Tasks that were skipped because this one failed run afterwards. Returns at once: use await_external_work with the run_id to wait.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -289,8 +331,8 @@ impl ToolHandler for SendExternalFollowupTool {
         };
         match ExternalAgentOrchestrator::global().send_followup(&self.store, work_id, prompt) {
             Ok(item) => ToolExecutionResult::ok_structured(
-                json!({ "work_item": item }),
-                "Completed external-agent followup",
+                json!({ "run_id": item.run_id, "work_item": item_report(&item) }),
+                "Queued the follow-up",
             ),
             Err(e) => ToolExecutionResult::err_structured("orchestration_followup_failed", &e, None),
         }
@@ -377,7 +419,7 @@ impl ToolHandler for MergeOrDiscardWorkTool {
         };
         match res {
             Ok(item) => ToolExecutionResult::ok_structured(
-                json!({ "work_item": item }),
+                json!({ "work_item": item_report(&item) }),
                 "Updated external-agent worktree branch",
             ),
             Err(e) => ToolExecutionResult::err_structured("orchestration_merge_failed", &e, None),

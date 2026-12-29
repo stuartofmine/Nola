@@ -60,8 +60,9 @@ pub use runtime_manager::{
 pub use sandbox::{probe_bwrap_available, probe_seatbelt_available, SandboxMode};
 pub use shell_pipeline::{validation_snapshot, ShellExecutionPipeline};
 pub use workspace_isolation::{
-    acquire_isolated_workspace, release_isolated_workspace, repo_git_lock, IsolatedWorkspace,
-    IsolationBackend, WorkspaceIsolationProvider,
+    acquire_isolated_workspace, create_task_worktree, git_command, git_output,
+    release_isolated_workspace, remove_task_worktree, repo_git_lock, task_worktree_changed,
+    worktree_diff, IsolatedWorkspace, IsolationBackend, TaskWorktree, WorkspaceIsolationProvider,
 };
 
 /// Optional host tool dispatch callback used by `code_exec` (`tools.<name>(args)`).

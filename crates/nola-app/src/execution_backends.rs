@@ -1942,7 +1942,9 @@ pub(crate) fn parse_codex_wham_usage(data: &Value) -> Value {
     let rl = &data["rate_limit"];
     let allowed = rl["allowed"].as_bool().unwrap_or(true);
     let limit_reached = rl["limit_reached"].as_bool().unwrap_or(false);
-    let pw = &rl["primary_window"];
+    // The window that is used up decides how long the limit lasts.
+    let used_up = |window: &Value| window["used_percent"].as_f64().is_some_and(|used| used >= 100.0);
+    let pw = if used_up(&rl["secondary_window"]) { &rl["secondary_window"] } else { &rl["primary_window"] };
     let used_percent = pw["used_percent"]
         .as_f64()
         .or_else(|| pw["used_percent"].as_u64().map(|v| v as f64));
@@ -2070,11 +2072,11 @@ fn query_codex_usage() -> Value {
 }
 
 pub(crate) fn parse_claude_oauth_usage(data: &Value) -> Value {
-    let window = data
-        .get("five_hour")
-        .filter(|v| v.is_object())
-        .or_else(|| data.get("seven_day").filter(|v| v.is_object()));
-    let is_five_hour = data.get("five_hour").is_some_and(|v| v.is_object());
+    let week_used_up = data["seven_day"]["utilization"].as_f64().is_some_and(|used| used >= 100.0);
+    let is_five_hour = data.get("five_hour").is_some_and(|v| v.is_object()) && !week_used_up;
+    let window = data.get(if is_five_hour { "five_hour" } else { "seven_day" }).filter(|v| v.is_object());
+    let reset_at = window.and_then(|w| w["resets_at"].as_str())
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.timestamp());
     let used = window.and_then(|w| w["utilization"].as_f64());
     let remaining = used.map(|u| (100.0 - u).clamp(0.0, 100.0).round() as u64);
     let window_secs = if is_five_hour { 18_000u64 } else { 604_800u64 };
@@ -2090,6 +2092,7 @@ pub(crate) fn parse_claude_oauth_usage(data: &Value) -> Value {
         "used_percent": used.map(|u| u.round() as u64),
         "remaining_percent": remaining,
         "window_seconds": window_secs,
+        "reset_at": reset_at,
         "summary": summary,
         "queried_at_ms": now_ms()
     })
@@ -2738,6 +2741,8 @@ pub(crate) fn persist_external_turn_session_state(
 #[derive(Default)]
 struct ExternalStreamState {
     interrupted: bool,
+    /// The last line reported the end of the turn.
+    turn_finished: bool,
     claude_streamed_text_in_msg: bool,
     claude_streamed_thinking_in_msg: bool,
     claude_emitted_tool_ids: std::collections::HashSet<String>,
@@ -4632,6 +4637,7 @@ fn parse_claude_compatible_stream_json(
             }
         }
         "result" => {
+            state.turn_finished = true;
             let failed = v["is_error"].as_bool() == Some(true);
             if let Some(u_val) = v.get("usage").or_else(|| v.pointer("/message/usage")) {
                 if let Some(usage) = parse_usage_object(
@@ -4856,7 +4862,7 @@ pub(crate) fn build_external_agent_args(
     args
 }
 
-const MAX_EXTERNAL_STDERR_BYTES: u64 = 256 * 1024;
+const MAX_EXTERNAL_STDERR_BYTES: usize = 64 * 1024;
 const MAX_EXTERNAL_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 fn read_bounded_line<R: std::io::BufRead>(
@@ -4897,30 +4903,133 @@ fn read_bounded_line<R: std::io::BufRead>(
     }
 }
 
+/// How long output may still arrive after the agent process itself has gone.
+const OUTPUT_AFTER_EXIT: Duration = Duration::from_millis(500);
+/// How long an agent may take to exit after it closed its output.
+const EXIT_AFTER_OUTPUT: Duration = Duration::from_secs(10);
+/// How long an agent may stay silent after it reported the end of its turn.
+const SILENCE_AFTER_RESULT: Duration = Duration::from_secs(120);
+
+// Output is read on detached threads that nobody joins. A server or watcher the
+// agent left running keeps the pipe open, and a join would then never return.
+
+fn spawn_stdout_reader(stdout: std::process::ChildStdout) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut raw = Vec::with_capacity(4096);
+        while matches!(read_bounded_line(&mut reader, &mut raw, MAX_EXTERNAL_LINE_BYTES), Ok(n) if n > 0) {
+            if tx.send(String::from_utf8_lossy(&raw).into_owned()).is_err() { break; }
+        }
+    });
+    rx
+}
+
+struct StderrText {
+    bytes: std::sync::Arc<Mutex<Vec<u8>>>,
+    closed: std::sync::mpsc::Receiver<()>,
+}
+
+impl StderrText {
+    fn read(stderr: Option<std::process::ChildStderr>) -> Self {
+        use std::io::Read;
+        let (tx, closed) = std::sync::mpsc::channel();
+        let bytes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        if let Some(mut stderr) = stderr {
+            let bytes = std::sync::Arc::clone(&bytes);
+            std::thread::spawn(move || {
+                let _closed = tx;
+                let mut chunk = [0u8; 4096];
+                // Keep draining past the limit, so the agent never blocks on a full pipe.
+                while let Ok(n) = stderr.read(&mut chunk) {
+                    if n == 0 { break; }
+                    let mut kept = bytes.lock().unwrap_or_else(|e| e.into_inner());
+                    kept.extend_from_slice(&chunk[..n]);
+                    // The reason for a failure is at the end.
+                    if kept.len() > 2 * MAX_EXTERNAL_STDERR_BYTES { let cut = kept.len() - MAX_EXTERNAL_STDERR_BYTES; kept.drain(..cut); }
+                }
+            });
+        }
+        Self { bytes, closed }
+    }
+
+    fn finish(&self) -> String {
+        let _ = self.closed.recv_timeout(OUTPUT_AFTER_EXIT);
+        String::from_utf8_lossy(&self.bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+    }
+}
+
+/// The part of an agent's error output worth showing: how it starts and how it ends.
+fn error_excerpt(stderr: &str) -> String {
+    let text = stderr.trim();
+    let count = text.chars().count();
+    if count <= 480 { return text.to_owned(); }
+    let head: String = text.chars().take(160).collect();
+    let tail: String = text.chars().skip(count - 300).collect();
+    format!("{} … {}", head.trim_end(), tail.trim_start())
+}
+
+/// Remembers a running agent next to the database. When Nola is killed, the agent
+/// goes on working in the folder, and the next start has to know which one to stop.
+struct AgentProcessRecord(PathBuf);
+
+impl AgentProcessRecord {
+    fn folder(database: &Path) -> Option<PathBuf> { Some(database.parent()?.join("running-agents")) }
+
+    fn keep(database: Option<&Path>, pid: u32) -> Option<Self> {
+        let folder = Self::folder(database?)?;
+        std::fs::create_dir_all(&folder).ok()?;
+        let (host, file) = (std::process::id(), folder.join(format!("{pid}.json")));
+        let record = json!({
+            "host_worker_pid": host, "host_worker_birth": crate::daemon::host_worker_birth(host),
+            "agent_pid": pid, "agent_birth": crate::daemon::host_worker_birth(pid),
+        });
+        std::fs::write(&file, record.to_string()).ok()?;
+        Some(Self(file))
+    }
+}
+
+impl Drop for AgentProcessRecord {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
+/// Stop the agents of a Nola process that no longer exists.
+pub(crate) fn stop_orphaned_agents(database: Option<&Path>) {
+    let Some(files) = database.and_then(AgentProcessRecord::folder).and_then(|folder| std::fs::read_dir(folder).ok()) else { return };
+    for file in files.flatten().map(|entry| entry.path()) {
+        let Some(record) = std::fs::read_to_string(&file).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { continue };
+        if crate::daemon::host_worker_alive(&record) != Some(false) { continue; }
+        let _ = std::fs::remove_file(&file);
+        // Only the very process that was started: its number can belong to another program by now.
+        #[cfg(unix)]
+        if let (Some(pid), Some(birth)) = (record["agent_pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 1), record["agent_birth"].as_u64()) {
+            let same = move || crate::daemon::host_worker_birth(pid) == Some(birth);
+            if !same() { continue; }
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGTERM); }
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                if same() { unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL); } }
+            });
+        }
+    }
+}
+
 struct ChildThreadsGuard {
+    _record: Option<AgentProcessRecord>,
     child_pid: u32,
     reaped: std::sync::Arc<Mutex<bool>>,
     finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
     watcher: Option<std::thread::JoinHandle<()>>,
-    stdout_handle: Option<std::thread::JoinHandle<()>>,
-    stderr_handle: Option<std::thread::JoinHandle<String>>,
 }
 
 impl Drop for ChildThreadsGuard {
     fn drop(&mut self) {
         self.finished
             .store(true, std::sync::atomic::Ordering::Release);
-        // Ensure child process group is signalled (escalating to SIGKILL if needed) BEFORE
-        // joining stdout/stderr reader threads so an early `?` return or panic cannot deadlock forever.
+        // An early return or a panic must not leave the agent running.
         let never_reaped = std::sync::atomic::AtomicBool::new(false);
         signal_child_process_group_if_unreaped(self.child_pid, &self.reaped, Some(&never_reaped));
         if let Some(h) = self.watcher.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.stdout_handle.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.stderr_handle.take() {
             let _ = h.join();
         }
     }
@@ -5002,23 +5111,6 @@ fn spawn_cancel_watcher(
     })
 }
 
-fn spawn_stderr_reader(
-    stderr: Option<std::process::ChildStderr>,
-) -> Option<std::thread::JoinHandle<String>> {
-    stderr.map(|err| {
-        std::thread::spawn(move || {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            let mut bounded = std::io::BufReader::new(err).take(MAX_EXTERNAL_STDERR_BYTES);
-            let _ = bounded.read_to_end(&mut bytes);
-            // Drain any remaining stderr past the cap so the child process never blocks on SIGPIPE/full pipe.
-            let mut sink = std::io::sink();
-            let _ = std::io::copy(&mut bounded.into_inner(), &mut sink);
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
-    })
-}
-
 enum CodexAppServerAttempt {
     Completed(Result<ExternalAgentRunResult, String>),
     FallbackToExec,
@@ -5041,7 +5133,7 @@ fn run_codex_app_server_turn<F>(
 where
     F: FnMut(ExternalAgentStreamEvent),
 {
-    use std::io::{BufReader, Write};
+    use std::io::Write;
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -5133,32 +5225,15 @@ where
     let finished = Arc::new(AtomicBool::new(false));
     let reaped = Arc::new(Mutex::new(false));
     let watcher = spawn_cancel_watcher(child_pid, cancel, &finished, &reaped);
-    let stderr_handle = spawn_stderr_reader(child.stderr.take());
-
-    let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
-    let stdout_handle = std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
-        loop {
-            match read_bounded_line(&mut reader, &mut raw_buf, MAX_EXTERNAL_LINE_BYTES) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&raw_buf).into_owned();
-                    if line_tx.send(line).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    let stderr = StderrText::read(child.stderr.take());
+    let line_rx = spawn_stdout_reader(stdout);
 
     let mut cleanup = ChildThreadsGuard {
+        _record: AgentProcessRecord::keep(db_path, child_pid),
         child_pid,
         reaped: Arc::clone(&reaped),
         finished: Arc::clone(&finished),
         watcher: Some(watcher),
-        stdout_handle: Some(stdout_handle),
-        stderr_handle,
     };
 
     let shutdown_child = |child: &mut std::process::Child, reaped: &Mutex<bool>| {
@@ -5719,14 +5794,6 @@ where
     if let Some(h) = cleanup.watcher.take() {
         let _ = h.join();
     }
-    if let Some(h) = cleanup.stdout_handle.take() {
-        let _ = h.join();
-    }
-    let stderr_text = cleanup
-        .stderr_handle
-        .take()
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
 
     let was_cancelled = stream_state.interrupted || cancel.load(Ordering::Acquire);
     // The turn/start request was sent. A closed pipe is not a refusal and
@@ -5736,14 +5803,11 @@ where
             return CodexAppServerAttempt::Completed(Err(err));
         }
         if !turn_completed {
-            let detail = stderr_text.trim();
+            let detail = error_excerpt(&stderr.finish());
             return CodexAppServerAttempt::Completed(Err(if detail.is_empty() {
                 "codex app-server exited before completing turn".to_string()
             } else {
-                format!(
-                    "codex failed: {}",
-                    detail.chars().take(400).collect::<String>()
-                )
+                format!("codex failed: {detail}")
             }));
         }
     }
@@ -6309,7 +6373,6 @@ fn run_external_agent_turn_once<F>(
 where
     F: FnMut(ExternalAgentStreamEvent),
 {
-    use std::io::BufReader;
     use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -6497,19 +6560,23 @@ where
         .stdout
         .take()
         .ok_or_else(|| format!("Failed to capture stdout from {normalized}"))?;
-    let stderr = child.stderr.take();
+    let stderr = StderrText::read(child.stderr.take());
 
     let finished = Arc::new(AtomicBool::new(false));
     let reaped = Arc::new(Mutex::new(false));
     let watcher = spawn_cancel_watcher(child_pid, cancel, &finished, &reaped);
-    let stderr_handle = spawn_stderr_reader(stderr);
     let mut threads_guard = ChildThreadsGuard {
+        _record: AgentProcessRecord::keep(db_path, child_pid),
         child_pid,
         reaped: Arc::clone(&reaped),
         finished: Arc::clone(&finished),
         watcher: Some(watcher),
-        stdout_handle: None,
-        stderr_handle,
+    };
+    let exit_status = |child: &mut std::process::Child| -> Result<Option<std::process::ExitStatus>, String> {
+        let mut reaped = reaped.lock().unwrap_or_else(|e| e.into_inner());
+        let status = child.try_wait().map_err(|e| format!("Failed waiting for {normalized}: {e}"));
+        if !matches!(status, Ok(None)) { *reaped = true; }
+        status
     };
 
     let mut acc_text = String::new();
@@ -6523,18 +6590,29 @@ where
     let mut stream_error: Option<String> = None;
     let mut stream_state = ExternalStreamState::default();
 
-    let mut reader = BufReader::new(stdout);
-    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
+    let lines = spawn_stdout_reader(stdout);
+    let mut status = None;
+    let mut last_line_at = Instant::now();
     loop {
         if cancel.load(Ordering::Acquire) {
             signal_child_process_group_if_unreaped(child_pid, &reaped, Some(&finished));
             break;
         }
-        let Ok(n) = read_bounded_line(&mut reader, &mut line_buf, MAX_EXTERNAL_LINE_BYTES) else { break };
-        if n == 0 {
-            break;
-        }
-        let line = String::from_utf8_lossy(&line_buf);
+        let line = match lines.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => line,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if status.is_none() {
+                    status = exit_status(&mut child)?;
+                    if status.is_some() { last_line_at = Instant::now(); }
+                }
+                let quiet = last_line_at.elapsed();
+                if status.is_some() && quiet >= OUTPUT_AFTER_EXIT || stream_state.turn_finished && quiet >= SILENCE_AFTER_RESULT { break; }
+                continue;
+            }
+        };
+        last_line_at = Instant::now();
+        stream_state.turn_finished = false;
         let line = line.trim_end_matches(['\r', '\n']);
         for ev in parse_external_stream_line_with_state(&normalized, line, &mut stream_state) {
             match &ev {
@@ -6556,36 +6634,23 @@ where
         }
     }
 
+    let leave_by = Instant::now() + EXIT_AFTER_OUTPUT;
+    let mut told_to_exit = false;
     let status = loop {
-        let waited = {
-            let mut reaped_guard = reaped.lock().unwrap_or_else(|e| e.into_inner());
-            match child.try_wait() {
-                Ok(Some(st)) => {
-                    *reaped_guard = true;
-                    Ok(Some(st))
-                }
-                Ok(None) => Ok(None),
-                Err(e) => {
-                    *reaped_guard = true;
-                    Err(e)
-                }
+        if let Some(status) = status { break status; }
+        status = exit_status(&mut child)?;
+        if status.is_none() {
+            if !told_to_exit && Instant::now() >= leave_by {
+                told_to_exit = true;
+                signal_child_process_group_if_unreaped(child_pid, &reaped, Some(&finished));
             }
-        };
-        match waited {
-            Ok(Some(st)) => break st,
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Err(format!("Failed waiting for {normalized}: {e}")),
+            std::thread::sleep(Duration::from_millis(10));
         }
     };
     finished.store(true, Ordering::Release);
     if let Some(h) = threads_guard.watcher.take() {
         let _ = h.join();
     }
-    let stderr_text = threads_guard
-        .stderr_handle
-        .take()
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
 
     let was_cancelled = stream_state.interrupted || cancel.load(Ordering::Acquire);
     let final_text = if !acc_text.trim().is_empty() {
@@ -6603,15 +6668,13 @@ where
         if let Some(err) = stream_error {
             return Err(err);
         }
-        if !status.success() {
-            let detail = stderr_text.trim();
+        // An agent that answered and then had to be told to exit did its work.
+        if !status.success() && !(told_to_exit && !final_text.trim().is_empty()) {
+            let detail = error_excerpt(&stderr.finish());
             return Err(if detail.is_empty() {
                 format!("{normalized} exited with status {status}")
             } else {
-                format!(
-                    "{normalized} failed: {}",
-                    detail.chars().take(400).collect::<String>()
-                )
+                format!("{normalized} failed: {detail}")
             });
         }
     }
@@ -6893,6 +6956,9 @@ pub(crate) fn ensure_external_expert_runner_registered() {
                         ExternalAgentStreamEvent::ReasoningDelta(r) => {
                             acc_reasoning.push_str(&r);
                             on_delta(nola_types::ModelStreamDelta::Reasoning(r));
+                        }
+                        ExternalAgentStreamEvent::ToolStarted { name, .. } => {
+                            on_delta(nola_types::ModelStreamDelta::HostedToolStarted { name });
                         }
                         _ => {}
                     },

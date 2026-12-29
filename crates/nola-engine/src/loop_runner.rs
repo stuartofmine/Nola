@@ -178,6 +178,8 @@ pub enum AgentEvent {
     TextDelta { delta: String },
     ReasoningDelta { delta: String },
     StreamReset,
+    /// Progress from an agent that runs its own tools, see `ModelStreamDelta`.
+    HostedToolStarted { name: String },
     ToolStarted { call_id: String, name: String, arguments: Value },
     ToolFinished {
         call_id: String, name: String, is_error: bool, summary: String, effects: Vec<ResourceEffect>,
@@ -1192,6 +1194,7 @@ impl AgentEngine {
                             partial_reasoning.push_str(&r);
                             on_event(AgentEvent::ReasoningDelta { delta: r });
                         }
+                        ModelStreamDelta::HostedToolStarted { name } => { on_event(AgentEvent::HostedToolStarted { name }); return; }
                         _ => return,
                     }
                     let partial_bytes = partial_text.len() + partial_reasoning.len();

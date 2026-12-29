@@ -1289,6 +1289,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                 AgentEvent::TextDelta { .. } => "text_delta",
                                 AgentEvent::ReasoningDelta { .. } => "reasoning_delta",
                                 AgentEvent::StreamReset => "stream_reset",
+                                AgentEvent::HostedToolStarted { .. } => return,
                                 AgentEvent::ToolStarted { .. } => "tool_started",
                                 AgentEvent::ToolFinished { .. } => "tool_finished",
                                 AgentEvent::Compacted { .. } => "compacted",

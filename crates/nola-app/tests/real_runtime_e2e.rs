@@ -19,6 +19,8 @@ mod worker_assignment;
 mod worker_dialogue;
 #[path = "real_runtime_e2e/tool_activity.rs"]
 mod tool_activity;
+#[path = "real_runtime_e2e/dispatch.rs"]
+mod dispatch;
 #[path = "real_runtime_e2e/continuity.rs"]
 mod continuity;
 #[path = "real_runtime_e2e/shared_state.rs"]
@@ -8324,6 +8326,7 @@ fn real_core_contract_lockstep_populated_payloads_and_security_guards_e2e() {
         started_at_ms: Some(now + 10),
         finished_at_ms: Some(now + 400),
         updated_at_ms: now + 400,
+        state: Default::default(),
     };
     store
         .put_module_record("orchestration_run", orch_run_id, &orch_run)

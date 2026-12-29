@@ -1611,6 +1611,8 @@ impl ConversationRuntime {
                     }
                 }
             }
+            // Only delegated tasks show the progress of a hosted agent.
+            AgentEvent::HostedToolStarted { .. } => {}
             AgentEvent::ToolStarted { call_id, name, arguments } => {
                 if let Some(ref mut turn) = entry.live_turn {
                     if let Some(existing) = turn.tool_calls.iter_mut().find(|t| t.call_id == *call_id) {

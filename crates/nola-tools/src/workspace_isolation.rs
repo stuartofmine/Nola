@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! 3-tier isolated workspace provider for high-concurrency multi-agent clusters:
 //! Tier 1 (`LayerFs`), Tier 2 (`CowReflink`), Tier 3 (`GitWorktree` with per-repo `repo_git_lock`).
+//!
+//! Every task worktree in Nola is created and removed here (`create_task_worktree`,
+//! `remove_task_worktree`), so location, locking and ignore rules stay the same.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +40,9 @@ impl IsolationBackend {
 pub struct WorkspaceDiff {
     pub upsert: Vec<PathBuf>,
     pub delete: Vec<PathBuf>,
+    /// Paths changed here that also changed in the base workspace since the copy was made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<PathBuf>,
 }
 
 impl WorkspaceDiff {
@@ -72,8 +79,20 @@ fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-fn git_cmd(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
-    hidden_command("git").arg("-C").arg(dir).args(args).output()
+/// A Git command that can neither prompt for credentials nor open an editor.
+pub fn git_command(dir: &Path) -> Command {
+    let mut cmd = hidden_command("git");
+    cmd.arg("-C").arg(dir).env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true")
+        .stdin(std::process::Stdio::null());
+    cmd
+}
+
+fn git_cmd(dir: &Path, args: &[&str]) -> std::io::Result<Output> { git_command(dir).args(args).output() }
+
+/// Run Git in `dir` and return its standard output, or what it reported when it failed.
+pub fn git_output(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = git_cmd(dir, args).map_err(|e| format!("failed to run git: {e}"))?;
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(output_detail(&out)) }
 }
 
 fn output_detail(out: &Output) -> String {
@@ -164,6 +183,13 @@ impl IsolatedWorkspace {
 
     pub fn apply_back_to_base(&self) -> Result<Vec<PathBuf>, String> {
         let diff = self.collect_diff()?;
+        if !diff.conflicts.is_empty() {
+            let shown: Vec<_> = diff.conflicts.iter().take(12).map(|p| p.display().to_string()).collect();
+            return Err(format!(
+                "{} file(s) also changed in the workspace after this copy was made (nothing was applied, the copy is kept): {}",
+                diff.conflicts.len(), shown.join(", ")
+            ));
+        }
         if self.backend == IsolationBackend::LayerFs {
             let bin = find_layerfs_binary().ok_or_else(|| format!(
                 "cannot commit LayerFs workspace '{}': layerfs binary not found on PATH or standard install paths (refusing to fall back to raw copy)",
@@ -223,6 +249,30 @@ impl IsolatedWorkspace {
         Ok(applied)
     }
 
+    /// Put the finished, not yet applied changes of `upstream` into this fresh
+    /// copy. They are part of its baseline, not of its own diff.
+    pub fn include_changes_of(&self, upstream: &IsolatedWorkspace) -> Result<(), String> {
+        let diff = upstream.collect_diff()?;
+        if diff.is_empty() { return Ok(()); }
+        let mut baseline = Baseline::load(&self.work_path).ok_or("this copy has no baseline")?;
+        let canon = canonicalize_clean(&self.work_path)
+            .map_err(|e| format!("failed to canonicalize '{}': {e}", self.work_path.display()))?;
+        for rel in &diff.upsert {
+            let Some(dst) = resolve_safe_target_path(&self.work_path, &canon, rel, true)? else { continue };
+            cow_clone_file(&upstream.work_path.join(rel), &dst)?;
+            let meta = fs::symlink_metadata(&dst).map_err(|e| format!("failed to stat '{}': {e}", dst.display()))?;
+            if let Some(rel) = rel.to_str() {
+                baseline.files.insert(rel.to_owned(), BaselineFile { sha256: Some(file_sha256(&dst)?), ..BaselineFile::of(&meta) });
+            }
+        }
+        for rel in &diff.delete {
+            let Some(dst) = resolve_safe_target_path(&self.work_path, &canon, rel, false)? else { continue };
+            remove_path_if_exists(&dst);
+            if let Some(rel) = rel.to_str() { baseline.files.remove(rel); }
+        }
+        baseline.save(&self.work_path)
+    }
+
     fn validate_removable_work_path(&self) -> Result<Option<PathBuf>, String> {
         let meta = match fs::symlink_metadata(&self.work_path) {
             Ok(m) => m,
@@ -259,29 +309,14 @@ impl IsolatedWorkspace {
                     fs::remove_dir_all(&canon_work)
                         .map_err(|e| format!("failed to remove CoW sandbox '{}': {e}", canon_work.display()))?;
                 }
+                let _ = fs::remove_file(baseline_path(&self.work_path));
                 Ok(())
             }
-            IsolationBackend::GitWorktree => self.cleanup_worktree(),
+            IsolationBackend::GitWorktree => {
+                self.validate_removable_work_path()?;
+                remove_task_worktree(&self.base_root, &self.work_path, self.branch_name.as_deref())
+            }
         }
-    }
-
-    pub fn cleanup_worktree(&self) -> Result<(), String> {
-        let repo_root = self.repo_root.as_deref().unwrap_or(self.base_root.as_path());
-        let lock = repo_git_lock(repo_root);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(canon_work) = self.validate_removable_work_path()? {
-            let work_str = canon_work.to_string_lossy().to_string();
-            let _ = git_cmd(repo_root, &["worktree", "remove", "--force", &work_str]);
-        }
-        let _ = git_cmd(repo_root, &["worktree", "prune"]);
-        if let Some(branch) = self.branch_name.as_deref() {
-            let _ = git_cmd(repo_root, &["branch", "-D", branch]);
-        }
-        if let Some(canon_work) = self.validate_removable_work_path()? {
-            fs::remove_dir_all(&canon_work)
-                .map_err(|e| format!("failed to remove worktree directory '{}': {e}", canon_work.display()))?;
-        }
-        Ok(())
     }
 }
 
@@ -391,6 +426,8 @@ fn acquire_cow_reflink(base_root: &Path, safe_id: &str) -> Result<IsolatedWorksp
         fs::remove_dir_all(&sandbox_dir).map_err(|e| format!("failed to clean existing sandbox '{}': {e}", sandbox_dir.display()))?;
     }
     fs::create_dir_all(&sandbox_dir).map_err(|e| format!("failed to create CoW sandbox '{}': {e}", sandbox_dir.display()))?;
+    let repo_root = detect_git_repo_root(base_root);
+    if repo_root.is_some() { ignore_task_folders(base_root); }
     let copy_result = (|| -> Result<(), String> {
         for entry in fs::read_dir(base_root).map_err(|e| format!("failed to read base workspace '{}': {e}", base_root.display()))? {
             let entry = entry.map_err(|e| format!("failed to read directory entry: {e}"))?;
@@ -406,14 +443,13 @@ fn acquire_cow_reflink(base_root: &Path, safe_id: &str) -> Result<IsolatedWorksp
         }
         Ok(())
     })();
-    if let Err(err) = copy_result {
+    if let Err(err) = copy_result.and_then(|()| Baseline::record(&sandbox_dir)?.save(&sandbox_dir)) {
         let _ = fs::remove_dir_all(&sandbox_dir);
         return Err(err);
     }
     Ok(IsolatedWorkspace {
         work_id: safe_id.to_string(), backend: IsolationBackend::CowReflink,
-        base_root: base_root.to_path_buf(), work_path: sandbox_dir,
-        branch_name: None, repo_root: detect_git_repo_root(base_root),
+        base_root: base_root.to_path_buf(), work_path: sandbox_dir, branch_name: None, repo_root,
     })
 }
 
@@ -503,42 +539,97 @@ fn cow_clone_entry(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies in process: the standard library clones blocks where the file system
+/// can (APFS, Btrfs, XFS). The modification time is kept, for build caches and
+/// for `Baseline`, which compares it.
 fn cow_clone_file(src: &Path, dst: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        if Command::new("cp").args(["-cp", "--"]).arg(src).arg(dst).output()
-            .map_err(|e| format!("failed to run cp -cp: {e}"))?.status.success() {
-            return Ok(());
-        }
-        remove_path_if_exists(dst);
-        let fallback = Command::new("cp").args(["-p", "--"]).arg(src).arg(dst).output()
-            .map_err(|e| format!("failed to run cp -p fallback: {e}"))?;
-        if fallback.status.success() { return Ok(()); }
-        remove_path_if_exists(dst);
-        match fs::copy(src, dst) {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!(
-                "failed to clone '{}' -> '{}': {} (fs::copy fallback: {e})", src.display(), dst.display(), String::from_utf8_lossy(&fallback.stderr).trim()
-            )),
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let out = Command::new("cp").args(["--reflink=auto", "-p", "--"]).arg(src).arg(dst).output()
-            .map_err(|e| format!("failed to run cp --reflink=auto -p: {e}"))?;
-        if out.status.success() { return Ok(()); }
-        remove_path_if_exists(dst);
-        fs::copy(src, dst).map_err(|e| format!(
-            "failed to clone '{}' -> '{}': {} (fs::copy fallback: {e})", src.display(), dst.display(), String::from_utf8_lossy(&out.stderr).trim()
-        ))?;
+    let copy = || -> std::io::Result<()> {
+        let modified = fs::metadata(src)?.modified()?;
+        fs::copy(src, dst)?;
+        #[cfg(unix)]
+        File::open(dst)?.set_modified(modified)?;
+        #[cfg(not(unix))]
+        let _ = modified;
         Ok(())
+    };
+    copy().map_err(|e| format!("failed to copy '{}' -> '{}': {e}", src.display(), dst.display()))
+}
+
+// --- What a copied workspace looked like when it was made ---
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BaselineFile {
+    len: u64,
+    mtime_ns: u64,
+    /// Set when the content came from another task's copy instead of the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+}
+
+impl BaselineFile {
+    fn of(meta: &fs::Metadata) -> Self {
+        let mtime_ns = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        Self { len: meta.len(), mtime_ns, sha256: None }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        fs::copy(src, dst).map_err(|e| format!("failed to copy '{}' -> '{}': {e}", src.display(), dst.display()))?;
-        Ok(())
+
+    fn same_stat(&self, meta: &fs::Metadata) -> bool {
+        let now = Self::of(meta);
+        meta.file_type().is_file() && self.len == now.len && self.mtime_ns == now.mtime_ns
     }
+}
+
+/// Without it a finished copy cannot tell its own edits from changes that
+/// reached the base workspace later, and would write old files over them.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Baseline {
+    files: BTreeMap<String, BaselineFile>,
+}
+
+fn baseline_path(work_path: &Path) -> PathBuf {
+    let name = work_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    work_path.with_file_name(format!("{name}.baseline.json"))
+}
+
+impl Baseline {
+    fn record(work_path: &Path) -> Result<Self, String> {
+        let mut files = BTreeMap::new();
+        walk_regular_files(work_path, |_, rel, meta| {
+            if let Some(rel) = rel.to_str() { files.insert(rel.to_owned(), BaselineFile::of(meta)); }
+            Ok(())
+        })?;
+        Ok(Self { files })
+    }
+
+    /// Copies made by an older version have none.
+    fn load(work_path: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(baseline_path(work_path)).ok()?).ok()
+    }
+
+    fn save(&self, work_path: &Path) -> Result<(), String> {
+        let path = baseline_path(work_path);
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        let temp = path.with_extension("json.tmp");
+        fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, &path))
+            .map_err(|e| format!("failed to save '{}': {e}", path.display()))
+    }
+
+    fn base_unchanged(&self, rel: &str, base_file: &Path) -> Result<bool, String> {
+        let current = fs::symlink_metadata(base_file).ok();
+        Ok(match (self.files.get(rel), current) {
+            (None, None) => true,
+            (Some(entry), Some(meta)) => match &entry.sha256 {
+                Some(hash) => meta.file_type().is_file() && meta.len() == entry.len && &file_sha256(base_file)? == hash,
+                None => entry.same_stat(&meta),
+            },
+            _ => false,
+        })
+    }
+}
+
+fn file_sha256(path: &Path) -> Result<String, String> {
+    fs::read(path).map(|bytes| nola_types::sha256_hex(&bytes))
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))
 }
 
 fn walk_regular_files(root: &Path, mut cb: impl FnMut(&Path, &Path, &fs::Metadata) -> Result<(), String>) -> Result<(), String> {
@@ -559,6 +650,37 @@ fn walk_regular_files(root: &Path, mut cb: impl FnMut(&Path, &Path, &fs::Metadat
 }
 
 fn collect_cow_diff(base_root: &Path, work_path: &Path) -> Result<WorkspaceDiff, String> {
+    let Some(baseline) = Baseline::load(work_path) else { return collect_cow_diff_without_baseline(base_root, work_path) };
+    let mut diff = WorkspaceDiff::default();
+    let mut present = HashSet::new();
+    walk_regular_files(work_path, |full, rel, meta| {
+        let key = rel.to_str();
+        if let Some(key) = key {
+            present.insert(key.to_owned());
+            if baseline.files.get(key).is_some_and(|entry| entry.same_stat(meta)) { return Ok(()); }
+        }
+        let base_file = base_root.join(rel);
+        // Rewritten with the same content, or already applied to the base.
+        if fs::symlink_metadata(&base_file).is_ok_and(|b| b.file_type().is_file() && b.len() == meta.len())
+            && files_identical(full, &base_file)? { return Ok(()); }
+        if !baseline.base_unchanged(key.unwrap_or_default(), &base_file)? { diff.conflicts.push(rel.to_path_buf()); }
+        diff.upsert.push(rel.to_path_buf());
+        Ok(())
+    })?;
+    for rel in baseline.files.keys().filter(|rel| !present.contains(*rel)) {
+        let (rel_path, base_file) = (PathBuf::from(rel), base_root.join(rel));
+        // Something other than a regular file took its place, or the base lost it too.
+        if fs::symlink_metadata(work_path.join(rel)).is_ok() || fs::symlink_metadata(&base_file).is_err() { continue; }
+        if !baseline.base_unchanged(rel, &base_file)? { diff.conflicts.push(rel_path.clone()); }
+        diff.delete.push(rel_path);
+    }
+    diff.upsert.sort();
+    diff.delete.sort();
+    diff.conflicts.sort();
+    Ok(diff)
+}
+
+fn collect_cow_diff_without_baseline(base_root: &Path, work_path: &Path) -> Result<WorkspaceDiff, String> {
     let (mut upsert, mut delete) = (Vec::new(), Vec::new());
     walk_regular_files(work_path, |full, rel, meta| {
         let base_file = base_root.join(rel);
@@ -576,10 +698,8 @@ fn collect_cow_diff(base_root: &Path, work_path: &Path) -> Result<WorkspaceDiff,
         Ok(())
     })?;
     upsert.sort();
-    upsert.dedup();
     delete.sort();
-    delete.dedup();
-    Ok(WorkspaceDiff { upsert, delete })
+    Ok(WorkspaceDiff { upsert, delete, conflicts: Vec::new() })
 }
 
 fn should_skip_diff_path(rel: &Path) -> bool {
@@ -630,35 +750,156 @@ fn git_has_valid_head(repo_root: &Path) -> bool {
     git_cmd(repo_root, &["rev-parse", "--verify", "HEAD"]).is_ok_and(|o| o.status.success())
 }
 
-fn acquire_git_worktree(base_root: &Path, safe_id: &str) -> Result<IsolatedWorkspace, String> {
-    let repo_root = detect_git_repo_root(base_root)
-        .ok_or_else(|| format!("cannot create Git worktree: '{}' is not inside a Git repository", base_root.display()))?;
-    if !git_has_valid_head(&repo_root) {
-        return Err(format!("cannot create Git worktree: repository '{}' has an unborn HEAD (no commits yet)", repo_root.display()));
-    }
-    let worktree_dir = base_root.join(".nola/worktrees").join(safe_id);
-    let branch_name = format!("nola-work-{safe_id}");
-    let lock = repo_git_lock(&repo_root);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+/// One task's own checkout of a Git workspace.
+#[derive(Debug, Clone)]
+pub struct TaskWorktree {
+    /// Top folder of the checkout.
+    pub root: PathBuf,
+    /// The folder in it that matches the workspace, which can be a subfolder of the repository.
+    pub work_dir: PathBuf,
+    pub branch: String,
+    pub base_oid: String,
+}
 
-    if let Some(parent) = worktree_dir.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("failed to create worktrees dir '{}': {e}", parent.display()))?;
+/// Create `<workspace>/.nola/worktrees/<name>` on the new branch `branch`,
+/// starting from the commit `start`. An existing branch is never reused.
+pub fn create_task_worktree(workspace: &Path, name: &str, branch: &str, start: &str) -> Result<TaskWorktree, String> {
+    let name = sanitize_work_id(name)?;
+    if detect_git_repo_root(workspace).is_none() {
+        return Err(format!("cannot create Git worktree: '{}' is not inside a Git repository", workspace.display()));
     }
-    let worktree_str = worktree_dir.to_string_lossy().to_string();
-    if worktree_dir.exists() {
-        let _ = git_cmd(&repo_root, &["worktree", "remove", "--force", &worktree_str]);
-        let _ = fs::remove_dir_all(&worktree_dir);
+    let base_oid = git_output(workspace, &["rev-parse", "--verify", "--quiet", &format!("{start}^{{commit}}")])
+        .map(|oid| oid.trim().to_owned())
+        .map_err(|_| format!("cannot create Git worktree: '{start}' is not a commit in '{}' (a new repository has an unborn HEAD)", workspace.display()))?;
+    let prefix = git_output(workspace, &["rev-parse", "--show-prefix"])?.trim_end_matches(['\r', '\n']).to_owned();
+    let lock = repo_git_lock(workspace);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    ignore_task_folders(workspace);
+    let parent = workspace.join(".nola/worktrees");
+    fs::create_dir_all(&parent).map_err(|e| format!("failed to create worktrees dir '{}': {e}", parent.display()))?;
+    let root = canonicalize_clean(&parent).unwrap_or(parent).join(name);
+    git_output(workspace, &["worktree", "add", "-b", branch, "--", &root.to_string_lossy(), &base_oid])
+        .map_err(|e| format!("git worktree add failed: {e}"))?;
+    let work_dir = if prefix.is_empty() { root.clone() } else { root.join(&prefix) };
+    // The workspace folder itself can still be untracked.
+    fs::create_dir_all(&work_dir).map_err(|e| format!("failed to create '{}': {e}", work_dir.display()))?;
+    copy_worktree_includes(workspace, &work_dir);
+    Ok(TaskWorktree { root, work_dir, branch: branch.to_owned(), base_oid })
+}
+
+/// Remove a checkout made by `create_task_worktree`, and its branch.
+pub fn remove_task_worktree(workspace: &Path, root: &Path, branch: Option<&str>) -> Result<(), String> {
+    let lock = repo_git_lock(workspace);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if fs::symlink_metadata(root).is_ok() {
+        let removed = git_output(workspace, &["worktree", "remove", "--force", "--force", "--", &root.to_string_lossy()]);
+        // Git leaves the folder behind when it no longer knows the checkout.
+        // Only ever delete inside this workspace's own task folders.
+        let ours = [".nola/worktrees", ".nola-worktrees"].iter().any(|dir| {
+            canonicalize_clean(&workspace.join(dir)).is_ok_and(|dir| canonicalize_clean(root).is_ok_and(|root| root.parent() == Some(&dir)))
+        });
+        if ours && fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) { let _ = fs::remove_dir_all(root); }
+        if fs::symlink_metadata(root).is_ok() {
+            return Err(format!("failed to remove worktree '{}': {}", root.display(), removed.err().unwrap_or_default()));
+        }
     }
-    let _ = git_cmd(&repo_root, &["worktree", "prune"]);
-    let out = git_cmd(&repo_root, &["worktree", "add", "-B", &branch_name, &worktree_str, "HEAD"])
-        .map_err(|e| format!("failed to run git worktree add: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("git worktree add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    let _ = git_output(workspace, &["worktree", "prune"]);
+    if let Some(branch) = branch { let _ = git_output(workspace, &["branch", "-D", "--", branch]); }
+    Ok(())
+}
+
+/// True when the checkout holds edits, or commits the workspace does not have yet.
+/// Also true when Git cannot tell, so that nothing is removed on a guess.
+pub fn task_worktree_changed(workspace: &Path, root: &Path, branch: &str) -> bool {
+    let clean = git_output(root, &["status", "--porcelain"]).is_ok_and(|s| s.trim().is_empty());
+    let ahead = || -> Result<bool, String> {
+        let (tip, head) = (git_output(root, &["rev-parse", "HEAD"])?, git_output(workspace, &["rev-parse", "HEAD"])?);
+        let count = git_output(workspace, &["rev-list", "--count", tip.trim(), branch, "--not", head.trim()])?;
+        Ok(count.trim() != "0")
+    };
+    !clean || ahead().unwrap_or(true)
+}
+
+/// What a checkout changed since a commit.
+#[derive(Debug, Clone, Default)]
+pub struct WorktreeDiff {
+    pub status: String,
+    pub stat: String,
+    pub patch: String,
+    pub files_changed: usize,
+    pub insertions: usize,
+    pub deletions: usize,
+}
+
+/// Compare a checkout with the commit `base`: commits, edits and new files alike.
+/// Uses a private index, so an agent working in the checkout is not disturbed.
+pub fn worktree_diff(root: &Path, base: &str) -> Result<WorktreeDiff, String> {
+    struct PrivateIndex(PathBuf);
+    impl Drop for PrivateIndex { fn drop(&mut self) { let _ = fs::remove_file(&self.0); } }
+    let index = git_output(root, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+    let index = PathBuf::from(index.trim_end_matches(['\r', '\n']));
+    let private = PrivateIndex(index.with_file_name(format!("nola-diff-{}", nola_types::new_id())));
+    // The copied index only saves Git from hashing unchanged files again.
+    let _ = fs::copy(&index, &private.0);
+    let git = |args: &[&str]| -> Result<String, String> {
+        let out = git_command(root).env("GIT_INDEX_FILE", &private.0).args(args).output()
+            .map_err(|e| format!("failed to run git: {e}"))?;
+        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(output_detail(&out)) }
+    };
+    git(&["add", "-A", "--", ":/"])?;
+    let mut diff = WorktreeDiff {
+        status: git_output(root, &["status", "--short"])?.trim_end().to_owned(),
+        stat: git(&["diff", "--cached", "--stat", base])?.trim_end().to_owned(),
+        patch: git(&["diff", "--cached", base])?,
+        ..WorktreeDiff::default()
+    };
+    for line in git(&["diff", "--cached", "--numstat", base])?.lines() {
+        let mut fields = line.split('\t');
+        // Binary files report "-" instead of a count.
+        let mut count = || fields.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+        let (added, removed) = (count(), count());
+        diff.files_changed += 1;
+        diff.insertions += added;
+        diff.deletions += removed;
     }
+    Ok(diff)
+}
+
+/// Task copies live inside the workspace. Keep them out of its `git status` and
+/// its searches, without touching a file the user commits.
+fn ignore_task_folders(workspace: &Path) {
+    const RULES: &str = "**/.nola/worktrees/\n**/.nola/sandboxes/\n";
+    let Ok(path) = git_output(workspace, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]) else { return };
+    let path = PathBuf::from(path.trim_end_matches(['\r', '\n']));
+    let current = fs::read_to_string(&path).unwrap_or_default();
+    if RULES.lines().all(|rule| current.lines().any(|line| line.trim() == rule)) { return; }
+    if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+    let gap = if current.is_empty() || current.ends_with('\n') { "" } else { "\n" };
+    let _ = fs::write(&path, format!("{current}{gap}{RULES}"));
+}
+
+/// Copy the untracked files listed in `.worktreeinclude`, such as local settings.
+fn copy_worktree_includes(workspace: &Path, work_dir: &Path) {
+    let Ok(raw) = fs::read_to_string(workspace.join(".worktreeinclude")) else { return };
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let rel = Path::new(line);
+        let src = workspace.join(rel);
+        if !is_safe_relative_path(rel) || !fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) { continue; }
+        let dst = work_dir.join(rel);
+        if let Some(parent) = dst.parent() { let _ = fs::create_dir_all(parent); }
+        let _ = fs::copy(&src, &dst);
+    }
+}
+
+fn acquire_git_worktree(base_root: &Path, safe_id: &str) -> Result<IsolatedWorkspace, String> {
+    let branch = format!("nola-work-{safe_id}");
+    let stale = base_root.join(".nola/worktrees").join(safe_id);
+    if stale.exists() { remove_task_worktree(base_root, &stale, Some(&branch))?; }
+    let made = create_task_worktree(base_root, safe_id, &branch, "HEAD")?;
     Ok(IsolatedWorkspace {
         work_id: safe_id.to_string(), backend: IsolationBackend::GitWorktree,
-        base_root: base_root.to_path_buf(), work_path: worktree_dir,
-        branch_name: Some(branch_name), repo_root: Some(repo_root),
+        base_root: base_root.to_path_buf(), work_path: made.root,
+        branch_name: Some(made.branch), repo_root: detect_git_repo_root(base_root),
     })
 }
 
@@ -695,7 +936,7 @@ fn collect_git_worktree_diff(work_path: &Path) -> Result<WorkspaceDiff, String> 
     delete.retain(|p| !upsert_set.contains(p));
     delete.sort();
     delete.dedup();
-    Ok(WorkspaceDiff { upsert, delete })
+    Ok(WorkspaceDiff { upsert, delete, conflicts: Vec::new() })
 }
 
 // --- Helpers ---

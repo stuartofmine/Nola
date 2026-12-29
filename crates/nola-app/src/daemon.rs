@@ -1618,7 +1618,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let (run, items) = crate::orchestrator::ExternalAgentOrchestrator::global()
                 .create_and_start_run(store, title, conversation_id, workspace_root, merge_policy, specs)
                 .map_err(|e| ("orchestration_error", e))?;
-            Ok(json!({"ok": true, "run": run, "work_items": items}))
+            let unseen = crate::orchestrator::uncommitted_files_for(&run, &items);
+            Ok(json!({"ok": true, "run": run, "work_items": items, "uncommitted_files": unseen}))
         },
         "orchestration_followup" => {
             let work_id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;

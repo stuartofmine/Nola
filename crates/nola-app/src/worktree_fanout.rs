@@ -7,9 +7,9 @@
 //! the winner, and clean up rejected branches/worktrees.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use nola_store::Store;
+use nola_tools::workspace_isolation::{create_task_worktree, git_output, remove_task_worktree, worktree_diff};
 use nola_types::{new_id, now_ms, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -56,22 +56,6 @@ pub struct FanoutGroupRecord {
     pub members: Vec<FanoutMemberRecord>,
 }
 
-fn run_git_cmd(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("failed to execute git {:?}: {e}", args))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let msg = if !stderr.is_empty() { stderr } else { stdout };
-        return Err(format!("git {:?} failed: {msg}", args));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
-}
-
 fn sanitize_slug(raw: &str) -> String {
     let mut out = String::new();
     for ch in raw.chars() {
@@ -105,24 +89,24 @@ pub fn create_worktree_fanout(
     if targets.len() > 6 {
         return Err(("invalid_params", "fanout supports at most 6 targets per batch".into()));
     }
-    let top = run_git_cmd(repo_root, &["rev-parse", "--show-toplevel"])
-        .map_err(|e| ("not_a_git_repo", e))?;
-    let canonical_root = PathBuf::from(top.trim())
-        .canonicalize()
-        .map_err(|e| ("io_error", e.to_string()))?;
-    let base_oid = run_git_cmd(&canonical_root, &["rev-parse", "HEAD"])
-        .map_err(|e| ("git_error", e))?
-        .trim()
-        .to_string();
+    let workspace = nola_tools::canonicalize_clean(repo_root).map_err(|e| ("io_error", e.to_string()))?;
+    git_output(&workspace, &["rev-parse", "--show-toplevel"]).map_err(|e| ("not_a_git_repo", e))?;
+    let base_oid = git_output(&workspace, &["rev-parse", "HEAD"]).map_err(|e| ("git_error", e))?.trim().to_string();
 
     let fanout_id = format!("fanout_{}", new_id().replace('-', ""));
     let short_id = &fanout_id[7..15.min(fanout_id.len())];
-    let worktrees_base = canonical_root.join(".nola").join("worktrees");
-    std::fs::create_dir_all(&worktrees_base).map_err(|e| ("io_error", e.to_string()))?;
 
     let now = now_ms();
     let prompt_snippet: String = prompt.trim().chars().take(48).collect();
     let mut members: Vec<FanoutMemberRecord> = Vec::with_capacity(targets.len());
+    // A failed batch leaves no checkout, branch or empty conversation behind.
+    let roll_back = |members: &[FanoutMemberRecord]| {
+        for created in members {
+            let _ = remove_task_worktree(&workspace, Path::new(&created.worktree_path), Some(&created.branch));
+            let _ = store.delete_session(&created.conversation_id);
+            let _ = store.delete_kv(&crate::web_api::session_meta_key(&created.conversation_id));
+        }
+    };
 
     for (idx, target) in targets.into_iter().enumerate() {
         let backend = target
@@ -145,19 +129,13 @@ pub fn create_worktree_fanout(
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("nola/fanout/{short_id}-{}-{slug}", idx + 1));
-        let wt_dir = worktrees_base.join(format!("{short_id}-{}-{slug}", idx + 1));
-        let wt_str = wt_dir.to_string_lossy().to_string();
-
-        if let Err(err) = run_git_cmd(&canonical_root, &["worktree", "add", "-b", &branch, &wt_str, &base_oid]) {
-            // Roll back any already-created worktrees, branches, and SQLite sessions in this batch on failure.
-            for created in &members {
-                let _ = run_git_cmd(&canonical_root, &["worktree", "remove", "--force", &created.worktree_path]);
-                let _ = run_git_cmd(&canonical_root, &["branch", "-D", &created.branch]);
-                let _ = store.delete_session(&created.conversation_id);
-                let _ = store.delete_kv(&crate::web_api::session_meta_key(&created.conversation_id));
+        let tree = match create_task_worktree(&workspace, &format!("{short_id}-{}-{slug}", idx + 1), &branch, &base_oid) {
+            Ok(tree) => tree,
+            Err(err) => {
+                roll_back(&members);
+                return Err(("git_error", err));
             }
-            return Err(("git_error", err));
-        }
+        };
 
         let conv_id = new_id();
         let title = if prompt_snippet.is_empty() {
@@ -168,21 +146,15 @@ pub fn create_worktree_fanout(
         let session = Session {
             id: conv_id.clone(),
             title,
-            workspace_root: wt_str.clone(),
+            workspace_root: tree.work_dir.to_string_lossy().to_string(),
             model_connection: None,
             model_id: target.model_id.clone(),
             created_at_ms: now,
             updated_at_ms: now,
         };
         if let Err(e) = store.upsert_session(&session) {
-            let _ = run_git_cmd(&canonical_root, &["worktree", "remove", "--force", &wt_str]);
-            let _ = run_git_cmd(&canonical_root, &["branch", "-D", &branch]);
-            for created in &members {
-                let _ = run_git_cmd(&canonical_root, &["worktree", "remove", "--force", &created.worktree_path]);
-                let _ = run_git_cmd(&canonical_root, &["branch", "-D", &created.branch]);
-                let _ = store.delete_session(&created.conversation_id);
-                let _ = store.delete_kv(&crate::web_api::session_meta_key(&created.conversation_id));
-            }
+            let _ = remove_task_worktree(&workspace, &tree.root, Some(&branch));
+            roll_back(&members);
             return Err(("storage_error", e.to_string()));
         }
 
@@ -205,7 +177,7 @@ pub fn create_worktree_fanout(
             execution_backend: backend,
             model_id: target.model_id,
             expert_id: target.expert_id,
-            worktree_path: wt_str,
+            worktree_path: tree.root.to_string_lossy().to_string(),
             branch,
             base_oid: base_oid.clone(),
             cleaned_up: false,
@@ -215,7 +187,7 @@ pub fn create_worktree_fanout(
     let record = FanoutGroupRecord {
         fanout_id: fanout_id.clone(),
         parent_conversation_id: parent_conversation_id.map(ToString::to_string),
-        repo_root: canonical_root.to_string_lossy().to_string(),
+        repo_root: workspace.to_string_lossy().to_string(),
         base_oid,
         prompt: prompt.to_string(),
         created_at_ms: now,
@@ -286,9 +258,7 @@ pub fn cleanup_worktree_fanout(
         }
         // Cancel any active turn on this member conversation before removing its worktree.
         let _ = crate::shared_conversation_runtime().request_cancel(&member.conversation_id);
-        let wt_res = run_git_cmd(&repo_root, &["worktree", "remove", "--force", &member.worktree_path]);
-        let _ = run_git_cmd(&repo_root, &["branch", "-D", &member.branch]);
-        if wt_res.is_ok() || !Path::new(&member.worktree_path).exists() {
+        if remove_task_worktree(&repo_root, Path::new(&member.worktree_path), Some(&member.branch)).is_ok() {
             member.cleaned_up = true;
             removed.push(member.conversation_id.clone());
         }
@@ -304,43 +274,15 @@ pub fn cleanup_worktree_fanout(
     Ok(resp)
 }
 
-fn compute_worktree_diff_stats(worktree_path: &Path, base_oid: &str) -> (usize, usize, usize, usize) {
-    if !worktree_path.is_dir() {
-        return (0, 0, 0, 0);
-    }
-    let mut files_changed = 0usize;
-    let mut insertions = 0usize;
-    let mut deletions = 0usize;
-    if let Ok(numstat) = run_git_cmd(worktree_path, &["diff", "--numstat", base_oid]) {
-        for line in numstat.lines() {
-            let mut parts = line.split('\t');
-            let ins = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            let del = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            if parts.next().is_some() {
-                files_changed += 1;
-                insertions += ins;
-                deletions += del;
-            }
-        }
-    }
-    let dirty_files = run_git_cmd(worktree_path, &["status", "--porcelain"])
-        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
-        .unwrap_or(0);
-    (files_changed, insertions, deletions, dirty_files)
-}
-
 fn build_fanout_status_json(store: &Store, record: &FanoutGroupRecord) -> Value {
     let runtime = crate::shared_conversation_runtime();
     let members: Vec<Value> = record
         .members
         .iter()
         .map(|m| {
-            let wt = Path::new(&m.worktree_path);
-            let (files_changed, insertions, deletions, dirty_files) = if m.cleaned_up {
-                (0, 0, 0, 0)
-            } else {
-                compute_worktree_diff_stats(wt, &m.base_oid)
-            };
+            let diff = (!m.cleaned_up)
+                .then(|| worktree_diff(Path::new(&m.worktree_path), &m.base_oid).unwrap_or_default())
+                .unwrap_or_default();
             let is_running = runtime.active_run_id(&m.conversation_id).is_some();
             let msgs = crate::web_api::reconstruct_v2_messages_only(store, &m.conversation_id);
             let latest_reply: String = msgs
@@ -361,10 +303,10 @@ fn build_fanout_status_json(store: &Store, record: &FanoutGroupRecord) -> Value 
                 "base_oid": m.base_oid,
                 "cleaned_up": m.cleaned_up,
                 "running": is_running,
-                "files_changed": files_changed,
-                "insertions": insertions,
-                "deletions": deletions,
-                "dirty_files": dirty_files,
+                "files_changed": diff.files_changed,
+                "insertions": diff.insertions,
+                "deletions": diff.deletions,
+                "dirty_files": diff.status.lines().count(),
                 "latest_reply_preview": latest_reply,
             })
         })

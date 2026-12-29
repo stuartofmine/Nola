@@ -1350,6 +1350,7 @@ pub fn delete_conversation_control_state(
     // Child processes can take time to exit. Never block unrelated control
     // patches or conversation creation on their termination.
     crate::external_pty::close_conversations(store, &owners);
+    crate::orchestrator::stop_runs_of(store, &owners);
     Ok(())
 }
 

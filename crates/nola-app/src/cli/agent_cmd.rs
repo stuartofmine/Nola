@@ -239,9 +239,14 @@ pub(super) fn handle_agent_cmd(
             } else if runs.is_empty() {
                 println!("{}", say("No runs of external agents yet."));
             } else {
-                table(&["ID", "STATUS", "BACKEND"], &runs.iter().map(|r| vec![
-                    r["id"].as_str().or_else(|| r["run_id"].as_str()).unwrap_or("").to_owned(), text(&r["status"], ""), text(&r["backend"], "mixed"),
-                ]).collect::<Vec<_>>());
+                let mut rows = Vec::new();
+                for entry in &runs {
+                    rows.push(vec![text(&entry["run"]["id"], ""), text(&entry["run"]["status"], ""), String::new(), text(&entry["run"]["title"], "")]);
+                    for item in entry["work_items"].as_array().into_iter().flatten() {
+                        rows.push(vec![format!("  {}", text(&item["id"], "")), text(&item["status"], ""), text(&item["backend"], ""), text(&item["title"], "")]);
+                    }
+                }
+                table(&["ID", "STATUS", "BACKEND", "TITLE"], &rows);
             }
             Ok(0)
         }

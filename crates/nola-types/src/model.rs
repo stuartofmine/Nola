@@ -460,4 +460,7 @@ pub enum ModelStreamDelta {
     Reasoning(String),
     ToolCallStart { call_id: String, name: String },
     ToolCallArgsDelta { call_id: String, delta: String },
+    /// An external agent started a tool of its own. Progress only: the result
+    /// stays with that agent and there is nothing for the engine to run.
+    HostedToolStarted { name: String },
 }

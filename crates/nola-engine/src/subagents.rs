@@ -6,16 +6,15 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use nola_store::Store;
 use nola_tools::workspace_isolation::{
-    acquire_isolated_workspace, release_isolated_workspace, repo_git_lock, IsolatedWorkspace,
-    IsolationBackend,
+    acquire_isolated_workspace, create_task_worktree, git_output, release_isolated_workspace,
+    remove_task_worktree, task_worktree_changed, IsolatedWorkspace, IsolationBackend, TaskWorktree,
 };
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
@@ -141,13 +140,9 @@ struct SubagentEntry {
     snapshot: Mutex<SubagentTaskSnapshot>,
     cancel: Arc<AtomicBool>,
     deleted: Arc<AtomicBool>,
-    timed_out: Arc<AtomicBool>,
-    worktree_cleaned: Arc<Once>,
     inbox: Arc<Mutex<Vec<String>>>,
-    repo_root: PathBuf,
-    worktree_path: Option<PathBuf>,
-    branch: Option<String>,
-    isolated_workspace: Option<IsolatedWorkspace>,
+    workspace_root: PathBuf,
+    copy: Option<TaskCopy>,
 }
 
 pub struct SubagentManager {
@@ -345,8 +340,8 @@ impl SubagentManager {
         } else if let Some(sid) = parent_session_id.as_deref() { format!("cluster_{sid}") }
         else { format!("cluster_{task_id}") };
 
-        let (worktree_path, branch, isolated_workspace, effective_isolation) =
-            acquire_task_isolation(&ctx.workspace_root, &task_id, options.worktree, options.isolation.as_deref())?;
+        let task_copy = acquire_task_copy(&ctx.workspace_root, &task_id, options.worktree, options.isolation.as_deref())?;
+        let worktree_path = task_copy.as_ref().map(|copy| copy.work_dir().to_path_buf());
 
         let (cancel, timed_out, inbox) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
         let prompt_summary = {
@@ -362,19 +357,19 @@ impl SubagentManager {
             task_id: task_id.clone(), role: role.clone(), session_id: session_id.clone(),
             status: TaskStatus::Running, cancelling: false, output: String::new(), error: None, steps: 0,
             started_at_ms: now_ms(), ended_at_ms: None,
-            worktree_path: worktree_path.as_ref().map(|p| p.display().to_string()), branch: branch.clone(),
+            worktree_path: worktree_path.as_ref().map(|p| p.display().to_string()), branch: task_copy.as_ref().and_then(TaskCopy::branch),
             parent_session_id, parent_task_id, prompt_summary, model: Some(resolved_target.resolved_model.clone()),
             active_tool: None, last_event_summary: Some("Starting".into()),
             cluster_id: Some(resolved_cluster_id.clone()), depth: child_depth, max_depth: effective_max_depth,
-            isolation: effective_isolation, execution_backend: Some(resolved_target.execution_backend.clone()),
+            isolation: task_copy.as_ref().map(|copy| copy.label().to_owned()), execution_backend: Some(resolved_target.execution_backend.clone()),
             resolved_model: Some(resolved_target.resolved_model.clone()), reasoning_effort: resolved_target.reasoning_effort.clone(),
         };
         let live_observer = self.observer.lock().unwrap().clone();
         let entry = Arc::new(SubagentEntry {
             allowed_tools: allowed_tools.clone(),
             snapshot: Mutex::new(initial_snap.clone()), cancel: Arc::clone(&cancel), deleted: Arc::new(AtomicBool::new(false)),
-            timed_out: Arc::clone(&timed_out), worktree_cleaned: Arc::new(Once::new()), inbox: Arc::clone(&inbox),
-            repo_root: ctx.workspace_root.clone(), worktree_path: worktree_path.clone(), branch, isolated_workspace,
+            inbox: Arc::clone(&inbox),
+            workspace_root: ctx.workspace_root.clone(), copy: task_copy,
         });
         {
             let mut tasks_guard = self.tasks.lock().unwrap();
@@ -385,7 +380,7 @@ impl SubagentManager {
                 });
                 if !ok {
                     drop(tasks_guard);
-                    cleanup_worktree_if_terminal(&entry, &TaskStatus::Stopped);
+                    release_unused_copy(&entry, &TaskStatus::Stopped);
                     return Err("parent subagent task is stopping or no longer running; cannot spawn nested subagent".into());
                 }
             }
@@ -588,7 +583,7 @@ impl SubagentManager {
                             }
                         }
                         AgentEvent::TextDelta { .. } | AgentEvent::ReasoningDelta { .. } => touch_activity(),
-                        AgentEvent::ToolStarted { name, .. } => {
+                        AgentEvent::ToolStarted { name, .. } | AgentEvent::HostedToolStarted { name } => {
                             touch_activity();
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 snap.steps = snap.steps.saturating_add(1);
@@ -639,7 +634,7 @@ impl SubagentManager {
                 snap
             }));
 
-            let completed_snap = match unwind_res {
+            let mut completed_snap = match unwind_res {
                 Ok(snap) => snap,
                 Err(payload) => {
                     let panic_msg = payload.downcast_ref::<&str>().map(|s| (*s).to_string())
@@ -653,6 +648,10 @@ impl SubagentManager {
                 }
             };
 
+            if release_unused_copy(&panic_entry, &completed_snap.status) {
+                completed_snap.worktree_path = None;
+                completed_snap.branch = None;
+            }
             if background {
                 let resolved_inbox = match completed_snap.parent_session_id.as_deref() {
                     Some(pid) => notify_parent_inboxes.lock().unwrap().get(pid).cloned(),
@@ -681,7 +680,6 @@ impl SubagentManager {
             }
             if allow_nested_spawn { mgr_for_cleanup.clear_parent_for(&cleanup_session_id); }
             let _ = mgr_for_cleanup.cluster_blackboard.release_all_for_owner(&cleanup_cluster_id, &cleanup_task_id);
-            cleanup_worktree_if_terminal(&panic_entry, &completed_snap.status);
             if let Some(ref obs) = done_observer { obs(completed_snap); }
             notify_completion_signal(&signal_done);
         };
@@ -838,8 +836,6 @@ impl SubagentManager {
         let _ = self.stop_all_for_parent(&format!("sub_{task_id}"));
         self.wait_entries_stopped(&[&entry], Duration::from_millis(300));
         let snap = entry.snapshot.lock().unwrap().clone();
-        cleanup_worktree_if_terminal(&entry, &snap.status);
-        let _ = entry.timed_out.load(Ordering::Relaxed);
         Ok(snap)
     }
 
@@ -872,9 +868,7 @@ impl SubagentManager {
             self.wait_entries_stopped(&refs, Duration::from_millis(500));
         }
         let mut stopped_ids = HashSet::new();
-        for (task_id, entry) in &running_entries {
-            let status = entry.snapshot.lock().unwrap_or_else(|e| e.into_inner()).status.clone();
-            cleanup_worktree_if_terminal(entry, &status);
+        for (task_id, _) in &running_entries {
             stopped_ids.insert(task_id.clone());
         }
         let owner_refs: Vec<&str> = subtree_sessions.iter().map(String::as_str).collect();
@@ -977,115 +971,52 @@ fn mark_snapshot_stopped(snap: &mut SubagentTaskSnapshot) {
     snap.last_event_summary = Some("Stopped".into());
 }
 
-fn has_deleted_files_in_sandbox(base_root: &Path, work_path: &Path) -> bool {
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel_dir) = stack.pop() {
-        let cur_dir = if rel_dir.as_os_str().is_empty() { base_root.to_path_buf() } else { base_root.join(&rel_dir) };
-        let Ok(entries) = std::fs::read_dir(&cur_dir) else { continue; };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if matches!(name.to_str(), Some(".git" | ".nola" | ".nola-worktrees" | "target" | "node_modules")) { continue; }
-            let rel_path = if rel_dir.as_os_str().is_empty() { PathBuf::from(&name) } else { rel_dir.join(&name) };
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue; };
-            if meta.file_type().is_dir() {
-                if !work_path.join(&rel_path).exists() { return true; }
-                stack.push(rel_path);
-            } else if meta.file_type().is_file() && std::fs::symlink_metadata(work_path.join(&rel_path)).is_err() {
-                return true;
-            }
-        }
-    }
-    false
+/// The private copy of the workspace a task works in.
+enum TaskCopy {
+    Git(TaskWorktree),
+    Sandbox(IsolatedWorkspace),
 }
 
-fn cleanup_worktree_if_terminal(entry: &SubagentEntry, status: &TaskStatus) {
-    if !matches!(status, TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed) { return; }
-    if let Some(ref iso) = entry.isolated_workspace {
-        entry.worktree_cleaned.call_once(|| {
-            if iso.work_path.exists() && iso.collect_modified_files().is_ok_and(|f| f.is_empty()) && !has_deleted_files_in_sandbox(&iso.base_root, &iso.work_path) {
-                let _ = release_isolated_workspace(iso);
-            }
-        });
-    } else if let (Some(ref wt), Some(ref br)) = (&entry.worktree_path, &entry.branch) {
-        entry.worktree_cleaned.call_once(|| {
-            if wt.exists() && is_worktree_unmodified(&entry.repo_root, wt, br) { let _ = remove_task_worktree(&entry.repo_root, wt, br); }
-        });
+impl TaskCopy {
+    fn work_dir(&self) -> &Path { match self { Self::Git(tree) => &tree.work_dir, Self::Sandbox(iso) => &iso.work_path } }
+    fn branch(&self) -> Option<String> { match self { Self::Git(tree) => Some(tree.branch.clone()), Self::Sandbox(_) => None } }
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Git(_) => "worktree",
+            Self::Sandbox(iso) => match iso.backend {
+                IsolationBackend::LayerFs => "layerfs", IsolationBackend::CowReflink => "cow", IsolationBackend::GitWorktree => "worktree",
+            },
+        }
+    }
+}
+
+/// Remove the copy of a finished task that changed nothing. Returns true when it is gone.
+fn release_unused_copy(entry: &SubagentEntry, status: &TaskStatus) -> bool {
+    if !matches!(status, TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed) { return false; }
+    match &entry.copy {
+        Some(TaskCopy::Git(tree)) => !task_worktree_changed(&entry.workspace_root, &tree.root, &tree.branch)
+            && remove_task_worktree(&entry.workspace_root, &tree.root, Some(&tree.branch)).is_ok(),
+        Some(TaskCopy::Sandbox(iso)) => iso.has_modifications().is_ok_and(|changed| !changed) && release_isolated_workspace(iso).is_ok(),
+        None => false,
     }
 }
 
-fn isolation_backend_label(backend: IsolationBackend) -> &'static str {
-    match backend { IsolationBackend::LayerFs => "layerfs", IsolationBackend::CowReflink => "cow", IsolationBackend::GitWorktree => "worktree" }
-}
-
-type TaskIsolation = (Option<PathBuf>, Option<String>, Option<IsolatedWorkspace>, Option<String>);
-
-fn acquire_iso_workspace(workspace_root: &Path, task_id: &str, backend: Option<IsolationBackend>) -> Result<TaskIsolation, String> {
-    let iso = acquire_isolated_workspace(workspace_root, task_id, backend)?;
-    let (path, label) = (iso.work_path.clone(), isolation_backend_label(iso.backend).to_string());
-    Ok((Some(path), None, Some(iso), Some(label)))
-}
-
-fn acquire_task_isolation(workspace_root: &Path, task_id: &str, worktree: bool, isolation_opt: Option<&str>) -> Result<TaskIsolation, String> {
-    let iso_req = isolation_opt.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
-    match iso_req.as_deref() {
-        Some("cow" | "reflink" | "cow_reflink") => acquire_iso_workspace(workspace_root, task_id, Some(IsolationBackend::CowReflink)),
-        Some("layerfs" | "layer_fs") => acquire_iso_workspace(workspace_root, task_id, Some(IsolationBackend::LayerFs)),
-        Some("worktree" | "git_worktree" | "git") => {
-            if !is_git_repo(workspace_root) { return Err("git worktree isolation requested on a non-Git workspace".into()); }
-            let (wt, br) = create_task_worktree(workspace_root, task_id)?;
-            Ok((Some(wt), Some(br), None, Some("worktree".into())))
-        }
-        Some("auto") => {
-            if is_git_repo(workspace_root) {
-                let (wt, br) = create_task_worktree(workspace_root, task_id)?;
-                Ok((Some(wt), Some(br), None, Some("worktree".into())))
-            } else { acquire_iso_workspace(workspace_root, task_id, None) }
-        }
-        Some(other) => Err(format!("unsupported isolation mode '{other}' (expected auto, worktree, cow, or layerfs)")),
-        None if worktree => {
-            if is_git_repo(workspace_root) {
-                let (wt, br) = create_task_worktree(workspace_root, task_id)?;
-                Ok((Some(wt), Some(br), None, Some("worktree".into())))
-            } else { acquire_iso_workspace(workspace_root, task_id, None) }
-        }
-        None => Ok((None, None, None, None)),
+fn acquire_task_copy(workspace_root: &Path, task_id: &str, worktree: bool, isolation: Option<&str>) -> Result<Option<TaskCopy>, String> {
+    let requested = isolation.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    if requested.is_none() && !worktree { return Ok(None); }
+    let backend = match requested.as_deref() {
+        None | Some("auto") => None,
+        Some(name) => Some(IsolationBackend::parse(name)
+            .ok_or_else(|| format!("unsupported isolation mode '{name}' (expected auto, worktree, cow, or layerfs)"))?),
+    };
+    // A repository without commits has nothing to check out.
+    let git = git_output(workspace_root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+    match backend {
+        Some(IsolationBackend::GitWorktree) if !git => Err("git worktree isolation needs a Git repository with at least one commit".into()),
+        None | Some(IsolationBackend::GitWorktree) if git =>
+            create_task_worktree(workspace_root, task_id, &format!("nola-task-{task_id}"), "HEAD").map(|tree| Some(TaskCopy::Git(tree))),
+        backend => acquire_isolated_workspace(workspace_root, task_id, backend).map(|iso| Some(TaskCopy::Sandbox(iso))),
     }
-}
-
-fn run_git_stdout(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    nola_tools::hide_console_window(&mut cmd);
-    let out = cmd.current_dir(dir).args(args).output().map_err(|e| e.to_string())?;
-    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) }
-    else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
-}
-
-fn is_git_repo(workspace_root: &Path) -> bool {
-    run_git_stdout(workspace_root, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|s| s.trim() == "true")
-}
-
-fn create_task_worktree(workspace_root: &Path, task_id: &str) -> Result<(PathBuf, String), String> {
-    let lock = repo_git_lock(workspace_root);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let wt_parent = workspace_root.join(".nola").join("worktrees");
-    std::fs::create_dir_all(&wt_parent).map_err(|e| format!("failed to create worktree parent dir: {e}"))?;
-    let (wt_path, branch) = (wt_parent.join(task_id), format!("nola-task-{task_id}"));
-    let wt_str = wt_path.to_string_lossy().into_owned();
-    run_git_stdout(workspace_root, &["worktree", "add", "-b", &branch, "--", &wt_str]).map_err(|e| format!("git worktree add failed: {e}"))?;
-    Ok((nola_tools::canonicalize_clean(&wt_path).unwrap_or(wt_path), branch))
-}
-
-fn is_worktree_unmodified(repo_root: &Path, wt_path: &Path, branch: &str) -> bool {
-    run_git_stdout(wt_path, &["status", "--porcelain"]).is_ok_and(|s| s.trim().is_empty())
-        && run_git_stdout(repo_root, &["rev-list", "--count", &format!("HEAD..{branch}")]).is_ok_and(|s| s.trim().parse::<u64>().unwrap_or(1) == 0)
-}
-
-fn remove_task_worktree(repo_root: &Path, wt_path: &Path, branch: &str) -> Result<(), String> {
-    let lock = repo_git_lock(repo_root);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    run_git_stdout(repo_root, &["worktree", "remove", "--", &wt_path.to_string_lossy()])?;
-    run_git_stdout(repo_root, &["branch", "-d", branch])?;
-    Ok(())
 }
 
 fn first_str_arg<'a>(args: &'a Value, keys: &[&str]) -> Option<&'a str> {
