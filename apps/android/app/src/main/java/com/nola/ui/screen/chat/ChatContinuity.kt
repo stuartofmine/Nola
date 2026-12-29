@@ -62,6 +62,7 @@ internal class ChatContinuity(
     private val savedHost: suspend (String) -> WebAgentProvider.Config?,
     private val route: suspend (String) -> ConversationTarget,
     private val bookmarkHostId: suspend (String) -> String?,
+    private val ownSessions: suspend (String) -> Set<String>,
     private val open: suspend (WebAgentProvider.Config, ComputerConversation, String?) -> String,
     private val relinquish: (String) -> Unit,
 ) {
@@ -122,7 +123,9 @@ internal class ChatContinuity(
             // position and let the latest page update its observed lock state.
             (earlierThan.conversations + page.conversations).associateBy { it.id }.values.toList()
         }
-        ComputerDirectory(source, page.storeEpoch, name, rows, page.nextOffset)
+        // A chat this phone started on the computer is already in its own list, where it is writable at once.
+        val own = ownSessions(source.hostId)
+        ComputerDirectory(source, page.storeEpoch, name, rows.filterNot { it.id in own }, page.nextOffset)
     }
 
     suspend fun acquire(directory: ComputerDirectory, row: ComputerConversation): String = acquiring.withLock {

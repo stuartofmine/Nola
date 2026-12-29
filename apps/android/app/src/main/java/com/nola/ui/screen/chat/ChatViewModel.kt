@@ -314,6 +314,14 @@ class ChatViewModel @Inject constructor(
                 requireNotNull(bookmark["host"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank))
             }
         },
+        ownSessions = { host ->
+            withContext(Dispatchers.IO) {
+                conversationRepo.getAllConversations().filter { it.executionHostBinding != null }.mapNotNullTo(mutableSetOf()) { row ->
+                    hostSessionReference(row.id)?.takeIf { it["host"] == JsonPrimitive(host) && it["handoff"] != JsonPrimitive(true) }
+                        ?.get("session")?.jsonPrimitive?.contentOrNull
+                }
+            }
+        },
         open = ::openComputerConversation,
         relinquish = { id ->
             composerDrafts.flushPendingDebounces()
@@ -4534,14 +4542,13 @@ class ChatViewModel @Inject constructor(
             }
             return
         }
-        if (request != workspaceRead || modelSelectionGeneration != generation) return
+        // A computer reports a folder for every chat it knows. No answer never replaces a known one.
+        if (folder == null || request != workspaceRead || modelSelectionGeneration != generation) return
         _uiState.update {
-            if (HostConversationTarget(it) != target || it.hostWorkspaceSwitching || it.hostWorkspaceRoot == folder ||
-                // The computer learns of a new chat with its first message. Until then it has no folder to report.
-                folder == null && startedHere(target.owner)) it
+            if (HostConversationTarget(it) != target || it.hostWorkspaceSwitching || it.hostWorkspaceRoot == folder) it
             else it.copy(
                 hostWorkspaceRoot = folder,
-                hostWorkspaceIsScratch = folder != null && folder == it.hostWorkspaceListing?.defaultWorkspaceDir &&
+                hostWorkspaceIsScratch = folder == it.hostWorkspaceListing?.defaultWorkspaceDir &&
                     it.hostWorkspaceListing.isScratchWorkspace,
             )
         }
@@ -5803,6 +5810,8 @@ class ChatViewModel @Inject constructor(
                     require(receipt.phase == RemoteSubmissionPhase.Admitted)
                     remoteAdmissionReceipt = receipt; remoteSubmissionAdmitted = true
                     retireSubmittedDraft(userMessage)
+                    // The list names the chat while its first reply is still being written.
+                    if (isFreshRemote) updateFirstMessageTitle(convId, userMessage.id, userMessage.text, admittedByHost = true)
                 } else {
                     if (event is SseEvent.Error) {
                         if (event.code == "queued_message_stale") throw AndroidApplicationRuntime.RejectedMutation(event.message, event.code)
@@ -7178,11 +7187,12 @@ class ChatViewModel @Inject constructor(
         conv.id
     }
 
-    private suspend fun updateFirstMessageTitle(owner: String, firstMessageId: String? = null, text: String = "") {
+    private suspend fun updateFirstMessageTitle(owner: String, firstMessageId: String? = null, text: String = "", admittedByHost: Boolean = false) {
         try {
             val changed = withContext(Dispatchers.IO) {
                 if (firstMessageId == null) applicationRuntime.refreshFirstMessageTitle(owner)
-                else applicationRuntime.updateFirstMessageTitle(owner, firstMessageId, text.replace(CHAT_ATTACHMENT_BLOCK, "").trim().take(80))
+                else applicationRuntime.updateFirstMessageTitle(owner, firstMessageId, text.replace(CHAT_ATTACHMENT_BLOCK, "").trim().take(80),
+                    verifiedHostHistory = admittedByHost)
             }
             if (changed) loadConversations()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
