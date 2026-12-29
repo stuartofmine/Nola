@@ -504,8 +504,7 @@ struct AppleNotificationCenterView: View {
                         Section(header: Text(day)) {
                             ForEach(list) { item in
                                 notificationLink(for: item)
-                                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                                    .listRowBackground(DesignTokens.surfaceColor)
                                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                         if !item.isRead {
                                             Button(L10n.notificationsMarkRead) { Task { await markRead(item) } }.tint(DesignTokens.choiceSelectedFillColor)
@@ -519,10 +518,10 @@ struct AppleNotificationCenterView: View {
                         Button { Task { await loadMore() } } label: {
                             HStack { Spacer(); if isLoadingMore { ProgressView() } else { Text(L10n.notificationsLoadMore) }; Spacer() }
                                 .frame(minHeight: 44).contentShape(Rectangle())
-                        }.disabled(isLoadingMore).listRowBackground(DesignTokens.backgroundColor)
+                        }.disabled(isLoadingMore).listRowBackground(DesignTokens.surfaceColor)
                     }
                 }
-                .listStyle(.plain).scrollContentBackground(.hidden)
+                .listStyle(.insetGrouped).scrollContentBackground(.hidden)
                 .refreshable { await loadHistory(showLoading: false) }
             }
         }
@@ -675,55 +674,46 @@ struct AppleNotificationCenterView: View {
     struct NotificationCenterRow: View {
         let entity: NotificationEntity
         var body: some View {
-            let style = sourceStyle
+            let source = source
             HStack(alignment: .top, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(style.color.opacity(0.12)).frame(width: 40, height: 40)
-                    Image(systemName: style.icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(style.color)
-                }
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(entity.title.map { NSLocalizedString($0, value: $0, comment: "Notification title") } ?? L10n.notificationsTitle)
-                            .font(.body.weight(entity.isRead ? .medium : .semibold)).foregroundStyle(.primary).lineLimit(2)
-                        Spacer(minLength: 6)
+                Image(systemName: source.icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 32, height: 32).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
                         if !entity.isRead {
-                            Circle().fill(DesignTokens.primaryColor).frame(width: 7, height: 7).accessibilityLabel(L10n.notificationsFilterUnread)
+                            Circle().fill(DesignTokens.primaryColor).frame(width: 8, height: 8)
+                                .overlay { Circle().stroke(DesignTokens.surfaceColor, lineWidth: 1.5) }.offset(x: 2, y: -2)
                         }
                     }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entity.title.map { NSLocalizedString($0, value: $0, comment: "Notification title") } ?? L10n.notificationsTitle)
+                        .font(.body.weight(entity.isRead ? .regular : .semibold)).foregroundStyle(.primary).lineLimit(2)
                     if let body = entity.body, !body.isEmpty {
                         Text(NSLocalizedString(body, value: body, comment: "Notification body")).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    HStack(spacing: 8) {
-                        Text(style.label).font(.caption.weight(.semibold)).foregroundStyle(style.color)
-                        Spacer(minLength: 8)
-                        Text(AppleNotificationDateFormat.relative(entity.createdAt)).font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("\(source.label) · \(AppleNotificationDateFormat.relative(entity.createdAt))").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).fill(entity.isRead ? DesignTokens.surfaceColor : DesignTokens.primaryColor.opacity(0.075)))
-            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(entity.isRead ? Color.primary.opacity(0.08) : DesignTokens.primaryColor.opacity(0.22), lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+            .padding(.vertical, 4)
             .accessibilityElement(children: .combine)
             .accessibilityValue(entity.isRead ? L10n.notificationsRead : L10n.notificationsFilterUnread)
         }
-        private var sourceStyle: (icon: String, color: Color, label: String) {
+        private var source: (icon: String, label: String) {
             let key = entity.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let loc: (String, String) -> String = { NSLocalizedString($0, value: $1, comment: "") }
             switch key {
-            case "calendar": return ("calendar", .indigo, loc("notifications.source.calendar", "Calendar"))
-            case "reminder": return ("checkmark.circle", DesignTokens.primaryColor, loc("notifications.source.reminder", "Reminder"))
-            case "url", "web": return ("globe", .cyan, loc("notifications.source.web", "Web"))
-            case "health": return ("heart.fill", .pink, loc("notifications.source.health", "Health"))
-            case "contact": return ("person.crop.circle", .teal, loc("notifications.source.contact", "Contacts"))
-            case "agent", "assistant": return ("bell.fill", .secondary, loc("activity.agent", "Agent"))
-            case "automation", "scheduled", "plan": return ("bell.fill", .secondary, loc("activity.plan", "Scheduled"))
-            case "chat", "conversation": return ("bell.fill", .secondary, loc("tab.chat", "Chat"))
-            case "memory": return ("bell.fill", .secondary, loc("memory.title", "Memory"))
-            case "system", "": return ("bell.fill", .secondary, loc("notifications.source.system", "System"))
+            case "calendar": return ("calendar", loc("notifications.source.calendar", "Calendar"))
+            case "reminder": return ("checkmark.circle", loc("notifications.source.reminder", "Reminder"))
+            case "url", "web": return ("globe", loc("notifications.source.web", "Web"))
+            case "health": return ("heart.fill", loc("notifications.source.health", "Health"))
+            case "contact": return ("person.crop.circle", loc("notifications.source.contact", "Contacts"))
+            case "agent", "assistant": return ("bell.fill", loc("activity.agent", "Agent"))
+            case "automation", "scheduled", "plan": return ("bell.fill", loc("activity.plan", "Scheduled"))
+            case "chat", "conversation": return ("bell.fill", loc("tab.chat", "Chat"))
+            case "memory": return ("bell.fill", loc("memory.title", "Memory"))
+            case "system", "": return ("bell.fill", loc("notifications.source.system", "System"))
             default:
                 let raw = entity.source ?? "", localized = loc(raw, raw)
-                return ("bell.fill", .secondary, localized.isEmpty ? loc("notifications.source.system", "System") : localized)
+                return ("bell.fill", localized.isEmpty ? loc("notifications.source.system", "System") : localized)
             }
         }
     }
