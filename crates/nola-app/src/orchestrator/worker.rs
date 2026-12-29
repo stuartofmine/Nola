@@ -160,6 +160,7 @@ pub(super) fn attempt(
         return Outcome::Retry { quota: true, reset_at, reason };
     }
     let root = Path::new(&run.workspace_root);
+    workspace::restore(root, item);
     if item.workspace_mode == WorkspaceMode::Worktree && !item.worktree_path.as_deref().is_some_and(|path| Path::new(path).is_dir()) {
         if let Err(error) = workspace::provision(root, item, items) { return Outcome::Failed(error); }
         let saved = update_item(store, &item.id, |stored| {
@@ -270,13 +271,10 @@ fn run_verify_command(
     match decision.action {
         nola_types::PermissionAction::Allow => {}
         nola_types::PermissionAction::Deny => {
-            return Err(format!("verify_cmd denied by permission policy: {}", decision.reason));
+            return Err(format!("not allowed: {}", decision.reason));
         }
         nola_types::PermissionAction::Ask => {
-            return Err(format!(
-                "verify_cmd requires approval under current permission policy: {}",
-                decision.reason
-            ));
+            return Err(format!("it needs a permission nobody can give while the task runs: {}", decision.reason));
         }
     }
     let mut ctx = ToolContext::new(workspace);

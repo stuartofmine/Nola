@@ -88,16 +88,7 @@ fn dispatch_daemon_http(store: &Store, suite: &ModulesSuite, command: &str, args
     match crate::daemon::dispatch_command(store, suite, command, args) {
         Ok(result) => (200, result),
         Err((code, message)) => {
-            let status = if code == "orchestration_error" {
-                match command {
-                    "orchestration_merge" => 409,
-                    "orchestration_discard" => 400,
-                    _ => 404,
-                }
-            } else {
-                code_http_status(code)
-            };
-            (status, json!({"ok": false, "code": code, "error": code, "message": message}))
+            (code_http_status(code), json!({"ok": false, "code": code, "error": code, "message": message}))
         }
     }
 }
@@ -115,7 +106,7 @@ fn code_http_status(code: &str) -> u16 {
         "forbidden" | "bot_paused" => 403,
         "not_found" | "conversation_not_found" => 404,
         "host_identity_mismatch" | "source_store_epoch_mismatch"
-        | "revision_conflict" | "conflict" | "conversation_exists" | "queued_message_stale"
+        | "revision_conflict" | "conflict" | "conversation_exists" | "queued_message_stale" | "orchestration_error"
         | "conversation_busy" | "conversation_locked" | "handoff_expired" | "side_question_busy" | "stale_run" => 409,
         "side_question_unavailable" => 422,
         "side_question_failed" => 502,

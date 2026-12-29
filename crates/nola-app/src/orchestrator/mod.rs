@@ -379,14 +379,28 @@ pub(crate) fn recover_interrupted_runs(store: &Store) {
     crate::execution_backends::stop_orphaned_agents(store.database_path().ok().flatten().as_deref());
     let res = store.list_kv_prefix(OWNER_PREFIX).and_then(|owners| {
         for (key, owner) in owners {
-            if crate::daemon::host_worker_alive(&owner) == Some(false) {
-                stop_persisted_run(store, &key[OWNER_PREFIX.len()..], Some(&owner))?;
-            }
+            if crate::daemon::host_worker_alive(&owner) != Some(false) { continue; }
+            let Some(run) = stop_persisted_run(store, &key[OWNER_PREFIX.len()..], Some(&owner))? else { continue };
+            let items = store.with_read_snapshot(|view| load_run_items(view, &run))?;
+            give_back_copies(store, &run, items);
         }
         Ok(())
     });
     if let Err(e) = res { eprintln!("nola: orchestration recovery deferred: {e}"); }
     scheduler::settle_old_notifications(store);
+}
+
+/// Remove the copies of stopped items, except those with changes worth continuing.
+fn give_back_copies(store: &Store, run: &OrchestrationRun, items: Vec<WorkItem>) {
+    for mut item in items.into_iter().filter(|item| item.status == WorkItemStatus::Cancelled && item.workspace_mode == WorkspaceMode::Worktree) {
+        let had_copy = item.worktree_path.is_some();
+        workspace::release_if_untouched(Path::new(&run.workspace_root), &mut item);
+        if !had_copy || item.worktree_path.is_some() { continue; }
+        let _ = update_item(store, &item.id, |stored| {
+            (stored.worktree_path, stored.branch, stored.state) = (None, None, item.state.clone());
+            Ok(())
+        });
+    }
 }
 
 /// Stop a run in the store. `gone` names a scheduler whose process no longer exists.

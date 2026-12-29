@@ -98,12 +98,14 @@ fn is_hard_sensitive_path(path: &str) -> Option<&'static str> {
     if normalized.contains("library/keychains") {
         return Some("keychain");
     }
+    if nola_tools::workspace_isolation::enters_private_folder(&normalized) {
+        return Some(".nola");
+    }
     for comp in normalized.split('/').filter(|c| !c.is_empty()) {
         let reason = match comp {
             ".ssh" => Some(".ssh"),
             ".aws" => Some(".aws"),
             ".gnupg" => Some(".gnupg"),
-            ".nola" => Some(".nola"),
             c if (c == ".env" || c.starts_with(".env.")) && !is_env_template_filename(c) => {
                 Some(".env")
             }

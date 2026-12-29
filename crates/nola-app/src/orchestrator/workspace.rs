@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use nola_tools::workspace_isolation::{
     acquire_isolated_workspace, create_task_worktree, git_command, git_output, release_isolated_workspace,
-    remove_task_worktree, repo_git_lock, task_worktree_changed, worktree_diff, IsolatedWorkspace, IsolationBackend,
+    remove_task_worktree, repo_git_lock, restore_task_worktree, task_worktree_changed, worktree_diff, IsolatedWorkspace, IsolationBackend,
 };
 
 use super::*;
 
 const MAX_DIFF_BYTES: usize = 64 * 1024;
+pub(super) const COPY_IS_GONE: &str = "the folder with this result was deleted. Continue the task to do it again, or discard it";
 // Commits made for an agent must not depend on the user's signing setup, which can ask for a password.
 const AGENT_IDENTITY: [&str; 6] =
     ["-c", "user.name=Nola Agent", "-c", "user.email=agent@nola.local", "-c", "commit.gpgsign=false"];
@@ -38,6 +39,20 @@ pub(super) fn uncommitted_files(workspace: &Path) -> Vec<String> {
         .lines().filter_map(|line| line.get(3..)).map(|path| path.trim_matches('"').to_owned()).take(20).collect()
 }
 
+/// Files a commit would bring in that the workspace holds in another, uncommitted form.
+fn uncommitted_files_touched_by(workspace: &Path, commit: &str) -> Vec<String> {
+    let names = |args: &[&str]| -> HashSet<String> {
+        git_output(workspace, args).unwrap_or_default().split('\0').filter(|name| !name.is_empty()).map(str::to_owned).collect()
+    };
+    let incoming = names(&["diff", "-z", "--name-only", "--no-renames", &format!("HEAD...{commit}")]);
+    let mut touched: Vec<String> = names(&["diff", "-z", "--name-only", "--no-renames", "--no-relative", "HEAD"]).into_iter()
+        .chain(names(&["ls-files", "-z", "--others", "--exclude-standard", "--full-name", ":/"]))
+        .filter(|name| incoming.contains(name)).collect();
+    touched.sort();
+    touched.truncate(12);
+    touched
+}
+
 /// Every item `item` builds on, directly or not, in the order they were created.
 pub(super) fn upstream_of<'a>(item: &WorkItem, items: &'a [WorkItem]) -> Vec<&'a WorkItem> {
     let by_id: HashMap<&str, &WorkItem> = items.iter().map(|i| (i.id.as_str(), i)).collect();
@@ -60,12 +75,43 @@ fn sandbox_of(item: &WorkItem, workspace: &Path) -> Option<IsolatedWorkspace> {
     })
 }
 
+fn branch_name(item: &WorkItem) -> String {
+    let short = |id: &str| id.chars().take(12).collect::<String>();
+    format!("nola-agent/{}/{}", short(&item.run_id), short(&item.id))
+}
+
+/// Bring back a copy whose folder was deleted. Its result is still in the repository.
+pub(super) fn restore(workspace: &Path, item: &WorkItem) {
+    let (Some(path), Some(branch)) = (item.worktree_path.as_deref().map(Path::new), item.branch.as_deref()) else { return };
+    if path.is_dir() { return; }
+    if let Err(error) = restore_task_worktree(workspace, path, branch, item.state.head_oid.as_deref()) {
+        eprintln!("nola: could not bring back the copy of {}: {error}", item.id);
+        return;
+    }
+    if let Some(folder) = item.state.work_dir.as_deref() { let _ = std::fs::create_dir_all(folder); }
+}
+
+/// Remove a copy no record names: Nola was closed right after making it.
+pub(super) fn remove_unrecorded(workspace: &Path, item: &WorkItem) {
+    let (checkout, branch) = (workspace.join(".nola/worktrees").join(&item.id), branch_name(item));
+    if checkout.exists() || git_output(workspace, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+        if let Err(error) = remove_task_worktree(workspace, &checkout, Some(&branch)) { eprintln!("nola: could not remove the copy of {}: {error}", item.id); }
+    }
+    for (backend, folder) in [(IsolationBackend::CowReflink, item.id.clone()), (IsolationBackend::LayerFs, format!("layerfs-{}", item.id))] {
+        let path = workspace.join(".nola/sandboxes").join(folder);
+        if !path.exists() { continue; }
+        let copy = IsolatedWorkspace { work_id: item.id.clone(), backend, base_root: workspace.to_path_buf(), work_path: path, branch_name: None, repo_root: None };
+        if let Err(error) = release_isolated_workspace(&copy) { eprintln!("nola: could not remove the copy of {}: {error}", item.id); }
+    }
+}
+
 /// Give the item its own copy, including the finished work it depends on.
 pub(super) fn provision(workspace: &Path, item: &mut WorkItem, items: &[WorkItem]) -> Result<(), String> {
     let requested = item.isolation.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
     let backend = requested.map(|name| IsolationBackend::parse(name).ok_or_else(|| format!("unsupported isolation '{name}'"))).transpose()?;
     // A repository without commits has nothing to check out.
     let git = git_output(workspace, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+    remove_unrecorded(workspace, item);
     let ready: Vec<&WorkItem> = upstream_of(item, items).into_iter()
         .filter(|dep| matches!(dep.status, WorkItemStatus::ReadyToMerge | WorkItemStatus::Merged)).collect();
     if !matches!(backend, None | Some(IsolationBackend::GitWorktree)) || !git {
@@ -85,8 +131,7 @@ pub(super) fn provision(workspace: &Path, item: &mut WorkItem, items: &[WorkItem
         item.worktree_path = Some(copy.work_path.display().to_string());
         return Ok(());
     }
-    let short = |id: &str| id.chars().take(12).collect::<String>();
-    let branch = format!("nola-agent/{}/{}", short(&item.run_id), short(&item.id));
+    let branch = branch_name(item);
     let tree = create_task_worktree(workspace, &item.id, &branch, "HEAD")?;
     let started = (|| {
         for dep in &ready {
@@ -185,7 +230,7 @@ pub(super) fn release(workspace: &Path, item: &mut WorkItem) {
 
 /// Give back the copy of a stopped item, unless it holds changes worth continuing.
 pub(super) fn release_if_untouched(workspace: &Path, item: &mut WorkItem) {
-    let Some(path) = item.worktree_path.as_deref() else { return };
+    let Some(path) = item.worktree_path.as_deref() else { return remove_unrecorded(workspace, item) };
     let untouched = match (sandbox_of(item, workspace), item.branch.as_deref()) {
         (Some(copy), _) => copy.has_modifications().is_ok_and(|changed| !changed),
         (None, Some(branch)) => match item.state.base_oid.as_deref() {
@@ -204,6 +249,8 @@ pub(super) fn diff_report(workspace: &Path, item: WorkItem) -> Result<WorkDiffRe
         git_status: String::new(), diff_stat: String::new(), diff_patch: String::new(), verify_output: item.verify_output.clone(),
     };
     let Some(root) = item.worktree_path.as_deref().map(Path::new) else { return Ok(report) };
+    restore(workspace, &item);
+    if !root.is_dir() { return Err(COPY_IS_GONE.into()); }
     if let Some(copy) = sandbox_of(&item, workspace) {
         let diff = copy.collect_diff()?;
         let rows = |mark: &str, paths: &[PathBuf]| paths.iter().map(|p| format!("{mark} {}", p.display())).collect::<Vec<_>>();
@@ -231,8 +278,10 @@ fn merge_commit(workspace: &Path, commit: &str, message: &str) -> Result<(), Str
     let Err(error) = git_as_agent(workspace, &["merge", "--no-ff", "--no-edit", "-m", message, commit]) else { return Ok(()) };
     let files = conflicted_files(workspace);
     if git_path_exists(workspace, "MERGE_HEAD") { let _ = git_output(workspace, &["merge", "--abort"]); }
-    Err(if files.is_empty() { format!("merge refused (nothing changed, the work is kept): {error}") }
-        else { format!("merge conflict (merge aborted, the work is kept) in: {}", files.join(", ")) })
+    if !files.is_empty() { return Err(format!("merge conflict (merge aborted, the work is kept) in: {}", files.join(", "))); }
+    let touched = uncommitted_files_touched_by(workspace, commit);
+    Err(if touched.is_empty() { format!("merge refused (nothing changed, the work is kept): {error}") }
+        else { format!("the workspace has uncommitted changes in the same files: {}. Commit or stash them, then merge again", touched.join(", ")) })
 }
 
 /// Held while a copy moves into the workspace or goes away.
@@ -246,12 +295,14 @@ pub(super) fn merge_guard() -> std::sync::MutexGuard<'static, ()> {
 pub(super) fn merge(workspace: &Path, item: &mut WorkItem) -> Result<(), String> {
     let path = item.worktree_path.clone().ok_or("this work item has no changes to merge")?;
     let root = Path::new(&path);
-    if let Some(copy) = sandbox_of(item, workspace) {
-        copy.apply_back_to_base()?;
-    } else {
-        // Saving can fail after a merge. Merging again must then still succeed.
-        let merged_before = !root.exists() && item.state.head_oid.as_deref().is_some_and(|head| is_ancestor(workspace, head, "HEAD"));
-        if !merged_before {
+    // Saving can fail after a merge. Merging again must then still succeed.
+    let merged_before = !root.exists() && item.state.head_oid.as_deref().is_some_and(|head| is_ancestor(workspace, head, "HEAD"));
+    if !merged_before {
+        restore(workspace, item);
+        if !root.is_dir() { return Err(COPY_IS_GONE.into()); }
+        if let Some(copy) = sandbox_of(item, workspace) {
+            copy.apply_back_to_base()?;
+        } else {
             let head = commit_all(root, item)?;
             let lock = repo_git_lock(workspace);
             let _repo = lock.lock().unwrap_or_else(|e| e.into_inner());

@@ -160,7 +160,7 @@ fn real_dispatch_builds_on_unmerged_results_and_merges_them() {
     assert!(text(&diff["diff_patch"]).contains("ui.txt") && !text(&diff["diff_patch"]).contains("shared.txt"), "{diff:#}");
 
     let (status, body) = host.post(&format!("work/{}/discard", id(&done, "api")), json!({"locale": "zh-Hans"}));
-    assert!(status == 400 && body["message"] == "“ui”基于此成果。请先合并或放弃该任务。", "a result in use must not be discarded: {body}");
+    assert!(status == 409 && body["message"] == "“ui”基于此成果。请先合并或放弃该任务。", "a result in use must not be discarded: {body}");
     // The result of `ui` contains that of `api`, so one merge settles both.
     let (status, merged) = host.post(&format!("work/{}/merge", id(&done, "ui")), json!({}));
     assert_eq!((status, &merged["work_item"]["status"]), (200, &json!("merged")), "{merged}");
@@ -211,7 +211,18 @@ fn real_dispatch_merge_keeps_the_users_work() {
     assert_eq!((git(&host.repo, &["rev-parse", "HEAD"]), git(&host.repo, &["status", "--porcelain", "-uno"])), (head, String::new()));
     assert_eq!(item(&host.run(&run), "a")["status"], "ready_to_merge");
 
-    // The commit of an agent that switched branches arrives too.
+    // The reader's own open changes are named, whether Git knows the file or not.
+    std::fs::write(host.repo.join("mine.txt"), "not yet committed\n").unwrap();
+    let (status, body) = host.post(&format!("work/{}/merge", id(&done, "moved")), json!({"locale": "zh-Hans"}));
+    assert!(status == 409 && text(&body["message"]).starts_with("你在相同文件里有未提交的改动：mine.txt。"), "{status} {body}");
+    assert_eq!(std::fs::read_to_string(host.repo.join("mine.txt")).unwrap(), "not yet committed\n");
+    std::fs::remove_file(host.repo.join("mine.txt")).unwrap();
+
+    // Its folder can be deleted: the commit of an agent that switched branches is still there.
+    let moved = id(&done, "moved");
+    std::fs::remove_dir_all(text(&item(&done, "moved")["worktree_path"])).unwrap();
+    assert!(text(&host.diff(&moved)["diff_patch"]).contains("mine.txt"));
+    std::fs::remove_dir_all(text(&item(&done, "moved")["worktree_path"])).unwrap();
     let (status, body) = host.post(&format!("work/{}/merge", id(&done, "moved")), json!({}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(std::fs::read_to_string(host.repo.join("mine.txt")).unwrap(), "mine\n");
@@ -280,6 +291,10 @@ fn real_dispatch_shows_progress_and_survives_a_stop() {
     assert!(session.is_string(), "{live:#}");
     let agents = || Command::new("pgrep").args(["-f", host.home.join("agent.py").to_str().unwrap()]).output().unwrap().stdout;
     assert!(!agents().is_empty());
+    // Closed between making a copy and recording it: nothing names this one.
+    let after = id(&live, "after");
+    let (folder, branch) = (format!(".nola/worktrees/{after}"), format!("nola-agent/{}/{}", &run[..12], &after[..12]));
+    git(&host.repo, &["worktree", "add", "-q", "-b", &branch, &folder]);
     drop(host.web.take());
     assert!(!agents().is_empty(), "the agent outlives a killed host");
     let (web, http, base) = isolated_conversation_web(&host.home, &host.db, &host.repo);
@@ -288,6 +303,7 @@ fn real_dispatch_shows_progress_and_survives_a_stop() {
     (host.web, host.http, host.base) = (Some(web), http, base);
     let stopped = host.finished(&run);
     assert!(text(&item(&stopped, "slow")["error"]).contains("was closed"), "{stopped:#}");
+    assert!(!host.repo.join(&folder).exists() && git(&host.repo, &["branch", "--list", &branch]).is_empty(), "a copy nobody knows was left behind");
     let (status, body) = host.post(&format!("work/{work}/followup"), json!({"prompt": "$ echo again > again.txt"}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(item(&host.finished(&run), "slow")["status"], "ready_to_merge");
@@ -378,6 +394,57 @@ fn real_dispatch_notifications_follow_the_work() {
     host.finished(&quick);
     host.finished(&long);
     host.until(&long, "no notification", |_| unread() == ["协作任务已完成 「E2E」的任务已全部完成。"]);
+}
+
+/// A model service that asks for one tool call after the other, then says it is done.
+fn model_that_calls(calls: Vec<(&'static str, Value)>) -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let mut body = String::new();
+        let _ = request.as_reader().read_to_string(&mut body);
+        let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let answered = body["messages"].as_array().map_or(0, |all| all.iter().filter(|m| m["role"] == "tool").count());
+        let (message, reason) = match calls.get(answered) {
+            Some((name, args)) => (json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": format!("call_{answered}"), "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}), "tool_calls"),
+            None => (json!({"role": "assistant", "content": "All done."}), "stop"),
+        };
+        let reply = json!({"data": [{"id": "worker"}], "choices": [{"index": 0, "message": message, "finish_reason": reason}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}});
+        let kind = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
+        let _ = request.respond(tiny_http::Response::from_string(reply.to_string()).with_header(kind));
+    });
+    endpoint
+}
+
+/// Copies lie in Nola's private folder. What they hold is ordinary work, also without anyone to ask.
+#[test]
+fn real_dispatch_to_nola_can_work_in_its_copy() {
+    let host = Host::start();
+    let endpoint = model_that_calls(vec![
+        ("write_file", json!({"path": "made.txt", "content": "made\n"})),
+        ("read_file", json!({"path": "shared.txt"})),
+        ("bash", json!({"command": "cat made.txt shared.txt"})),
+        ("write_file", json!({"path": ".env", "content": "KEY=1\n"})),
+    ]);
+    assert!(host.http.post(format!("{}/api/models/config", host.base)).header("Origin", &host.base)
+        .json(&json!({"connection_id": "local-chat", "endpoint": endpoint, "protocol": "chat_completions", "model": "worker"}))
+        .send().unwrap().status().is_success());
+    let plain = host.home.join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::write(plain.join("shared.txt"), "one\n").unwrap();
+    for root in [&host.repo, &plain] {
+        let (status, made) = host.post("runs", json!({"title": "E2E", "workspace_root": root, "items": [
+            {"id": "own", "title": "own", "backend": "nola", "prompt": "Make the file.", "verify_cmd": "test -e made.txt"}]}));
+        assert_eq!(status, 200, "{made}");
+        let done = host.finished(text(&made["run"]["id"]));
+        let own = item(&done, "own");
+        assert_eq!((&own["status"], &own["output_summary"], &own["files_changed"]), (&json!("ready_to_merge"), &json!("All done."), &json!(1)), "{done:#}");
+        assert_eq!(host.post(&format!("work/{}/merge", id(&done, "own")), json!({})).0, 200);
+        assert_eq!(std::fs::read_to_string(root.join("made.txt")).unwrap(), "made\n");
+        assert!(!root.join(".env").exists(), "a secret file needs someone to allow it");
+    }
 }
 
 /// The agent is too busy to describe itself at first, and leaves a service

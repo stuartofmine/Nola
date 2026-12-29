@@ -69,7 +69,7 @@ fn other_agents(exhausted: &str) -> String {
         let id = entry["id"].as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(exhausted))?;
         (entry["available"].as_bool() == Some(true) && check_usage_entry_quota_limited(entry).is_none()).then(|| id.to_owned())
     }).collect();
-    if free.is_empty() { "no other installed agent is available".into() } else { format!("available instead: {}", free.join(", ")) }
+    if free.is_empty() { "No other installed agent is available".into() } else { format!("Available instead: {}", free.join(", ")) }
 }
 
 fn in_words(ms: i64) -> String {
@@ -84,14 +84,14 @@ fn next_try(item: &mut WorkItem, quota: bool, reset_at: Option<i64>, reason: Str
     if quota {
         if let Some(at) = reset_at.filter(|at| at - now > LONGEST_QUOTA_WAIT_MS) {
             item.status = WorkItemStatus::Failed;
-            item.error = Some(format!("{reason}. The limit of {} ends in {}; {}", item.backend, in_words(at - now), other_agents(&item.backend)));
+            item.error = Some(format!("{reason}. The limit of {} ends in {}. {}", item.backend, in_words(at - now), other_agents(&item.backend)));
             return;
         }
     }
     if item.state.attempts >= MAX_ATTEMPTS {
         item.status = WorkItemStatus::Failed;
-        item.error = Some(if quota { format!("{reason}. Still limited after {MAX_ATTEMPTS} attempts; {}", other_agents(&item.backend)) }
-            else { format!("{reason} (gave up after {MAX_ATTEMPTS} attempts)") });
+        item.error = Some(if quota { format!("{reason}. Still limited after {MAX_ATTEMPTS} attempts. {}", other_agents(&item.backend)) }
+            else { format!("{reason}. Gave up after {MAX_ATTEMPTS} attempts") });
         return;
     }
     // 1, 2, 4, 8, 15 minutes for a limit without a known end; 3, 6, 12, 24, 48 seconds for a connection.
@@ -171,16 +171,7 @@ impl ExternalAgentOrchestrator {
             if run.status == OrchestrationRunStatus::Cancelled { cancel.store(true, Ordering::Relaxed); }
             if cancel.load(Ordering::Relaxed) {
                 if !running.is_empty() { wait_for_change(epoch, POLL); continue; }
-                for item in items.into_iter().filter(|item| item.status == WorkItemStatus::Cancelled && item.worktree_path.is_some()) {
-                    let mut item = item;
-                    workspace::release_if_untouched(Path::new(&run.workspace_root), &mut item);
-                    if item.worktree_path.is_none() {
-                        let _ = update_item(&store, &item.id, |stored| {
-                            (stored.worktree_path, stored.branch, stored.state) = (None, None, item.state.clone());
-                            Ok(())
-                        });
-                    }
-                }
+                give_back_copies(&store, &run, items);
                 break;
             }
 

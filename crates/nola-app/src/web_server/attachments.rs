@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 pub(super) fn is_sensitive_local_path(path: &Path) -> bool {
     // Web and import workflows also exclude the entire private app directory.
-    let private = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".nola"));
+    let private = |p: &Path| nola_tools::workspace_isolation::enters_private_folder(&p.to_string_lossy());
     nola_modules::data_sources::is_sensitive_local_path(path)
         || private(path)
         || path.canonicalize().is_ok_and(|p| private(&p))

@@ -702,6 +702,16 @@ fn collect_cow_diff_without_baseline(base_root: &Path, work_path: &Path) -> Resu
     Ok(WorkspaceDiff { upsert, delete, conflicts: Vec::new() })
 }
 
+/// True when `path` goes through Nola's private folder. The copies of tasks lie in it
+/// as well, but what they hold are ordinary files of the project.
+pub fn enters_private_folder(path: &str) -> bool {
+    let path = path.trim().replace('\\', "/").to_ascii_lowercase();
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+    parts.iter().enumerate().any(|(at, part)| *part == ".nola" && !(
+        matches!(parts.get(at + 1), Some(&("worktrees" | "sandboxes"))) && parts.len() > at + 2 && !parts.contains(&"..")
+    ))
+}
+
 fn should_skip_diff_path(rel: &Path) -> bool {
     let mut comps = rel.components();
     match comps.next() {
@@ -785,6 +795,22 @@ pub fn create_task_worktree(workspace: &Path, name: &str, branch: &str, start: &
     fs::create_dir_all(&work_dir).map_err(|e| format!("failed to create '{}': {e}", work_dir.display()))?;
     copy_worktree_includes(workspace, &work_dir);
     Ok(TaskWorktree { root, work_dir, branch: branch.to_owned(), base_oid })
+}
+
+/// Bring back a checkout whose folder was deleted. Its commits are still on `branch`;
+/// `result` is the last commit known to be its own, which can lie on another branch.
+pub fn restore_task_worktree(workspace: &Path, root: &Path, branch: &str, result: Option<&str>) -> Result<(), String> {
+    let lock = repo_git_lock(workspace);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let commit = |name: &str| git_output(workspace, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).map(|oid| oid.trim().to_owned());
+    let newer = |tip: &str, than: &str| git_command(workspace).args(["merge-base", "--is-ancestor", than, tip]).output().is_ok_and(|out| out.status.success());
+    let start = match (commit(&format!("refs/heads/{branch}")), result.map(commit)) {
+        (Ok(tip), Some(Ok(result))) => if newer(&tip, &result) { tip } else { result },
+        (Ok(only), _) | (Err(_), Some(Ok(only))) => only,
+        (Err(error), _) => return Err(error),
+    };
+    git_output(workspace, &["worktree", "prune"])?;
+    git_output(workspace, &["worktree", "add", "-B", branch, "--", &root.to_string_lossy(), &start]).map(|_| ())
 }
 
 /// Remove a checkout made by `create_task_worktree`, and its branch.

@@ -75,15 +75,120 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "Die vorherige Arbeit wird noch beendet. Versuche es gleich noch einmal.", "El trabajo anterior aún se está deteniendo. Inténtalo de nuevo en un momento.",
         "Le travail précédent est en cours d’arrêt. Réessayez dans un instant.", "Предыдущая работа ещё останавливается. Повторите попытку чуть позже.",
     ]),
+    ("the workspace has uncommitted changes in the same files: {}. Commit or stash them, then merge again", [
+        "You have uncommitted changes in the same files: {}. Commit or stash them, then merge again. The result is kept.", "你在相同文件里有未提交的改动：{}。请先提交或暂存，再重新合并。成果仍保留。", "你在相同檔案裡有未提交的變更：{}。請先提交或暫存，再重新合併。成果仍保留。",
+        "同じファイルに未コミットの変更があります: {}。コミットまたは stash してから、もう一度マージしてください。成果は残っています。", "같은 파일에 커밋하지 않은 변경이 있습니다: {}. 커밋하거나 stash한 뒤 다시 병합하세요. 결과는 그대로 있습니다.",
+        "Du hast nicht committete Änderungen in denselben Dateien: {}. Committe oder stashe sie und führe dann erneut zusammen. Das Ergebnis bleibt erhalten.", "Tienes cambios sin confirmar en los mismos archivos: {}. Confírmalos o guárdalos con stash y vuelve a fusionar. El resultado se conserva.",
+        "Vous avez des modifications non validées dans les mêmes fichiers : {}. Validez-les ou remisez-les, puis relancez la fusion. Le résultat est conservé.", "В тех же файлах есть незафиксированные изменения: {}. Зафиксируйте или спрячьте их (stash), затем повторите слияние. Результат сохранён.",
+    ]),
+    ("the check '{}' failed: {}", [
+        "The check “{}” failed: {}", "检查“{}”未通过：{}", "檢查「{}」未通過：{}",
+        "チェック「{}」に失敗しました: {}", "검사 ‘{}’에 실패했습니다: {}",
+        "Die Prüfung „{}“ ist fehlgeschlagen: {}", "La comprobación «{}» falló: {}",
+        "La vérification « {} » a échoué : {}", "Проверка «{}» не пройдена: {}",
+    ]),
+    ("it needs a permission nobody can give while the task runs: {}", [
+        "it needs a permission that nobody can give while the task runs ({})", "它需要的权限无法在任务运行时授予（{}）", "它需要的權限無法在任務執行時授予（{}）",
+        "タスクの実行中には許可できない権限が必要です（{}）", "작업 중에는 허용할 수 없는 권한이 필요합니다({})",
+        "sie braucht eine Berechtigung, die während der Aufgabe niemand erteilen kann ({})", "necesita un permiso que nadie puede conceder durante la tarea ({})",
+        "elle exige une autorisation que personne ne peut accorder pendant la tâche ({})", "нужно разрешение, которое нельзя выдать во время выполнения ({})",
+    ]),
+    ("the results this task builds on do not fit together ('{}'): {}", [
+        "The results this task builds on conflict with each other, starting with “{}”: {}", "此任务所依赖的成果互相冲突（从“{}”开始）：{}", "此任務所依賴的成果互相衝突（從「{}」開始）：{}",
+        "このタスクの元になる成果同士が競合しています（「{}」以降）: {}", "이 작업의 바탕이 되는 결과들이 서로 충돌합니다(‘{}’부터): {}",
+        "Die Ergebnisse, auf denen diese Aufgabe aufbaut, widersprechen sich, beginnend mit „{}“: {}", "Los resultados en los que se basa esta tarea entran en conflicto, a partir de «{}»: {}",
+        "Les résultats dont dépend cette tâche sont en conflit, à partir de « {} » : {}", "Результаты, на которых основана задача, конфликтуют друг с другом, начиная с «{}»: {}",
+    ]),
+    ("{}. The limit of {} ends in {}. {}", [
+        "{}. The limit of {} ends in {}. {}", "{}。{} 的额度将在 {} 后恢复。{}", "{}。{} 的額度將在 {} 後恢復。{}",
+        "{}。{} の利用枠は {} 後に回復します。{}", "{}. {} 한도는 {} 후에 회복됩니다. {}",
+        "{}. Das Limit von {} endet in {}. {}", "{}. El límite de {} termina en {}. {}",
+        "{}. La limite de {} prend fin dans {}. {}", "{}. Лимит {} закончится через {}. {}",
+    ]),
+    ("{}. Still limited after {} attempts. {}", [
+        "{}. Still limited after {} attempts. {}", "{}。已尝试 {} 次，仍受额度限制。{}", "{}。已嘗試 {} 次，仍受額度限制。{}",
+        "{}。{} 回試しても利用上限のままです。{}", "{}. {}번 시도했지만 아직 한도에 걸려 있습니다. {}",
+        "{}. Auch nach {} Versuchen gilt das Limit noch. {}", "{}. Sigue limitado tras {} intentos. {}",
+        "{}. Toujours limité après {} tentatives. {}", "{}. Лимит действует и после {} попыток. {}",
+    ]),
+    ("Available instead: {}", [
+        "Available instead: {}", "可改用：{}", "可改用：{}",
+        "代わりに使えるもの: {}", "대신 쓸 수 있는 에이전트: {}",
+        "Stattdessen verfügbar: {}", "Disponible en su lugar: {}",
+        "Disponible à la place : {}", "Вместо него доступны: {}",
+    ]),
+    ("No other installed agent is available", [
+        "No other installed agent is available", "没有其他可用的已安装代理", "沒有其他可用的已安裝代理",
+        "ほかに使えるインストール済みエージェントはありません", "사용할 수 있는 다른 에이전트가 없습니다",
+        "Kein anderer installierter Agent ist verfügbar", "No hay otro agente instalado disponible",
+        "Aucun autre agent installé n’est disponible", "Других доступных агентов нет",
+    ]),
+    ("{}. Gave up after {} attempts", [
+        "{}. Gave up after {} attempts.", "{}。已尝试 {} 次，不再重试。", "{}。已嘗試 {} 次，不再重試。",
+        "{}。{} 回試したため中止しました。", "{}. {}번 시도한 뒤 중단했습니다.",
+        "{}. Nach {} Versuchen aufgegeben.", "{}. Se abandonó tras {} intentos.",
+        "{}. Abandon après {} tentatives.", "{}. Остановлено после {} попыток.",
+    ]),
+    ("the agent used all of its {} steps before it finished. Send a follow-up to continue", [
+        "The agent used all of its {} steps before it finished. Continue it to go on.", "代理用完了 {} 步仍未完成。点“继续”可接着做。", "代理用完了 {} 步仍未完成。點「繼續」可接著做。",
+        "エージェントは {} ステップを使い切りましたが、まだ完了していません。「続ける」で続行できます。", "에이전트가 {}단계를 모두 썼지만 아직 끝나지 않았습니다. ‘계속’을 누르면 이어서 진행합니다.",
+        "Der Agent hat alle {} Schritte verbraucht und ist noch nicht fertig. Mit „Fortsetzen“ geht es weiter.", "El agente usó sus {} pasos sin terminar. Pulsa «Continuar» para seguir.",
+        "L’agent a utilisé ses {} étapes sans terminer. Choisissez « Continuer » pour poursuivre.", "Агент израсходовал все шаги ({}), но не закончил. Нажмите «Продолжить».",
+    ]),
+    ("the agent stopped before it finished", [
+        "The agent stopped before it finished.", "代理未完成就停止了。", "代理未完成就停止了。",
+        "エージェントは完了前に停止しました。", "에이전트가 끝나기 전에 멈췄습니다.",
+        "Der Agent wurde beendet, bevor er fertig war.", "El agente se detuvo antes de terminar.",
+        "L’agent s’est arrêté avant d’avoir terminé.", "Агент остановился, не закончив работу.",
+    ]),
+    ("the model returned an empty reply", [
+        "The model returned an empty reply.", "模型没有返回内容。", "模型沒有回傳內容。",
+        "モデルから空の返答が返されました。", "모델이 빈 답변을 보냈습니다.",
+        "Das Modell hat eine leere Antwort gegeben.", "El modelo devolvió una respuesta vacía.",
+        "Le modèle a renvoyé une réponse vide.", "Модель вернула пустой ответ.",
+    ]),
+    ("the agent repeated itself without progress and was stopped", [
+        "The agent repeated itself without progress and was stopped.", "代理一直重复而没有进展，已停止。", "代理一直重複而沒有進展，已停止。",
+        "エージェントが進展なく同じ操作を繰り返したため停止しました。", "에이전트가 진전 없이 같은 동작을 반복해 중지했습니다.",
+        "Der Agent hat sich ohne Fortschritt wiederholt und wurde beendet.", "El agente se repetía sin avanzar y se detuvo.",
+        "L’agent se répétait sans avancer et a été arrêté.", "Агент повторял одно и то же без результата и был остановлен.",
+    ]),
+    (workspace::COPY_IS_GONE, [
+        "The folder with this result was deleted. Continue the task to do it again, or discard it.",
+        "保存此成果的文件夹已被删除。可点“继续”重新完成，或放弃该任务。", "保存此成果的資料夾已被刪除。可點「繼續」重新完成，或捨棄該任務。",
+        "この成果のフォルダが削除されています。「続ける」でやり直すか、破棄してください。", "이 결과가 있던 폴더가 삭제되었습니다. ‘계속’으로 다시 하거나 버리세요.",
+        "Der Ordner mit diesem Ergebnis wurde gelöscht. Setze die Aufgabe fort, um sie neu zu erledigen, oder verwirf sie.", "La carpeta de este resultado se eliminó. Continúa la tarea para rehacerla o descártala.",
+        "Le dossier de ce résultat a été supprimé. Continuez la tâche pour la refaire, ou abandonnez-la.", "Папка с этим результатом удалена. Продолжите задачу, чтобы сделать её заново, или отбросьте её.",
+    ]),
 ];
 
 /// The reason in the reader's language. Text of an agent or of Git stays as it is.
 pub(crate) fn explain(text: &str, locale: TuiLocale) -> String {
     REASONS.iter().find_map(|(source, rows)| {
-        let Some((before, after)) = source.split_once("{}") else { return (text == *source).then(|| locale.pick(*rows).to_owned()) };
-        let inner = text.strip_prefix(before)?.strip_suffix(after)?;
-        Some(locale.pick(*rows).replace("{}", inner))
+        let values = values_in(source, text)?;
+        let mut shown = String::new();
+        for (at, words) in locale.pick(*rows).split("{}").enumerate() {
+            // A reason can end with another one, such as what is available instead.
+            if at > 0 { shown.push_str(&explain(values[at - 1], locale)); }
+            shown.push_str(words);
+        }
+        Some(shown)
     }).unwrap_or_else(|| text.to_owned())
+}
+
+/// What stands in the places of `{}` when `text` was written with this pattern.
+fn values_in<'a>(pattern: &str, text: &'a str) -> Option<Vec<&'a str>> {
+    let mut words = pattern.split("{}");
+    let mut rest = text.strip_prefix(words.next()?)?;
+    let mut words = words.peekable();
+    if words.peek().is_none() { return rest.is_empty().then(Vec::new); }
+    let mut values = Vec::new();
+    while let Some(next) = words.next() {
+        let end = if words.peek().is_some() { rest.find(next)? } else { rest.len().checked_sub(next.len()).filter(|end| rest.ends_with(next) && rest.is_char_boundary(*end))? };
+        values.push(&rest[..end]);
+        rest = &rest[end + next.len()..];
+    }
+    Some(values)
 }
 
 fn status(status: WorkItemStatus, locale: TuiLocale) -> (&'static str, &'static str) {
