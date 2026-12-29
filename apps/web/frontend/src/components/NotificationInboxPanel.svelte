@@ -10,6 +10,8 @@
     import { onDestroy, onMount } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import { relativeTime } from '../lib/relativeTime';
+    import { slideTabs } from '../lib/slideTabs';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -30,7 +32,10 @@
     let items = $state<CoreNotificationItem[]>(cachedItems);
     let unreadCount = $state(cachedUnreadCount);
     let loaded = $state(cachedLoaded);
-    let filter = $state<'all' | 'unread' | 'attention'>('all');
+    const filters = [
+        ['all', 'settings.notifications.filterAll'], ['unread', 'settings.notifications.filterUnread'], ['attention', 'settings.notifications.filterAttention'],
+    ] as const;
+    let filter = $state<typeof filters[number][0]>('all');
     let loading = $state(false);
     let busy = $state(false);
     let error = $state('');
@@ -145,26 +150,16 @@
     <div class="inbox-body" aria-busy={loading}>
         {#if items.length > 0}
             <div class="inbox-head">
-                <div class="filter-row" role="group" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
-                    <button type="button" aria-pressed={filter === 'all'} class="filter-chip" class:active={filter === 'all'} onclick={() => (filter = 'all')}>
-                        {t($locale, 'settings.notifications.filterAll')} ({items.length})
-                    </button>
-                    <button type="button" aria-pressed={filter === 'unread'} class="filter-chip" class:active={filter === 'unread'} onclick={() => (filter = 'unread')}>
-                        {t($locale, 'settings.notifications.filterUnread')} ({unreadCount})
-                    </button>
-                    <button type="button" aria-pressed={filter === 'attention'} class="filter-chip" class:active={filter === 'attention'} onclick={() => (filter = 'attention')}>
-                        {t($locale, 'settings.notifications.filterAttention')}
-                    </button>
+                <div class="tabs" use:slideTabs={filter} role="group" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
+                    {#each filters as [value, label] (value)}
+                        <button type="button" aria-pressed={filter === value} onclick={() => (filter = value)}>{t($locale, label)}</button>
+                    {/each}
                 </div>
-                <div class="actions">
+                <div class="inbox-actions">
                     {#if unreadCount > 0}
-                        <button type="button" disabled={busy} onclick={() => void markRead()}>
-                            {t($locale, 'settings.notifications.markAllRead')}
-                        </button>
+                        <button type="button" class="quiet" disabled={busy} onclick={() => void markRead()}>{t($locale, 'settings.notifications.markAllRead')}</button>
                     {/if}
-                    <button type="button" disabled={busy} onclick={() => void clearAll()}>
-                        {t($locale, 'settings.notifications.clearAll')}
-                    </button>
+                    <button type="button" class="quiet" disabled={busy} onclick={() => void clearAll()}>{t($locale, 'settings.notifications.clearAll')}</button>
                 </div>
             </div>
         {/if}
@@ -176,26 +171,18 @@
             <ul class="inbox-list">
                 {#each visibleItems as item (item.id)}
                     <li class="inbox-item" class:unread={!item.is_read}>
-                        <span class="dot" data-tier={item.tier} aria-hidden="true"></span>
-                        <div class="item-text">
-                            <strong>{item.title}{#if !item.is_read}<span class="sr-only"> · {t($locale, 'settings.notifications.filterUnread')}</span>{/if}</strong>
-                            <p class="item-body">{item.body}</p>
-                        </div>
-                        <div class="actions">
-                            {#if item.conversation_id}
-                                <button type="button" class="compact-btn" onclick={() => openItem(item)}>
-                                    {t($locale, notificationActionKey(item))}
-                                </button>
-                            {/if}
-                            {#if !item.is_read}
-                                <button type="button" class="compact-btn" disabled={busy} onclick={() => void markRead(item.id)}>
-                                    {t($locale, 'settings.notifications.markRead')}
-                                </button>
-                            {/if}
-                            <button type="button" class="compact-btn quiet" disabled={busy} onclick={() => void mutate(() => deleteCoreNotification(item.id))}>
-                                {t($locale, 'chatInspector.worktreeRemove')}
-                            </button>
-                        </div>
+                        <!-- The whole row opens its conversation and counts as read, as in the native inbox. -->
+                        <button type="button" class="inbox-open" title={item.conversation_id ? t($locale, notificationActionKey(item)) : t($locale, 'settings.notifications.markRead')}
+                            disabled={!item.conversation_id && (item.is_read || busy)} onclick={() => openItem(item)}>
+                            <span class="dot" data-tier={item.tier} aria-hidden="true"></span>
+                            <span class="item-text">
+                                <strong>{item.title}{#if !item.is_read}<span class="sr-only"> · {t($locale, 'settings.notifications.filterUnread')}</span>{/if}</strong>
+                                {#if item.body}<span class="item-body">{item.body}</span>{/if}
+                            </span>
+                            <time>{relativeTime(item.updated_at_ms, $locale)}</time>
+                        </button>
+                        <button type="button" class="remove" title={t($locale, 'chatInspector.worktreeRemove')} aria-label={`${t($locale, 'chatInspector.worktreeRemove')}: ${item.title}`}
+                            disabled={busy} onclick={() => void mutate(() => deleteCoreNotification(item.id))}><PrototypeIcon name="close" size={14} /></button>
                     </li>
                 {/each}
             </ul>
@@ -240,87 +227,29 @@
         justify-content: space-between;
         gap: 10px;
     }
-    .inbox-head button { font-size: .8125rem; min-height: var(--control-hit-size); }
-    .filter-row {
-        display: flex;
-        justify-self: start;
-        max-width: 100%;
-        gap: 2px;
-        padding: 3px;
-        border-radius: 22px;
-        background: var(--glass-track-bg);
-        border: 1px solid var(--glass-track-border);
-    }
+    .inbox-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-end: -8px; }
+    .quiet { min-height: var(--control-hit-size); padding: 4px 8px; border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--text-detail); }
     .inbox-body > p.muted { font-size: .875rem; line-height: 1.55; margin: 0; text-wrap: pretty; }
-    .filter-chip {
-        padding: 4px 11px;
-        font-variant-numeric: tabular-nums;
-        overflow-wrap: anywhere;
-        min-width: var(--control-hit-size);
-        min-height: var(--control-hit-size);
-        text-wrap: balance;
-        hyphens: auto;
-        outline-offset: -2px;
-        box-shadow: none;
-        border-radius: 18px;
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--muted);
-        font-size: var(--text-caption);
-        cursor: pointer;
-        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    .inbox-list { list-style: none; margin: 0 -8px; padding: 0; }
+    .inbox-item { display: flex; align-items: center; }
+    .inbox-item + .inbox-item { border-top: 1px solid var(--row-divider); }
+    .inbox-open {
+        flex: 1; min-width: 0; display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: start; gap: 10px;
+        padding: 11px 8px; border: 0; border-radius: var(--radius-control); background: transparent; box-shadow: none; text-align: start; color: var(--content);
     }
-    @media (max-width: 760px) {
-        .filter-chip { padding-inline: 7px; }
-    }
-    .filter-chip:not(.active):hover:not(:disabled) { color: var(--content); border-color: transparent; background: var(--row-hover); }
-    .filter-chip.active {
-        background: var(--glass-pill-bg);
-        color: var(--content);
-        border-color: var(--glass-pill-border);
-        box-shadow: var(--glass-pill-shadow);
-        font-weight: 600;
-    }
-    .filter-chip.active:hover:not(:disabled),
-    .filter-chip.active:active:not(:disabled) {
-        background: var(--glass-pill-bg);
-        border-color: var(--glass-pill-border);
-        color: var(--content);
-    }
-    .inbox-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: grid;
-        gap: 8px;
-    }
-    .inbox-item {
-        display: grid;
-        grid-template-columns: 8px minmax(0, 1fr) auto;
-        align-items: center;
-        gap: 4px 10px;
-        padding: 12px 0 4px;
-        border-top: 1px solid var(--row-divider);
-    }
-    .item-text { min-width: 0; }
-    .item-text strong { font-size: .875rem; font-weight: 600; }
+    .inbox-open:disabled { opacity: 1; cursor: default; }
+    .item-text { min-width: 0; display: grid; gap: 2px; }
+    .item-text strong { font-size: .875rem; font-weight: 600; line-height: 1.4; }
     .inbox-item:not(.unread) strong { color: var(--muted); font-weight: 500; }
-    .dot { align-self: start; width: 7px; height: 7px; margin-top: .5em; border-radius: 50%; }
+    .item-body { font-size: .8125rem; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; line-height: 1.5; }
+    time { padding-top: 2px; font-size: var(--text-caption); font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .dot { width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; }
     .unread .dot { background: var(--info); }
     .unread .dot[data-tier='actionable'] { background: var(--warning); }
     .unread .dot[data-tier='critical'] { background: var(--danger); }
-    .quiet { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
-    @media (max-width: 760px) {
-        .inbox-item { grid-template-columns: 8px minmax(0, 1fr); }
-        .inbox-item .actions { grid-column: 2; margin-top: 4px; }
-        .inbox-item .quiet { margin-inline-start: auto; }
-    }
-    .item-body {
-        margin: 0;
-        font-size: .8125rem;
-        color: var(--muted);
-        overflow-wrap: anywhere;
-        line-height: 1.5;
+    .remove { flex: none; display: grid; place-items: center; width: var(--control-hit-size); min-height: var(--control-hit-size); padding: 0; border-color: transparent; border-radius: 999px; background: transparent; box-shadow: none; color: var(--muted); }
+    @media (hover: hover) {
+        :is(.inbox-open:enabled, .remove, .quiet):hover { background: var(--row-hover); border-color: transparent; color: var(--content); }
     }
     .badge {
         display: inline-flex;
@@ -338,14 +267,5 @@
     .badge.accent {
         border-color: color-mix(in srgb, var(--accent) 35%, transparent);
         color: var(--accent);
-    }
-    .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-    .compact-btn {
-        padding: 4px 10px;
-        font-size: var(--text-caption);
     }
 </style>

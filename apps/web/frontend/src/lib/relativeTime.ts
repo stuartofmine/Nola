@@ -1,0 +1,11 @@
+/** "now", "5 min. ago", "yesterday"; a date once it is a week old. */
+export function relativeTime(ms: number, locale: string): string {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    const seconds = Math.round((ms - Date.now()) / 1000), age = Math.abs(seconds);
+    const words = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
+    if (age < 60) return words.format(0, 'minute');
+    if (age < 3600) return words.format(Math.round(seconds / 60), 'minute');
+    if (age < 86400) return words.format(Math.round(seconds / 3600), 'hour');
+    if (age < 86400 * 7) return words.format(Math.round(seconds / 86400), 'day');
+    return new Date(ms).toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+}

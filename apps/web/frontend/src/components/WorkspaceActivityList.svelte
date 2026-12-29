@@ -35,6 +35,10 @@
     import Markdown from './Markdown.svelte';
     import SearchField from './SearchField.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
+    import InformationEmpty from './InformationEmpty.svelte';
+    import PageAction from './PageAction.svelte';
+    import { relativeTime } from '../lib/relativeTime';
 
     const ownDialog = workspaceDialog();
     const TABS = [['all', 'activity.all'], ['attention', 'activity.tab.attention'], ['background', 'activity.tab.background']] as const;
@@ -72,19 +76,6 @@
     let snapshotQuery: string | undefined = initialCached ? initialKey : undefined;
     let requestedQuery: string | undefined, lastRequestedOwner: ActivityOwner | undefined;
     const time = (ms: number) => new Date(ms).toLocaleString($locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    function relativeTime(ms: number): string {
-        if (!Number.isFinite(ms) || ms <= 0) return '';
-        const diffSec = Math.round((ms - Date.now()) / 1000);
-        const absSec = Math.abs(diffSec);
-        try {
-            const rtf = new Intl.RelativeTimeFormat($locale, { numeric: 'auto', style: 'narrow' });
-            if (absSec < 60) return rtf.format(0, 'minute');
-            if (absSec < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
-            if (absSec < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
-            if (absSec < 86400 * 7) return rtf.format(Math.round(diffSec / 86400), 'day');
-        } catch { /* fallback below */ }
-        return time(ms);
-    }
     function briefingTagKey(entry: ActivityEntry): string {
         if (entry.source === 'automation') return 'activity.briefings.tag.digest';
         if (entry.source === 'goal' || entry.source === 'agent') return 'activity.briefings.tag.report';
@@ -228,31 +219,26 @@
         {#if list.length > 0}
             <section class="act-section">
                 <div class="act-section-bar">
-                    <h2 class="act-section-head"><span class="act-dot {dotClass}"></span>{t($locale, titleKey)}</h2>
+                    <h2 class="act-section-head">{t($locale, titleKey)}</h2>
                     <span class="act-section-count">{t($locale, 'activity.count_items', { count: list.length })}</span>
                 </div>
-                <div class="act-cards">
+                <div class="act-rows">
                     {#each list as entry (entry.run_id)}
                         {@const sec = entry.section}
                         {@const isFailed = entry.status === 'failed' || entry.status === 'error'}
                         {@const summary = activitySummaryText(entry)}
-                        {@const targetBadge = activityExecutionTarget(entry)}
-                        <article class="act-glass-card" class:is-attention={sec === 'attention' && !isFailed} class:is-failed={isFailed}>
+                        {@const target = activityExecutionTarget(entry)}
+                        <article class="act-row">
                             <button type="button" class="act-card-main" onclick={() => showDetail(entry)}>
-                                <div class="act-card-top">
-                                    <span class="act-dot {isFailed ? 'is-danger' : dotClass}"></span>
-                                    <strong class="act-card-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
-                                    {#if targetBadge}<span class="act-target-badge" title={targetBadge}>{targetBadge}</span>{/if}
-                                    <span class="act-card-time">{relativeTime(entry.created_at_ms)}</span>
-                                </div>
-                                {#if summary}<p class="act-card-summary">{summary}</p>{/if}
-                                {#if sec === 'running'}<div class="act-progress"><div class="act-progress-bar"></div></div>{/if}
+                                <span class="act-dot {isFailed ? 'is-danger' : dotClass}" aria-hidden="true"></span>
+                                <strong class="act-card-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
+                                {#if summary}<span class="act-card-summary">{summary}</span>{/if}
+                                <span class="act-card-meta">{#if target}<span title={target}>{target}</span>{' · '}{/if}<time>{relativeTime(entry.created_at_ms, $locale)}</time></span>
+                                {#if sec === 'running'}<span class="act-progress"><span class="act-progress-bar"></span></span>{/if}
                             </button>
-                            <div class="act-card-actions">
-                                <button type="button" class="act-pill-btn" class:is-primary={sec === 'attention'} onclick={e => quickOpen(entry, e)}>
-                                    {t($locale, entry.opens === 'review' && entry.conversation_id ? 'chatInspector.review' : sec === 'attention' && entry.conversation_id ? 'activity.openSource' : sec === 'running' ? 'activity.action.viewProgress' : 'activity.action.open')}
-                                </button>
-                            </div>
+                            <button type="button" class="act-pill-btn" onclick={e => quickOpen(entry, e)}>
+                                {t($locale, entry.opens === 'review' && entry.conversation_id ? 'chatInspector.review' : sec === 'attention' && entry.conversation_id ? 'activity.openSource' : sec === 'running' ? 'activity.action.viewProgress' : 'activity.action.open')}
+                            </button>
                         </article>
                     {/each}
                 </div>
@@ -279,7 +265,7 @@
                         <span class="act-briefing-body">
                             <span class="act-briefing-top">
                                 <strong class="act-briefing-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
-                                <span class="act-briefing-time">{relativeTime(entry.created_at_ms)}</span>
+                                <span class="act-briefing-time">{relativeTime(entry.created_at_ms, $locale)}</span>
                                 <span class="act-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                             </span>
                             {#if summary}<span class="act-briefing-summary">{summary}</span>{/if}
@@ -295,25 +281,13 @@
         {@const titleKey = searching ? 'activity.no_matches'
             : activeTab === 'attention' ? 'activity.emptyResponse'
             : activeTab === 'background' ? 'activity.guide.background' : 'chatInspector.noActivity'}
-        <section class="act-glass-card act-empty" aria-label={t($locale, 'chatInspector.list.activity')}>
-            {#if full}
-                <span class="act-empty-icon"><PrototypeIcon name={searching ? 'search' : 'clock'} size={26} /></span>
-            {/if}
-            <div class="act-empty-message" role="status">
-                <strong>{t($locale, titleKey)}</strong>
-                {#if full && !filtered}<p>{t($locale, 'activity.guide.detail')}</p>{/if}
-            </div>
-            <div class="act-empty-actions">
-                {#if full && !searching && activeTab !== 'attention'}
-                    <a class="act-pill-btn button primary" href="/automations" onclick={openAutomations}>
-                        <PrototypeIcon name="calendar" size={15} />
-                        {t($locale, 'activity.guide.automations')}
-                    </a>
+        <section class="act-empty" aria-label={t($locale, 'chatInspector.list.activity')}>
+            <InformationEmpty icon={searching ? 'search' : conceptIcons.activity} title={t($locale, titleKey)} detail={filtered ? undefined : t($locale, 'activity.guide.detail')}>
+                {#if !searching && activeTab !== 'attention'}
+                    <PageAction primary labelled icon={conceptIcons.schedule} href="/automations" onclick={openAutomations} label={t($locale, 'activity.guide.automations')} />
                 {/if}
-                {#if filtered}
-                    <button type="button" class="act-pill-btn" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>
-                {/if}
-            </div>
+                {#if filtered}<button type="button" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>{/if}
+            </InformationEmpty>
         </section>
     {/if}
     {#if cursor && !error}<button type="button" class="act-pill-btn" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
@@ -383,35 +357,30 @@
     .act-briefing-title { flex: 1; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .act-briefing-time { flex: none; font-size: var(--text-caption); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .act-briefing-summary { font-size: var(--text-detail); line-height: 1.45; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .act-cards { display: grid; gap: 8px; }
+    .act-rows { overflow: hidden; border-radius: var(--panel-radius); background: var(--surface); }
+    .act-row { display: flex; align-items: center; gap: 14px; padding-inline-end: 16px; }
+    .act-row + .act-row { border-top: 1px solid var(--row-divider); }
     .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; min-width: 0; border-radius: var(--panel-radius); background: var(--surface); border: 1px solid var(--row-divider); transition: background-color var(--motion-fast) ease; }
     .act-glass-card.act-briefing-list { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; gap: 0; overflow: hidden; }
-    .act-glass-card:not(.act-empty,.act-briefing-list):hover { background: var(--surface-elevated); }
-    .act-glass-card.is-attention { border-color: color-mix(in srgb, var(--warning) 40%, var(--glass-rim)); }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
-    .act-card-main { flex: 1; min-width: 0; display: grid; gap: 6px; text-align: start; border: 0; border-radius: 12px; background: transparent; padding: 0; box-shadow: none; }
-    .act-card-main:hover:not(:disabled), .act-card-main:active:not(:disabled) { background: transparent; border-color: transparent; }
-    .act-card-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-    .act-card-title { flex: 1; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .act-card-time { font-size: var(--text-caption); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .act-target-badge { display: inline-flex; align-items: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px; font-size: var(--text-micro); font-weight: 500; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); background: var(--surface-subtle); color: var(--muted); border: 1px solid var(--border); }
-    .act-card-summary { margin: 0; padding-inline-start: 16px; font-size: var(--text-panel); line-height: 1.55; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .act-progress { margin-inline-start: 16px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
-    .act-progress-bar { width: 45%; height: 100%; border-radius: 999px; background: var(--success); animation: act-indeterminate 1.4s ease-in-out infinite; }
+    .act-card-main {
+        flex: 1; min-width: 0; display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 3px 10px; padding: 13px 0 13px 16px;
+        border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--content); text-align: start;
+    }
+    .act-card-main:is(:hover, :active):not(:disabled) { background: transparent; border-color: transparent; }
+    @media (hover: hover) { .act-row:has(> .act-card-main:hover) { background: var(--row-hover); } }
+    .act-card-main > :not(.act-dot) { grid-column: 2; }
+    .act-card-main > .act-dot { grid-row: 1; margin-top: 6px; }
+    .act-card-title { grid-row: 1; font-size: var(--text-section); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .act-card-summary { font-size: var(--text-detail); font-weight: 400; line-height: 1.5; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+    .act-card-meta { font-size: var(--text-caption); font-weight: 400; line-height: 1.5; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .act-target-badge { padding: 2px 8px; border-radius: 999px; background: var(--panel); color: var(--muted); font-size: var(--text-caption); overflow-wrap: anywhere; }
+    .act-progress { display: block; margin-top: 4px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+    .act-progress-bar { display: block; width: 45%; height: 100%; border-radius: 999px; background: var(--success); animation: act-indeterminate 1.4s ease-in-out infinite; }
     @keyframes act-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
-    .act-card-actions { flex: none; display: flex; align-items: center; gap: 8px; }
     .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: var(--button-radius); font-size: var(--text-button); font-weight: 550; white-space: nowrap; }
     .act-pill-btn.is-primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
     button.act-pill-btn.is-primary:hover:not(:disabled), button.act-pill-btn.is-primary:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
-    .act-empty-message { display: grid; gap: 6px; font-size: var(--text-section); line-height: 1.5; color: var(--content); }
-    .act-empty-message p { margin: 0; max-width: 48ch; font-size: var(--text-panel); text-wrap: pretty; }
-    .act-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-    .act-empty-actions:empty { display: none; }
-    .act-empty-actions .act-pill-btn { display: inline-flex; align-items: center; justify-content: center; white-space: normal; overflow-wrap: anywhere; padding-block: 6px; text-decoration: none; }
-    .act-empty-icon { display: inline-flex; color: var(--muted); }
-    .full .act-empty { padding: 32px 20px; gap: 12px; border-color: var(--row-divider); background: var(--input-bg); }
-    .act-empty-actions a.act-pill-btn { gap: 6px; font-weight: 600; }
-    .act-empty { background: transparent; border-color: transparent; box-shadow: none; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
     .execution-facts, .detail { display: grid; gap: 16px; }
     .execution-facts dt { color: var(--muted); font-size: var(--text-caption); margin-bottom: 6px; }
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
@@ -443,13 +412,5 @@
             outline-offset: -2px;
             border-radius: 18px;
         }
-    }
-    @media (max-width: 700px) {
-        .act-glass-card:not(.act-empty) { flex-direction: column; align-items: stretch; }
-        .act-card-actions { justify-content: flex-end; flex-wrap: wrap; }
-        .act-card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
-        .act-target-badge, .act-card-time { grid-column: 2; justify-self: start; }
-        .act-card-title { font-size: var(--text-panel); }
-        .act-card-summary { font-size: var(--text-detail); }
     }
 </style>

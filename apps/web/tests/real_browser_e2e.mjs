@@ -7321,7 +7321,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         }
 
         await verifyMobileViewportLayout('/conversations');
-        await verifyMobileViewportLayout('/activity', '.activity-content .act-empty-actions a, .activity-content .act-section');
+        await verifyMobileViewportLayout('/activity', '.activity-content .act-empty a, .activity-content .act-section');
         await verifyMobileViewportLayout('/data-sources', '.information-navigation a');
         const informationRowsFit = await cdp.evalJson(`(() => {
             const directory = document.querySelector('.information-navigation');
@@ -9656,9 +9656,9 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         await cdp.waitFor("document.querySelector('.activity-list.full')?.getAttribute('aria-busy')", v => v === 'false', 6000);
         assert.ok(await cdp.evalJson(rows) > 0);
 
-        // Click Mark Read inside NotificationInboxPanel and verify unread_count === 0
+        // Opening a row inside NotificationInboxPanel marks it as read; verify unread_count === 0
         await cdp.evalJson(`(() => {
-            const btn = document.querySelector('.notif-inbox .inbox-item.unread .compact-btn');
+            const btn = document.querySelector('.notif-inbox .inbox-item.unread .inbox-open');
             if (btn) btn.click();
             return !!btn;
         })()`);

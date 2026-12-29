@@ -29,6 +29,7 @@
     import MemoryEditor from '../components/MemoryEditor.svelte';
     import SearchField from '../components/SearchField.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
+    import { relativeTime } from '../lib/relativeTime';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import PageAction from '../components/PageAction.svelte';
     import RefreshButton from '../components/RefreshButton.svelte';
@@ -83,19 +84,6 @@
         }
         return best;
     });
-    function compactRelativeTime(tsMs: number): string {
-        if (!Number.isFinite(tsMs) || tsMs <= 0) return '';
-        const diffSec = Math.round((tsMs - Date.now()) / 1000);
-        const absSec = Math.abs(diffSec);
-        try {
-            const rtf = new Intl.RelativeTimeFormat($locale, { numeric: 'auto', style: 'narrow' });
-            if (absSec < 60) return rtf.format(0, 'minute');
-            if (absSec < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
-            if (absSec < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
-            if (absSec < 86400 * 7) return rtf.format(Math.round(diffSec / 86400), 'day');
-        } catch { /* fallback below */ }
-        return new Date(tsMs).toLocaleDateString($locale, { month: 'short', day: 'numeric' });
-    }
     function sourceDotKind(source: DataSource): 'ok' | 'warn' | 'idle' {
         const state = sourceState(source);
         if (state === 'failed') return 'warn';
@@ -107,7 +95,7 @@
         if (state === 'failed') return t($locale, 'data_sources.hub.needs_attention');
         if (state === 'verified') {
             const validated = source.validationContract?.validatedAt ? Date.parse(source.validationContract.validatedAt) : NaN;
-            return Number.isFinite(validated) ? compactRelativeTime(validated) : t($locale, 'data_sources.hub.synced');
+            return Number.isFinite(validated) ? relativeTime(validated, $locale) : t($locale, 'data_sources.hub.synced');
         }
         if (state === 'empty') return t($locale, 'data_sources.hub.synced');
         return t($locale, `data_sources.state.${state}`);
@@ -577,7 +565,7 @@
                         <a class="hub-glass-card hub-recent-row" href={sectionHref(latestHighlight.tab, latestHighlight.conversationId)} onclick={e => openInformation(e, latestHighlight.tab, latestHighlight.conversationId)}>
                             <span class="hub-tag">{t($locale, latestHighlight.tagKey)}</span>
                             <span class="hub-recent-title">{latestHighlight.title}</span>
-                            {#if latestHighlight.timestampMs > 0}<span class="hub-recent-time">{compactRelativeTime(latestHighlight.timestampMs)}</span>{/if}
+                            {#if latestHighlight.timestampMs > 0}<span class="hub-recent-time">{relativeTime(latestHighlight.timestampMs, $locale)}</span>{/if}
                             <span class="hub-chevron"><PrototypeIcon name="chevron" size={14} /></span>
                         </a>
                     </section>
