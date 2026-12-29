@@ -1661,4 +1661,15 @@
     <string name="models_connections_api_cta">Añadir modelo API</string>
     <string name="models_connections_api_hide">Ocultar configuración</string>
     <string name="chat_model_unavailable">El modelo seleccionado no está disponible. Elige otro para continuar. Se conserva el historial del chat.</string>
+    <string name="notifications_policy_hint">Solo aplica a aprobaciones, ramas listas, errores y automatizaciones; salud y festivos nunca se notifican.</string>
+    <string name="notifications_policy_critical_title">Crítico (aprobaciones, preguntas)</string>
+    <string name="notifications_policy_critical_sub">Aviso con sonido fuera del chat</string>
+    <string name="notifications_policy_actionable_title">Accionable (ramas listas, fallos)</string>
+    <string name="notifications_policy_actionable_sub">Banner silencioso agrupado</string>
+    <string name="notifications_policy_digest_title">Resumen (tareas largas)</string>
+    <string name="notifications_policy_digest_sub">Solo en actividad por defecto</string>
+    <string name="notifications_policy_quiet_hours_title">Horas de silencio</string>
+    <string name="notifications_policy_quiet_hours_sub">Solo avisos críticos silenciosos</string>
+    <string name="notifications_policy_cooldown_label">Enfriamiento por conversación</string>
+    <string name="notifications_policy_rate_limit_label">Límite global</string>
 </resources>

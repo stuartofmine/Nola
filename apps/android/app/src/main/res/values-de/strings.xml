@@ -1661,4 +1661,15 @@
     <string name="models_connections_api_cta">API-Modell hinzufügen</string>
     <string name="models_connections_api_hide">Einrichtung ausblenden</string>
     <string name="chat_model_unavailable">Das ausgewählte Modell ist nicht verfügbar. Wähle ein anderes Modell, um fortzufahren. Dein Chatverlauf bleibt erhalten.</string>
+    <string name="notifications_policy_hint">Gilt nur für Freigaben, fertige Branches, Fehler und Automationen; Gesundheitsdaten und Feiertage werden nie gesendet.</string>
+    <string name="notifications_policy_critical_title">Dringend (Freigaben, Fragen)</string>
+    <string name="notifications_policy_critical_sub">Ton-Hinweis bei inaktivem Gespräch</string>
+    <string name="notifications_policy_actionable_title">Handlung (Branches bereit, Fehler)</string>
+    <string name="notifications_policy_actionable_sub">Stiller Hinweis, pro Aufgabe gebündelt</string>
+    <string name="notifications_policy_digest_title">Zusammenfassung (lange Aufgaben)</string>
+    <string name="notifications_policy_digest_sub">Standardmäßig nur im Aktivitätsfeed</string>
+    <string name="notifications_policy_quiet_hours_title">Ruhezeiten</string>
+    <string name="notifications_policy_quiet_hours_sub">Nur stille dringende Hinweise</string>
+    <string name="notifications_policy_cooldown_label">Abklingzeit pro Gespräch</string>
+    <string name="notifications_policy_rate_limit_label">Globales Limit</string>
 </resources>

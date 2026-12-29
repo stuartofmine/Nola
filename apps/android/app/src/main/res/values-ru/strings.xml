@@ -1661,4 +1661,15 @@
     <string name="models_connections_api_cta">Добавить API-модель</string>
     <string name="models_connections_api_hide">Скрыть настройку</string>
     <string name="chat_model_unavailable">Выбранная модель недоступна. Выберите другую, чтобы продолжить. История чата сохранена.</string>
+    <string name="notifications_policy_hint">Только для подтверждений, готовых веток, сбоев и автоматизаций; здоровье и праздники никогда не отправляются.</string>
+    <string name="notifications_policy_critical_title">Критические (подтверждения, вопросы)</string>
+    <string name="notifications_policy_critical_sub">Звуковое уведомление вне диалога</string>
+    <string name="notifications_policy_actionable_title">Требуют действий (ветки, сбои)</string>
+    <string name="notifications_policy_actionable_sub">Беззвучный баннер с группировкой</string>
+    <string name="notifications_policy_digest_title">Сводка (долгие задачи)</string>
+    <string name="notifications_policy_digest_sub">По умолчанию только в ленте активности</string>
+    <string name="notifications_policy_quiet_hours_title">Тихие часы</string>
+    <string name="notifications_policy_quiet_hours_sub">Только беззвучные критические</string>
+    <string name="notifications_policy_cooldown_label">Пауза на диалог</string>
+    <string name="notifications_policy_rate_limit_label">Общий лимит</string>
 </resources>

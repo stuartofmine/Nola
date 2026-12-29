@@ -1663,4 +1663,15 @@
     <string name="models_connections_api_cta">API モデルを追加</string>
     <string name="models_connections_api_hide">設定を閉じる</string>
     <string name="chat_model_unavailable">選択したモデルは利用できません。別のモデルを選んで続けてください。チャット履歴は保持されています。</string>
+    <string name="notifications_policy_hint">承認待ち・マージ可能ブランチ・失敗・明示的オートメーションのみ対象。健康データや祝日は通知しません。</string>
+    <string name="notifications_policy_critical_title">緊急（承認・質問・ブロック）</string>
+    <string name="notifications_policy_critical_sub">非表示の会話では音付きで通知</string>
+    <string name="notifications_policy_actionable_title">要確認（マージ待ち・失敗）</string>
+    <string name="notifications_policy_actionable_sub">サイレント通知・タスク単位で統合</string>
+    <string name="notifications_policy_digest_title">要約（長時間タスク・自動化）</string>
+    <string name="notifications_policy_digest_sub">既定はアクティビティ表示のみ</string>
+    <string name="notifications_policy_quiet_hours_title">おやすみ時間</string>
+    <string name="notifications_policy_quiet_hours_sub">緊急のみサイレント表示</string>
+    <string name="notifications_policy_cooldown_label">会話ごとのクールダウン</string>
+    <string name="notifications_policy_rate_limit_label">全体の上限</string>
 </resources>

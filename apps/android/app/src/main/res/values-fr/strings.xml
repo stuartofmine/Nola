@@ -1661,4 +1661,15 @@
     <string name="models_connections_api_cta">Ajouter un modèle API</string>
     <string name="models_connections_api_hide">Masquer la configuration</string>
     <string name="chat_model_unavailable">Le modèle sélectionné est indisponible. Choisissez-en un autre pour continuer. Votre historique est conservé.</string>
+    <string name="notifications_policy_hint">Uniquement pour approbations, branches prêtes, échecs et automatisations ; santé et jours fériés ne sont jamais poussés.</string>
+    <string name="notifications_policy_critical_title">Critique (approbations, questions)</string>
+    <string name="notifications_policy_critical_sub">Alerte sonore hors conversation</string>
+    <string name="notifications_policy_actionable_title">Actionnable (branches prêtes, échecs)</string>
+    <string name="notifications_policy_actionable_sub">Bannière silencieuse regroupée</string>
+    <string name="notifications_policy_digest_title">Résumé (tâches longues)</string>
+    <string name="notifications_policy_digest_sub">Flux d’activité uniquement par défaut</string>
+    <string name="notifications_policy_quiet_hours_title">Heures calmes</string>
+    <string name="notifications_policy_quiet_hours_sub">Bannières critiques silencieuses uniquement</string>
+    <string name="notifications_policy_cooldown_label">Délai par conversation</string>
+    <string name="notifications_policy_rate_limit_label">Limite globale</string>
 </resources>

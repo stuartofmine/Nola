@@ -1652,4 +1652,15 @@
     <string name="models_connections_api_cta">新增 API 模型</string>
     <string name="models_connections_api_hide">收合設定</string>
     <string name="chat_model_unavailable">此對話的模型已無法使用。請選擇其他模型繼續，對話記錄已保留。</string>
+    <string name="notifications_policy_hint">僅針對代理核准、分支合併、任務失敗與明確自動化生效；健康統計、步數、節日與系統行事曆永不推送。</string>
+    <string name="notifications_policy_critical_title">緊急（核准、提問、阻塞）</string>
+    <string name="notifications_policy_critical_sub">非目前聚焦對話時彈窗並響鈴</string>
+    <string name="notifications_policy_actionable_title">可操作（分支待合併、失敗）</string>
+    <string name="notifications_policy_actionable_sub">靜音橫幅，按任務原地覆蓋合併</string>
+    <string name="notifications_policy_digest_title">一般摘要（長任務／自動化）</string>
+    <string name="notifications_policy_digest_sub">預設僅寫入活動結果視圖，不彈窗</string>
+    <string name="notifications_policy_quiet_hours_title">靜默時段</string>
+    <string name="notifications_policy_quiet_hours_sub">僅保留緊急靜音橫幅</string>
+    <string name="notifications_policy_cooldown_label">同對話冷卻</string>
+    <string name="notifications_policy_rate_limit_label">全域速率上限</string>
 </resources>

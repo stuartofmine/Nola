@@ -1652,4 +1652,15 @@
     <string name="models_connections_api_cta">API 모델 추가</string>
     <string name="models_connections_api_hide">설정 접기</string>
     <string name="chat_model_unavailable">선택한 모델을 사용할 수 없습니다. 다른 모델을 선택해 계속하세요. 대화 기록은 유지됩니다.</string>
+    <string name="notifications_policy_hint">승인, 병합 대기 브랜치, 실패 및 명시적 자동화에만 적용되며 건강 통계와 공휴일은 알림을 보내지 않습니다.</string>
+    <string name="notifications_policy_critical_title">긴급(승인, 질문, 차단)</string>
+    <string name="notifications_policy_critical_sub">다른 화면일 때 소리와 함께 알림</string>
+    <string name="notifications_policy_actionable_title">작업 가능(병합 대기, 실패)</string>
+    <string name="notifications_policy_actionable_sub">무음 배너·작업별 병합</string>
+    <string name="notifications_policy_digest_title">요약(장시간 작업·자동화)</string>
+    <string name="notifications_policy_digest_sub">기본값은 활동 피드 전용</string>
+    <string name="notifications_policy_quiet_hours_title">방해 금지 시간</string>
+    <string name="notifications_policy_quiet_hours_sub">긴급 알림만 무음 배너</string>
+    <string name="notifications_policy_cooldown_label">대화별 쿨다운</string>
+    <string name="notifications_policy_rate_limit_label">전역 속도 제한</string>
 </resources>

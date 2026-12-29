@@ -1672,4 +1672,15 @@
     <string name="models_connections_api_cta">Add API Model</string>
     <string name="models_connections_api_hide">Hide Setup</string>
     <string name="chat_model_unavailable">The selected model is unavailable. Choose another model to continue. Your chat history is preserved.</string>
+    <string name="notifications_policy_hint">Applies only to approvals, merge-ready branches, failures, and explicit automations; health stats and holiday calendars are never pushed.</string>
+    <string name="notifications_policy_critical_title">Critical (approvals, questions, blocked)</string>
+    <string name="notifications_policy_critical_sub">Alerts with sound when away from conversation</string>
+    <string name="notifications_policy_actionable_title">Actionable (merge-ready branches, failures)</string>
+    <string name="notifications_policy_actionable_sub">Silent banner collapsed per task</string>
+    <string name="notifications_policy_digest_title">Digest (long tasks &amp; automations)</string>
+    <string name="notifications_policy_digest_sub">Activity feed only by default, no alert</string>
+    <string name="notifications_policy_quiet_hours_title">Quiet hours</string>
+    <string name="notifications_policy_quiet_hours_sub">Silent critical banners only</string>
+    <string name="notifications_policy_cooldown_label">Per-conversation cooldown</string>
+    <string name="notifications_policy_rate_limit_label">Global rate limit</string>
 </resources>
