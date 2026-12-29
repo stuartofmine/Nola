@@ -59,37 +59,45 @@ impl TuiLocale {
                 return Self::from_lang_str(first);
             }
         }
+        // Asking macOS starts a program, so ask once.
         #[cfg(target_os = "macos")]
         {
-            if let Ok(output) = std::process::Command::new("defaults")
-                .args(["read", "-g", "AppleLanguages"])
-                .output()
-            {
-                if output.status.success() {
-                    let raw = String::from_utf8_lossy(&output.stdout);
-                    for line in raw.lines() {
-                        let cleaned = line.trim().trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')').trim();
-                        if !cleaned.is_empty() {
-                            if let Some(loc) = Self::parse_explicit(cleaned) {
-                                return loc;
-                            }
+            static SYSTEM: std::sync::OnceLock<Option<TuiLocale>> = std::sync::OnceLock::new();
+            if let Some(locale) = SYSTEM.get_or_init(Self::system_language) { return *locale; }
+        }
+        Self::En
+    }
+
+    #[cfg(target_os = "macos")]
+    fn system_language() -> Option<Self> {
+        if let Ok(output) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+        {
+            if output.status.success() {
+                let raw = String::from_utf8_lossy(&output.stdout);
+                for line in raw.lines() {
+                    let cleaned = line.trim().trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')').trim();
+                    if !cleaned.is_empty() {
+                        if let Some(loc) = Self::parse_explicit(cleaned) {
+                            return Some(loc);
                         }
                     }
                 }
             }
-            if let Ok(output) = std::process::Command::new("defaults")
-                .args(["read", "-g", "AppleLocale"])
-                .output()
-            {
-                if output.status.success() {
-                    let raw = String::from_utf8_lossy(&output.stdout);
-                    if let Some(loc) = Self::parse_explicit(raw.trim()) {
-                        return loc;
-                    }
+        }
+        if let Ok(output) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+        {
+            if output.status.success() {
+                let raw = String::from_utf8_lossy(&output.stdout);
+                if let Some(loc) = Self::parse_explicit(raw.trim()) {
+                    return Some(loc);
                 }
             }
         }
-        Self::En
+        None
     }
 
     pub(crate) fn from_env_or_override(explicit: Option<&str>, saved: Option<&str>) -> Self {
@@ -341,12 +349,14 @@ impl TuiLocale {
         ], &[("{0}", &c)])
     }
 
-    pub(super) fn tool_label(self, name: &str) -> &str {
+    pub(crate) fn tool_label(self, name: &str) -> &str {
         static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
             serde_json::from_str(include_str!("../../../../shared/localization/tool-names.json"))
                 .expect("valid shared tool catalog")
         });
-        let canonical = CATALOG["aliases"][name].as_str().unwrap_or(name);
+        // Agents spell their tools differently: `WebFetch`, `web-fetch`.
+        let key = name.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+        let canonical = CATALOG["aliases"][&key].as_str().unwrap_or(&key);
         CATALOG["labels"][canonical][self.code()].as_str().unwrap_or(name)
     }
 

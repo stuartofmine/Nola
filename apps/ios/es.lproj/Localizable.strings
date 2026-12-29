@@ -3139,12 +3139,6 @@
 "hub.upcomingPlans" = "Próximas tareas";
 "hub.justNow" = "Ahora";
 "hub.yesterday" = "Ayer";
-"hub.action.merge_branch" = "Aprobar y fusionar";
-"hub.action.discard_branch" = "Descartar";
-"hub.action.mark_read" = "Leído";
-"hub.action.approve" = "Permitir";
-"hub.action.deny" = "Rechazar";
-"hub.action.open" = "Abrir";
 
 "model.setup.step_provider" = "Elige un proveedor";
 "model.setup.step_credentials" = "Acceso";

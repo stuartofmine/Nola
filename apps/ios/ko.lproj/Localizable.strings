@@ -2915,12 +2915,6 @@
 "hub.upcomingPlans" = "예정된 일정";
 "hub.justNow" = "방금";
 "hub.yesterday" = "어제";
-"hub.action.merge_branch" = "승인 및 병합";
-"hub.action.discard_branch" = "삭제";
-"hub.action.mark_read" = "읽음";
-"hub.action.approve" = "허용";
-"hub.action.deny" = "거부";
-"hub.action.open" = "열기";
 
 "model.setup.step_provider" = "공급자 선택";
 "model.setup.step_credentials" = "연결 정보";

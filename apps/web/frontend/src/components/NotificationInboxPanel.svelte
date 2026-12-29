@@ -19,6 +19,8 @@
         deleteCoreNotification,
         fetchCoreNotifications,
         markCoreNotificationsRead,
+        notificationActionKey,
+        notificationPath,
         unreadNotificationCount,
     } from '../lib/notifications';
 
@@ -102,16 +104,10 @@
     function openItem(item: CoreNotificationItem) {
         if (!item.is_read) void markRead(item.id);
         if (item.conversation_id) {
-            const href = `/chat?conversation=${encodeURIComponent(item.conversation_id)}`;
+            const href = notificationPath(item);
             if (onopen) onopen(href);
             else window.location.assign(href);
         }
-    }
-
-    function tierLabelKey(tier: CoreNotificationItem['tier']): string {
-        if (tier === 'critical') return 'settings.notifications.tierCritical';
-        if (tier === 'actionable') return 'settings.notifications.tierActionable';
-        return 'settings.notifications.tierDigest';
     }
 
     onMount(() => {
@@ -180,33 +176,26 @@
             <ul class="inbox-list">
                 {#each visibleItems as item (item.id)}
                     <li class="inbox-item" class:unread={!item.is_read}>
-                        <div class="item-head">
-                            <div class="item-badges">
-                                <span class="badge" class:critical={item.tier === 'critical'} class:actionable={item.tier === 'actionable'}>
-                                    {t($locale, tierLabelKey(item.tier))}
-                                </span>
-                                {#if item.count > 1}
-                                    <span class="badge">×{item.count}</span>
-                                {/if}
-                                <strong>{item.title}</strong>
-                            </div>
-                            <div class="actions">
-                                {#if item.conversation_id}
-                                    <button type="button" class="compact-btn" onclick={() => openItem(item)}>
-                                        {t($locale, 'settings.notifications.openConversation')}
-                                    </button>
-                                {/if}
-                                {#if !item.is_read}
-                                    <button type="button" class="compact-btn" disabled={busy} onclick={() => void markRead(item.id)}>
-                                        {t($locale, 'settings.notifications.markRead')}
-                                    </button>
-                                {/if}
-                                <button type="button" class="compact-btn" disabled={busy} onclick={() => void mutate(() => deleteCoreNotification(item.id))}>
-                                    {t($locale, 'chatInspector.worktreeRemove')}
-                                </button>
-                            </div>
+                        <span class="dot" data-tier={item.tier} aria-hidden="true"></span>
+                        <div class="item-text">
+                            <strong>{item.title}{#if !item.is_read}<span class="sr-only"> · {t($locale, 'settings.notifications.filterUnread')}</span>{/if}</strong>
+                            <p class="item-body">{item.body}</p>
                         </div>
-                        <p class="item-body">{item.body}</p>
+                        <div class="actions">
+                            {#if item.conversation_id}
+                                <button type="button" class="compact-btn" onclick={() => openItem(item)}>
+                                    {t($locale, notificationActionKey(item))}
+                                </button>
+                            {/if}
+                            {#if !item.is_read}
+                                <button type="button" class="compact-btn" disabled={busy} onclick={() => void markRead(item.id)}>
+                                    {t($locale, 'settings.notifications.markRead')}
+                                </button>
+                            {/if}
+                            <button type="button" class="compact-btn quiet" disabled={busy} onclick={() => void mutate(() => deleteCoreNotification(item.id))}>
+                                {t($locale, 'chatInspector.worktreeRemove')}
+                            </button>
+                        </div>
                     </li>
                 {/each}
             </ul>
@@ -306,37 +295,30 @@
         gap: 8px;
     }
     .inbox-item {
+        display: grid;
+        grid-template-columns: 8px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 4px 10px;
         padding: 12px 0 4px;
         border-top: 1px solid var(--row-divider);
-        min-width: 0;
-        display: grid;
-        gap: 6px;
     }
-    .inbox-item.unread .item-badges::before {
-        content: '';
-        width: 7px;
-        height: 7px;
-        background: var(--info);
-        border-radius: 50%;
-    }
-    .item-head {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .item-badges {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
+    .item-text { min-width: 0; }
+    .item-text strong { font-size: .875rem; font-weight: 600; }
+    .inbox-item:not(.unread) strong { color: var(--muted); font-weight: 500; }
+    .dot { align-self: start; width: 7px; height: 7px; margin-top: .5em; border-radius: 50%; }
+    .unread .dot { background: var(--info); }
+    .unread .dot[data-tier='actionable'] { background: var(--warning); }
+    .unread .dot[data-tier='critical'] { background: var(--danger); }
+    .quiet { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
+    @media (max-width: 760px) {
+        .inbox-item { grid-template-columns: 8px minmax(0, 1fr); }
+        .inbox-item .actions { grid-column: 2; margin-top: 4px; }
+        .inbox-item .quiet { margin-inline-start: auto; }
     }
     .item-body {
         margin: 0;
-        font-size: 0.875rem;
-        color: var(--content);
+        font-size: .8125rem;
+        color: var(--muted);
         overflow-wrap: anywhere;
         line-height: 1.5;
     }
@@ -353,14 +335,9 @@
         font-variant-numeric: tabular-nums;
         white-space: nowrap;
     }
-    .badge.accent,
-    .badge.actionable {
+    .badge.accent {
         border-color: color-mix(in srgb, var(--accent) 35%, transparent);
         color: var(--accent);
-    }
-    .badge.critical {
-        border-color: color-mix(in srgb, var(--danger) 40%, transparent);
-        color: var(--danger);
     }
     .actions {
         display: flex;

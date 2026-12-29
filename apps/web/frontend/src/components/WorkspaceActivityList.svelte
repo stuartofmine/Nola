@@ -187,7 +187,7 @@
     function quickOpen(entry: ActivityEntry, event: MouseEvent) {
         event.stopPropagation();
         if (entry.conversation_id) {
-            const target = executionConversationRoute(entry.conversation_id) + '?' +
+            const target = (entry.opens === 'review' ? '/workspace-review' : executionConversationRoute(entry.conversation_id)) + '?' +
                 new URLSearchParams({ conversation: entry.conversation_id });
             onopen(target);
         } else {
@@ -250,7 +250,7 @@
                             </button>
                             <div class="act-card-actions">
                                 <button type="button" class="act-pill-btn" class:is-primary={sec === 'attention'} onclick={e => quickOpen(entry, e)}>
-                                    {t($locale, sec === 'attention' && entry.conversation_id ? 'activity.openSource' : sec === 'running' ? 'activity.action.viewProgress' : 'activity.action.open')}
+                                    {t($locale, entry.opens === 'review' && entry.conversation_id ? 'chatInspector.review' : sec === 'attention' && entry.conversation_id ? 'activity.openSource' : sec === 'running' ? 'activity.action.viewProgress' : 'activity.action.open')}
                                 </button>
                             </div>
                         </article>

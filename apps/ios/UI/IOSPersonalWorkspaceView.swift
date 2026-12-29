@@ -350,17 +350,6 @@ private enum IOSHubL10n {
     static var yesterday: String {
         String(localized: "hub.yesterday")
     }
-
-    static func inlineActionLabel(_ actionID: String) -> String {
-        switch actionID {
-        case "merge_branch": return String(localized: "hub.action.merge_branch")
-        case "discard_branch": return String(localized: "hub.action.discard_branch")
-        case "mark_read": return String(localized: "hub.action.mark_read")
-        case "approve": return String(localized: "hub.action.approve")
-        case "deny": return String(localized: "hub.action.deny")
-        default: return String(localized: "hub.action.open")
-        }
-    }
 }
 
 private enum IOSHubTimeFormat {
@@ -1376,6 +1365,7 @@ struct IOSConversationActivityView: View {
     @State private var isLoadingMore = false
     @State private var loadError: String?
     @State private var actionError: String?
+    @State private var confirming: AppleCoreAction?
     @State private var selectedEntry: AppleActivityEntry?
     @State private var sourceAfterDismiss: String?
     @State private var showScheduledActions = false
@@ -1509,6 +1499,7 @@ struct IOSConversationActivityView: View {
                 .navigationTitle(IOSWorkspaceDestination.plans.informationTitle)
                 .navigationBarTitleDisplayMode(.inline)
         }
+        .confirmsCoreAction($confirming) { action in Task { await executeAction(action) } }
         .sheet(item: $selectedEntry, onDismiss: {
             guard let id = sourceAfterDismiss else { return }
             sourceAfterDismiss = nil
@@ -1655,11 +1646,13 @@ struct IOSConversationActivityView: View {
                             Button {
                                 if action.id == "open_conversation" {
                                     openConversation(entry.conversation_id)
+                                } else if action.confirm != nil {
+                                    confirming = action
                                 } else {
-                                    Task { await executeAction(action, for: entry) }
+                                    Task { await executeAction(action) }
                                 }
                             } label: {
-                                Text(IOSHubL10n.inlineActionLabel(action.id))
+                                Text(action.label)
                                     .font(.subheadline.weight(isPrimary ? .semibold : .medium))
                                     .foregroundStyle(
                                         isPrimary
@@ -1946,26 +1939,12 @@ struct IOSConversationActivityView: View {
         NotificationCenter.default.post(name: .nolaOpenChatTab, object: id)
     }
 
-    private func executeAction(_ action: AppleActivityAction, for entry: AppleActivityEntry) async {
+    private func executeAction(_ action: AppleCoreAction) async {
         let runtime = container.applicationRuntime
-        let command: AgentCoreJSONValue?
-        switch action.id {
-        case "merge_branch":
-            let wid = action.target_id ?? entry.work_id ?? ""
-            command = wid.isEmpty ? nil : .object(["type": .string("orchestration_merge"), "work_id": .string(wid)])
-        case "discard_branch":
-            let wid = action.target_id ?? entry.work_id ?? ""
-            command = wid.isEmpty ? nil : .object(["type": .string("orchestration_discard"), "work_id": .string(wid)])
-        case "mark_read":
-            let nid = action.target_id ?? entry.notification_id ?? ""
-            command = nid.isEmpty ? nil : .object(["type": .string("notifications_mark_read"), "id": .string(nid)])
-        default:
-            command = nil
-        }
-        guard let command else { return }
+        guard let command = action.command else { return }
         actionError = nil
         do {
-            _ = try await Task.detached { try runtime.executeAgentCommand(command) }.value
+            _ = try await Task.detached { try runtime.executeAgentCommand(.object(command.mapValues { .string($0) })) }.value
             await reloadAll(force: true)
         } catch is CancellationError { }
         catch { actionError = error.localizedDescription }

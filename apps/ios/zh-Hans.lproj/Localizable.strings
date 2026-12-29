@@ -3271,12 +3271,6 @@
 "hub.upcomingPlans" = "即将执行的计划";
 "hub.justNow" = "刚刚";
 "hub.yesterday" = "昨天";
-"hub.action.merge_branch" = "批准合入";
-"hub.action.discard_branch" = "丢弃";
-"hub.action.mark_read" = "标为已读";
-"hub.action.approve" = "允许";
-"hub.action.deny" = "拒绝";
-"hub.action.open" = "打开会话";
 
 "model.setup.step_provider" = "选择服务商";
 "model.setup.step_credentials" = "接口与密钥";

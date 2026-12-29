@@ -384,8 +384,17 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             || src.eq_ignore_ascii_case("background")
             || src.eq_ignore_ascii_case("orchestration")
     });
+    // Clients show the label, ask what `confirm` holds and send `command` as it is.
+    let locale = crate::continuity::locale(pick_str(&[input, args], &["locale"]));
+    let open_conversation = |style: &str, id: &str| {
+        let mut action = crate::orchestrator::view::action("open", locale);
+        action["id"] = json!("open_conversation");
+        action["style"] = json!(style);
+        action["target_id"] = json!(id);
+        action
+    };
     if include_orchestration {
-        let runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store);
+        let runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store, Default::default(), locale);
         for run in runs {
             let conv_id = run["run"].str_or(&["conversation_id"], "");
             let run_title = run["run"].str_or(&["title"], "Orchestration");
@@ -395,47 +404,33 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                     continue;
                 }
                 let st = wi.str_or(&["status"], "").to_ascii_lowercase();
-                let (status, section, action_kind, needs_resp, tier, actions) = match st.as_str() {
-                    "ready_to_merge" => (
-                        "waiting",
-                        "attention",
-                        "merge_branch",
-                        true,
-                        "actionable",
-                        json!([
-                            {"id": "merge_branch", "style": "primary", "target_id": wid},
-                            {"id": "discard_branch", "style": "destructive", "target_id": wid},
-                            {"id": "open_conversation", "style": "secondary", "target_id": conv_id}
-                        ]),
-                    ),
-                    "running" | "verifying" => (
-                        "running",
-                        "running",
-                        "inspect",
-                        false,
-                        "digest",
-                        json!([{"id": "open_conversation", "style": "secondary", "target_id": conv_id}]),
-                    ),
-                    "failed" => (
-                        "failed",
-                        "attention",
-                        "retry",
-                        true,
-                        "actionable",
-                        json!([{"id": "open_conversation", "style": "primary", "target_id": conv_id}]),
-                    ),
+                let (status, section, action_kind, needs_resp, tier) = match st.as_str() {
+                    "ready_to_merge" => ("waiting", "attention", "merge_branch", true, "actionable"),
+                    "running" | "verifying" | "waiting_quota" => ("running", "running", "inspect", false, "digest"),
+                    "failed" => ("failed", "attention", "retry", true, "actionable"),
                     _ => continue,
                 };
+                let mut actions: Vec<Value> = wi["view"]["actions"].as_array().into_iter().flatten().filter_map(|offered| {
+                    let (id, style, command) = match offered["id"].as_str()? {
+                        "merge" => ("merge_branch", "primary", "orchestration_merge"),
+                        "discard" => ("discard_branch", "destructive", "orchestration_discard"),
+                        _ => return None,
+                    };
+                    let mut action = offered.clone();
+                    action["id"] = json!(id);
+                    action["style"] = json!(style);
+                    action["target_id"] = json!(wid);
+                    action["command"] = json!({"type": command, "work_id": wid, "locale": locale.code()});
+                    Some(action)
+                }).collect();
+                actions.push(open_conversation(if status == "failed" { "primary" } else { "secondary" }, conv_id));
                 let wi_title = wi.str_or(&["title"], run_title);
-                let branch = wi.str_non_empty(&["branch"]);
                 let backend = wi.str_or(&["backend"], "nola");
-                let summary = wi
-                    .str_non_empty(&["error", "summary"])
-                    .map(|s| clean_summary(s, 160))
-                    .unwrap_or_else(|| match branch {
-                        Some(b) => format!("{backend} · {b}"),
-                        None => backend.to_string(),
-                    });
+                let view = &wi["view"];
+                let summary = match view["notice"]["text"].as_str().or(wi.str_non_empty(&["output_summary"]).filter(|_| status == "waiting")) {
+                    Some(text) => clean_summary(text, 160),
+                    None => [view["progress"].as_str(), view["files"].as_str()].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+                };
                 if !matches_query(wi_title, &summary, wid) {
                     continue;
                 }
@@ -460,6 +455,11 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                     updated_ms,
                 );
                 item["work_id"] = json!(wid);
+                item["opens"] = json!("review");
+                if detail == Some(format!("orch:{wid}").as_str()) {
+                    let parts = [view["notice"]["text"].as_str(), wi.str_non_empty(&["output_summary"])];
+                    item["result_text"] = json!(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"));
+                }
                 item["backend"] = json!(backend);
                 item["execution_backend"] = wi
                     .str_non_empty(&["execution_backend", "backend"])
@@ -474,10 +474,7 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                     .map(|s| json!(s))
                     .unwrap_or(Value::Null);
                 item["tier"] = json!(tier);
-                if let Some(b) = branch {
-                    item["branch"] = json!(b);
-                }
-                item["actions"] = actions;
+                item["actions"] = json!(actions);
                 entries.push(item);
             }
         }
@@ -492,6 +489,8 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
         let req_locale = pick_str(&[input, args], &["locale"]);
         let (notifs, _) = nola_modules::list_notifications(store, req_locale, true, None, usize::MAX).storage_err()?;
         for n in notifs {
+            // The delegated work is listed itself.
+            if include_orchestration && n.tier == nola_modules::NotificationTier::Actionable && n.opens == nola_modules::NotificationPage::Review { continue; }
             let (section, status, needs_resp, tier_str) = match n.tier {
                 nola_modules::NotificationTier::Critical => ("attention", "waiting", true, "critical"),
                 nola_modules::NotificationTier::Actionable => ("attention", "waiting", true, "actionable"),
@@ -505,9 +504,14 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             let conv_id = n.conversation_id.as_deref().unwrap_or("");
             let mut actions = Vec::new();
             if !conv_id.is_empty() {
-                actions.push(json!({"id": "open_conversation", "style": "primary", "target_id": conv_id}));
+                actions.push(open_conversation("primary", conv_id));
             }
-            actions.push(json!({"id": "mark_read", "style": "secondary", "target_id": n.id}));
+            let mut read = crate::orchestrator::view::action("read", locale);
+            read["id"] = json!("mark_read");
+            read["style"] = json!("secondary");
+            read["target_id"] = json!(n.id);
+            read["command"] = json!({"type": "notifications_mark_read", "id": n.id});
+            actions.push(read);
             let mut item = make_entry(
                 &format!("notif:{}", n.id),
                 &format!("notif-{}", n.id),
@@ -528,6 +532,7 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                 n.updated_at_ms,
             );
             item["notification_id"] = json!(n.id);
+            item["opens"] = json!(n.opens);
             item["count"] = json!(n.count);
             item["tier"] = json!(tier_str);
             item["actions"] = Value::Array(actions);

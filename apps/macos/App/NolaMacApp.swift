@@ -3161,7 +3161,7 @@ private struct MacWindowLifecycleAttachment: NSViewRepresentable {
 
         func apply(to window: NSWindow?) {
             guard let window else { return }
-            window.backgroundColor = NSColor(named: "NolaCanvas") ?? .windowBackgroundColor
+            window.backgroundColor = NSColor(MacDesignColor.canvas)
             switch action {
             case .synchronizeCanvasBackground:
                 break

@@ -3158,12 +3158,6 @@
 "hub.upcomingPlans" = "Planifications à venir";
 "hub.justNow" = "À l'instant";
 "hub.yesterday" = "Hier";
-"hub.action.merge_branch" = "Approuver et fusionner";
-"hub.action.discard_branch" = "Abandonner";
-"hub.action.mark_read" = "Lu";
-"hub.action.approve" = "Autoriser";
-"hub.action.deny" = "Refuser";
-"hub.action.open" = "Ouvrir";
 
 "model.setup.step_provider" = "Choisir un fournisseur";
 "model.setup.step_credentials" = "Accès";

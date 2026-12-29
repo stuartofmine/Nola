@@ -3277,12 +3277,6 @@
 "hub.upcomingPlans" = "Upcoming Schedules";
 "hub.justNow" = "Now";
 "hub.yesterday" = "Yesterday";
-"hub.action.merge_branch" = "Approve & Merge";
-"hub.action.discard_branch" = "Discard";
-"hub.action.mark_read" = "Mark Read";
-"hub.action.approve" = "Allow";
-"hub.action.deny" = "Deny";
-"hub.action.open" = "Open";
 
 "model.setup.step_provider" = "Choose a provider";
 "model.setup.step_credentials" = "Access";

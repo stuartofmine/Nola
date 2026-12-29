@@ -6,10 +6,10 @@
     import MobileSections from './components/MobileSections.svelte';
     import VerifyNodesStatusIndicator from './components/VerifyNodesStatusIndicator.svelte';
     import ConfirmationDialog from './components/ConfirmationDialog.svelte';
+    import AppBanner from './components/AppBanner.svelte';
     import ToastHost from './components/ToastHost.svelte';
     import type { ConfirmationHandle } from './lib/confirmation';
     import { onMount, setContext, tick } from 'svelte';
-    import { slide } from 'svelte/transition';
     import { loadWorkspaceWidths } from './lib/workspaceLayout';
     let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationHandle;
@@ -25,7 +25,7 @@
     import { locale, t } from './lib/i18n';
     import { desktopPluginCatalog, desktopPluginPath, extractPluginPageId, localizedPluginPageTitle } from './lib/desktopPluginPages';
     import { createWorkspaceDrafts, workspaceDraftsContext } from './lib/workspaceDrafts';
-    import { initialWorkspaceLocation, mobileSettingsDestination, workspaceClick, workspaceDestination, workspaceNavigationEvent, workspaceContentNavigationEvent } from './lib/workspaceNavigation';
+    import { initialWorkspaceLocation, noteShownPage, shownPage, mobileSettingsDestination, workspaceClick, workspaceDestination, workspaceNavigationEvent, workspaceContentNavigationEvent } from './lib/workspaceNavigation';
     import { workspacePageLocation } from './lib/workspacePageLocation';
     import { provideMobileWorkspace } from './lib/mobileWorkspace';
     import { api } from './lib/api';
@@ -34,6 +34,8 @@
         coreNotificationsUpdatedEvent,
         fetchCoreNotifications,
         markCoreNotificationsRead,
+        notificationActionKey,
+        notificationPath,
         unreadNotificationCount,
         type CoreNotificationItem,
     } from './lib/notifications';
@@ -44,6 +46,7 @@
     provideMobileWorkspace();
     const initialLocation = initialWorkspaceLocation(window.location.href, window.innerWidth);
     if (initialLocation.href !== window.location.href) window.history.replaceState(window.history.state, '', initialLocation);
+    noteShownPage();
     function isMobileDetail(target: URL) {
         const tab = target.searchParams.get('tab');
         return target.pathname === '/data-sources' && (tab === 'usage' || mobileInformationTabs.some(item => item === tab))
@@ -145,11 +148,18 @@
                 window.dispatchEvent(new CustomEvent(coreNotificationsUpdatedEvent));
             })
             .catch(() => {});
-        const href = item.conversation_id
-            ? `/chat?conversation=${encodeURIComponent(item.conversation_id)}`
-            : '/activity';
+        navigate(notificationPath(item));
+    }
+    function navigate(href: string) {
         const nav = new CustomEvent(workspaceNavigationEvent, { detail: href, cancelable: true });
         if (window.dispatchEvent(nav)) window.location.assign(href);
+    }
+    /** The page it is about is in front of the user. */
+    function alreadyShown(item: CoreNotificationItem) {
+        if (document.hidden) return false;
+        const shown = new URL($shownPage, location.href), target = new URL(notificationPath(item), location.href);
+        return shown.pathname === '/activity' || shown.pathname === target.pathname
+            && shown.searchParams.get('conversation') === target.searchParams.get('conversation');
     }
     function dismissUpdateBanner() {
         if (!availableUpdate) return;
@@ -161,6 +171,10 @@
         const event = new CustomEvent(workspaceNavigationEvent, { detail: '/settings?section=updates', cancelable: true });
         if (window.dispatchEvent(event)) window.location.assign('/settings?section=updates');
     }
+    // Opening the page by another way answers the banner too.
+    $effect(() => {
+        if (inAppBanner && alreadyShown(inAppBanner)) dismissInAppBanner();
+    });
     async function mayLeave() {
         // Preserve all existing editor guards when navigation no longer unloads
         // the document. The browser itself only prompts on trusted unload events.
@@ -194,6 +208,7 @@
             (path === '/data-sources' && target.pathname === '/activity' && !loadingDetail)
         );
         path = target.pathname; currentSearch = target.search; loadingDetail = isMobileDetail(target); routeVersion++;
+        noteShownPage();
         cameFrom = history.state?.nolaFrom;
         const fromChat = history.state?.nolaChatOrigin;
         returnToChat = connectionRoot && Number.isSafeInteger(fromChat) && fromChat >= 0 &&
@@ -241,6 +256,7 @@
             }
         }
         function isBannerWorthy(item: CoreNotificationItem): boolean {
+            if (alreadyShown(item)) return false;
             return item.tier === 'critical'
                 || item.tier === 'actionable'
                 || item.kind === 'automation_completed'
@@ -296,11 +312,7 @@
                     if (canOsNotify && item.os_alerted) {
                         browserNotifications.notify(item.title, item.body, {
                             tag: item.collapse_key || item.id,
-                            onClick: item.conversation_id ? () => {
-                                const href = `/chat?conversation=${encodeURIComponent(item.conversation_id!)}`;
-                                const nav = new CustomEvent(workspaceNavigationEvent, { detail: href, cancelable: true });
-                                if (window.dispatchEvent(nav)) window.location.assign(href);
-                            } : undefined,
+                            onClick: item.conversation_id ? () => navigate(notificationPath(item)) : undefined,
                         });
                     }
                 }
@@ -488,30 +500,14 @@
 <a class="skip-content" href="#page-main" onclick={event => { event.preventDefault(); (document.getElementById('page-main') ?? content)?.focus(); }}>{t($locale, 'shell.skipContent')}</a>
 <div bind:this={content} tabindex="-1" class="workspace-content" class:chat-route={path === '/chat'} class:with-mobile-navigation={path !== '/chat' && path !== '/login'}>
 {#if showUpdateBanner && availableUpdate}
-<div class="software-update-banner" role="status" aria-live="polite" transition:slide={{ duration: 180 }}>
-    <span class="software-update-banner-text">{t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}</span>
-    <div class="software-update-banner-actions">
-        <button type="button" class="software-update-banner-link" onclick={openUpdateSettings}>{t($locale, 'softwareUpdate.bannerView')}</button>
-        <button type="button" class="software-update-banner-dismiss" aria-label={t($locale, 'softwareUpdate.bannerDismiss')} onclick={dismissUpdateBanner}><PrototypeIcon name="close" size={14} /></button>
-    </div>
-</div>
+    <AppBanner icon="download" title={t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}
+        action={t($locale, 'softwareUpdate.bannerView')} onaction={openUpdateSettings} ondismiss={dismissUpdateBanner} data-testid="software-update-banner" />
 {/if}
 {#if path !== '/login' && inAppBanner}
-<div class="in-app-notification-banner" data-testid="in-app-notification-banner" data-tier={inAppBanner.tier} role="status" aria-live="polite" transition:slide={{ duration: 180 }}>
-    <div class="in-app-notification-copy">
-        {#if $unreadNotificationCount > 0}
-            <span class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>{$unreadNotificationCount}</span>
-        {/if}
-        <strong>{inAppBanner.title}</strong>
-        {#if inAppBanner.body}<span>{inAppBanner.body}</span>{/if}
-    </div>
-    <div class="in-app-notification-actions">
-        <button type="button" class="in-app-notification-open" onclick={() => openInAppNotification(inAppBanner!)}>
-            {t($locale, inAppBanner.conversation_id ? 'settings.notifications.openConversation' : 'settings.notifications.inboxTitle')}
-        </button>
-        <button type="button" class="in-app-notification-dismiss" aria-label={t($locale, 'shell.dismiss')} onclick={dismissInAppBanner}><PrototypeIcon name="close" size={14} /></button>
-    </div>
-</div>
+    {@const item = inAppBanner}
+    <AppBanner icon={conceptIcons.notifications} tone={item.tier === 'critical' ? 'danger' : item.tier === 'actionable' ? 'warning' : 'info'}
+        title={item.title} body={item.body} action={t($locale, notificationActionKey(item))}
+        onaction={() => openInAppNotification(item)} ondismiss={dismissInAppBanner} data-testid="in-app-notification-banner" data-tier={item.tier} />
 {/if}
 {#if primaryRoot}
     <div class="mobile-brand-bar">
@@ -693,94 +689,6 @@
     .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
     .workspace-content.chat-route > .page-transition-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .workspace-content.chat-route :global(.chat-shell) { flex: 1; height: auto; min-height: 0; }
-    .software-update-banner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: calc(6px + env(safe-area-inset-top, 0px)) 14px 6px;
-        background: var(--accent-subtle);
-        border-bottom: 1px solid var(--hairline);
-        color: var(--content);
-        font-size: 0.8125rem;
-        line-height: 1.4;
-        flex: none;
-    }
-    .software-update-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-    .software-update-banner-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-    .software-update-banner-link {
-        min-height: 26px;
-        padding: 2px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--hairline);
-        background: var(--surface);
-        color: var(--content);
-        font-size: 0.75rem;
-        font-weight: 600;
-        cursor: pointer;
-    }
-    .software-update-banner-link:hover { background: var(--composer-pill-hover-bg); }
-    .software-update-banner-dismiss {
-        display: grid;
-        place-items: center;
-        width: 26px;
-        height: 26px;
-        min-width: 26px;
-        min-height: 26px;
-        padding: 0;
-        border: 0;
-        border-radius: 999px;
-        background: transparent;
-        color: var(--muted);
-        cursor: pointer;
-    }
-    .software-update-banner-dismiss:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
-    .in-app-notification-banner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: calc(7px + env(safe-area-inset-top, 0px)) 14px 7px;
-        background: var(--surface);
-        border-bottom: 1px solid var(--hairline);
-        border-left: 3px solid var(--accent);
-        color: var(--content);
-        font-size: 0.8125rem;
-        line-height: 1.4;
-        flex: none;
-    }
-    .in-app-notification-banner[data-tier='critical'] { border-left-color: var(--danger); }
-    .in-app-notification-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
-    .in-app-notification-copy strong { flex: none; font-weight: 600; }
-    .in-app-notification-copy span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-    .in-app-notification-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-    .in-app-notification-open {
-        min-height: 26px;
-        padding: 2px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--hairline);
-        background: var(--accent-subtle);
-        color: var(--content);
-        font-size: 0.75rem;
-        font-weight: 600;
-        cursor: pointer;
-    }
-    .in-app-notification-open:hover { background: var(--composer-pill-hover-bg); }
-    .in-app-notification-dismiss {
-        display: grid;
-        place-items: center;
-        width: 26px;
-        height: 26px;
-        min-width: 26px;
-        min-height: 26px;
-        padding: 0;
-        border: 0;
-        border-radius: 999px;
-        background: transparent;
-        color: var(--muted);
-        cursor: pointer;
-    }
-    .in-app-notification-dismiss:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .notif-unread-badge {
         display: inline-flex;
         align-items: center;
@@ -796,20 +704,6 @@
         font-weight: 700;
         line-height: 1;
         text-decoration: none;
-    }
-    @media (pointer: coarse) {
-        .software-update-banner-dismiss,
-        .in-app-notification-dismiss {
-            width: 44px;
-            height: 44px;
-            min-width: 44px;
-            min-height: 44px;
-        }
-        .software-update-banner-link,
-        .in-app-notification-open {
-            min-height: 44px;
-            padding-inline: 14px;
-        }
     }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }
     .management-shell > main { flex: 1; display: flex; flex-direction: column; min-height: 0; }

@@ -228,7 +228,7 @@ struct AppleActivityView: View {
     let openAutomations: () -> Void
     let openDetail: ((AppleActivityEntry) -> Void)?
     let canOpenSource: (String) -> Bool
-    let executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)?
+    let executeAction: (@MainActor (AppleCoreAction) async -> Void)?
     let horizontalInset: CGFloat
     private struct CachedPage {
         let entries: [AppleActivityEntry]
@@ -247,6 +247,7 @@ struct AppleActivityView: View {
     @State private var retryMore = false
     @State private var errorRequestKey: String?
     @State private var selected: AppleActivityEntry?
+    @State private var confirming: AppleCoreAction?
     @State private var loadedRequestKey: String?
     @State private var loadedAt: Date?
     @State private var loadGeneration: UInt64 = 0
@@ -273,7 +274,7 @@ struct AppleActivityView: View {
         openAutomations: @escaping () -> Void,
         openSource: @escaping (String) -> Void, openDetail: ((AppleActivityEntry) -> Void)? = nil,
         canOpenSource: @escaping (String) -> Bool = { _ in true },
-        executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)? = nil
+        executeAction: (@MainActor (AppleCoreAction) async -> Void)? = nil
     ) {
         self.openAutomations = openAutomations
         self.load = load; self.detail = detail; self.openSource = openSource; self.openDetail = openDetail
@@ -400,6 +401,7 @@ struct AppleActivityView: View {
             guard !Task.isCancelled, scheduledGeneration == loadGeneration, activeRequestKey != requestKey else { return }
             await reload(more: false)
         }
+        .confirmsCoreAction($confirming, perform: perform)
         .sheet(item: $selected) { entry in
             NavigationStack {
                 AppleActivityDetailView(entry: entry, load: { target in try await detail(target) }, openSource: openSource, canOpenSource: canOpenSource)
@@ -473,16 +475,10 @@ struct AppleActivityView: View {
                         if action.id == "open_conversation" ? canJump : (executeAction != nil) {
                             Button {
                                 if action.id == "open_conversation" { openSource(entry.conversation_id) }
-                                else if let executeAction {
-                                    Task {
-                                        await executeAction(action, entry)
-                                        pages.removeAll()
-                                        loadedAt = nil
-                                        requestReload(more: false)
-                                    }
-                                }
+                                else if action.confirm != nil { confirming = action }
+                                else { perform(action) }
                             } label: {
-                                Text(Self.inlineActionLabel(action.id))
+                                Text(action.label)
                                     .font(.caption.weight(isPrimary ? .semibold : .medium))
                                     .foregroundStyle(isPrimary ? Color("NolaOnAccent") : (isDestructive ? Color("NolaDanger") : neutralLabelColor))
                                     .padding(.horizontal, isPrimary ? 14 : 11).padding(.vertical, isPrimary ? 7 : 5.5)
@@ -512,27 +508,14 @@ struct AppleActivityView: View {
         .padding(14).activityCardSurface(accentBorder: accentBorder, colorScheme: colorScheme)
         .accessibilityIdentifier("activity.run.\(entry.run_id)")
     }
-    private static func inlineActionLabel(_ actionID: String) -> String {
-        let lang = (Locale.preferredLanguages.first ?? "en").lowercased()
-        let idx: Int
-        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") || lang.hasPrefix("zh-mo") { idx = 1 }
-        else if lang.hasPrefix("zh") { idx = 0 }
-        else if lang.hasPrefix("ja") { idx = 3 }
-        else if lang.hasPrefix("ko") { idx = 4 }
-        else if lang.hasPrefix("de") { idx = 5 }
-        else if lang.hasPrefix("es") { idx = 6 }
-        else if lang.hasPrefix("fr") { idx = 7 }
-        else if lang.hasPrefix("ru") { idx = 8 }
-        else { idx = 2 }
-        let table: [String] = switch actionID {
-        case "merge_branch": ["合并分支", "合併分支", "Merge", "マージ", "병합", "Zusammenführen", "Fusionar", "Fusionner", "Слить"]
-        case "discard_branch": ["丢弃", "捨棄", "Discard", "破棄", "삭제", "Verwerfen", "Descartar", "Abandonner", "Удалить"]
-        case "mark_read": ["标为已读", "標為已讀", "Mark read", "既読", "읽음", "Gelesen", "Leído", "Lu", "Прочитано"]
-        case "approve": ["批准", "核准", "Approve", "承認", "승인", "Genehmigen", "Aprobar", "Approuver", "Одобрить"]
-        case "deny": ["拒绝", "拒絕", "Deny", "拒否", "거부", "Ablehnen", "Rechazar", "Refuser", "Отклонить"]
-        default: ["打开会话", "開啟對話", "Open", "開く", "열기", "Öffnen", "Abrir", "Ouvrir", "Открыть"]
+    private func perform(_ action: AppleCoreAction) {
+        guard let executeAction else { return }
+        Task {
+            await executeAction(action)
+            pages.removeAll()
+            loadedAt = nil
+            requestReload(more: false)
         }
-        return table[idx]
     }
     private var emptyStateCard: some View {
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

@@ -1134,6 +1134,11 @@ macro_rules! dispatch_handlers {
     };
 }
 
+/// Why an action on dispatched work was refused, in the language of the person who asked for it.
+fn orchestration_error(args: &Value, reason: String) -> (&'static str, String) {
+    ("orchestration_error", crate::orchestrator::view::explain(&reason, crate::continuity::locale(args.str_non_empty(&["locale"]))))
+}
+
 pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, args: &Value) -> Result<Value, (&'static str, String)> {
     struct ReadCacheInvalidator(Option<u64>);
     impl Drop for ReadCacheInvalidator {
@@ -1597,11 +1602,14 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         },
         "orchestration_list" => Ok(json!({
             "ok": true,
-            "runs": crate::orchestrator::ExternalAgentOrchestrator::global().list_runs_for_conversation(store, args.str_non_empty(&["conversation_id", "conversationId"]))
+            "runs": crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store, crate::orchestrator::RunScope {
+                conversation: args.str_non_empty(&["conversation_id", "conversationId"]),
+                workspace: args.str_non_empty(&["workspace_root", "workspaceRoot"]).map(std::path::Path::new),
+            }, crate::continuity::locale(args.str_non_empty(&["locale"])))
         })),
         "orchestration_get" => {
             let id = args.req_str_non_empty(&["run_id", "runId", "id"], "invalid_params", "missing run_id")?;
-            crate::orchestrator::ExternalAgentOrchestrator::global().get_run_detail(store, id)
+            crate::orchestrator::ExternalAgentOrchestrator::global().get_run_detail(store, id, crate::continuity::locale(args.str_non_empty(&["locale"])))
                 .ok_or_else(|| ("orchestration_run_not_found", format!("orchestration run '{id}' not found")))
         },
         "orchestration_create" => {
@@ -1625,12 +1633,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let work_id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
             let prompt = args.req_str_non_empty(&["prompt", "message"], "missing_prompt", "missing prompt")?;
             let item = crate::orchestrator::ExternalAgentOrchestrator::global().send_followup(store, work_id, prompt)
-                .map_err(|e| ("orchestration_error", e))?;
+                .map_err(|e| orchestration_error(args, e))?;
             Ok(json!({"ok": true, "work_item": item}))
         },
         "orchestration_cancel" => {
             let id = args.req_str_non_empty(&["run_id", "runId", "id"], "invalid_params", "missing run_id")?;
-            crate::orchestrator::ExternalAgentOrchestrator::global().cancel_run(store, id).map_err(|e| ("orchestration_error", e))
+            crate::orchestrator::ExternalAgentOrchestrator::global().cancel_run(store, id).map_err(|e| orchestration_error(args, e))
         },
         "orchestration_diff" | "orchestration_merge" | "orchestration_discard" => {
             let id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
@@ -1639,7 +1647,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 "orchestration_diff" => orchestrator.inspect_work_diff(store, id).map(|report| json!(report)),
                 "orchestration_merge" => orchestrator.merge_work_branch(store, id).map(|item| json!({"ok": true, "work_item": item})),
                 _ => orchestrator.discard_work_branch(store, id).map(|item| json!({"ok": true, "work_item": item})),
-            }.map_err(|e| ("orchestration_error", e))
+            }.map_err(|e| orchestration_error(args, e))
         },
         "conversation_control_patch" => {
             let rt = crate::shared_conversation_runtime();

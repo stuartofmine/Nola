@@ -3,6 +3,7 @@
 
 mod scheduler;
 pub mod tools;
+pub(crate) mod view;
 mod worker;
 mod workspace;
 
@@ -20,8 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::execution_backends::is_external_backend;
+use crate::tui::i18n::TuiLocale;
 pub use scheduler::check_usage_entry_quota_limited;
-use scheduler::{current_epoch, notify_scheduler, wait_for_change};
+use scheduler::{current_epoch, notify_scheduler, settle_notifications, wait_for_change};
 
 const KIND_ORCHESTRATION_RUN: &str = "orchestration_run";
 const KIND_ORCHESTRATION_WORK_ITEM: &str = "orchestration_work_item";
@@ -384,6 +386,7 @@ pub(crate) fn recover_interrupted_runs(store: &Store) {
         Ok(())
     });
     if let Err(e) = res { eprintln!("nola: orchestration recovery deferred: {e}"); }
+    scheduler::settle_old_notifications(store);
 }
 
 /// Stop a run in the store. `gone` names a scheduler whose process no longer exists.
@@ -414,6 +417,10 @@ fn stop_persisted_run(store: &Store, id: &str, gone: Option<&Value>) -> Result<O
         Ok(Some(run))
     })
 }
+
+/// Which runs to list. Everything when empty.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RunScope<'a> { pub conversation: Option<&'a str>, pub workspace: Option<&'a Path> }
 
 /// What a follow-up needs before it can start.
 enum Followup { Queued(WorkItem, Option<Value>), RunIsStopping }
@@ -537,7 +544,7 @@ impl ExternalAgentOrchestrator {
 
         let run = OrchestrationRun {
             id: run_id.clone(), conversation_id,
-            title: if title.trim().is_empty() { "External Agent Orchestration".into() } else { title.trim().to_string() },
+            title: if title.trim().is_empty() { items[0].title.clone() } else { title.trim().to_string() },
             workspace_root: workspace_root.display().to_string(), merge_policy,
             max_concurrency: max_concurrency.map(|v| v.clamp(1, 64)),
             status: OrchestrationRunStatus::Running,
@@ -560,16 +567,24 @@ impl ExternalAgentOrchestrator {
         std::thread::spawn(move || self.run_scheduler_loop(store, run_id, owner, cancel));
     }
 
-    pub fn list_runs(&self, store: &Store) -> Vec<Value> { self.list_runs_for_conversation(store, None) }
-
-    pub fn list_runs_for_conversation(&self, store: &Store, conversation: Option<&str>) -> Vec<Value> {
-        let mut runs: Vec<OrchestrationRun> = match conversation {
+    /// Runs with their items, newest first, ready to be shown.
+    pub(crate) fn list_runs(&self, store: &Store, scope: RunScope<'_>, locale: TuiLocale) -> Vec<Value> {
+        let mut runs: Vec<OrchestrationRun> = match scope.conversation {
             Some(id) => store.list_module_records_matching(KIND_ORCHESTRATION_RUN, "$.conversation_id", &[id]),
             None => store.list_module_records(KIND_ORCHESTRATION_RUN),
         }.unwrap_or_default();
+        if let Some(folder) = scope.workspace {
+            let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+            // A run in a part of the project belongs to the project, and the other way round.
+            runs.retain(|run| {
+                let root = Path::new(&run.workspace_root);
+                let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                root.starts_with(&folder) || folder.starts_with(&root)
+            });
+        }
         if runs.is_empty() { return Vec::new(); }
         runs.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
-        let work: Vec<WorkItem> = if conversation.is_some() {
+        let work: Vec<WorkItem> = if scope.conversation.is_some() || scope.workspace.is_some() {
             let ids: Vec<_> = runs.iter().map(|r| r.id.as_str()).collect();
             store.list_module_records_matching(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &ids)
         } else {
@@ -580,7 +595,7 @@ impl ExternalAgentOrchestrator {
         runs.into_iter().map(|run| {
             let mut items = grouped.remove(&run.id).unwrap_or_default();
             in_dispatch_order(&run, &mut items);
-            json!({"run": run, "work_items": items})
+            view::present(&run, &items, locale)
         }).collect()
     }
 
@@ -596,8 +611,8 @@ impl ExternalAgentOrchestrator {
         store.with_read_snapshot(|view| load_run_items(view, &load_run(view, run_id)?)).unwrap_or_default()
     }
 
-    pub fn get_run_detail(&self, store: &Store, run_id: &str) -> Option<Value> {
-        Some(json!({"run": self.get_run(store, run_id)?, "work_items": self.list_work_items_for_run(store, run_id)}))
+    pub(crate) fn get_run_detail(&self, store: &Store, run_id: &str, locale: TuiLocale) -> Option<Value> {
+        Some(view::present(&self.get_run(store, run_id)?, &self.list_work_items_for_run(store, run_id), locale))
     }
 
     /// Wait until the run ends or the time is up. True when it is still running.
@@ -644,6 +659,7 @@ impl ExternalAgentOrchestrator {
                 Followup::Queued(item, owner) => {
                     if let Some(owner) = owner { self.start_scheduler(store, item.run_id.clone(), owner); }
                     notify_scheduler();
+                    settle_notifications(store, &item.run_id);
                     return Ok(item);
                 }
                 Followup::RunIsStopping if Instant::now() < deadline => wait_for_change(epoch, Duration::from_millis(100)),
@@ -709,7 +725,9 @@ impl ExternalAgentOrchestrator {
         let root = Path::new(&run.workspace_root);
         workspace::merge(root, &mut item)?;
         item = update_item(store, work_id, |stored| { *stored = item; Ok(()) })?;
-        Ok(self.finish_merge(store, root, item))
+        item = self.finish_merge(store, root, item);
+        settle_notifications(store, &item.run_id);
+        Ok(item)
     }
 
     /// Remove the copy of a merged item, and settle the items whose work came in with it.
@@ -744,11 +762,13 @@ impl ExternalAgentOrchestrator {
         }
         let run = self.get_run(store, &item.run_id).ok_or_else(|| format!("run '{}' not found", item.run_id))?;
         workspace::release(Path::new(&run.workspace_root), &mut item);
-        update_item(store, work_id, |stored| {
+        let item = update_item(store, work_id, |stored| {
             stored.status = WorkItemStatus::Discarded;
             (stored.worktree_path, stored.branch, stored.state) = (item.worktree_path.clone(), item.branch.clone(), item.state.clone());
             Ok(())
-        })
+        })?;
+        settle_notifications(store, &item.run_id);
+        Ok(item)
     }
 }
 

@@ -142,6 +142,7 @@ impl ExternalAgentOrchestrator {
         }
         let _ownership = Ownership { orch: self, store: store.clone(), run_id: run_id.clone(), owner: owner.clone(), cancel: Arc::clone(&cancel) };
         let active: Arc<Mutex<HashSet<String>>> = Arc::default();
+        let began = std::time::Instant::now();
 
         loop {
             let epoch = current_epoch();
@@ -245,7 +246,12 @@ impl ExternalAgentOrchestrator {
                 });
             }
             drop(by_id);
-            if active.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && wait > Duration::ZERO && Self::finish_run(&store, &run_id, &owner).unwrap_or(false) { break; }
+            if active.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && wait > Duration::ZERO && Self::finish_run(&store, &run_id, &owner).unwrap_or(false) {
+                if let Some(run) = self.get_run(&store, &run_id).filter(|run| run.status == OrchestrationRunStatus::Completed) {
+                    notify_finished(&store, &run, &self.list_work_items_for_run(&store, &run_id), began.elapsed());
+                }
+                break;
+            }
             if wait > Duration::ZERO { wait_for_change(epoch, wait); }
         }
     }
@@ -327,18 +333,61 @@ impl ExternalAgentOrchestrator {
     }
 }
 
+fn notification_scope(run_id: &str) -> String { format!("orch:{run_id}") }
+
+fn notify(store: &Store, run: &OrchestrationRun, kind: nola_modules::NotificationKind, dedupe_key: String, detail: &str, took: Option<Duration>) {
+    let sent = nola_modules::dispatch_notification(store, nola_modules::NotificationCandidate {
+        kind, dedupe_key, collapse_key: notification_scope(&run.id), conversation_id: run.conversation_id.clone(),
+        run_id: Some(run.id.clone()),
+        params: BTreeMap::from([("title".into(), run.title.clone()), ("detail".into(), detail.to_owned())]),
+        duration_secs: took.map(|took| took.as_secs() as u32), source_tag: Some("orchestrator".into()),
+    }, None);
+    if let Err(error) = sent { eprintln!("nola: could not notify about {}: {error}", run.id); }
+}
+
 fn notify_about(store: &Store, run: &OrchestrationRun, item: &WorkItem) {
     let kind = match item.status {
         WorkItemStatus::ReadyToMerge => nola_modules::NotificationKind::OrchestrationReadyToMerge,
         WorkItemStatus::Failed => nola_modules::NotificationKind::OrchestrationFailed,
-        _ => return,
+        _ => return settle_notifications(store, &run.id),
     };
-    let sent = nola_modules::dispatch_notification(store, nola_modules::NotificationCandidate {
-        kind, dedupe_key: format!("orch_work:{}:{}:{:?}", item.id, item.started_at_ms.unwrap_or_default(), item.status),
-        collapse_key: format!("orch:{}", item.run_id), conversation_id: run.conversation_id.clone(),
-        run_id: Some(item.run_id.clone()),
-        params: BTreeMap::from([("title".into(), run.title.clone()), ("detail".into(), item.title.clone())]),
-        duration_secs: None, source_tag: Some("orchestrator".into()),
-    }, None);
-    if let Err(error) = sent { eprintln!("nola: could not notify about {}: {error}", item.id); }
+    notify(store, run, kind, format!("orch_work:{}:{}:{:?}", item.id, item.started_at_ms.unwrap_or_default(), item.status), &item.title, None);
+    settle_notifications(store, &run.id);
+}
+
+/// Results that wait to be merged have their own notification.
+fn notify_finished(store: &Store, run: &OrchestrationRun, items: &[WorkItem], took: Duration) {
+    if items.iter().any(|item| item.status == WorkItemStatus::ReadyToMerge) { return; }
+    notify(store, run, nola_modules::NotificationKind::OrchestrationCompleted, format!("orch_run:{}:{}", run.id, run.updated_at_ms), &run.title, Some(took));
+}
+
+/// What still waits for a decision decides which notifications stay. Called after every change of an item.
+pub(super) fn settle_notifications(store: &Store, run_id: &str) {
+    let settled = store.with_read_snapshot(|view| match view.get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, run_id)? {
+        Some(run) => load_run_items(view, &run),
+        // Deleted with its conversation.
+        None => Ok(Vec::new()),
+    }).and_then(|items| {
+        for (kind, status) in [
+            (nola_modules::NotificationKind::OrchestrationReadyToMerge, WorkItemStatus::ReadyToMerge),
+            (nola_modules::NotificationKind::OrchestrationFailed, WorkItemStatus::Failed),
+        ] {
+            let mut open: Vec<&WorkItem> = items.iter().filter(|item| item.status == status).collect();
+            open.sort_by_key(|item| item.finished_at_ms);
+            let open: Vec<&str> = open.iter().map(|item| item.title.as_str()).collect();
+            nola_modules::settle_notification(store, kind, &notification_scope(run_id), &open)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = settled { eprintln!("nola: could not update the notifications of {run_id}: {error}"); }
+}
+
+/// Notifications an earlier version left behind.
+pub(super) fn settle_old_notifications(store: &Store) {
+    let kinds = [nola_modules::NotificationKind::OrchestrationReadyToMerge, nola_modules::NotificationKind::OrchestrationFailed];
+    let scopes: std::collections::BTreeSet<String> = kinds.into_iter()
+        .flat_map(|kind| nola_modules::unread_notification_scopes(store, kind).unwrap_or_default()).collect();
+    for scope in &scopes {
+        if let Some(run_id) = scope.strip_prefix("orch:") { settle_notifications(store, run_id); }
+    }
 }

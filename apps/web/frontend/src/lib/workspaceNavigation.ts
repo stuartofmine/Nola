@@ -1,3 +1,4 @@
+import { writable } from 'svelte/store';
 import { managementContentPath } from './conversationContentTabs.ts';
 import { pageLoader } from './pageRoutes.ts';
 
@@ -20,6 +21,13 @@ export function workspaceClick(event: MouseEvent, anchor: HTMLAnchorElement): bo
 export function navigateWorkspace(href: string): void {
     const event = new CustomEvent(workspaceNavigationEvent, { detail: href, cancelable: true });
     if (window.dispatchEvent(event)) window.location.assign(href);
+}
+
+/** The page in front of the user. On a wide window most pages are a tab inside the chat. */
+export const shownPage = writable('');
+export function noteShownPage(): void {
+    const url = new URL(window.location.href), content = url.pathname === '/chat' && url.searchParams.get('content');
+    shownPage.set(content || url.pathname + url.search);
 }
 
 /** Resolve old mobile Settings links before creating a browser history entry. */

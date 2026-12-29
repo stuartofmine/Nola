@@ -83,6 +83,7 @@ fn real_nola_web_isolated_macos_gui_env_e2e() {
     let base_url = format!("http://127.0.0.1:{port}");
     let web_root = repo_root().join("apps/web");
 
+    #[cfg(target_os = "macos")]
     let real_home = std::env::var_os("HOME").map(PathBuf::from);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_nola"));
     cmd.args([

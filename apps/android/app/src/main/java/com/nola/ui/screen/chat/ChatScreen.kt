@@ -4858,7 +4858,7 @@ internal fun formatTaskExecutionTarget(
     executionBackend: String?,
     resolvedModel: String?,
 ): String? {
-    val backend = executionBackend?.trim()?.takeIf { it.isNotEmpty() }
+    val backend = executionBackend?.trim()?.takeIf { it.isNotEmpty() }?.let { com.nola.domain.model.ExternalAgents.find(it)?.name ?: it }
     val model = resolvedModel?.trim()?.takeIf { it.isNotEmpty() }
     val parts = buildList {
         if (backend != null) add(backend)

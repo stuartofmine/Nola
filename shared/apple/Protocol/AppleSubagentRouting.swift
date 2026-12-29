@@ -98,7 +98,8 @@ nonisolated public func appleTaskRoutingPillText(
     executionBackend: String?,
     resolvedModel: String?
 ) -> String? {
-    let backend = executionBackend?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let backendID = executionBackend?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let backend = backendID.map { NolaExternalAgent.find($0)?.name ?? $0 }
     let model = resolvedModel?.trimmingCharacters(in: .whitespacesAndNewlines)
     var parts: [String] = []
     if let backend, !backend.isEmpty {

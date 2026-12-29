@@ -2073,7 +2073,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Patch, "/api/notifications/preferences") => core_command(req, "notifications_preferences_patch", body),
         (Method::Post, "/api/notifications/focus") => core_command(req, "notifications_report_focus", body),
         (Method::Get, "/api/orchestration/runs") => core_command(req, "orchestration_list", json!({
-            "conversation_id": parse_query_str(query, "conversation_id"),
+            "conversation_id": parse_query_str(query, "conversation_id"), "locale": parse_query_str(query, "locale"),
         })),
         (Method::Post, "/api/orchestration/runs") => {
             let mut cmd_args = body;
@@ -2086,10 +2086,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/runs/") && !p.ends_with("/cancel") => {
             let run_id = strip_id(p, "/api/orchestration/runs/", "");
-            core_command(req, "orchestration_get", json!({"run_id": run_id}));
+            core_command(req, "orchestration_get", json!({"run_id": run_id, "locale": parse_query_str(query, "locale")}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/runs/") && p.ends_with("/cancel") => {
-            core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel")}));
+            core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel"), "locale": body["locale"]}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/followup") => {
             let work_id = strip_id(p, "/api/orchestration/work/", "/followup");
@@ -2101,10 +2101,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff")}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/merge") => {
-            core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge")}));
+            core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge"), "locale": body["locale"]}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/discard") => {
-            core_command(req, "orchestration_discard", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/discard")}));
+            core_command(req, "orchestration_discard", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/discard"), "locale": body["locale"]}));
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/access") => {
             core_err_msg(req, "get_conversation_access", json!({"conversation_id": conv_path_id(p, "/access")}));

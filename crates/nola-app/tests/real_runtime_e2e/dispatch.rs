@@ -75,7 +75,7 @@ impl Host {
     }
 
     fn run(&self, id: &str) -> Value {
-        self.http.get(format!("{}/api/orchestration/runs/{id}", self.base)).header("Origin", &self.base).send().unwrap().json().unwrap()
+        self.http.get(format!("{}/api/orchestration/runs/{id}?locale=zh-Hans", self.base)).header("Origin", &self.base).send().unwrap().json().unwrap()
     }
 
     fn until(&self, id: &str, what: &str, ready: impl Fn(&Value) -> bool) -> Value {
@@ -109,6 +109,7 @@ fn item<'a>(run: &'a Value, title: &str) -> &'a Value {
 }
 fn id(run: &Value, title: &str) -> String { item(run, title)["id"].as_str().unwrap().to_owned() }
 fn text(value: &Value) -> &str { value.as_str().unwrap_or_default() }
+fn names(actions: &Value) -> Vec<String> { actions.as_array().unwrap().iter().map(|a| format!("{} {}", text(&a["id"]), text(&a["label"]))).collect() }
 
 #[test]
 fn real_dispatch_builds_on_unmerged_results_and_merges_them() {
@@ -128,6 +129,14 @@ fn real_dispatch_builds_on_unmerged_results_and_merges_them() {
     }
     let api = item(&done, "api");
     assert_eq!((&api["files_changed"], &api["steps"]), (&json!(2), &json!(1)), "{api:#}");
+    // Every client shows these words and actions as they are.
+    let mut shown = api["view"].clone();
+    let actions = shown.as_object_mut().unwrap().remove("actions").unwrap();
+    assert_eq!(names(&actions), ["merge 合并", "diff 查看改动", "continue 继续", "discard 放弃"]);
+    assert_eq!((&actions[0]["confirm"], &actions[3]["confirm"]["title"]), (&Value::Null, &json!("放弃这项成果？")), "{actions}");
+    assert_eq!(shown, json!({"status": "待合并", "tone": "attention", "agent": "Claude Code", "progress": null,
+        "files": "2 个文件", "notice": null}));
+    assert_eq!(done["run"]["view"], json!({"status": "已完成", "tone": "success", "done": 4, "total": 4, "actions": []}));
     assert!(item(&done, "look")["worktree_path"].is_null(), "an item without changes gives its copy back");
     let told = host.told();
     let review = told.iter().find(|entry| text(&entry["prompt"]).contains("Read it.")).unwrap();
@@ -137,14 +146,21 @@ fn real_dispatch_builds_on_unmerged_results_and_merges_them() {
     std::fs::write(host.repo.join("later.txt"), "later\n").unwrap();
     git(&host.repo, &["add", "later.txt"]);
     git(&host.repo, &["commit", "-qm", "later"]);
+    // The Mac asks for the runs of the project it shows.
+    let store = nola_store::Store::open(&host.db).unwrap();
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(store.clone(), host.repo.clone(), Some(host.home.clone())));
+    for (folder, count) in [(host.repo.clone(), 1), (host.repo.join(".git"), 1), (host.home.join("other"), 0)] {
+        let listed = nola_app::daemon::dispatch_command(&store, &suite, "orchestration_list", &json!({"workspace_root": folder})).unwrap();
+        assert_eq!(listed["runs"].as_array().unwrap().len(), count, "{}", folder.display());
+    }
     let diff = host.diff(&id(&done, "api"));
     let patch = text(&diff["diff_patch"]);
     assert!(patch.contains("api.txt") && patch.contains("+ONE") && !patch.contains("later.txt"), "{diff:#}");
     let diff = host.diff(&id(&done, "ui"));
     assert!(text(&diff["diff_patch"]).contains("ui.txt") && !text(&diff["diff_patch"]).contains("shared.txt"), "{diff:#}");
 
-    let (status, body) = host.post(&format!("work/{}/discard", id(&done, "api")), json!({}));
-    assert!(status == 400 && body.to_string().contains("ui"), "a result in use must not be discarded: {body}");
+    let (status, body) = host.post(&format!("work/{}/discard", id(&done, "api")), json!({"locale": "zh-Hans"}));
+    assert!(status == 400 && body["message"] == "“ui”基于此成果。请先合并或放弃该任务。", "a result in use must not be discarded: {body}");
     // The result of `ui` contains that of `api`, so one merge settles both.
     let (status, merged) = host.post(&format!("work/{}/merge", id(&done, "ui")), json!({}));
     assert_eq!((status, &merged["work_item"]["status"]), (200, &json!("merged")), "{merged}");
@@ -183,7 +199,7 @@ fn real_dispatch_merge_keeps_the_users_work() {
     std::fs::write(host.repo.join("shared.txt"), "one\nmain\nthree\n").unwrap();
     git(&host.repo, &["commit", "-qam", "main"]);
     assert!(!Command::new("git").current_dir(&host.repo).args(["merge", "other"]).output().unwrap().status.success());
-    let (status, body) = host.post(&format!("work/{}/merge", id(&done, "moved")), json!({}));
+    let (status, body) = host.post(&format!("work/{}/merge", id(&done, "moved")), json!({"locale": "en"}));
     assert!(status == 409 && body.to_string().contains("unfinished merge"), "{status} {body}");
     assert!(host.repo.join(".git/MERGE_HEAD").exists(), "the user's merge was aborted");
     git(&host.repo, &["merge", "--abort"]);
@@ -224,6 +240,7 @@ fn real_dispatch_recovers_from_failures_and_lost_connections() {
         assert_eq!(item(&done, title)["status"], status, "{title}: {done:#}");
     }
     assert!(text(&item(&done, "broken")["error"]).contains("the compiler is missing"));
+    assert_eq!(item(&done, "next")["view"]["notice"], json!({"text": "所依赖的任务未完成，已跳过。", "tone": "muted"}));
     assert!(host.told().iter().any(|entry| text(&entry["prompt"]).starts_with("The connection was interrupted")), "{:?}", host.told());
 
     // Fixing the failed task also runs what was skipped because of it.
@@ -242,6 +259,8 @@ fn real_dispatch_shows_progress_and_survives_a_stop() {
     let (run, _) = host.dispatch(&host.repo, "cautious", busy.clone());
     let live = host.until(&run, "no live progress", |run| item(run, "slow")["steps"] == 2);
     assert_eq!((&item(&live, "slow")["status"], &item(&live, "slow")["active_tool"]), (&json!("running"), &json!("Bash")), "{live:#}");
+    assert_eq!((&item(&live, "slow")["view"]["progress"], &item(&live, "after")["view"]["progress"]), (&json!("运行命令 · 2 步"), &json!("等待“slow”")));
+    assert_eq!(names(&live["run"]["view"]["actions"]), ["cancel 停止"]);
     let work = id(&live, "slow");
     let (status, body) = host.post(&format!("work/{work}/followup"), json!({"prompt": "$ true"}));
     assert!(status != 200 && body.to_string().contains("still running"), "{body}");
@@ -306,4 +325,57 @@ fn real_dispatch_works_in_every_kind_of_folder() {
     }
     let (status, body) = host.post("runs", json!({"workspace_root": host.home.join("nowhere"), "items": [{"title": "x", "prompt": "x"}]}));
     assert!(status >= 400 && body.to_string().contains("not found"), "{body}");
+}
+
+/// A notification stays as long as there is something to decide, however that is settled.
+#[test]
+fn real_dispatch_notifications_follow_the_work() {
+    let host = Host::start();
+    let get = |path: &str| -> Value { host.http.get(format!("{}/api/{path}", host.base)).header("Origin", &host.base).send().unwrap().json().unwrap() };
+    let unread = || -> Vec<String> {
+        let mut unread: Vec<String> = get("notifications?unread_only=1&locale=zh-Hans")["items"].as_array().unwrap().iter()
+            .map(|n| { assert_eq!(n["opens"], "review"); format!("{} {}", text(&n["title"]), text(&n["body"])) }).collect();
+        unread.sort();
+        unread
+    };
+    let (run, _) = host.dispatch(&host.repo, "cautious", json!([
+        {"id": "a", "prompt": "$ echo a > a.txt"},
+        {"id": "b", "prompt": "$ echo b > b.txt", "depends_on": ["a"]},
+        {"id": "c", "prompt": "$ fail no tool"},
+    ]));
+    let done = host.finished(&run);
+    assert_eq!(unread(), ["2 项协作成果待合并 请查看「E2E」的改动，再决定是否合并。", "协作任务失败 「E2E」：c"]);
+
+    // The activity page lists each result once, with everything a button needs.
+    let activity: Value = host.http.post(format!("{}/api/activity", host.base)).header("Origin", &host.base)
+        .json(&json!({"locale": "zh-Hans", "limit": 40})).send().unwrap().json().unwrap();
+    let rows = activity["entries"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{activity:#}");
+    let row = rows.iter().find(|row| row["work_id"] == done["work_items"][0]["id"]).unwrap();
+    assert_eq!(names(&row["actions"]), ["merge_branch 合并", "discard_branch 放弃", "open_conversation 打开会话"]);
+    assert_eq!(row["actions"][1]["command"], json!({"type": "orchestration_discard", "work_id": id(&done, "a"), "locale": "zh-Hans"}));
+    assert!(row["actions"][0]["confirm"].is_null() && !text(&row["actions"][1]["confirm"]["text"]).is_empty(), "{row:#}");
+
+    let act = |title: &str, action: &str, body: Value| {
+        let (status, answer) = host.post(&format!("work/{}/{action}", id(&done, title)), body);
+        assert_eq!(status, 200, "{answer}");
+    };
+    act("a", "merge", json!({}));
+    assert_eq!(unread(), ["协作任务失败 「E2E」：c", "协作成果待合并 「E2E」：b"]);
+    act("b", "discard", json!({}));
+    assert_eq!(unread(), ["协作任务失败 「E2E」：c"]);
+    act("c", "followup", json!({"prompt": "$ echo c > c.txt"}));
+    host.finished(&run);
+    assert_eq!(unread(), ["协作成果待合并 「E2E」：c"]);
+    act("c", "merge", json!({}));
+    assert!(unread().is_empty(), "{:?}", unread());
+
+    // Work that leaves nothing to decide reports its end, when it took a while.
+    assert!(host.http.patch(format!("{}/api/notifications/preferences", host.base)).header("Origin", &host.base)
+        .json(&json!({"long_task_threshold_secs": 5})).send().unwrap().status().is_success());
+    let (quick, _) = host.dispatch(&host.repo, "cautious", json!([{"id": "quick", "prompt": "Read it.", "workspace_mode": "inherit"}]));
+    let (long, _) = host.dispatch(&host.repo, "cautious", json!([{"id": "long", "prompt": "$ sleep 5", "workspace_mode": "inherit"}]));
+    host.finished(&quick);
+    host.finished(&long);
+    host.until(&long, "no notification", |_| unread() == ["协作任务已完成 「E2E」的任务已全部完成。"]);
 }

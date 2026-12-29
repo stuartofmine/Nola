@@ -77,7 +77,8 @@ pub use notifications::{
     is_blocked_passive_source, list_notifications,
     load_notification_preferences, mark_notifications_read, normalize_locale,
     patch_notification_preferences, render_notification, report_client_focus,
-    ClientFocusState, NotificationCandidate,
+    settle_notification, unread_notification_scopes,
+    ClientFocusState, NotificationCandidate, NotificationPage,
     NotificationDispatchDecision, NotificationKind, NotificationPreferences, NotificationRecord,
     NotificationTier, QuietHoursConfig, RenderedNotification, TierPreferences,
 };

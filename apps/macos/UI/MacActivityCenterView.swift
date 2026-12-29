@@ -50,24 +50,10 @@ struct MacActivityCenterView: View {
                     MacMainChatNavigationHandoff.openConversationInMainWorkspace(
                         conversationID: source, openWindow: openWindow
                     )
-                }, executeAction: { action, entry in
-                    let payload: [String: Any]?
-                    switch action.id {
-                    case "merge_branch":
-                        let wid = action.target_id ?? entry.work_id ?? ""
-                        payload = wid.isEmpty ? nil : ["type": "orchestration_merge", "work_id": wid]
-                    case "discard_branch":
-                        let wid = action.target_id ?? entry.work_id ?? ""
-                        payload = wid.isEmpty ? nil : ["type": "orchestration_discard", "work_id": wid]
-                    case "mark_read":
-                        let nid = action.target_id ?? entry.notification_id ?? ""
-                        payload = nid.isEmpty ? nil : ["type": "notifications_mark_read", "id": nid]
-                    default:
-                        payload = nil
-                    }
-                    guard let payload else { return }
+                }, executeAction: { action in
+                    guard let command = action.command else { return }
                     do {
-                        let data = try JSONSerialization.data(withJSONObject: payload)
+                        let data = try JSONEncoder().encode(command)
                         _ = try await Task.detached {
                             try client.executeRawCommand(data)
                         }.value

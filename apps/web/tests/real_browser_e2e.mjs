@@ -9497,25 +9497,26 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
             `INSERT OR REPLACE INTO module_records (kind, id, json, updated_at_ms) VALUES ('notification_item', 'e2e-notif-critical-1', ${sqlStr(notifRecord)}, ${notifNow});`,
         );
 
-        // Navigate to /activity (which hosts NotificationInboxPanel and triggers App.svelte poll)
+        // The banner shows on every page but the one that lists the notifications.
+        await cdp.navigate(`${baseUrl}/settings`);
+        const banner = `!!document.querySelector('[data-testid="in-app-notification-banner"][data-tier="critical"]')`;
+        assert.equal(await cdp.waitFor(banner, v => v === true, 15000, 250), true, 'In-app notification banner must render without OS permission');
         await cdp.navigate(`${baseUrl}/activity`);
         const notifUi = await cdp.waitFor(
             `(() => {
-                const banner = document.querySelector('[data-testid="in-app-notification-banner"]');
-                const badge = document.querySelector('[data-testid="notification-unread-badge"]');
+                const badge = document.querySelector('.notif-inbox .badge.accent');
                 const unreadItems = document.querySelectorAll('.notif-inbox .inbox-item.unread').length;
                 return {
-                    hasBanner: !!banner,
-                    badgeText: badge ? badge.textContent.trim() : '',
+                    badgeText: badge ? badge.textContent.match(/\\d+/)?.[0] ?? '' : '',
                     unreadItems,
                     osPermission: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
                 };
             })()`,
-            (v) => v && v.hasBanner && v.unreadItems >= 1,
+            (v) => v && v.unreadItems >= 1,
             15000,
             250,
         );
-        assert.equal(notifUi.hasBanner, true, `In-app notification banner must render without OS permission (osPermission=${notifUi.osPermission})`);
+        assert.equal(await cdp.evalJson(banner), false, 'The page that lists the notifications needs no banner');
         assert.ok(notifUi.unreadItems >= 1, 'NotificationInboxPanel must render the unread Core notification');
         assert.ok(Number(notifUi.badgeText) >= 1, `Expected unread badge count >= 1, got "${notifUi.badgeText}"`);
 
@@ -9553,7 +9554,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
                 const data = await res.json();
                 return {
                     unreadCount: data.unread_count,
-                    hasBadge: !!document.querySelector('[data-testid="notification-unread-badge"]'),
+                    hasBadge: !!document.querySelector('.notif-inbox .badge.accent'),
                 };
             })()`,
             (v) => v && v.unreadCount === 0 && !v.hasBadge,

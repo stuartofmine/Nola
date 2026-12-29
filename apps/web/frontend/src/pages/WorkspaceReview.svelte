@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { findExternalAgent } from '../lib/externalAgents';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { onMount, untrack } from 'svelte';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -15,19 +14,13 @@
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     import { workspaceErrorKey, type WorkspaceReview } from '../lib/workspaceReview';
     import {
-        cancelOrchestrationRun,
-        discardOrchestrationWork,
-        fetchOrchestrationRuns,
-        fetchOrchestrationWorkDiff,
         listV2WorkspaceCheckpoints,
-        mergeOrchestrationWork,
         changeWorkspaceHistory,
         getV2WorkspaceReview,
-        type OrchestrationRun,
         type V2WorkspaceCheckpoint,
-        type OrchestrationWorkDiff,
     } from '../lib/v2Chat';
     import WorkspaceDiffTable from '../components/WorkspaceDiffTable.svelte';
+    import DispatchPanel from '../components/DispatchPanel.svelte';
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
     import HeterogeneousVerifyPanel from '../components/HeterogeneousVerifyPanel.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
@@ -69,22 +62,16 @@
     let checkpoints = $state.raw<V2WorkspaceCheckpoint[]>([]);
     let checkpointsLoading = $state(false);
     let checkpointsFailed = $state(false);
-    let orchestrationRuns = $state.raw<OrchestrationRun[]>([]);
-    let orchestrationFailed = $state(false);
     let loadedOwner = $state('');
     let ownerVersion = 0;
     let refreshToken = $state(0);
-    let orchestrationBusyId = $state('');
-    let orchestrationError = $state('');
-    let orchestrationNotice = $state('');
-    let workDiffs = $state.raw<Record<string, OrchestrationWorkDiff | 'loading'>>({});
     let checkpointBusy = $state(false);
     let checkpointNotice = $state('');
     let checkpointError = $state('');
     let mounted = $state(false);
     let request: AbortController | null = null;
     let sequence = 0;
-    const editingBlocked = $derived(loading || !!failed || checkpointBusy || !!orchestrationBusyId || loadedOwner !== ownerKey
+    const editingBlocked = $derived(loading || !!failed || checkpointBusy || loadedOwner !== ownerKey
         || !!review?.staged.failed || !!review?.unstaged.failed);
 
     // Workbench UI state
@@ -95,7 +82,11 @@
     let copyTimer: ReturnType<typeof setTimeout> | undefined;
     let showCheckpoints = $state(false);
     let showWorktrees = $state(false);
-    let showOrchestration = $state(false);
+    let dispatchCount = $state(0);
+    let dispatchPending = $state(false);
+    // Work that runs or waits for a decision is shown until the user hides it.
+    let dispatchChoice = $state<boolean | null>(null);
+    const showDispatch = $derived(dispatchChoice ?? dispatchPending);
     let showVerify = $state(untrack(() => location.read().searchParams.get('verify') === '1'));
 
     const diffMap = (text?: string | null) => new Map(parseUnifiedDiffByFile(text).map(item => [item.path, item]));
@@ -183,19 +174,10 @@
         }
     });
 
-    const diffRequests = new Map<string, AbortController>();
-    function closeWorkDiffs() {
-        for (const pending of diffRequests.values()) pending.abort();
-        diffRequests.clear();
-        workDiffs = {};
-    }
-
     function deactivate() {
         request?.abort();
-        closeWorkDiffs();
         ++sequence;
         ++ownerVersion;
-        orchestrationBusyId = '';
         checkpointBusy = false;
         clearTimeout(copyTimer);
         copiedDiff = false;
@@ -209,16 +191,16 @@
             deactivate();
             review = null;
             checkpoints = [];
-            orchestrationRuns = [];
             searchQuery = '';
             selectedFileKey = null;
-            showWorktrees = showCheckpoints = showOrchestration = false;
+            showWorktrees = showCheckpoints = false;
+            dispatchChoice = null;
             loadedOwner = owner;
         }
         loading = checkpointsLoading = !!id;
         failed = '';
-        checkpointsFailed = orchestrationFailed = false;
-        checkpointNotice = checkpointError = orchestrationError = orchestrationNotice = '';
+        checkpointsFailed = false;
+        checkpointNotice = checkpointError = '';
         if (!id) return;
         const controller = request = new AbortController();
         const { signal } = controller;
@@ -233,19 +215,6 @@
             checkpointsFailed = true;
         }).finally(() => {
             if (current()) checkpointsLoading = false;
-        });
-        void fetchOrchestrationRuns(id, signal).then(items => {
-            if (!current()) return;
-            orchestrationRuns = items;
-            const activeIds = new Set(items.flatMap(run => run.work_items.map(work => work.id)));
-            for (const workId of Object.keys(workDiffs)) {
-                if (!activeIds.has(workId)) closeWorkDiff(workId);
-            }
-        }).catch(() => {
-            if (!current()) return;
-            orchestrationRuns = [];
-            closeWorkDiffs();
-            orchestrationFailed = true;
         });
         try {
             const result = await getV2WorkspaceReview(id, signal, host);
@@ -282,97 +251,6 @@
             if (valid()) checkpointError = message;
         } finally {
             if (valid()) checkpointBusy = false;
-        }
-    }
-
-    function closeWorkDiff(workId: string) {
-        diffRequests.get(workId)?.abort();
-        diffRequests.delete(workId);
-        const next = { ...workDiffs };
-        delete next[workId];
-        workDiffs = next;
-    }
-
-    async function toggleWorkDiff(workId: string) {
-        if (workDiffs[workId]) return closeWorkDiff(workId);
-        const owner = ownerKey;
-        const controller = new AbortController();
-        diffRequests.set(workId, controller);
-        const current = () => mounted && location.active() && ownerKey === owner && diffRequests.get(workId) === controller;
-        workDiffs = { ...workDiffs, [workId]: 'loading' };
-        try {
-            const diff = await fetchOrchestrationWorkDiff(workId, controller.signal);
-            if (current()) workDiffs = { ...workDiffs, [workId]: diff };
-        } catch {
-            if (current()) workDiffs = { ...workDiffs, [workId]: { ok: false, work_id: workId } };
-        } finally {
-            if (current()) diffRequests.delete(workId);
-        }
-    }
-
-    const ORCHESTRATION_STATUS_KEYS: Record<string, string> = {
-        queued: 'chatInspector.orchestrationStatus.queued',
-        running: 'chatInspector.orchestrationStatus.running',
-        completed: 'chatInspector.orchestrationStatus.completed',
-        failed: 'chatInspector.orchestrationStatus.failed',
-        cancelled: 'chatInspector.orchestrationStatus.cancelled',
-        ready_to_merge: 'chatInspector.orchestrationStatus.ready_to_merge',
-        merged: 'chatInspector.orchestrationStatus.merged',
-        discarded: 'chatInspector.orchestrationStatus.discarded',
-    };
-    function formatOrchestrationStatus(status: string): string {
-        const key = ORCHESTRATION_STATUS_KEYS[status.trim().toLowerCase()];
-        return key ? t($locale, key) : status;
-    }
-    function formatOrchestrationBackend(backend: string): string {
-        return backend.trim().toLowerCase() === 'nola' ? 'Nola' : findExternalAgent(backend)?.name ?? backend;
-    }
-
-    const ORCHESTRATION_ACTIONS = {
-        merge: { fn: mergeOrchestrationWork, notice: 'chatInspector.orchestrationMerged' },
-        discard: {
-            fn: discardOrchestrationWork,
-            notice: 'chatInspector.orchestrationDiscarded',
-            confirm: ['chatInspector.orchestrationDiscardConfirmTitle', 'chatInspector.orchestrationDiscardConfirmBody', 'chatInspector.orchestrationDiscard'] as const,
-        },
-        cancel: {
-            fn: cancelOrchestrationRun,
-            notice: 'chatInspector.orchestrationCancelled',
-            confirm: ['chatInspector.orchestrationCancelConfirmTitle', 'chatInspector.orchestrationCancelConfirmBody', 'chatInspector.orchestrationCancel'] as const,
-        },
-    };
-
-    async function runOrchestrationAction(kind: keyof typeof ORCHESTRATION_ACTIONS, targetId: string) {
-        if (!selected || !targetId || orchestrationBusyId || checkpointBusy || loadedOwner !== ownerKey || (kind !== 'cancel' && editingBlocked)) return;
-        const version = ownerVersion, owner = ownerKey;
-        const current = () => mounted && location.active() && owner === ownerKey && version === ownerVersion;
-        const spec = ORCHESTRATION_ACTIONS[kind];
-        orchestrationBusyId = targetId;
-        orchestrationError = orchestrationNotice = '';
-        try {
-            if ('confirm' in spec) {
-                const [title, description, confirmLabel] = spec.confirm;
-                const approved = await confirmation.ask({
-                    title: t($locale, title),
-                    description: t($locale, description),
-                    confirmLabel: t($locale, confirmLabel),
-                    destructive: true,
-                });
-                if (!approved) return;
-            }
-            if (!current() || (loading && kind !== 'cancel') || !orchestrationRuns.some(run => kind === 'cancel'
-                ? run.id === targetId && ['running', 'queued'].includes(run.status)
-                : run.work_items.some(work => work.id === targetId && work.status === 'ready_to_merge'))) return;
-            const res = await spec.fn(targetId);
-            if (!current()) return;
-            if (!res.ok) throw new Error('review.invalid');
-            closeWorkDiff(targetId);
-            await load();
-            if (current()) orchestrationNotice = spec.notice;
-        } catch (cause) {
-            if (current()) orchestrationError = workspaceErrorKey(cause, 'chatInspector.workspaceActionFailed');
-        } finally {
-            if (current()) orchestrationBusyId = '';
         }
     }
 
@@ -484,10 +362,10 @@
                     <button type="button" class="pill-toggle" class:active={showVerify} aria-expanded={showVerify} onclick={() => (showVerify = !showVerify)}>
                         <span>{t($locale, 'verifyRuntime.title')}</span>
                     </button>
-                    {#if orchestrationRuns.length}
-                        <button type="button" class="pill-toggle" class:active={showOrchestration} aria-expanded={showOrchestration} onclick={() => { showOrchestration = !showOrchestration; if (!showOrchestration) closeWorkDiffs(); }}>
+                    {#if dispatchCount}
+                        <button type="button" class="pill-toggle" class:active={showDispatch} aria-expanded={showDispatch} onclick={() => (dispatchChoice = !showDispatch)}>
                             <span>{t($locale, 'chatInspector.orchestrationTitle')}</span>
-                            <span class="pill-count">{orchestrationRuns.length}</span>
+                            <span class="pill-count">{dispatchCount}</span>
                         </button>
                     {/if}
                 </div>
@@ -499,7 +377,7 @@
                             </button>
                         {/each}
                     {/if}
-                    <RefreshButton {loading} disabled={!selected || checkpointBusy || !!orchestrationBusyId} refresh={() => void load()} />
+                    <RefreshButton {loading} disabled={!selected || checkpointBusy} refresh={() => void load()} />
                 </div>
             </div>
         </div>
@@ -510,16 +388,6 @@
         {#if checkpointError}
             <p role="alert" class="status-banner error">{t($locale, checkpointError)}</p>
         {/if}
-        {#if orchestrationFailed}
-            <p role="alert" class="status-banner error">{t($locale, 'chatInspector.orchestrationLoadFailed')}</p>
-        {/if}
-        {#if orchestrationNotice}
-            <p role="status" class="status-banner">{t($locale, orchestrationNotice)}</p>
-        {/if}
-        {#if orchestrationError}
-            <p role="alert" class="status-banner error">{t($locale, orchestrationError)}</p>
-        {/if}
-
         <!-- Collapsible Drawers (never push diff below the fold by default) -->
         {#if showCheckpoints}
             <section class="collapsible-drawer" aria-label={t($locale, 'chatInspector.checkpoints')}>
@@ -564,84 +432,8 @@
             </section>
         {/if}
 
-        {#if showOrchestration && orchestrationRuns.length}
-            <section class="collapsible-drawer" aria-label={t($locale, 'chatInspector.orchestrationTitle')}>
-                {#each orchestrationRuns as run (run.id)}
-                    <div class="orch-run">
-                        <div class="orch-run-head">
-                            <div class="orch-run-title">
-                                <strong>{run.title}</strong>
-                                <span class="badge">{formatOrchestrationStatus(run.status)}</span>
-                            </div>
-                            {#if run.status === 'running' || run.status === 'queued'}
-                                <button
-                                    type="button"
-                                    class="compact-control"
-                                    disabled={!!orchestrationBusyId || checkpointBusy || loadedOwner !== ownerKey}
-                                    onclick={() => void runOrchestrationAction('cancel', run.id)}
-                                >
-                                    {t($locale, 'chatInspector.orchestrationCancel')}
-                                </button>
-                            {/if}
-                        </div>
-                        <ul class="orch-items">
-                            {#each run.work_items as item (item.id)}
-                                {@const diffEntry = workDiffs[item.id]}
-                                <li class="orch-item">
-                                    <div class="orch-item-row">
-                                        <div class="orch-item-meta">
-                                            <span class="orch-item-title">{item.title}</span>
-                                            <span class="badge">{(item.role_kind ?? item.role) === 'expert' ? item.expert_name || t($locale, 'chatInspector.orchestrationExpert') : t($locale, 'chatInspector.orchestrationSubagent')}</span>
-                                            <span class="badge">{formatOrchestrationBackend(item.backend)}</span>
-                                            <span class="badge">{formatOrchestrationStatus(item.status)}</span>
-                                            {#if item.branch}<code class="orch-branch">{item.branch}</code>{/if}
-                                        </div>
-                                        <div class="summary-actions">
-                                            {#if item.branch}
-                                                <button type="button" class="compact-control" onclick={() => void toggleWorkDiff(item.id)}>
-                                                    {diffEntry ? t($locale, 'chatInspector.orchestrationHideDiff') : t($locale, 'chatInspector.orchestrationDiff')}
-                                                </button>
-                                            {/if}
-                                            {#if item.status === 'ready_to_merge'}
-                                                <button type="button" class="compact-control" disabled={editingBlocked} onclick={() => void runOrchestrationAction('merge', item.id)}>{t($locale, 'chatInspector.orchestrationMerge')}</button>
-                                                <button type="button" class="compact-control" disabled={editingBlocked} onclick={() => void runOrchestrationAction('discard', item.id)}>{t($locale, 'chatInspector.orchestrationDiscard')}</button>
-                                            {/if}
-                                        </div>
-                                    </div>
-                                    {#if item.output_summary || item.summary}
-                                        <p class="muted">{item.output_summary || item.summary}</p>
-                                    {/if}
-                                    {#if item.error}<p role="alert" class="error">{item.error}</p>{/if}
-                                    {#if diffEntry === 'loading'}
-                                        <p role="status" class="muted">{t($locale, 'chatPage.loading')}</p>
-                                    {:else if diffEntry}
-                                        {@const patchText = diffEntry.diff_patch || diffEntry.diff || ''}
-                                        {@const statText = diffEntry.diff_stat || diffEntry.stat || ''}
-                                        {@const statusText = diffEntry.git_status || ''}
-                                        {@const verifyText = diffEntry.verify_output || ''}
-                                        {@const displayDiff = [statText, patchText].filter(Boolean).join('\n\n') || statusText}
-                                        {#if !diffEntry.ok || diffEntry.error}
-                                            <p role="alert" class="error">{t($locale, 'chatInspector.diffUnavailable')}</p>
-                                        {:else if displayDiff || verifyText}
-                                            {#if displayDiff}
-                                                <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
-                                                <pre class="orch-diff-pre" tabindex="0" role="region" aria-label={item.title}>{displayDiff}</pre>
-                                            {/if}
-                                            {#if verifyText}
-                                                <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
-                                                <pre class="orch-diff-pre" tabindex="0" role="region" aria-label={item.title}>{verifyText}</pre>
-                                            {/if}
-                                        {:else}
-                                            <p class="muted">{t($locale, 'chatInspector.noChanges')}</p>
-                                        {/if}
-                                    {/if}
-                                </li>
-                            {/each}
-                        </ul>
-                    </div>
-                {/each}
-            </section>
-        {/if}
+        <DispatchPanel conversationId={selected} active={mounted && location.active()} open={showDispatch}
+            bind:count={dispatchCount} bind:pending={dispatchPending} onmerged={() => void load()} />
 
         {#if loading && !review}
             <div class="review-empty-card" role="status">
@@ -678,10 +470,10 @@
                     <p class="error">{t($locale, review.truncated ? 'chatInspector.reviewTruncated' : 'chatInspector.diffUnavailable')}</p>
                 </div>
             {:else if allFileRows.length === 0}
-                {#if !showVerify}
+                {#if !showVerify && !(showDispatch && dispatchCount)}
                     <div class="review-empty-card">
                         <p class="empty-title">{t($locale, 'chatInspector.noChanges')}</p>
-                        <p class="muted"><bdi dir="ltr">{review.root}</bdi></p>
+                        <p class="file-meta"><bdi dir="ltr">{review.root}</bdi></p>
                     </div>
                 {/if}
             {:else}
@@ -873,9 +665,7 @@
     }
     .summary-controls,
     .summary-drawer-toggles,
-    .summary-actions,
-    .orch-run-title,
-    .orch-item-meta { display: flex; flex-wrap: wrap; align-items: center; }
+    .summary-actions { display: flex; flex-wrap: wrap; align-items: center; }
 
     /* Top Summary Bar */
     .summary-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 16px; overflow: hidden; }
@@ -897,11 +687,9 @@
     .stat-del { font-weight: 600; font-family: var(--font-code, monospace); font-size: var(--text-caption); }
     .stat-add { color: var(--success); }
     .stat-del { color: var(--danger); }
-    .summary-controls,
-    .orch-run-title { gap: 8px; }
+    .summary-controls { gap: 8px; }
     .summary-drawer-toggles,
-    .summary-actions,
-    .orch-item-meta { gap: 6px; }
+    .summary-actions { gap: 6px; }
     .pill-toggle,
     .compact-control {
         min-height: 32px; min-width: 0; padding: 4px 11px; border-radius: 999px;
@@ -926,7 +714,6 @@
     .drawer-head h3 { margin: 0; font-size: 0.875rem; font-weight: 600; }
     .checkpoint-list,
     .workspace-files,
-    .orch-items,
     .file-group-list { list-style: none; margin: 0; padding: 0; }
     .checkpoint-item,
     .workspace-files li {
@@ -935,9 +722,9 @@
     }
     .checkpoint-item:last-child,
     .workspace-files li:last-child { border-bottom: none; }
-    .checkpoint-summary,
-    .orch-branch { font-size: var(--text-caption); color: var(--muted); }
+    .checkpoint-summary { font-size: var(--text-caption); color: var(--muted); }
     .file-meta { color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
+    p.file-meta { margin: 0; white-space: normal; overflow-wrap: anywhere; }
 
     /* Empty & Non-Git Cards */
     .review-empty-card.choose-conversation { justify-items: center; padding-block: clamp(36px, 10vh, 104px); background: transparent; border: 0; color: var(--muted); }
@@ -1011,25 +798,6 @@
     @media (pointer: coarse) { .diff-tool-btn { width: 44px; min-width: 44px; min-height: 44px; } }
     .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas); }
     .diff-empty-state { padding: 40px 20px; text-align: center; font-size: var(--text-detail); }
-    /* Orchestration */
-    .badge {
-        display: inline-flex; align-items: center; flex: none; padding: 2px 9px;
-        border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface-subtle);
-        color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.4; white-space: nowrap;
-    }
-    .orch-run { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
-    .orch-run:first-of-type { border-top: none; padding-top: 0; }
-    .orch-run-head,
-    .orch-item-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-    .orch-items { display: grid; gap: 8px; }
-    .orch-item { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--hairline); }
-    .orch-item-meta { min-width: 0; }
-    .orch-item-title { font-weight: 550; font-size: var(--text-detail); }
-    .orch-diff-pre {
-        max-height: 360px; overflow: auto; padding: 12px; border: 1px solid var(--hairline);
-        border-radius: 12px; background: var(--surface-subtle); font: var(--text-caption)/1.6 var(--font-code, monospace);
-        white-space: pre; margin: 0;
-    }
     .review-workbench.stacked { grid-template-columns: minmax(0, 1fr); max-height: none; }
     .review-workbench.stacked .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
     .review-workbench.stacked .diff-scroll-body { max-height: 60dvh; }
@@ -1043,7 +811,7 @@
         .summary-left, .summary-controls { gap: 6px; flex-basis: 100%; }
         .summary-actions, .summary-drawer-toggles { width: 100%; gap: 4px; }
         .summary-actions .compact-control, .pill-toggle {
-            flex: 1; padding-inline: 6px; justify-content: center; overflow-wrap: anywhere; line-height: 1.25;
+            flex: 1 1 auto; padding-inline: 8px; justify-content: center; line-height: 1.25; white-space: nowrap;
         }
         .file-row-dir { direction: rtl; text-align: end; unicode-bidi: plaintext; }
         .collapsible-drawer { padding: 10px 12px; }

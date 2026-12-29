@@ -351,7 +351,7 @@ export function formatTaskExecutionTarget(
     task: { executionBackend?: string | null; execution_backend?: string | null; resolvedModel?: string | null; resolved_model?: string | null; reasoningEffort?: string | null; reasoning_effort?: string | null } | null | undefined,
 ): string {
     if (!task) return '';
-    const backend = (task.executionBackend ?? task.execution_backend ?? '').trim();
+    const id = (task.executionBackend ?? task.execution_backend ?? '').trim(), backend = findExternalAgent(id)?.name ?? id;
     const model = (task.resolvedModel ?? task.resolved_model ?? '').trim();
     const effort = (task.reasoningEffort ?? task.reasoning_effort ?? '').trim();
     return [backend, model && model.toLowerCase() !== backend.toLowerCase() ? model : '', effort && effort.toLowerCase() !== 'automatic' ? effort : ''].filter(Boolean).join(' · ');
@@ -1911,72 +1911,3 @@ export function deduplicateSeededDelta(
     }
     return { append: delta, remainingSeeded: '' };
 }
-
-export interface OrchestrationWorkItem {
-    id: string; run_id: string; title: string; prompt?: string; role_kind: 'subagent' | 'expert'; role?: 'subagent' | 'expert';
-    expert_id?: string | null; expert_name?: string | null; backend: string; model?: string | null; status: string;
-    workspace_mode: 'inherit' | 'worktree'; branch?: string | null; worktree_path?: string | null;
-    verify_cmd?: string | null; verify_output?: string | null; output_summary?: string | null; summary?: string | null;
-    error?: string | null; created_at_ms?: number; started_at_ms?: number | null; finished_at_ms?: number | null; updated_at_ms: number;
-}
-export interface OrchestrationRun {
-    id: string; conversation_id?: string | null; title: string; workspace_root: string; merge_policy: 'cautious' | 'allow_all' | string;
-    max_concurrency?: number | null; status: string; work_item_ids?: string[]; work_items: OrchestrationWorkItem[]; created_at_ms: number; updated_at_ms: number;
-}
-export interface OrchestrationWorkDiff {
-    ok?: boolean; work_id: string; branch?: string | null; worktree_path?: string | null; status?: string;
-    git_status?: string; diff_stat?: string; diff_patch?: string; verify_output?: string | null; stat?: string; diff?: string; error?: string;
-}
-
-function parseOrchestrationWorkItem(o: Obj): OrchestrationWorkItem | null {
-    const id = pickTrim(o, 'id');
-    if (!id) return null;
-    const role_kind: 'subagent' | 'expert' = (pickStr(o, 'role_kind', 'role') ?? '').trim().toLowerCase() === 'expert' ? 'expert' : 'subagent';
-    const output_summary = pickStr(o, 'output_summary', 'summary') ?? null;
-    return {
-        id, run_id: pickStr(o, 'run_id') ?? '', title: pickStr(o, 'title') ?? id, prompt: pickStr(o, 'prompt'),
-        role_kind, role: role_kind, expert_id: pickStr(o, 'expert_id') ?? null, expert_name: pickStr(o, 'expert_name') ?? null,
-        backend: pickStr(o, 'backend') ?? 'nola', model: pickStr(o, 'model') ?? null, status: pickStr(o, 'status') ?? 'queued',
-        workspace_mode: (pickStr(o, 'workspace_mode') ?? '').trim().toLowerCase() === 'inherit' ? 'inherit' : 'worktree',
-        branch: pickStr(o, 'branch') ?? null, worktree_path: pickStr(o, 'worktree_path') ?? null,
-        verify_cmd: pickStr(o, 'verify_cmd') ?? null, verify_output: pickStr(o, 'verify_output') ?? null,
-        output_summary, summary: output_summary, error: pickStr(o, 'error') ?? null,
-        created_at_ms: pickNum(o, 'created_at_ms'), started_at_ms: pickNum(o, 'started_at_ms') ?? null,
-        finished_at_ms: pickNum(o, 'finished_at_ms') ?? null, updated_at_ms: pickNum(o, 'updated_at_ms') ?? 0,
-    };
-}
-
-function parseOrchestrationRun(raw: Obj): OrchestrationRun | null {
-    const r = pickObj(raw, 'run') ?? raw;
-    const id = pickTrim(r, 'id');
-    if (!id) return null;
-    const work_items = mapObjList(pickArr(raw, 'work_items') ?? pickArr(r, 'work_items') ?? [], parseOrchestrationWorkItem);
-    const rawItemIds = pickArr(r, 'work_item_ids');
-    return {
-        id, conversation_id: pickStr(r, 'conversation_id') ?? null, title: pickStr(r, 'title') ?? id,
-        workspace_root: pickStr(r, 'workspace_root', 'repo_root') ?? '', merge_policy: pickStr(r, 'merge_policy') ?? 'cautious',
-        max_concurrency: pickNum(r, 'max_concurrency') ?? null, status: pickStr(r, 'status') ?? 'running',
-        work_item_ids: rawItemIds ? rawItemIds.filter((x): x is string => typeof x === 'string') : work_items.map(x => x.id),
-        work_items, created_at_ms: pickNum(r, 'created_at_ms') ?? 0, updated_at_ms: pickNum(r, 'updated_at_ms') ?? 0,
-    };
-}
-
-export async function fetchOrchestrationRuns(conversationId?: string, signal?: AbortSignal): Promise<OrchestrationRun[]> {
-    const res = await api<Obj>(`/api/orchestration/runs${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : ''}`, { signal });
-    return mapObjList(pickArr(res, 'runs') ?? [], parseOrchestrationRun);
-}
-
-export async function fetchOrchestrationWorkDiff(workId: string, signal?: AbortSignal): Promise<OrchestrationWorkDiff> {
-    const raw = await api<Obj>(`/api/orchestration/work/${encodeURIComponent(workId)}/diff`, { signal });
-    const diff_patch = pickStr(raw, 'diff_patch', 'diff') ?? '', diff_stat = pickStr(raw, 'diff_stat', 'stat') ?? '', error = pickStr(raw, 'error');
-    return {
-        ok: pickBool(raw, 'ok') ?? !error, work_id: pickStr(raw, 'work_id') ?? workId,
-        branch: pickStr(raw, 'branch') ?? null, worktree_path: pickStr(raw, 'worktree_path') ?? null,
-        status: pickStr(raw, 'status'), git_status: pickStr(raw, 'git_status') ?? '',
-        diff_stat, diff_patch, verify_output: pickStr(raw, 'verify_output') ?? null, stat: diff_stat, diff: diff_patch, error,
-    };
-}
-
-export const mergeOrchestrationWork = (workId: string, signal?: AbortSignal) => postJson<{ ok: boolean; error?: string }>(`/api/orchestration/work/${encodeURIComponent(workId)}/merge`, {}, signal);
-export const discardOrchestrationWork = (workId: string, signal?: AbortSignal) => postJson<{ ok: boolean; error?: string }>(`/api/orchestration/work/${encodeURIComponent(workId)}/discard`, {}, signal);
-export const cancelOrchestrationRun = (runId: string, signal?: AbortSignal) => postJson<{ ok: boolean; error?: string }>(`/api/orchestration/runs/${encodeURIComponent(runId)}/cancel`, {}, signal);

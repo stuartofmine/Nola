@@ -28,9 +28,16 @@ internal data class ActivityQuery(val source: String?, val needs_response: Boole
 @Serializable
 internal data class ActivityAction(
     val id: String,
+    val label: String,
     val style: String? = null,
-    val target_id: String? = null,
-)
+    /** Sent to Core as it is. */
+    val command: JsonObject? = null,
+    /** Asked first, when work would be lost. */
+    val confirm: Confirmation? = null,
+) {
+    @Serializable
+    internal data class Confirmation(val title: String, val text: String)
+}
 @Serializable
 internal data class ActivityEntry(
     val run_id: String,
@@ -69,6 +76,7 @@ internal data class ActivityDetail(val entry: ActivityEntry, val explanation: St
     val execution_host_id: String?, val context_scope: String)
 internal data class ActivityState(val entries: List<ActivityEntry> = emptyList(), val cursor: ActivityCursor? = null,
     val loading: Boolean = false, val loadingMore: Boolean = false, val hasLoaded: Boolean = false, val failedRequest: ActivityQuery? = null,
+    val actionError: String? = null,
     val pendingCount: Int = entries.count { it.needs_response }) {
     val failed: Boolean get() = failedRequest != null
 }
@@ -228,33 +236,21 @@ internal class ActivityViewModel internal constructor(
 
     fun closeDetail() { detailGeneration++; detailJob?.cancel(); mutableDetail.value = null }
 
-    fun executeCardAction(action: ActivityAction, entry: ActivityEntry) {
-        val targetId = action.target_id?.takeIf { it.isNotBlank() }
-        val command: JsonObject = when (action.id) {
-            "merge_branch" -> {
-                val wid = targetId ?: entry.work_id ?: return
-                buildJsonObject { put("type", "orchestration_merge"); put("work_id", wid) }
-            }
-            "discard_branch" -> {
-                val wid = targetId ?: entry.work_id ?: return
-                buildJsonObject { put("type", "orchestration_discard"); put("work_id", wid) }
-            }
-            "mark_read" -> {
-                val nid = targetId ?: entry.notification_id ?: return
-                buildJsonObject { put("type", "notifications_mark_read"); put("id", nid) }
-            }
-            else -> return
-        }
+    fun executeCardAction(action: ActivityAction) {
+        val command = action.command ?: return
         viewModelScope.launch {
+            dismissActionError()
             try {
                 withContext(ioDispatcher) { executeCommand(command) }
                 refresh(query.source, query.needs_response, query.query, query.section)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) {
-                mutableState.value = mutableState.value.copy(failedRequest = query)
+            catch (failure: Exception) {
+                mutableState.value = mutableState.value.copy(actionError = failure.localizedMessage ?: failure::class.java.simpleName)
             }
         }
     }
+
+    fun dismissActionError() { mutableState.value = mutableState.value.copy(actionError = null) }
 }
 
 internal fun sameActivityOwner(left: ActivityEntry, right: ActivityEntry): Boolean =

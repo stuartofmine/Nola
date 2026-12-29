@@ -3127,12 +3127,6 @@
 "hub.upcomingPlans" = "今後のスケジュール";
 "hub.justNow" = "たった今";
 "hub.yesterday" = "昨日";
-"hub.action.merge_branch" = "承認してマージ";
-"hub.action.discard_branch" = "破棄";
-"hub.action.mark_read" = "既読";
-"hub.action.approve" = "許可";
-"hub.action.deny" = "拒否";
-"hub.action.open" = "開く";
 
 "model.setup.step_provider" = "プロバイダを選択";
 "model.setup.step_credentials" = "接続情報";

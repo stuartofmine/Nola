@@ -178,53 +178,13 @@ struct MacWorkspaceReviewView: View {
     @State private var showsNewWorktreeSheet = false
     @State private var newWorktreeBranch = ""
     @State private var worktreeCreationError: String?
-    @State private var orchestrationRuns: [MacOrchestrationRun] = []
-    @State private var orchestrationBusyID: String?
-    @State private var showsOrchestrationBanner = true
+    @State private var dispatch = MacDispatchModel()
+    /// Work that runs or waits for a decision is shown until the user hides it.
+    @State private var dispatchChoice: Bool?
     @State private var wrapDiffLines = false
     @State private var stagedSectionExpanded = true
     @State private var changesSectionExpanded = true
     @State private var untrackedSectionExpanded = true
-
-    nonisolated struct MacOrchestrationWorkItem: Decodable, Identifiable, Hashable, Sendable {
-        let id, title, backend, status: String; let roleKind, branch, outputSummary: String?
-        private enum CodingKeys: String, CodingKey {
-            case id, title, backend, status, branch, role, summary, roleKind = "role_kind", outputSummary = "output_summary"
-        }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = try c.decode(String.self, forKey: .id); title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-            backend = try c.decodeIfPresent(String.self, forKey: .backend) ?? ""
-            roleKind = try c.decodeIfPresent(String.self, forKey: .roleKind) ?? (try c.decodeIfPresent(String.self, forKey: .role))
-            status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""; branch = try c.decodeIfPresent(String.self, forKey: .branch)
-            outputSummary = try c.decodeIfPresent(String.self, forKey: .outputSummary) ?? (try c.decodeIfPresent(String.self, forKey: .summary))
-        }
-    }
-
-    nonisolated struct MacOrchestrationRun: Decodable, Identifiable, Hashable, Sendable {
-        let id, title, status: String; let workspaceRoot, mergePolicy: String?; let work_items: [MacOrchestrationWorkItem]
-        private struct NestedRun: Decodable {
-            let id: String; let title, status, workspaceRoot, mergePolicy: String?
-            private enum CodingKeys: String, CodingKey { case id, title, status, workspaceRoot = "workspace_root", mergePolicy = "merge_policy" }
-        }
-        private enum CodingKeys: String, CodingKey {
-            case run, id, title, status, work_items, workItems, workspaceRoot = "workspace_root", mergePolicy = "merge_policy"
-        }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let nested = try c.decodeIfPresent(NestedRun.self, forKey: .run) {
-                id = nested.id; title = nested.title ?? ""; status = nested.status ?? ""; workspaceRoot = nested.workspaceRoot; mergePolicy = nested.mergePolicy
-            } else {
-                id = try c.decode(String.self, forKey: .id); title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-                status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""; workspaceRoot = try c.decodeIfPresent(String.self, forKey: .workspaceRoot); mergePolicy = try c.decodeIfPresent(String.self, forKey: .mergePolicy)
-            }
-            work_items = try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .work_items) ?? (try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .workItems)) ?? []
-        }
-    }
-
-    nonisolated struct MacOrchestrationListPayload: Decodable, Sendable {
-        let runs: [MacOrchestrationRun]
-    }
 
     private enum GitOperation: Equatable {
         case commit, push, undo, redo, createWorktree, removeWorktree, stage, unstage, discard
@@ -235,6 +195,8 @@ struct MacWorkspaceReviewView: View {
         _activePath = State(initialValue: route.path)
         _snapshot = State(initialValue: MacWorkspaceReviewCache.byPath[MacWorkspaceReviewCache.key(for: route.path)])
     }
+
+    private var showsDispatch: Bool { !dispatch.runs.isEmpty && (dispatchChoice ?? dispatch.needsAttention) }
 
     private var activeWorkspaceURL: URL {
         URL(fileURLWithPath: activePath, isDirectory: true)
@@ -271,9 +233,11 @@ struct MacWorkspaceReviewView: View {
         .navigationTitle(macWorkspaceReviewText("mac.workspace.title", "Workspace Changes"))
         .task(id: activePath) {
             await loadSnapshot()
-            await loadOrchestrationRuns()
+            await dispatch.load(activePath, client: activityClient)
         }
+        .onCoreChange([.activity]) { Task { await dispatch.load(activePath, client: activityClient) } }
         .onChange(of: selectedChangeID) { _, _ in
+            dispatch.diff = nil
             Task { await loadDiff(force: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacTurnCheckpointsDidChange)) { _ in
@@ -368,23 +332,21 @@ struct MacWorkspaceReviewView: View {
             divergenceBadge(snapshot)
             if !snapshot.changes.isEmpty { diffSummaryPill(snapshot) }
             Spacer(minLength: 8)
-            if !orchestrationRuns.isEmpty {
+            if !dispatch.runs.isEmpty {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) { showsOrchestrationBanner.toggle() }
+                    withAnimation(.easeInOut(duration: 0.16)) { dispatchChoice = !showsDispatch }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "person.2.wave.2").font(.system(size: 10.5, weight: .semibold))
-                        Text(macWorkspaceReviewText("mac.workspace.orchestration", "Multi-Agent Runs")).font(.system(size: 11, weight: .medium))
-                        Text(verbatim: "\(orchestrationRuns.count)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(MacDesignColor.brand.opacity(0.16), in: Capsule())
+                        Text(macWorkspaceReviewText("mac.dispatch.title", "Delegated Work")).font(.system(size: 11, weight: .medium))
+                        Text(verbatim: "\(dispatch.runs.count)").font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 8).frame(height: 24)
                     .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
-                    .background(showsOrchestrationBanner ? MacDesignColor.brand.opacity(0.12) : Color.primary.opacity(0.05), in: Capsule(style: .continuous))
+                    .background(Color.primary.opacity(showsDispatch ? 0.12 : 0.05), in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(showsDispatch ? .isSelected : [])
             }
             checkpointControls
             Divider().frame(height: 16)
@@ -490,7 +452,10 @@ struct MacWorkspaceReviewView: View {
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(MacDesignColor.hairline, lineWidth: 1))
                 .padding(.horizontal, 10).padding(.vertical, 8)
                 Divider()
-                if !orchestrationRuns.isEmpty && showsOrchestrationBanner { orchestrationBanner; Divider() }
+                if showsDispatch {
+                    MacDispatchPanel(model: dispatch, client: activityClient, isBlocked: isLoading || operation != nil) { await loadSnapshot() }
+                    Divider()
+                }
 
                 let staged = filteredChanges(snapshot.stagedChanges), unstaged = filteredChanges(snapshot.workingTreeChanges), untracked = filteredChanges(snapshot.untrackedChanges)
                 if snapshot.changes.isEmpty {
@@ -581,51 +546,12 @@ struct MacWorkspaceReviewView: View {
     }
 
     @ViewBuilder
-    private var orchestrationBanner: some View {
-        let token = snapshotToken
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "person.2.wave.2").font(.system(size: 11, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
-                Text(macWorkspaceReviewText("mac.workspace.orchestration", "Multi-Agent Runs")).font(.system(size: 11, weight: .semibold))
-                Spacer()
-                Button { withAnimation(.easeInOut(duration: 0.14)) { showsOrchestrationBanner = false } } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                }.buttonStyle(.plain).help(macWorkspaceReviewText("mac.workspace.dismiss", "Dismiss"))
-            }
-            ForEach(orchestrationRuns) { run in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(run.title).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-                        Spacer()
-                        Text(run.status).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-                    }
-                    ForEach(run.work_items) { item in
-                        HStack(spacing: 6) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.title).font(.system(size: 11)).lineLimit(1)
-                                Text("\(item.backend) · \(item.branch ?? item.status)").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            if item.status == "ready_to_merge" {
-                                Button(macWorkspaceReviewText("mac.workspace.merge", "Merge")) {
-                                    runMutation(token) { await runOrchestrationCommand("orchestration_merge", key: "work_id", value: item.id) }
-                                }.buttonStyle(.nolaProminent).controlSize(.mini).disabled(mutationBlocked)
-                                Button(macWorkspaceReviewText("mac.workspace.discard", "Discard")) {
-                                    runMutation(token) { await runOrchestrationCommand("orchestration_discard", key: "work_id", value: item.id) }
-                                }.buttonStyle(MacActionButtonStyle()).controlSize(.mini).disabled(mutationBlocked)
-                            }
-                        }
-                    }
-                }.padding(8).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-        }.padding(10).background(MacDesignColor.panel.opacity(0.75))
-    }
-
-    @ViewBuilder
     private var rightPane: some View {
         let token = snapshotToken
         Group {
-            if let change = selectedChange, let snapshot {
+            if let diff = dispatch.diff {
+                MacDispatchDiffDetail(diff: diff) { dispatch.diff = nil }
+            } else if let change = selectedChange, let snapshot {
                 MacGitDiffDetail(change: change, snapshot: snapshot, rawDiff: diff, hunks: parsedHunks, isLoading: isLoadingDiff, isBusy: mutationBlocked,
                     wrapLines: $wrapDiffLines, onStageToggle: {
                         if change.isStaged { runMutation(token) { await unstagePaths([change]) } } else { runMutation(token) { await stageFile(change) } }
@@ -826,7 +752,7 @@ struct MacWorkspaceReviewView: View {
     // MARK: - Actions & Data Loading
 
     private var mutationBlocked: Bool {
-        isLoading || operation != nil || orchestrationBusyID != nil || snapshot?.requestedURL.path != activePath
+        isLoading || operation != nil || dispatch.busyID != nil || snapshot?.requestedURL.path != activePath
             || snapshotToken?.generation != snapshotGeneration || snapshotToken?.path != activePath
     }
 
@@ -842,45 +768,8 @@ struct MacWorkspaceReviewView: View {
         Task {
             guard !mutationBlocked else { return }
             await loadSnapshot()
-            await loadOrchestrationRuns()
+            await dispatch.load(activePath, client: activityClient)
         }
-    }
-
-    private func loadOrchestrationRuns() async {
-        let token = snapshotToken
-        let client = activityClient
-        let loaded: [MacOrchestrationRun] = await Task.detached {
-            guard let data = try? JSONSerialization.data(withJSONObject: ["type": "orchestration_list"]),
-                  let raw = try? client.executeRawCommand(data),
-                  let decoded = try? JSONDecoder().decode(MacOrchestrationListPayload.self, from: raw) else {
-                return []
-            }
-            return decoded.runs
-        }.value
-        guard token == snapshotToken, !Task.isCancelled else { return }
-        orchestrationRuns = loaded
-    }
-
-    private func runOrchestrationCommand(_ type: String, key: String, value: String) async {
-        orchestrationBusyID = value
-        defer { orchestrationBusyID = nil }
-        let client = activityClient
-        do {
-            let data = try JSONSerialization.data(withJSONObject: ["type": type, key: value])
-            _ = try await Task.detached {
-                try client.executeRawCommand(data)
-            }.value
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: type == "orchestration_discard"
-                    ? macWorkspaceReviewText("mac.workspace.discard.failed", "Discard failed")
-                    : String(localized: "Failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
-        }
-        await loadSnapshot()
-        await loadOrchestrationRuns()
     }
 
     private func loadSnapshot(preferredPath: String? = nil) async {
@@ -1052,7 +941,7 @@ struct MacWorkspaceReviewView: View {
             self.snapshot = cached
         }
         isLoading = true
-        worktrees = []; orchestrationRuns = []; undoCount = 0; redoCount = 0
+        worktrees = []; undoCount = 0; redoCount = 0
         selectedChangeID = nil; diffRequestID = nil; isLoadingDiff = false; loadedDiffKey = nil
         diff = ""; parsedHunks = []; discardTarget = nil; showsPushConfirmation = false; showsNewWorktreeSheet = false
         activePath = targetPath
@@ -1471,7 +1360,7 @@ private struct MacGitDiffDetail: View {
     private func copyText(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
 }
 
-private struct MacDiffHunkHeaderBar: View {
+struct MacDiffHunkHeaderBar: View {
     let hunk: MacParsedDiffHunk; let isCopied: Bool; let onCopy: () -> Void; @State private var isHovering = false
     var body: some View {
         HStack(spacing: 8) {
@@ -1499,7 +1388,7 @@ private struct MacDiffHunkHeaderBar: View {
     }
 }
 
-private struct MacDiffLineRow: View {
+struct MacDiffLineRow: View {
     let line: MacParsedDiffLine
     let wrapLines: Bool
 

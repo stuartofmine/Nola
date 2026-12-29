@@ -14,6 +14,8 @@ export interface CoreNotificationItem {
     collapse_key: string;
     conversation_id?: string | null;
     run_id?: string | null;
+    /** The page that shows what it is about. Absent on a Host of an older version. */
+    opens?: 'conversation' | 'review';
     count: number;
     title: string;
     body: string;
@@ -23,6 +25,11 @@ export interface CoreNotificationItem {
     created_at_ms: number;
     updated_at_ms: number;
 }
+
+export const notificationPath = (item: CoreNotificationItem) => !item.conversation_id ? '/activity'
+    : `${item.opens === 'review' ? '/workspace-review' : '/chat'}?${new URLSearchParams({ conversation: item.conversation_id })}`;
+export const notificationActionKey = (item: CoreNotificationItem) => !item.conversation_id ? 'settings.notifications.inboxTitle'
+    : item.opens === 'review' ? 'chatInspector.review' : 'settings.notifications.openConversation';
 
 export interface CoreNotificationPreferences {
     enabled: boolean;

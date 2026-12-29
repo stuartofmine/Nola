@@ -41,10 +41,19 @@ nonisolated struct AppleActivityQuery: Encodable, Sendable {
         self.locale = locale
     }
 }
-nonisolated struct AppleActivityAction: Decodable, Identifiable, Hashable, Sendable {
-    let id: String
+/// Something the user can do with an entry or a delegated task. Core writes the
+/// words and decides what has to be confirmed.
+nonisolated struct AppleCoreAction: Decodable, Identifiable, Hashable, Sendable {
+    struct Confirmation: Decodable, Hashable, Sendable {
+        let title, text: String
+    }
+
+    let id, label: String
     let style: String?
-    let target_id: String?
+    /// Sent to Core as it is.
+    let command: [String: String]?
+    /// Asked first, when work would be lost.
+    let confirm: Confirmation?
 }
 nonisolated struct AppleActivityPage: Decodable, Sendable {
     let entries: [AppleActivityEntry]
@@ -76,7 +85,7 @@ nonisolated struct AppleActivityEntry: Decodable, Identifiable, Hashable, Sendab
     let notification_id: String?
     let count: Int?
     let tier: String?
-    let actions: [AppleActivityAction]?
+    let actions: [AppleCoreAction]?
     var date: Date { Date(timeIntervalSince1970: Double(created_at_ms) / 1000) }
 
     var routingPillText: String? {
@@ -100,4 +109,21 @@ nonisolated struct AppleActivityDetail: Decodable, Sendable {
     let review_in_source: Bool
     let execution_host_id: String?
     let context_scope: String
+}
+
+extension View {
+    /// Asks before an action that loses work, in the words of Core.
+    @MainActor
+    func confirmsCoreAction(_ action: Binding<AppleCoreAction?>, perform: @escaping @MainActor (AppleCoreAction) -> Void) -> some View {
+        confirmationDialog(
+            action.wrappedValue?.confirm?.title ?? "",
+            isPresented: Binding(get: { action.wrappedValue != nil }, set: { if !$0 { action.wrappedValue = nil } }),
+            titleVisibility: .visible,
+            presenting: action.wrappedValue
+        ) { action in
+            Button(action.label, role: .destructive) { perform(action) }
+        } message: { action in
+            Text(action.confirm?.text ?? "")
+        }
+    }
 }

@@ -54,7 +54,7 @@
     import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
     import { formatDisplayError, isEmptyAssistantMessage, settleInterruptedToolCalls, mergeCanonicalWithPartialAssistant, nextPastedTextFilename, processAttachmentFiles, shouldConvertPastedTextToFile } from '../lib/chatHelpers';
     import { pushToast } from '../lib/toast';
-    import { workspaceContentNavigationEvent, navigateWorkspace } from '../lib/workspaceNavigation';
+    import { workspaceContentNavigationEvent, navigateWorkspace, noteShownPage } from '../lib/workspaceNavigation';
     import { workspaceDialog, workspaceTabCloseEvent } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { composerHeightFor } from '../lib/composerSize';
@@ -1551,6 +1551,7 @@
             else url.searchParams.delete('content');
         }
         window.history.replaceState(window.history.state, '', url);
+        noteShownPage();
     }
 
     // The keyed message survives a prepend. Measure it relative to the

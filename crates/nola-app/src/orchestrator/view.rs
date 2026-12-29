@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! What people see of dispatched work. Every client shows these texts, tones and
+//! actions as they are, so that a state never reads differently on two devices.
+
+use super::*;
+
+/// Reasons written by this module, with the words around one inserted name, path or number.
+const REASONS: &[(&str, [&str; 9])] = &[
+    ("Nola was closed while this task was running. Send a follow-up to continue it.", [
+        "Nola was closed while this task was running. Continue it to pick up the work.",
+        "任务运行时 Nola 被关闭。点“继续”可接着完成。", "任務執行時 Nola 被關閉。點「繼續」可接著完成。",
+        "タスクの実行中に Nola が終了しました。「続ける」で再開できます。", "작업 중에 Nola가 종료되었습니다. ‘계속’을 누르면 이어서 진행합니다.",
+        "Nola wurde während dieser Aufgabe beendet. Mit „Fortsetzen“ geht es weiter.", "Nola se cerró durante esta tarea. Pulsa «Continuar» para retomarla.",
+        "Nola s’est fermé pendant cette tâche. Choisissez « Continuer » pour la reprendre.", "Nola был закрыт во время выполнения. Нажмите «Продолжить», чтобы возобновить работу.",
+    ]),
+    ("Nola was closed before this task started. Send a follow-up to start it.", [
+        "Nola was closed before this task started. Continue it to start.",
+        "任务开始前 Nola 已关闭。点“继续”可启动任务。", "任務開始前 Nola 已關閉。點「繼續」可啟動任務。",
+        "タスクの開始前に Nola が終了しました。「続ける」で開始できます。", "작업이 시작되기 전에 Nola가 종료되었습니다. ‘계속’을 누르면 시작합니다.",
+        "Nola wurde vor dem Start dieser Aufgabe beendet. „Fortsetzen“ startet sie.", "Nola se cerró antes de empezar esta tarea. Pulsa «Continuar» para iniciarla.",
+        "Nola s’est fermé avant le début de cette tâche. Choisissez « Continuer » pour la lancer.", "Nola был закрыт до начала задачи. Нажмите «Продолжить», чтобы запустить её.",
+    ]),
+    ("the task stopped unexpectedly. Send a follow-up to continue it", [
+        "The task stopped unexpectedly. Continue it to pick up the work.",
+        "任务意外中断。点“继续”可接着完成。", "任務意外中斷。點「繼續」可接著完成。",
+        "タスクが予期せず停止しました。「続ける」で再開できます。", "작업이 예기치 않게 중단되었습니다. ‘계속’을 누르면 이어서 진행합니다.",
+        "Die Aufgabe wurde unerwartet unterbrochen. Mit „Fortsetzen“ geht es weiter.", "La tarea se detuvo de forma inesperada. Pulsa «Continuar» para retomarla.",
+        "La tâche s’est arrêtée de façon inattendue. Choisissez « Continuer » pour la reprendre.", "Задача неожиданно прервалась. Нажмите «Продолжить», чтобы возобновить работу.",
+    ]),
+    (UPSTREAM_STOPPED, [
+        "Skipped, because a task it depends on did not finish.", "所依赖的任务未完成，已跳过。", "所依賴的任務未完成，已略過。",
+        "依存するタスクが完了しなかったため、スキップしました。", "먼저 끝나야 할 작업이 완료되지 않아 건너뛰었습니다.",
+        "Übersprungen, weil eine vorausgesetzte Aufgabe nicht fertig wurde.", "Se omitió porque no terminó una tarea de la que depende.",
+        "Ignorée, car une tâche dont elle dépend ne s’est pas terminée.", "Пропущено: задача, от которой она зависит, не завершилась.",
+    ]),
+    ("the agent showed no activity for {} minutes and was stopped", [
+        "The agent showed no activity for {} minutes and was stopped.", "代理连续 {} 分钟没有动静，已停止。", "代理連續 {} 分鐘沒有動靜，已停止。",
+        "エージェントが {} 分間応答しなかったため停止しました。", "에이전트가 {}분 동안 아무 동작이 없어 중지했습니다.",
+        "Der Agent war {} Minuten inaktiv und wurde beendet.", "El agente estuvo {} minutos sin actividad y se detuvo.",
+        "L’agent est resté inactif pendant {} minutes et a été arrêté.", "Агент не проявлял активности {} мин. и был остановлен.",
+    ]),
+    ("merge conflict (merge aborted, the work is kept) in: {}", [
+        "Conflicts with the workspace in: {}. Nothing was merged and the work is kept.", "与工作区冲突：{}。未合并任何内容，成果仍保留。", "與工作區衝突：{}。未合併任何內容，成果仍保留。",
+        "ワークスペースと競合しています: {}。マージは行われず、成果は残っています。", "작업 공간과 충돌합니다: {}. 병합하지 않았으며 결과는 그대로 있습니다.",
+        "Konflikte mit dem Arbeitsbereich in: {}. Nichts wurde zusammengeführt, das Ergebnis bleibt erhalten.", "Hay conflictos con el espacio de trabajo en: {}. No se fusionó nada y el resultado se conserva.",
+        "Conflits avec l’espace de travail dans : {}. Rien n’a été fusionné et le résultat est conservé.", "Конфликт с рабочей областью: {}. Слияние не выполнено, результат сохранён.",
+    ]),
+    ("merge refused (nothing changed, the work is kept): {}", [
+        "Git refused the merge. Nothing changed and the work is kept. {}", "Git 拒绝了合并。未做任何改动，成果仍保留。{}", "Git 拒絕了合併。未做任何變更，成果仍保留。{}",
+        "Git がマージを拒否しました。変更はなく、成果は残っています。{}", "Git이 병합을 거부했습니다. 변경된 내용은 없으며 결과는 그대로 있습니다. {}",
+        "Git hat das Zusammenführen abgelehnt. Nichts wurde geändert, das Ergebnis bleibt erhalten. {}", "Git rechazó la fusión. No cambió nada y el resultado se conserva. {}",
+        "Git a refusé la fusion. Rien n’a changé et le résultat est conservé. {}", "Git отклонил слияние. Ничего не изменилось, результат сохранён. {}",
+    ]),
+    ("the workspace has an unfinished {}. Finish it first, then merge again", [
+        "The workspace has an unfinished {}. Finish it first, then merge again.", "工作区有未完成的 {}。请先处理完，再重新合并。", "工作區有未完成的 {}。請先處理完，再重新合併。",
+        "ワークスペースに未完了の {} があります。先に完了してから、もう一度マージしてください。", "작업 공간에 끝나지 않은 {} 작업이 있습니다. 먼저 마친 뒤 다시 병합하세요.",
+        "Im Arbeitsbereich ist noch ein {} offen. Schließe ihn ab und führe dann erneut zusammen.", "El espacio de trabajo tiene un {} sin terminar. Termínalo y vuelve a fusionar.",
+        "Un {} est encore en cours dans l’espace de travail. Terminez-le, puis relancez la fusion.", "В рабочей области не завершена операция {}. Завершите её и повторите слияние.",
+    ]),
+    ("'{}' builds on this result. Merge or discard that task first", [
+        "“{}” builds on this result. Merge or discard that task first.", "“{}”基于此成果。请先合并或放弃该任务。", "「{}」以此成果為基礎。請先合併或捨棄該任務。",
+        "「{}」はこの成果を元にしています。先にそのタスクをマージまたは破棄してください。", "‘{}’ 작업이 이 결과를 바탕으로 합니다. 그 작업을 먼저 병합하거나 버리세요.",
+        "„{}“ baut auf diesem Ergebnis auf. Führe zuerst jene Aufgabe zusammen oder verwirf sie.", "«{}» se basa en este resultado. Fusiona o descarta antes esa tarea.",
+        "« {} » s’appuie sur ce résultat. Fusionnez ou abandonnez d’abord cette tâche.", "«{}» основана на этом результате. Сначала выполните слияние той задачи или отбросьте её.",
+    ]),
+    ("it depends on '{}', which has no result. Continue that task first", [
+        "It depends on “{}”, which has no result yet. Continue that task first.", "它依赖的“{}”还没有成果。请先继续该任务。", "它依賴的「{}」還沒有成果。請先繼續該任務。",
+        "依存先の「{}」にまだ成果がありません。先にそのタスクを続けてください。", "먼저 필요한 ‘{}’ 작업에 아직 결과가 없습니다. 그 작업부터 계속하세요.",
+        "Sie setzt „{}“ voraus, wofür es noch kein Ergebnis gibt. Setze zuerst jene Aufgabe fort.", "Depende de «{}», que aún no tiene resultado. Continúa antes esa tarea.",
+        "Elle dépend de « {} », qui n’a pas encore de résultat. Continuez d’abord cette tâche.", "Она зависит от «{}», где ещё нет результата. Сначала продолжите ту задачу.",
+    ]),
+    ("this run is still stopping. Try again in a moment", [
+        "The previous work is still stopping. Try again in a moment.", "之前的任务仍在停止，请稍后再试。", "先前的任務仍在停止，請稍後再試。",
+        "前の処理を停止しています。しばらくしてからもう一度お試しください。", "이전 작업을 중지하는 중입니다. 잠시 후 다시 시도하세요.",
+        "Die vorherige Arbeit wird noch beendet. Versuche es gleich noch einmal.", "El trabajo anterior aún se está deteniendo. Inténtalo de nuevo en un momento.",
+        "Le travail précédent est en cours d’arrêt. Réessayez dans un instant.", "Предыдущая работа ещё останавливается. Повторите попытку чуть позже.",
+    ]),
+];
+
+/// The reason in the reader's language. Text of an agent or of Git stays as it is.
+pub(crate) fn explain(text: &str, locale: TuiLocale) -> String {
+    REASONS.iter().find_map(|(source, rows)| {
+        let Some((before, after)) = source.split_once("{}") else { return (text == *source).then(|| locale.pick(*rows).to_owned()) };
+        let inner = text.strip_prefix(before)?.strip_suffix(after)?;
+        Some(locale.pick(*rows).replace("{}", inner))
+    }).unwrap_or_else(|| text.to_owned())
+}
+
+fn status(status: WorkItemStatus, locale: TuiLocale) -> (&'static str, &'static str) {
+    use WorkItemStatus::*;
+    let (tone, rows) = match status {
+        Queued => ("muted", ["Queued", "排队中", "排隊中", "待機中", "대기 중", "In Warteschlange", "En cola", "En file d’attente", "В очереди"]),
+        WaitingQuota => ("waiting", ["Waiting for quota", "等待额度", "等待額度", "利用枠の回復待ち", "한도 대기 중", "Wartet auf Kontingent", "Esperando cuota", "En attente de quota", "Ждёт лимита"]),
+        Running => ("active", ["Running", "运行中", "執行中", "実行中", "실행 중", "Läuft", "En ejecución", "En cours", "Выполняется"]),
+        Verifying => ("active", ["Checking", "检查中", "檢查中", "検証中", "확인 중", "Wird geprüft", "Comprobando", "Vérification", "Проверяется"]),
+        ReadyToMerge => ("attention", ["Ready to merge", "待合并", "待合併", "マージ可能", "병합 대기", "Bereit zum Zusammenführen", "Listo para fusionar", "Prêt à fusionner", "Готово к слиянию"]),
+        Completed => ("success", ["Completed", "已完成", "已完成", "完了", "완료됨", "Abgeschlossen", "Completado", "Terminé", "Завершено"]),
+        Merged => ("success", ["Merged", "已合并", "已合併", "マージ済み", "병합됨", "Zusammengeführt", "Fusionado", "Fusionné", "Объединено"]),
+        Discarded => ("muted", ["Discarded", "已放弃", "已捨棄", "破棄済み", "버림", "Verworfen", "Descartado", "Abandonné", "Отброшено"]),
+        Failed => ("danger", ["Failed", "失败", "失敗", "失敗", "실패", "Fehlgeschlagen", "Fallido", "Échoué", "Ошибка"]),
+        Cancelled => ("muted", ["Cancelled", "已取消", "已取消", "キャンセル済み", "취소됨", "Abgebrochen", "Cancelado", "Annulé", "Отменено"]),
+    };
+    (tone, locale.pick(rows))
+}
+
+pub(crate) fn item_status(value: WorkItemStatus, locale: TuiLocale) -> &'static str { status(value, locale).1 }
+
+fn run_view(run: &OrchestrationRun, items: &[WorkItem], locale: TuiLocale) -> Value {
+    let (tone, label) = match run.status {
+        OrchestrationRunStatus::Running => status(WorkItemStatus::Running, locale),
+        OrchestrationRunStatus::Completed => status(WorkItemStatus::Completed, locale),
+        OrchestrationRunStatus::Failed => status(WorkItemStatus::Failed, locale),
+        OrchestrationRunStatus::Cancelled => status(WorkItemStatus::Cancelled, locale),
+        OrchestrationRunStatus::PartialFailed => ("danger", locale.pick([
+            "Partly failed", "部分失败", "部分失敗", "一部失敗", "일부 실패", "Teilweise fehlgeschlagen", "Fallo parcial", "Échec partiel", "Частично с ошибкой"])),
+    };
+    json!({
+        "status": label, "tone": tone,
+        "done": items.iter().filter(|item| item.status.is_terminal_for_run()).count(), "total": items.len(),
+        "actions": if run.status == OrchestrationRunStatus::Running { vec![action("cancel", locale)] } else { vec![] },
+    })
+}
+
+fn progress(item: &WorkItem, items: &[WorkItem], locale: TuiLocale) -> Option<String> {
+    let state = &item.state;
+    match item.status {
+        WorkItemStatus::Running => {
+            let steps = (state.steps > 0).then(|| locale.pick([
+                "{} steps", "{} 步", "{} 步", "{} ステップ", "{}단계", "{} Schritte", "{} pasos", "{} étapes", "Шагов: {}",
+            ]).replace("{}", &state.steps.to_string()));
+            let parts: Vec<String> = state.active_tool.iter().map(|tool| locale.tool_label(tool).to_owned()).chain(steps).collect();
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        }
+        WorkItemStatus::Queued if state.retry_at_ms.is_none() => {
+            let waits_for = items.iter().find(|dep| item.depends_on.contains(&dep.id) && !dep.status.is_dependency_satisfied())?;
+            Some(locale.pick([
+                "Waits for “{}”", "等待“{}”", "等待「{}」", "「{}」の完了待ち", "‘{}’ 완료 대기", "Wartet auf „{}“", "Espera a «{}»", "Attend « {} »", "Ждёт «{}»",
+            ]).replace("{}", &waits_for.title))
+        }
+        _ => None,
+    }
+}
+
+fn notice(item: &WorkItem, locale: TuiLocale) -> Option<Value> {
+    let reason = item.error.as_deref().map(str::trim).filter(|text| !text.is_empty());
+    if let Some(at) = item.state.retry_at_ms {
+        let text = if item.status == WorkItemStatus::WaitingQuota {
+            locale.pick([
+                "The usage limit is reached. Continues automatically.", "额度已用完，恢复后自动继续。", "額度已用完，恢復後自動繼續。",
+                "利用上限に達しました。回復後に自動で続行します。", "사용 한도에 도달했습니다. 회복되면 자동으로 계속합니다.",
+                "Das Nutzungslimit ist erreicht. Es geht automatisch weiter.", "Se alcanzó el límite de uso. Continuará automáticamente.",
+                "La limite d’utilisation est atteinte. La tâche reprendra automatiquement.", "Лимит исчерпан. Работа продолжится автоматически.",
+            ])
+        } else {
+            locale.pick([
+                "The connection failed. Tries again automatically.", "连接中断，将自动重试。", "連線中斷，將自動重試。",
+                "接続に失敗しました。自動で再試行します。", "연결에 실패했습니다. 자동으로 다시 시도합니다.",
+                "Die Verbindung ist fehlgeschlagen. Ein neuer Versuch folgt automatisch.", "Falló la conexión. Se reintentará automáticamente.",
+                "La connexion a échoué. Nouvel essai automatique.", "Соединение прервано. Попытка повторится автоматически.",
+            ])
+        };
+        return Some(json!({"text": text, "tone": "waiting", "at_ms": at, "detail": reason}));
+    }
+    // A stopped run explains itself in its status.
+    let tone = if item.status == WorkItemStatus::Cancelled { "muted" } else { "danger" };
+    reason.map(|text| json!({"text": explain(text, locale), "tone": tone}))
+}
+
+/// A button with its words. `confirm` is asked first when work stops or is lost.
+pub(crate) fn action(name: &str, locale: TuiLocale) -> Value {
+    let label = locale.pick(match name {
+        "merge" => ["Merge", "合并", "合併", "マージ", "병합", "Zusammenführen", "Fusionar", "Fusionner", "Слить"],
+        "diff" => ["View changes", "查看改动", "檢視變更", "変更を表示", "변경 내용 보기", "Änderungen anzeigen", "Ver cambios", "Voir les modifications", "Показать изменения"],
+        "continue" => ["Continue", "继续", "繼續", "続ける", "계속", "Fortsetzen", "Continuar", "Continuer", "Продолжить"],
+        "discard" => ["Discard", "放弃", "捨棄", "破棄", "버리기", "Verwerfen", "Descartar", "Abandonner", "Отбросить"],
+        "cancel" => ["Stop", "停止", "停止", "停止", "중지", "Stoppen", "Detener", "Arrêter", "Остановить"],
+        "read" => ["Mark read", "标为已读", "標為已讀", "既読にする", "읽음으로 표시", "Als gelesen markieren", "Marcar como leído", "Marquer comme lu", "Прочитано"],
+        _ => ["Open conversation", "打开会话", "開啟對話", "会話を開く", "대화 열기", "Unterhaltung öffnen", "Abrir conversación", "Ouvrir la conversation", "Открыть беседу"],
+    });
+    let confirm = match name {
+        "discard" => json!({
+            "title": locale.pick(["Discard this result?", "放弃这项成果？", "捨棄這項成果？", "この成果を破棄しますか？", "이 결과를 버릴까요?",
+                "Dieses Ergebnis verwerfen?", "¿Descartar este resultado?", "Abandonner ce résultat ?", "Отбросить этот результат?"]),
+            "text": locale.pick([
+                "Its changes that are not merged will be deleted. This can’t be undone.", "其中尚未合并的改动会被删除，无法恢复。", "其中尚未合併的變更會被刪除，無法復原。",
+                "マージされていない変更は削除され、元に戻せません。", "병합하지 않은 변경 내용이 삭제되며 되돌릴 수 없습니다.",
+                "Nicht zusammengeführte Änderungen werden gelöscht. Das lässt sich nicht rückgängig machen.",
+                "Se eliminarán los cambios sin fusionar. No se puede deshacer.", "Ses modifications non fusionnées seront supprimées. Cette action est irréversible.",
+                "Неслитые изменения будут удалены. Это действие необратимо."]),
+        }),
+        "cancel" => json!({
+            "title": locale.pick(["Stop this work?", "停止这些任务？", "停止這些任務？", "この作業を停止しますか？", "이 작업을 중지할까요?",
+                "Diese Arbeit stoppen?", "¿Detener este trabajo?", "Arrêter ce travail ?", "Остановить эту работу?"]),
+            "text": locale.pick([
+                "Running tasks stop. Changes made so far are kept, and you can continue later.", "正在运行的任务会停下，已有的改动会保留，之后可以继续。",
+                "執行中的任務會停止，已有的變更會保留，之後可以繼續。", "実行中のタスクは停止します。これまでの変更は残り、後で続けられます。",
+                "실행 중인 작업이 중지됩니다. 지금까지의 변경 내용은 유지되며 나중에 계속할 수 있습니다.",
+                "Laufende Aufgaben werden beendet. Bisherige Änderungen bleiben erhalten und lassen sich später fortsetzen.",
+                "Las tareas en curso se detienen. Los cambios hechos se conservan y puedes continuar más tarde.",
+                "Les tâches en cours s’arrêtent. Les modifications déjà faites sont conservées et vous pourrez continuer plus tard.",
+                "Выполняемые задачи остановятся. Уже внесённые изменения сохранятся, работу можно продолжить позже."]),
+        }),
+        _ => Value::Null,
+    };
+    json!({"id": name, "label": label, "confirm": confirm})
+}
+
+fn actions(item: &WorkItem, locale: TuiLocale) -> Vec<Value> {
+    use WorkItemStatus::*;
+    let has_copy = item.worktree_path.is_some();
+    let ended = item.status.is_terminal_for_run();
+    [
+        ("merge", item.status == ReadyToMerge),
+        ("diff", has_copy && (item.state.files_changed > 0 || item.status == ReadyToMerge)),
+        ("continue", ended && item.status != Discarded),
+        // A failure without a copy can still be put aside.
+        ("discard", ended && (has_copy || item.status == Failed) && !matches!(item.status, Merged | Discarded)),
+    ].into_iter().filter(|(_, offered)| *offered).map(|(name, _)| {
+        let mut shown = action(name, locale);
+        if !has_copy { shown["confirm"] = Value::Null; }
+        shown
+    }).collect()
+}
+
+fn item_view(item: &WorkItem, items: &[WorkItem], locale: TuiLocale) -> Value {
+    let (tone, label) = status(item.status, locale);
+    let files = (item.state.files_changed > 0).then(|| locale.pick([
+        "{} files", "{} 个文件", "{} 個檔案", "{} ファイル", "파일 {}개", "{} Dateien", "{} archivos", "{} fichiers", "Файлов: {}",
+    ]).replace("{}", &item.state.files_changed.to_string()));
+    let agent = item.expert_name.clone().unwrap_or_else(|| if item.backend == "nola" { "Nola".into() }
+        else { nola_types::SUPPORTED_EXTERNAL_AGENTS.iter().find(|agent| agent.canonical_id == item.backend).map_or(item.backend.as_str(), |agent| agent.display_name).to_owned() });
+    json!({
+        "status": label, "tone": tone, "agent": agent, "progress": progress(item, items, locale),
+        "files": files, "notice": notice(item, locale), "actions": actions(item, locale),
+    })
+}
+
+/// A run with its items, as the clients list it.
+pub(crate) fn present(run: &OrchestrationRun, items: &[WorkItem], locale: TuiLocale) -> Value {
+    let with_view = |mut record: Value, view: Value| { record["view"] = view; record };
+    json!({
+        "run": with_view(json!(run), run_view(run, items, locale)),
+        "work_items": items.iter().map(|item| with_view(json!(item), item_view(item, items, locale))).collect::<Vec<_>>(),
+    })
+}

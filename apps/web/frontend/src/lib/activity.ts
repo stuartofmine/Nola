@@ -14,6 +14,8 @@ export type ActivityEntry = ActivityOwner & {
     completed_at_ms: number | null;
     status: string;
     needs_response: boolean;
+    /** Shown on the review page of its conversation. */
+    opens?: 'conversation' | 'review';
     is_current: boolean;
     execution_backend?: string | null;
     executionBackend?: string | null;

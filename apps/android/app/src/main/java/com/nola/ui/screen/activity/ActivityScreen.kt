@@ -39,6 +39,8 @@ import com.nola.R
 import com.nola.data.local.OnCoreChange
 import com.nola.domain.model.ConversationTitlePresentationPolicy
 import com.nola.ui.components.MarkdownRenderer
+import com.nola.ui.components.NolaActionButton
+import com.nola.ui.components.NolaAlertDialog
 import com.nola.ui.components.NolaBadge
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.tabular
@@ -103,6 +105,7 @@ internal fun ActivityScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val detail by viewModel.detail.collectAsStateWithLifecycle()
     var selectedTab by rememberSaveable { mutableStateOf("all") }
+    var confirming by remember { mutableStateOf<ActivityAction?>(null) }
     val source: String? = if (selectedTab == "automation") "background" else null
     val needsResponse = selectedTab == "attention"
     val section = selectedTab.takeIf { it == "running" || it == "attention" }
@@ -172,6 +175,15 @@ internal fun ActivityScreen(
                 ) { selectedTab = it }
             }
 
+            state.actionError?.let { error ->
+                item(key = "activity_action_error", contentType = "error") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        IconButton(onClick = viewModel::dismissActionError) { Icon(NolaIcons.Close, stringResource(R.string.common_close), Modifier.size(18.dp)) }
+                    }
+                }
+            }
+
             if (state.hasLoaded && !state.failed && !hasVisibleEntries) {
                 item(key = "activity_empty", contentType = "empty") {
                     val title = when (selectedTab) {
@@ -212,7 +224,7 @@ internal fun ActivityScreen(
                         isDark = isDark,
                         onOpenDetail = { viewModel.open(entry) },
                         onOpenConversation = onOpenConversation,
-                        onExecuteAction = { action -> viewModel.executeCardAction(action, entry) },
+                        onExecuteAction = { action -> if (action.confirm == null) viewModel.executeCardAction(action) else confirming = action },
                     )
                 }
             }
@@ -277,6 +289,19 @@ internal fun ActivityScreen(
                 }
             }
         }
+    }
+
+    confirming?.let { action ->
+        val question = action.confirm ?: return@let
+        NolaAlertDialog(
+            onDismissRequest = { confirming = null },
+            title = { Text(question.title) },
+            text = { Text(question.text) },
+            confirmButton = {
+                NolaActionButton(onClick = { confirming = null; viewModel.executeCardAction(action) }, destructive = true, modifier = Modifier.heightIn(min = 44.dp)) { Text(action.label) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = null }) { Text(stringResource(R.string.common_cancel)) } },
+        )
     }
 
     detail?.let { selected ->
@@ -625,7 +650,6 @@ private fun ActivityGlassCard(
                         isDestructive -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.onSurface
                     }
-                    val label = activityInlineActionLabel(action.id)
                     Box(
                         modifier = Modifier
                             .heightIn(min = 40.dp)
@@ -642,7 +666,7 @@ private fun ActivityGlassCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = label,
+                            text = action.label,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
                             ),
@@ -842,30 +866,4 @@ private fun ActivityBriefingRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-@Composable
-private fun activityInlineActionLabel(actionId: String): String {
-    val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
-    val tag = activeLocale.toLanguageTag().lowercase()
-    val idx = when {
-        tag.startsWith("zh-hant") || tag.startsWith("zh-tw") || tag.startsWith("zh-hk") || tag.startsWith("zh-mo") -> 1
-        tag.startsWith("zh") -> 0
-        tag.startsWith("ja") -> 3
-        tag.startsWith("ko") -> 4
-        tag.startsWith("de") -> 5
-        tag.startsWith("es") -> 6
-        tag.startsWith("fr") -> 7
-        tag.startsWith("ru") -> 8
-        else -> 2
-    }
-    val table = when (actionId) {
-        "merge_branch" -> arrayOf("合并分支", "合併分支", "Merge", "マージ", "병합", "Zusammenführen", "Fusionar", "Fusionner", "Слить")
-        "discard_branch" -> arrayOf("丢弃", "捨棄", "Discard", "破棄", "삭제", "Verwerfen", "Descartar", "Abandonner", "Удалить")
-        "mark_read" -> arrayOf("标为已读", "標為已讀", "Mark read", "既読", "읽음", "Gelesen", "Leído", "Lu", "Прочитано")
-        "approve" -> arrayOf("批准", "核准", "Approve", "承認", "승인", "Genehmigen", "Aprobar", "Approuver", "Одобрить")
-        "deny" -> arrayOf("拒绝", "拒絕", "Deny", "拒否", "거부", "Ablehnen", "Rechazar", "Refuser", "Отклонить")
-        else -> arrayOf("打开会话", "開啟對話", "Open", "開く", "열기", "Öffnen", "Abrir", "Ouvrir", "Открыть")
-    }
-    return table[idx]
 }

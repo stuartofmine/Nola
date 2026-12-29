@@ -10,8 +10,8 @@ use nola_store::Store;
 use nola_types::now_ms;
 use serde_json::json;
 
-use super::output::{facts, heading, localized, say, say_with, table, text};
-use crate::orchestrator::ExternalAgentOrchestrator;
+use super::output::{facts, for_programs, heading, localized, say, say_with, table, text};
+use crate::orchestrator::{ExternalAgentOrchestrator, RunScope};
 use crate::verify_runtime::list_nodes;
 
 pub(super) fn handle_agent_cmd(
@@ -44,7 +44,7 @@ pub(super) fn handle_agent_cmd(
             let rooms_val = crate::daemon::rooms::dispatch_agent_room_command(store, suite, &json!({ "action": "list" }))
                 .map_err(|(_, m)| m)?;
             let orch = ExternalAgentOrchestrator::new();
-            let orch_runs = orch.list_runs(store);
+            let orch_runs = orch.list_runs(store, Default::default(), crate::tui::i18n::TuiLocale::detect());
             let nodes = list_nodes(store);
             let now = now_ms();
             let online_nodes = nodes.iter().filter(|n| n.is_online(now)).count();
@@ -235,17 +235,18 @@ pub(super) fn handle_agent_cmd(
             // A run whose program was closed must not look like it is still working.
             crate::orchestrator::recover_interrupted_runs(store);
             let orch = ExternalAgentOrchestrator::new();
-            let runs = orch.list_runs_for_conversation(store, conv.as_deref());
+            let runs = orch.list_runs(store, RunScope { conversation: conv.as_deref(), workspace: None }, crate::tui::i18n::TuiLocale::detect());
             if out_json {
                 println!("{}", json!({ "runs": runs, "count": runs.len() }));
             } else if runs.is_empty() {
                 println!("{}", say("No runs of external agents yet."));
             } else {
                 let mut rows = Vec::new();
+                let state = |record: &serde_json::Value| text(if for_programs() { &record["status"] } else { &record["view"]["status"] }, "");
                 for entry in &runs {
-                    rows.push(vec![text(&entry["run"]["id"], ""), run_status(text(&entry["run"]["status"], "")), String::new(), text(&entry["run"]["title"], "")]);
+                    rows.push(vec![text(&entry["run"]["id"], ""), state(&entry["run"]), String::new(), text(&entry["run"]["title"], "")]);
                     for item in entry["work_items"].as_array().into_iter().flatten() {
-                        rows.push(vec![format!("  {}", text(&item["id"], "")), run_status(text(&item["status"], "")), text(&item["backend"], ""), text(&item["title"], "")]);
+                        rows.push(vec![format!("  {}", text(&item["id"], "")), state(item), text(&item["backend"], ""), text(&item["title"], "")]);
                     }
                 }
                 table(&["ID", "STATUS", "BACKEND", "NAME"], &rows);
@@ -297,7 +298,7 @@ pub(super) fn handle_agent_cmd(
                 if !out_json {
                     for item in items.iter().filter(|item| &item.id == work_id) {
                         let tool = item.state.active_tool.as_deref().map(|tool| format!(" · {tool}")).unwrap_or_default();
-                        let line = format!("{}{tool}", run_status(text(&json!(item.status), "")));
+                        let line = format!("{}{tool}", crate::orchestrator::view::item_status(item.status, crate::tui::i18n::TuiLocale::detect()));
                         if line != shown { println!("{}", crate::tui::strip_untrusted_terminal_escapes(&line)); shown = line; }
                     }
                 }
@@ -326,14 +327,4 @@ pub(super) fn handle_agent_cmd(
             "unknown {cmd_alias} subcommand '{other}'. Run 'nola {cmd_alias} --help' for usage."
         )),
     }
-}
-
-fn run_status(status: String) -> String {
-    let word = match status.as_str() {
-        "queued" => "queued", "waiting_quota" => "waiting for quota", "running" => "running", "verifying" => "checking",
-        "ready_to_merge" => "ready to merge", "completed" => "completed", "merged" => "merged", "discarded" => "discarded",
-        "failed" => "failed", "partial_failed" => "partly failed", "cancelled" => "cancelled",
-        _ => return status,
-    };
-    say(word).to_owned()
 }

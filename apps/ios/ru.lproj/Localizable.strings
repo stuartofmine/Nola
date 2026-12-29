@@ -3141,12 +3141,6 @@
 "hub.upcomingPlans" = "Ближайшие задачи";
 "hub.justNow" = "Сейчас";
 "hub.yesterday" = "Вчера";
-"hub.action.merge_branch" = "Одобрить и объединить";
-"hub.action.discard_branch" = "Удалить";
-"hub.action.mark_read" = "Прочитано";
-"hub.action.approve" = "Разрешить";
-"hub.action.deny" = "Отклонить";
-"hub.action.open" = "Открыть";
 
 "model.setup.step_provider" = "Выберите провайдера";
 "model.setup.step_credentials" = "Доступ";

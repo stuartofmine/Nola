@@ -2915,12 +2915,6 @@
 "hub.upcomingPlans" = "即將執行的排程";
 "hub.justNow" = "剛剛";
 "hub.yesterday" = "昨天";
-"hub.action.merge_branch" = "核准合併";
-"hub.action.discard_branch" = "捨棄";
-"hub.action.mark_read" = "標為已讀";
-"hub.action.approve" = "允許";
-"hub.action.deny" = "拒絕";
-"hub.action.open" = "開啟對話";
 
 "model.setup.step_provider" = "選擇服務商";
 "model.setup.step_credentials" = "介面與金鑰";

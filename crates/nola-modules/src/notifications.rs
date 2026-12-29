@@ -60,6 +60,13 @@ pub enum NotificationKind {
     AutomationCompleted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationPage {
+    Conversation,
+    Review,
+}
+
 impl NotificationKind {
     pub const ALL: [NotificationKind; 10] = [
         NotificationKind::ApprovalRequired,
@@ -85,6 +92,14 @@ impl NotificationKind {
             | Self::AutomationFailed
             | Self::AutomationCompleted => NotificationTier::Actionable,
             Self::LongTurnCompleted | Self::OrchestrationCompleted => NotificationTier::Digest,
+        }
+    }
+
+    /// The page that shows what the notification is about.
+    pub fn opens(self) -> NotificationPage {
+        match self {
+            Self::OrchestrationReadyToMerge | Self::OrchestrationFailed | Self::OrchestrationCompleted => NotificationPage::Review,
+            _ => NotificationPage::Conversation,
         }
     }
 }
@@ -282,6 +297,7 @@ pub struct RenderedNotification {
     pub conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    pub opens: NotificationPage,
     pub count: u32,
     pub title: String,
     pub body: String,
@@ -532,50 +548,50 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::OrchestrationReadyToMerge, false) => (
             [
-                "代理分支已就绪，等待合并审阅",
-                "代理分支已就緒，等待合併審閱",
-                "Agent branch ready for review & merge",
-                "エージェントのブランチがマージ準備完了",
-                "에이전트 브랜치가 병합 검토 준비 완료됨",
-                "Agent-Branch bereit zur Prüfung",
-                "Rama de agente lista para revisar y fusionar",
-                "Branche d’agent prête à être fusionnée",
-                "Ветка агента готова к проверке и слиянию",
+                "协作成果待合并",
+                "協作成果待合併",
+                "Delegated work is ready to merge",
+                "委任したタスクがマージ待ちです",
+                "위임한 작업이 병합을 기다립니다",
+                "Delegierte Aufgabe bereit zum Zusammenführen",
+                "Trabajo delegado listo para fusionar",
+                "Travail délégué prêt à fusionner",
+                "Порученная задача готова к слиянию",
             ],
             [
-                "请在工作区查看「{title}」的改动，再决定是否合并。",
-                "請在工作區查看「{title}」的變更，再決定是否合併。",
-                "Review the changes for “{title}” in the workspace before merging.",
-                "マージする前に、ワークスペースで「{title}」の変更内容を確認してください。",
-                "병합하기 전에 작업 공간에서 ‘{title}’의 변경 사항을 검토하세요.",
-                "Prüfe vor dem Zusammenführen die Änderungen für „{title}“ im Arbeitsbereich.",
-                "Revisa los cambios de «{title}» en el espacio de trabajo antes de fusionarlos.",
-                "Examinez les modifications de « {title} » dans l’espace de travail avant de les fusionner.",
-                "Перед слиянием проверьте изменения для «{title}» в рабочей области.",
+                "「{title}」：{detail}",
+                "「{title}」：{detail}",
+                "“{title}”: {detail}",
+                "「{title}」：{detail}",
+                "‘{title}’: {detail}",
+                "„{title}“: {detail}",
+                "«{title}»: {detail}",
+                "« {title} » : {detail}",
+                "«{title}»: {detail}",
             ],
         ),
         (NotificationKind::OrchestrationReadyToMerge, true) => (
             [
-                "{count} 个代理分支已就绪，等待合并审阅",
-                "{count} 個代理分支已就緒，等待合併審閱",
-                "{count} agent branches ready for review",
-                "{count} 件のエージェントブランチがマージ待ち",
-                "병합 검토 대기 중인 에이전트 브랜치 {count}개",
-                "{count} Agent-Branches bereit zur Prüfung",
-                "{count} ramas de agente listas para revisar",
-                "{count} branches d’agent prêtes à être fusionnées",
-                "Готовы к слиянию ветки агентов: {count}",
+                "{count} 项协作成果待合并",
+                "{count} 項協作成果待合併",
+                "{count} delegated results are ready to merge",
+                "委任したタスク {count} 件がマージ待ちです",
+                "위임한 작업 {count}건이 병합을 기다립니다",
+                "{count} delegierte Aufgaben bereit zum Zusammenführen",
+                "{count} trabajos delegados listos para fusionar",
+                "{count} travaux délégués prêts à fusionner",
+                "Порученные задачи готовы к слиянию: {count}",
             ],
             [
-                "「{title}」已有 {count} 个任务项通过验证，请打开工作区审阅合并。",
-                "「{title}」已有 {count} 個任務項通過驗證，請開啟工作區審閱合併。",
-                "\"{title}\" has {count} verified work items ready to merge.",
-                "「{title}」で {count} 件のタスクが検証済みです。レビュー画面で確認してください。",
-                "\"{title}\"에서 {count}개 작업이 검증되었습니다. 작업 공간 검토에서 병합하세요.",
-                "„{title}“ hat {count} geprüfte Aufgaben bereit zum Zusammenführen.",
-                "«{title}» tiene {count} tareas verificadas listas para fusionar.",
-                "« {title} » compte {count} tâches vérifiées prêtes à fusionner.",
-                "В «{title}» проверено и готово к слиянию задач: {count}.",
+                "请查看「{title}」的改动，再决定是否合并。",
+                "請檢視「{title}」的變更，再決定是否合併。",
+                "Review the changes of “{title}” before merging them.",
+                "マージする前に「{title}」の変更内容を確認してください。",
+                "병합하기 전에 ‘{title}’의 변경 내용을 확인하세요.",
+                "Prüfe die Änderungen von „{title}“, bevor du sie zusammenführst.",
+                "Revisa los cambios de «{title}» antes de fusionarlos.",
+                "Examinez les modifications de « {title} » avant de les fusionner.",
+                "Перед слиянием проверьте изменения в «{title}».",
             ],
         ),
         (NotificationKind::RunFailed, false) => (
@@ -628,26 +644,26 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::OrchestrationFailed, _) => (
             [
-                "多代理编排任务失败",
-                "多代理編排任務失敗",
-                "Multi-agent orchestration failed",
-                "マルチエージェント実行が失敗しました",
-                "멀티 에이전트 오케스트레이션 실패",
-                "Multi-Agent-Orchestrierung fehlgeschlagen",
-                "Error en la orquestación multiagente",
-                "Échec de l’orchestration multi-agents",
-                "Сбой оркестрации мультиагентов",
+                "协作任务失败",
+                "協作任務失敗",
+                "Delegated work failed",
+                "委任したタスクが失敗しました",
+                "위임한 작업이 실패했습니다",
+                "Delegierte Aufgabe fehlgeschlagen",
+                "Falló un trabajo delegado",
+                "Échec d’un travail délégué",
+                "Порученная задача не выполнена",
             ],
             [
-                "「{title}」存在失败的工作项：{detail}",
-                "「{title}」存在失敗的工作項：{detail}",
-                "\"{title}\" has failed work items: {detail}",
-                "「{title}」に失敗した作業項目があります：{detail}",
-                "\"{title}\"에 실패한 작업 항목이 있습니다: {detail}",
-                "„{title}“ enthält fehlgeschlagene Arbeitselemente: {detail}",
-                "«{title}» tiene elementos con error: {detail}",
-                "« {title} » comporte des tâches en échec : {detail}",
-                "В «{title}» есть неудачные задачи: {detail}",
+                "「{title}」：{detail}",
+                "「{title}」：{detail}",
+                "“{title}”: {detail}",
+                "「{title}」：{detail}",
+                "‘{title}’: {detail}",
+                "„{title}“: {detail}",
+                "«{title}»: {detail}",
+                "« {title} » : {detail}",
+                "«{title}»: {detail}",
             ],
         ),
         (NotificationKind::AutomationFailed, _) => (
@@ -724,26 +740,26 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         ),
         (NotificationKind::OrchestrationCompleted, _) => (
             [
-                "多代理编排全部完成",
-                "多代理編排全部完成",
-                "Multi-agent orchestration completed",
-                "マルチエージェント実行がすべて完了しました",
-                "멀티 에이전트 오케스트레이션 완료",
-                "Multi-Agent-Orchestrierung abgeschlossen",
-                "Orquestación multiagente completada",
-                "Orchestration multi-agents terminée",
-                "Оркестрация мультиагентов завершена",
+                "协作任务已完成",
+                "協作任務已完成",
+                "Delegated work is finished",
+                "委任したタスクが完了しました",
+                "위임한 작업이 완료되었습니다",
+                "Delegierte Aufgaben abgeschlossen",
+                "Trabajo delegado terminado",
+                "Travail délégué terminé",
+                "Порученные задачи выполнены",
             ],
             [
-                "「{title}」的所有编排工作项已全部完成。",
-                "「{title}」的所有編排工作項已全部完成。",
-                "All orchestrated work items in \"{title}\" are complete.",
-                "「{title}」のすべての作業項目が完了しました。",
-                "\"{title}\"의 모든 오케스트레이션 작업이 완료되었습니다.",
-                "Alle Arbeitselemente in „{title}“ sind abgeschlossen.",
-                "Todas las tareas de «{title}» han finalizado.",
+                "「{title}」的任务已全部完成。",
+                "「{title}」的任務已全部完成。",
+                "Everything in “{title}” is done.",
+                "「{title}」のタスクがすべて完了しました。",
+                "‘{title}’의 작업이 모두 끝났습니다.",
+                "Alle Aufgaben in „{title}“ sind erledigt.",
+                "Todas las tareas de «{title}» han terminado.",
                 "Toutes les tâches de « {title} » sont terminées.",
-                "Все задачи оркестрации в «{title}» завершены.",
+                "Все задачи в «{title}» выполнены.",
             ],
         ),
         (NotificationKind::AutomationCompleted, false) => (
@@ -804,6 +820,7 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
         collapse_key: record.collapse_key.clone(),
         conversation_id: record.conversation_id.clone(),
         run_id: record.run_id.clone(),
+        opens: record.kind.opens(),
         count,
         title: subst(pick9(title_tpl, locale), subject, count, detail),
         body: subst(pick9(body_tpl, locale), subject, count, detail),
@@ -910,8 +927,8 @@ fn dispatch_in_tx(
         });
     }
 
-    // Short turns below threshold are silent and never clutter the inbox.
-    if candidate.kind == NotificationKind::LongTurnCompleted {
+    // Short work is silent and never clutters the inbox.
+    if matches!(candidate.kind, NotificationKind::LongTurnCompleted | NotificationKind::OrchestrationCompleted) {
         if let Some(dur) = candidate.duration_secs {
             if dur < prefs.long_task_threshold_secs {
                 return Ok(NotificationDispatchDecision {
@@ -1121,6 +1138,39 @@ pub fn mark_notifications_read(
         }
         Ok(updated)
     })
+}
+
+/// Bring an unread notification in line with what is still open: the names of the
+/// open subjects, newest last. Without any it needs nobody's attention anymore.
+pub fn settle_notification(store: &Store, kind: NotificationKind, collapse_key: &str, open: &[&str]) -> Result<(), StoreError> {
+    let current = |r: &NotificationRecord| !r.is_read && r.kind == kind && r.collapse_key == collapse_key;
+    let settled = |mut r: NotificationRecord| {
+        match open.last() {
+            Some(name) => {
+                r.count = open.len() as u32;
+                let known = r.params.get("detail").is_some_and(|shown| open.contains(&shown.as_str()));
+                if !known { r.params.insert("detail".into(), (*name).to_owned()); }
+            }
+            None => r.is_read = true,
+        }
+        r
+    };
+    // Most changes concern no notification, so look before taking the write lock.
+    let stale = |r: &NotificationRecord| current(r) && settled(r.clone()) != *r;
+    if !store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.iter().any(stale) { return Ok(()); }
+    store.with_write_tx(|store| {
+        for record in store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.into_iter().filter(stale) {
+            let record = settled(record);
+            store.put_module_record(KIND_NOTIFICATION_ITEM, &record.id, &record)?;
+        }
+        Ok(())
+    })
+}
+
+/// The scopes with an unread notification of this kind.
+pub fn unread_notification_scopes(store: &Store, kind: NotificationKind) -> Result<Vec<String>, StoreError> {
+    Ok(store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?.into_iter()
+        .filter(|r| !r.is_read && r.kind == kind).map(|r| r.collapse_key).collect())
 }
 
 pub fn delete_notification(store: &Store, id: &str) -> Result<bool, StoreError> {
