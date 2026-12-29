@@ -2935,6 +2935,11 @@ internal fun ChatTranscript(
     var folded by remember(answered) { mutableStateOf(answered == null) }
     LaunchedEffect(answered) { delay(600); folded = true }
 
+    // A reply that already has text when the chat opens was read before. It does not fade in again.
+    val readBefore = remember(owner) {
+        state.activeAssistantMessage()?.takeIf { it.text.isNotBlank() }?.id ?: state.revealResponseId
+    }
+
     // The view moves with a reply, and for a moment after it for the sources and actions below.
     val live = state.processingState.isGenerating || state.activeResponseId != null
     var moves by remember(listState) { mutableStateOf(false) }
@@ -3183,6 +3188,7 @@ internal fun ChatTranscript(
                         modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
                         isActiveResponse = isActiveResponse,
                         revealOnFirstComposition = isActiveResponse || message.id == state.revealResponseId,
+                        replyEntrance = Modifier.takeIf { message.id == readBefore },
                         isStreaming = isActiveResponse && state.processingState.isGenerating,
                         isRetryingModel = isActiveResponse && state.traceProjection.phase == "model_retry",
                         isCompactingContext = isActiveResponse && state.traceProjection.phase == "compacting",

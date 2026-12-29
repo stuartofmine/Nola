@@ -2752,11 +2752,16 @@ class ChatViewModel @Inject constructor(
                         else -> ProcessingState.BuildingContext
                     }
                     val base = if (it.conversationId == convId) it else it.newConversationPresentation(defaultPermissionMode)
+                    // The computer keeps the text of its chats. What was read before stays on the
+                    // page until the computer answers. A chat taken over again starts from its answer.
+                    val keepsShown = remoteBacked && messages.isEmpty() && base.messages.isNotEmpty() &&
+                        base.executionHostBinding == conv.executionHostBinding && !continuity.owns(convId)
                     base.copy(
                         conversationId = convId, coreTaskProjection = localTasks ?: AgentCoreTaskProjection(), taskChildOwner = childOwner,
                         expertContextOwner = conv.agentRoomOwner, expertContextParentId = prepared.expertParent,
                         agentPermissionRequest = null, agentPermissionAction = null, unknownEffectRecovery = null, resolvingUnknownEffects = false,
-                        messages = messages, historyBeforeOrdinal = window.beforeOrdinal, historyEventSequence = window.eventSequence, hasMoreHistory = window.hasMore,
+                        messages = if (keepsShown) base.messages else messages,
+                        historyBeforeOrdinal = window.beforeOrdinal, historyEventSequence = window.eventSequence, hasMoreHistory = window.hasMore,
                         compactionSourceTargetId = null, compactionSourceStatus = CompactionSourceStatus.Idle,
                         activeTurnId = window.projection.activeRun?.runId, journalResponse = restoredLiveMessage,
                         activeResponseId = restoredLiveMessage?.id, activeResponseStartedAt = restoredLiveMessage?.createdAt,

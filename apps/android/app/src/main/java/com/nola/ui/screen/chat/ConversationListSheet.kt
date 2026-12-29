@@ -505,7 +505,7 @@ private fun ConversationListRow(
 ) {
     LaunchedEffect(conv.id, conv.lastActiveAt, conv.executionHostBinding) { onLoadPreview(conv) }
     val displayedTitle = ConversationTitlePresentationPolicy.displayTitle(conv.title, conv.id, stringResource(R.string.chat_new_chat))
-    val isBusy = live?.processingState?.blocksInput == true
+    val isBusy = live?.processingState?.blocksInput == true && !live.isReadingHistory
     val gutter = nolaPageGutter()
     val marker = MaterialTheme.colorScheme.onSurface
     val loadingLabel = if (loading) stringResource(R.string.chat_loading_conversation) else null

@@ -256,6 +256,10 @@ data class ChatUiState(
 
     val isWaitingForUser: Boolean
         get() = agentPermissionRequest != null || hostPermissionQueue.isNotEmpty() || userQuestionQueue.isNotEmpty()
+    /** The chat of a paired computer is being read. Nothing was asked and no reply has started. */
+    val isReadingHistory: Boolean
+        get() = processingState == ProcessingState.BuildingContext && activeResponseId == null && activeTurnId == null &&
+            messages.lastOrNull()?.role != ChatRole.user
 }
 
 enum class CompactionSourceStatus { Idle, Loading, Unavailable, Failed }
