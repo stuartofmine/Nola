@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy, untrack } from 'svelte';
+    import { slide } from 'svelte/transition';
     import { isAbortError } from '../lib/api';
     import { onCoreChange } from '../lib/changes';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -10,6 +11,7 @@
         type DispatchAction, type DispatchActionId, type DispatchDiff, type DispatchItem, type DispatchRun,
     } from '../lib/dispatch';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import { replyMotion } from '../lib/replyMotion';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import WorkspaceDiffTable from './WorkspaceDiffTable.svelte';
 
@@ -176,10 +178,10 @@
                                 {#if view.notice}
                                     <p class="note" data-tone={view.notice.tone} title={view.notice.detail}>{view.notice.text}{#if view.notice.at_ms}<time datetime={new Date(view.notice.at_ms).toISOString()}>{clock(view.notice.at_ms)}</time>{/if}</p>
                                 {:else if item.output_summary && view.tone !== 'active'}
-                                    <p class="summary">{item.output_summary}</p>
+                                    <p class="summary" in:slide={{ duration: replyMotion.handoffMs }}>{item.output_summary}</p>
                                 {/if}
                                 {#if view.actions.length}
-                                    <div class="choices">
+                                    <div class="choices" in:slide={{ duration: replyMotion.handoffMs }}>
                                         {#each view.actions as action (action.id)}
                                             <button type="button" class:primary={action.id === 'merge'} class:quiet={action.id === 'discard'}
                                                 aria-expanded={action.id === 'diff' ? !!diff : action.id === 'continue' ? continuing === item.id : undefined}
