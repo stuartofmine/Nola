@@ -89,13 +89,22 @@ internal class ChatContinuity(
         } ?: throw WebHostStatusException(409, "host_identity_mismatch")
     }
 
-    suspend fun directory(source: ComputerSource, earlierThan: ComputerDirectory? = null): ComputerDirectory = withContext(Dispatchers.IO) {
+    suspend fun directory(
+        source: ComputerSource,
+        earlierThan: ComputerDirectory? = null,
+        retry: Boolean = false,
+    ): ComputerDirectory = withContext(Dispatchers.IO) {
         val host = verifiedHost(source)
         val offset = if (earlierThan == null) 0 else {
             if (source !== earlierThan.source) throw WebHostStatusException(409, "host_identity_mismatch")
             checkNotNull(earlierThan.nextOffset)
         }
-        val page = api.computerConversations(host, offset, expectedEpoch = earlierThan?.storeEpoch)
+        val page = com.nola.data.remote.api.AndroidHostReadGate.read(
+            baseUrl = host.hostBaseUrl,
+            retry = retry || earlierThan != null,
+        ) {
+            api.computerConversations(host, offset, expectedEpoch = earlierThan?.storeEpoch)
+        }
         verifiedHost(source, host)
         if (earlierThan != null && earlierThan.storeEpoch != page.storeEpoch)
             throw WebHostStatusException(409, "source_store_epoch_mismatch")

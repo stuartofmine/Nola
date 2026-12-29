@@ -267,7 +267,15 @@ struct ChatConversationsList: View {
             let key = IOSConversationOrganizationStore.normalizedKey(for: row.id)
             guard waiting.contains(key), !Task.isCancelled else { continue }
             if !shelf(row).isArchived, !shelf(row).isPinned {
-                guard (try? await setShelf(row, .archived(true))) != nil else { continue }
+                let saved: Void?
+                if let rawURL = row.hostBaseURL, let hostURL = URL(string: rawURL) {
+                    saved = try? await IOSHostReadGate.read(from: hostURL, retry: false) {
+                        try await setShelf(row, .archived(true))
+                    }
+                } else {
+                    saved = try? await setShelf(row, .archived(true))
+                }
+                guard saved != nil else { continue }
                 moved = true
             }
             waiting.remove(key)
@@ -417,14 +425,11 @@ struct ChatConversationsList: View {
         .task {
             await refresh(automatic: true)
             await moveLocalArchiveToCore()
-            await refreshHostDirectory()
-        }
-        .onAppear {
-            Task { await refreshHostDirectory() }
+            await refreshHostDirectory(retry: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: ModelSelectionManager.webHostCredentialsChanged).receive(on: RunLoop.main)) { _ in
             userPinnedHostProfileID = nil
-            Task { await refreshHostDirectory() }
+            Task { await refreshHostDirectory(retry: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRenamed).receive(on: RunLoop.main)) { _ in
             Task { await refresh(automatic: true) }
@@ -438,11 +443,11 @@ struct ChatConversationsList: View {
             if conversations.contains(where: { $0.hostBaseURL != nil }) {
                 Task { await refresh(automatic: true) }
             }
-            Task { await refreshHostDirectory() }
+            Task { await refreshHostDirectory(retry: false) }
         }
         .refreshable {
             await refresh(forcePreviews: true)
-            await refreshHostDirectory()
+            await refreshHostDirectory(retry: true)
         }
         .task(id: SearchIndexIdentity(active: !query.isEmpty, revision: previewRefreshRevision)) {
             guard !query.isEmpty else { return }
@@ -499,7 +504,7 @@ struct ChatConversationsList: View {
                         .font(.subheadline)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button(copy("retry")) { Task { await refreshHostDirectory() } }
+                    Button(copy("retry")) { Task { await refreshHostDirectory(retry: true) } }
                         .font(.subheadline.weight(.medium))
                         .buttonStyle(.borderless)
                         .disabled(hostDirectoryLoading)
@@ -672,7 +677,7 @@ struct ChatConversationsList: View {
         .accessibilityIdentifier("chat.handoff.select." + row.id)
     }
 
-    private func refreshHostDirectory(earlier: Bool = false) async {
+    private func refreshHostDirectory(earlier: Bool = false, retry: Bool = false) async {
         guard !hostDirectoryLoading else { return }
         let profiles = AppleContinuityHost.directoryProfiles()
         hostProfiles = profiles
@@ -697,7 +702,9 @@ struct ChatConversationsList: View {
                 chosen = try .active()
             }
             let baseCatalog = (earlier && activeContinuityHost?.hostID == chosen.hostID) ? hostCatalog : AppleHostChatDirectory()
-            let next = try await baseCatalog.loading(chosen, earlier: earlier)
+            let next = try await IOSHostReadGate.read(from: chosen.endpoint.baseURL, retry: retry || earlier) {
+                try await baseCatalog.loading(chosen, earlier: earlier)
+            }
             guard !Task.isCancelled else { return }
             activeContinuityHost = chosen
             let savedName = profiles.first(where: { $0.hostID == chosen.hostID })?.computerName.trimmingCharacters(in: .whitespacesAndNewlines)

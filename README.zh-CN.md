@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/demos/nola-mark.svg" alt="Nola" width="76" height="76" />
+<img src="docs/demos/nola-app-icon.png" alt="Nola 应用图标" width="84" height="84" />
 
 # Nola
 
@@ -8,6 +8,7 @@
 *一套权威 Rust 核心，原生驱动 macOS、iOS、Android、Windows、Linux、Web、CLI 与 TUI。*
 
 <p>
+  <a href="https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite"><img src="https://img.shields.io/badge/Harness%20Leaderboard%20Lite-%233%20%C2%B7%2066.9%25%20(Top%20Tier)-FFD21E?logo=huggingface&logoColor=000&labelColor=111827" alt="Harness Leaderboard Lite #3 · 66.9%" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only 协议" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="最新版本" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 核心" />
@@ -29,6 +30,7 @@
 </p>
 
 <p>
+  <a href="#权威评测--harness-leaderboard-lite">评测成绩</a> ·
   <a href="#王牌功能实录">王牌功能演示</a> ·
   <a href="#核心能力全景">能力矩阵</a> ·
   <a href="#快速入门">快速入门</a> ·
@@ -55,20 +57,35 @@
 
 ---
 
+## 权威评测 — Harness Leaderboard (Lite)
+
+Nola 的单一静态二进制 Rust 代理运行时（`nola run --json --atif-trajectory`）已在 Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) 完成独立第三方盲测：在固定开源模型权重与推理档位、断网隔离（`network_policy: deny`）条件下，横跨 **Terminal-Bench 2.1**（87 题）与 **DeepSWE v1.1**（50 题）共 **137 道真实软件工程任务（411 轮评测）**。源码审计与原生 ATIF-v1.7 轨迹已在 [**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola) 公开可查。
+
+- **总榜第 3 名（综合通过率 `66.9%`，95% 置信区间 `62.0%–72.1%`）** — 在全部 30 个受测编程代理框架中**统计并列第一梯队（Tied for 1st）**，同题库表现领先 **OpenCode**（`66.8%`）、**Oppi**（`66.0%`）与 **Grok Build**（`65.3%`）等参考基线。
+- 搭配 `DeepSeek-V4.1-Flash (low)` 时，**DeepSWE v1.1 通过率达 `80.0%`（`40/50`）**，综合通过率 **`77.4%`**，单次任务均摊成本仅 **$0.051**。
+
+| 评测切片（固定开源模型 · 137 题同集对比） | Terminal-Bench 2.1 (87) | DeepSWE v1.1 (50) | 综合通过率 | 备注 |
+| --- | :---: | :---: | :---: | --- |
+| **Nola — 三模型综合（411 Trials）** | **67.8%** | **66.0%** | **66.9%** | **总榜 #3 · 第一梯队**（[查看实时榜单](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite)） |
+| ↳ `DeepSeek-V4.1-Flash`（`low` 推理档） | 74.7% (`65/87`) | **80.0%** (`40/50`) | **77.4%** | 单题均耗 $0.051 |
+| ↳ `GLM-5.3-Flash`（`low` 推理档） | 66.7% (`58/87`) | 64.0% (`32/50`) | **65.3%** | 单题均耗 $0.079 |
+| ↳ `Inkling 2 Mini`（`max` 推理档） | 62.1% (`54/87`) | 54.0% (`27/50`) | **58.0%** | 原生输出 ATIF-v1.7 审计轨迹 |
+| *同题库参考基线*：**OpenCode** | 64.5% | 69.1% | 66.8% | 总榜 #4 |
+| *同题库参考基线*：**Oppi**（Hugging Face） | 69.3% | 62.7% | 66.0% | 总榜 #5 |
+| *同题库参考基线*：**Grok Build** | 65.4% | 65.1% | 65.3% | 总榜 #7 |
+
+---
+
 ## 王牌功能实录
 
-> 以下 5 组高清视频（`.mp4`）与动态 GIF（`.gif`）均基于真实运行的 `nola` Host 与客户端界面现场录制。点击任意动图或下方链接即可观看完整高清 MP4 视频。
+> 以下 5 组演示均为基于真实 `nola` Host 与客户端现场录制、帧间差分优化的 **1280×800 高清 GIF**，无需加载重型视频文件即可在 GitHub 页面内极速高清播放。
 
 ### 1. 工作区深度推理、实时 Mermaid 图表与可审计工具轨迹
 
 Nola 在权威 Rust 权限策略下读取真实工作区文件，以平顺不跳动的阅读锚定流式输出 Markdown、实时渲染可交互 **Mermaid 架构图**、结构化对比表与语法高亮代码块，所有工具调用与入参出参随时可展开核验。
 
 <p align="center">
-  <a href="docs/demos/flagship-1-workspace-reasoning.mp4">
-    <img src="docs/demos/flagship-1-workspace-reasoning.gif" alt="Nola 工作区推理实录：read_file 工具轨迹、实时 Mermaid 架构图、表格与代码块" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="docs/demos/flagship-1-workspace-reasoning.mp4">观看高清视频 (MP4)</a> · 🖼️ <a href="docs/demos/flagship-1-workspace-reasoning.gif">查看动图 (GIF)</a></sub>
+  <img src="docs/demos/flagship-1-workspace-reasoning.gif" alt="Nola 工作区推理实录：read_file 工具轨迹、实时 Mermaid 架构图、表格与代码块" width="100%" />
 </p>
 
 ### 2. 统一模型中心、端侧 MLX/llama.cpp 与 10 大外部编程代理
@@ -76,11 +93,7 @@ Nola 在权威 Rust 权限策略下读取真实工作区文件，以平顺不跳
 在一个界面内无缝切换 **18+ API 提供方**、按本机硬件自动推荐的 **本地模型（MLX / llama.cpp）**，以及 **10 大外部编程 CLI 代理**（`Codex`、`Claude Code`、`Antigravity CLI`、`OpenCode`、`DeepSeek Harness`、`Cursor Agent`、`Kimi Code`、`Qwen Code`、`GitHub Copilot CLI`、`Goose`），支持交互式 PTY 终端接管，并通过 `nola mcp-serve` 让外部代理直接复用 Nola 的 MCP、浏览器与桌面工具。
 
 <p align="center">
-  <a href="docs/demos/flagship-2-models-and-external-agents.mp4">
-    <img src="docs/demos/flagship-2-models-and-external-agents.gif" alt="Nola 模型中心：API 模型、本地 MLX/llama.cpp 与 10 大外部编程 CLI 代理" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="docs/demos/flagship-2-models-and-external-agents.mp4">观看高清视频 (MP4)</a> · 🖼️ <a href="docs/demos/flagship-2-models-and-external-agents.gif">查看动图 (GIF)</a></sub>
+  <img src="docs/demos/flagship-2-models-and-external-agents.gif" alt="Nola 模型中心：API 模型、本地 MLX/llama.cpp 与 10 大外部编程 CLI 代理" width="100%" />
 </p>
 
 ### 3. 长期 Bot（`soul.md` / `memory.md` / `agents.md`）与临时 `@专家` 协同
@@ -88,11 +101,7 @@ Nola 在权威 Rust 权限策略下读取真实工作区文件，以平顺不跳
 **Bot** 是长期驻留的专属数字同事，各自拥有独立工作区（`soul.md`、`memory.md`、`agents.md`）、头像、绑定模型及宿主机「允许移动端访问」开关；**`@专家`** 则可在任意会话输入框内一键点名，以独立上下文完成代码审查与方案评估。
 
 <p align="center">
-  <a href="docs/demos/flagship-3-bots-and-experts.mp4">
-    <img src="docs/demos/flagship-3-bots-and-experts.gif" alt="Nola Bot 工作台编辑 soul.md 与 memory.md、Bot 专属会话与 @专家 临时协同" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="docs/demos/flagship-3-bots-and-experts.mp4">观看高清视频 (MP4)</a> · 🖼️ <a href="docs/demos/flagship-3-bots-and-experts.gif">查看动图 (GIF)</a></sub>
+  <img src="docs/demos/flagship-3-bots-and-experts.gif" alt="Nola Bot 工作台编辑 soul.md 与 memory.md、Bot 专属会话与 @专家 临时协同" width="100%" />
 </p>
 
 ### 4. 跨设备宿主机配对、Tailcat P2P 隧道与原生移动端体验
@@ -100,11 +109,9 @@ Nola 在权威 Rust 权限策略下读取真实工作区文件，以平顺不跳
 用手机发指令时，电脑上的 Nola 使用电脑的模型、工具和工作区执行任务，操作范围受电脑的权限设置约束。在 Mac 上打开「连接 → 让其他设备控制本机」即可开启共享。想从这台 Mac 向另一台电脑发指令，选「控制其他设备」。
 
 <p align="center">
-  <a href="docs/demos/flagship-4-cross-device-mobile.mp4">
-    <img src="docs/demos/flagship-4-cross-device-mobile.gif" alt="Nola 桌面宿主机到纯黑 OLED 深色与浅色移动端跨设备体验" width="100%" />
-  </a>
+  <img src="docs/demos/flagship-4-cross-device-mobile.gif" alt="Nola 桌面宿主机到纯黑 OLED 深色与浅色移动端跨设备体验" width="100%" />
   <br />
-  <sub>🎬 <a href="docs/demos/flagship-4-cross-device-mobile.mp4">观看高清视频 (MP4)</a> · 🖼️ <a href="docs/demos/flagship-4-cross-device-mobile.gif">查看动图 (GIF)</a> · 🖥️ <a href="docs/demos/mac-host.gif">Mac 共享宿主机演示</a></sub>
+  <sub>🖥️ <a href="docs/demos/mac-host.gif">Mac 共享宿主机动图演示</a></sub>
 </p>
 
 ### 5. Skills、MCP、自定义工具集、自动化与浏览器/桌面控制
@@ -112,11 +119,9 @@ Nola 在权威 Rust 权限策略下读取真实工作区文件，以平顺不跳
 支持一键从 GitHub 安装 **Skills**、接入 **MCP** 服务（stdio / HTTP / SSE 与 OAuth 2.1 / PKCE）、用 **工具集（Toolsets）** 收敛权限边界、配置定时 **自动化** 与即时通讯渠道（Telegram / 飞书 / 微信），并支持托管/已登录 Chrome 浏览器及原生桌面操作。
 
 <p align="center">
-  <a href="docs/demos/flagship-5-a2ui-skills-automations.mp4">
-    <img src="docs/demos/flagship-5-a2ui-skills-automations.gif" alt="Nola 技能中心、MCP、自定义工具集、自动化与 9 语言设置" width="100%" />
-  </a>
+  <img src="docs/demos/flagship-5-a2ui-skills-automations.gif" alt="Nola 技能中心、MCP、自定义工具集、自动化与 9 语言设置" width="100%" />
   <br />
-  <sub>🎬 <a href="docs/demos/flagship-5-a2ui-skills-automations.mp4">观看高清视频 (MP4)</a> · 🖼️ <a href="docs/demos/flagship-5-a2ui-skills-automations.gif">查看动图 (GIF)</a> · 🌐 <a href="docs/demos/browser.gif">浏览器自动化实录</a> · 🖱️ <a href="docs/demos/desktop.gif">桌面控制实录</a></sub>
+  <sub>🌐 <a href="docs/demos/browser.gif">浏览器自动化动图</a> · 🖱️ <a href="docs/demos/desktop.gif">桌面控制动图</a></sub>
 </p>
 
 ---

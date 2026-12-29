@@ -276,6 +276,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     static let writeStatusChanged = Notification.Name("ConversationDraftRepository.writeStatusChanged")
     private var failedWrites: Set<ConversationComposerDraftStore.Owner> = []
     private static var disk: DispatchQueue { AppleDraftStorage.queue }
+    private static let diskMutex = NSRecursiveLock()
     private struct AttachmentReference: Codable {
         let id: UUID
         let sha256: String
@@ -335,7 +336,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
         try parent.setResourceValues(values)
     }
     private func locked<T>(_ body: () throws -> T) throws -> T { try AppleDraftStorage.withDirectoryLock(at: root, lockError: CocoaError(.fileWriteUnknown), body) }
-    private func diskLocked<T>(_ body: () throws -> T) throws -> T { try Self.disk.sync { try locked(body) } }
+    private func diskLocked<T>(_ body: () throws -> T) throws -> T { try Self.diskMutex.withLock { try locked(body) } }
     private func manifest(_ owner: ConversationComposerDraftStore.Owner) throws -> Manifest? {
         let url = folder(owner).appendingPathComponent("manifest.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
@@ -352,7 +353,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
             return edit
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
-    func pendingEdit(_ conversation: UUID) throws -> AppleMessageEditSubmission? { try Self.disk.sync { try readEdit(conversation) } }
+    func pendingEdit(_ conversation: UUID) throws -> AppleMessageEditSubmission? { try Self.diskMutex.withLock { try readEdit(conversation) } }
     func retainEdit(_ edit: AppleMessageEditSubmission, for conversation: UUID) throws {
         guard UUID(uuidString: edit.sourceConversationID) == conversation else { throw Failure.conflict }
         try diskLocked {
@@ -386,7 +387,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     }
     func commitSubmission(_ ticket: ConversationDraftSubmissionTicket) throws {
         fencePendingSave(for: ticket.sourceOwner)
-        try Self.disk.sync {
+        try Self.diskMutex.withLock {
             let pendingSync: Manifest? = try locked {
                 let url = submissionURL(ticket.userMessageID)
                 guard FileManager.default.fileExists(atPath: url.path) else { return nil }
@@ -448,7 +449,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     }
     func load(_ owner: ConversationComposerDraftStore.Owner) throws -> ConversationComposerDraftStore.Draft? {
         fencePendingSave(for: owner)
-        return try Self.disk.sync {
+        return try Self.diskMutex.withLock {
             guard let loaded = try locked({ try loadFromDisk(owner) }) else {
                 if case .conversation(let id) = owner,
                    let snap = try runtime?().conversationRuntimeSnapshot(conversationID: id.uuidString),
@@ -494,13 +495,15 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     func save(_ draft: ConversationComposerDraftStore.Draft, owner: ConversationComposerDraftStore.Owner) throws {
         coalescer.enqueue(key: owner, value: draft, completion: ()) { batch in
             Self.disk.async { [self, batch] in
-                let (snapshot, _) = coalescer.take(key: owner, batch: batch)
-                do {
-                    if let pendingSync = try locked({ try saveToDisk(snapshot, owner: owner) }) {
-                        try syncDraft(pendingSync, owner: owner)
-                    }
-                    reportWrite(owner, error: nil)
-                } catch { reportWrite(owner, error: error) }
+                Self.diskMutex.withLock {
+                    let (snapshot, _) = coalescer.take(key: owner, batch: batch)
+                    do {
+                        if let pendingSync = try locked({ try saveToDisk(snapshot, owner: owner) }) {
+                            try syncDraft(pendingSync, owner: owner)
+                        }
+                        reportWrite(owner, error: nil)
+                    } catch { reportWrite(owner, error: error) }
+                }
             }
         }
     }
@@ -572,14 +575,14 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     }
     func remove(_ owner: ConversationComposerDraftStore.Owner) throws {
         fencePendingSave(for: owner)
-        try Self.disk.sync {
+        try Self.diskMutex.withLock {
             try locked { try removeFromDisk(owner) }
             clearMirroredDraft(for: owner)
         }
     }
     func removeAll() throws {
         fencePendingSave()
-        try Self.disk.sync {
+        try Self.diskMutex.withLock {
             guard FileManager.default.fileExists(atPath: root.path) else {
                 revisions.removeAll(); cachedAttachments = nil; return
             }
@@ -603,7 +606,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     func movePendingDraft(_ draft: ConversationComposerDraftStore.Draft, from owner: ConversationComposerDraftStore.Owner, to id: UUID) throws {
         let target = ConversationComposerDraftStore.Owner.conversation(id)
         fencePendingSave(for: owner); fencePendingSave(for: target)
-        try Self.disk.sync {
+        try Self.diskMutex.withLock {
             let pendingSync: Manifest? = try locked {
                 guard case .unsent = owner, try manifest(target) == nil else { throw Failure.conflict }
                 try validateRevision(owner)
@@ -616,7 +619,7 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
     }
     func retire(_ owner: ConversationComposerDraftStore.Owner) throws {
         fencePendingSave(for: owner)
-        try Self.disk.sync {
+        try Self.diskMutex.withLock {
             try locked { try validateRevision(owner); try removeFromDisk(owner) }
             clearMirroredDraft(for: owner)
         }

@@ -1246,5 +1246,79 @@ class RealHostComplexScenarioE2ETest {
         assertEquals("contacts", deviceToolEvent.capability)
         assertEquals("conv-lockstep", deviceToolEvent.sessionId)
         assertEquals("Alice", deviceToolEvent.arguments["query"]?.jsonPrimitive?.contentOrNull)
+
+        // 4. Real closed TCP port + ServerSocket verification of AndroidHostReadGate:
+        //    16 concurrent automatic reads against an offline paired Host must coalesce into 1 physical
+        //    TCP attempt and suppress subsequent background polls for 30s, while `retry = true` probes immediately.
+        runBlocking {
+            val closedPort = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val deadBaseUrl = "http://127.0.0.1:$closedPort"
+            val physicalProbes = java.util.concurrent.atomic.AtomicInteger(0)
+            val probeClient = HttpClient(CIO) {
+                install(HttpTimeout) {
+                    connectTimeoutMillis = 1_500
+                    requestTimeoutMillis = 1_500
+                }
+            }
+            try {
+                val refusedCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val jobs = (0 until 16).map {
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        try {
+                            com.nola.data.remote.api.AndroidHostReadGate.read(deadBaseUrl, retry = false) {
+                                physicalProbes.incrementAndGet()
+                                probeClient.request("$deadBaseUrl/api/health") { method = HttpMethod.Get }
+                            }
+                        } catch (t: Throwable) {
+                            if (com.nola.data.remote.api.AndroidHostReadGate.isOfflineException(t)) {
+                                refusedCount.incrementAndGet()
+                            }
+                        }
+                    }
+                }
+                jobs.forEach { it.join() }
+                assertEquals("All 16 automatic callers must receive offline refusal", 16, refusedCount.get())
+                assertEquals("Concurrent automatic callers must coalesce into 1 physical TCP attempt", 1, physicalProbes.get())
+
+                // Subsequent automatic background calls within 30s must short-circuit with 0 physical probes
+                var shortCircuited = false
+                try {
+                    com.nola.data.remote.api.AndroidHostReadGate.read(deadBaseUrl, retry = false) {
+                        physicalProbes.incrementAndGet()
+                        "unexpected"
+                    }
+                } catch (t: java.net.ConnectException) {
+                    shortCircuited = true
+                }
+                assertTrue("Automatic background call during 30s offline window must short-circuit", shortCircuited)
+                assertEquals(1, physicalProbes.get())
+
+                // Manual `retry = true` must immediately execute a fresh probe and transition origin to Ready
+                java.net.ServerSocket(closedPort, 8, java.net.InetAddress.getByName("127.0.0.1")).use { liveSocket ->
+                    val responder = Thread {
+                        runCatching {
+                            liveSocket.soTimeout = 3_000
+                            liveSocket.accept().use { client ->
+                                val out = client.getOutputStream()
+                                val body = "{\"ok\":true}"
+                                val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                                out.write(resp.toByteArray(Charsets.UTF_8))
+                                out.flush()
+                            }
+                        }
+                    }.apply { isDaemon = true; start() }
+
+                    val recoveredStatus = com.nola.data.remote.api.AndroidHostReadGate.read(deadBaseUrl, retry = true) {
+                        physicalProbes.incrementAndGet()
+                        probeClient.request("$deadBaseUrl/api/health") { method = HttpMethod.Get }.status.value
+                    }
+                    responder.join(2_000)
+                    assertEquals(200, recoveredStatus)
+                    assertEquals("Manual retry = true must trigger physical probe #2", 2, physicalProbes.get())
+                }
+            } finally {
+                probeClient.close()
+            }
+        }
     }
 }

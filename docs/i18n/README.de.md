@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../demos/nola-mark.svg" alt="Nola" width="76" height="76" />
+<img src="../demos/nola-app-icon.png" alt="Nola App-Symbol" width="84" height="84" />
 
 # Nola
 
@@ -8,6 +8,7 @@
 *Ein einziger autoritativer Rust-Kern für natives macOS, iOS, Android, Windows, Linux, Web, CLI & TUI.*
 
 <p>
+  <a href="https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite"><img src="https://img.shields.io/badge/Harness%20Leaderboard%20Lite-%233%20%C2%B7%2066.9%25%20(Top%20Tier)-FFD21E?logo=huggingface&logoColor=000&labelColor=111827" alt="Harness Leaderboard Lite #3 · 66.9%" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only Lizenz" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Aktuelle Version" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
@@ -29,7 +30,8 @@
 </p>
 
 <p>
-  <a href="#flaggschiff-funktionen-in-aktion">Demos (Video & GIF)</a> ·
+  <a href="#benchmark--harness-leaderboard-lite">Benchmark</a> ·
+  <a href="#flaggschiff-funktionen-in-aktion">Demos (HD-GIF)</a> ·
   <a href="#funktionsmatrix">Funktionen</a> ·
   <a href="#schnellstart">Schnellstart</a> ·
   <a href="#aus-dem-quellcode-bauen">Build-Anleitung</a> ·
@@ -53,58 +55,51 @@ Cloud-Chat-Apps können nicht sicher auf lokale Repositories oder den Desktop zu
 
 ---
 
+## Benchmark — Harness Leaderboard (Lite)
+
+Nolas einzelnes statisches Rust-Binary (`nola run --json --atif-trajectory`) wurde unabhängig auf dem Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) über **137 reale Software-Engineering-Aufgaben (411 Durchläufe)** aus **Terminal-Bench 2.1** (87) und **DeepSWE v1.1** (50) bei festen Modellgewichten und Netzwerkisolation evaluiert ([**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)):
+
+- **Platz #3 Gesamt (`66.9%`, 95%-KI `62.0%–72.1%`)** — statistisch in der **#1-Spitzengruppe** unter 30 getesteten Agent-Harnesses, vor Referenz-Harnesses wie **OpenCode** (`66.8%`), **Oppi** (`66.0%`) und **Grok Build** (`65.3%`).
+- **`80.0%` (`40/50`) auf DeepSWE v1.1** und **`77.4%` gesamt** mit `DeepSeek-V4.1-Flash (low)` bei nur `$0.051` pro Durchlauf.
+
+---
+
 ## Flaggschiff-Funktionen in Aktion
 
-> Alle Videos (`.mp4`) und GIFs (`.gif`) wurden live mit einem echten `nola`-Host aufgezeichnet. Klicken Sie auf eine Vorschau, um das HD-MP4-Video zu öffnen.
+> Alle Demos wurden live mit einem echten `nola`-Host als differenzoptimierte **1280×800 HD-GIFs** aufgezeichnet — sofortige Wiedergabe ohne schwere Video-Downloads.
 
 ### 1. Workspace-Analyse, Live-Mermaid-Diagramme & nachvollziehbare Tool-Spuren
 
 <p align="center">
-  <a href="../demos/flagship-1-workspace-reasoning.mp4">
-    <img src="../demos/flagship-1-workspace-reasoning.gif" alt="Nola Workspace-Analyse mit Live-Mermaid-Diagramm, Tabelle und Tool-Spuren" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-1-workspace-reasoning.mp4">HD-Video ansehen (MP4)</a> · 🖼️ <a href="../demos/flagship-1-workspace-reasoning.gif">Animiertes GIF</a></sub>
+  <img src="../demos/flagship-1-workspace-reasoning.gif" alt="Nola Workspace-Analyse mit Live-Mermaid-Diagramm, Tabelle und Tool-Spuren" width="100%" />
 </p>
 
 ### 2. Einheitlicher Modell-Hub, lokales MLX/llama.cpp & 10 externe Coding-Agenten
 
 <p align="center">
-  <a href="../demos/flagship-2-models-and-external-agents.mp4">
-    <img src="../demos/flagship-2-models-and-external-agents.gif" alt="Nola Modell-Hub mit API-Modellen, lokalem MLX/llama.cpp und 10 externen CLI-Agenten" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-2-models-and-external-agents.mp4">HD-Video ansehen (MP4)</a> · 🖼️ <a href="../demos/flagship-2-models-and-external-agents.gif">Animiertes GIF</a></sub>
+  <img src="../demos/flagship-2-models-and-external-agents.gif" alt="Nola Modell-Hub mit API-Modellen, lokalem MLX/llama.cpp und 10 externen CLI-Agenten" width="100%" />
 </p>
 
 ### 3. Dauerhafte Bots (`soul.md` / `memory.md` / `agents.md`) & `@Experts`
 
 <p align="center">
-  <a href="../demos/flagship-3-bots-and-experts.mp4">
-    <img src="../demos/flagship-3-bots-and-experts.gif" alt="Nola Bot Studio und Inline-@Experts-Delegation" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-3-bots-and-experts.mp4">HD-Video ansehen (MP4)</a> · 🖼️ <a href="../demos/flagship-3-bots-and-experts.gif">Animiertes GIF</a></sub>
+  <img src="../demos/flagship-3-bots-and-experts.gif" alt="Nola Bot Studio und Inline-@Experts-Delegation" width="100%" />
 </p>
 
 ### 4. Geräteübergreifendes Host-Pairing, Tailcat P2P & natives Mobil-Erlebnis
 
 <p align="center">
-  <a href="../demos/flagship-4-cross-device-mobile.mp4">
-    <img src="../demos/flagship-4-cross-device-mobile.gif" alt="Nola Desktop-Host bis OLED-Dark- und Light-Mobilansicht" width="100%" />
-  </a>
+  <img src="../demos/flagship-4-cross-device-mobile.gif" alt="Nola Desktop-Host bis OLED-Dark- und Light-Mobilansicht" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-4-cross-device-mobile.mp4">HD-Video ansehen (MP4)</a> · 🖼️ <a href="../demos/flagship-4-cross-device-mobile.gif">Animiertes GIF</a> · 🖥️ <a href="../demos/mac-host.gif">Mac-Host-Demo</a></sub>
+  <sub>🖥️ <a href="../demos/mac-host.gif">Mac-Host-GIF</a></sub>
 </p>
 
 ### 5. Skills, MCP, Toolsets, Automatisierungen & Browser-/Desktop-Steuerung
 
 <p align="center">
-  <a href="../demos/flagship-5-a2ui-skills-automations.mp4">
-    <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Nola Skills, MCP, Toolsets, Automatisierungen und 9-Sprachen-Einstellungen" width="100%" />
-  </a>
+  <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Nola Skills, MCP, Toolsets, Automatisierungen und 9-Sprachen-Einstellungen" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-5-a2ui-skills-automations.mp4">HD-Video ansehen (MP4)</a> · 🖼️ <a href="../demos/flagship-5-a2ui-skills-automations.gif">Animiertes GIF</a> · 🌐 <a href="../demos/browser.gif">Browser-Demo</a> · 🖱️ <a href="../demos/desktop.gif">Desktop-Demo</a></sub>
+  <sub>🌐 <a href="../demos/browser.gif">Browser-GIF</a> · 🖱️ <a href="../demos/desktop.gif">Desktop-GIF</a></sub>
 </p>
 
 ---

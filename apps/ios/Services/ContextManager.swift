@@ -273,7 +273,16 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
         }
     }
 
-    private let queue: DispatchQueue
+    private struct MemoryProfileMutex: @unchecked Sendable {
+        private let lock = NSRecursiveLock()
+        nonisolated func sync<T>(_ body: () throws -> T) rethrows -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return try body()
+        }
+    }
+
+    private let queue: MemoryProfileMutex
     private let uploadedDocumentsKey = "assistant.uploaded_documents"
     private let maxCharacters = 6_000
     private let applicationRuntime: IOSApplicationRuntime
@@ -284,7 +293,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
     }
 
     init(applicationRuntime: IOSApplicationRuntime) {
-        self.queue = DispatchQueue(label: "com.nola.chat.memoryProfile")
+        self.queue = MemoryProfileMutex()
         self.applicationRuntime = applicationRuntime
     }
 

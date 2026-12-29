@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../demos/nola-mark.svg" alt="Nola" width="76" height="76" />
+<img src="../demos/nola-app-icon.png" alt="Nola 應用程式圖示" width="84" height="84" />
 
 # Nola
 
@@ -8,6 +8,7 @@
 *單一權威 Rust 核心，原生驅動 macOS、iOS、Android、Windows、Linux、Web、CLI 與 TUI。*
 
 <p>
+  <a href="https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite"><img src="https://img.shields.io/badge/Harness%20Leaderboard%20Lite-%233%20%C2%B7%2066.9%25%20(Top%20Tier)-FFD21E?logo=huggingface&logoColor=000&labelColor=111827" alt="Harness Leaderboard Lite #3 · 66.9%" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only 授權" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="最新版本" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 核心" />
@@ -29,6 +30,7 @@
 </p>
 
 <p>
+  <a href="#權威評測--harness-leaderboard-lite">評測成績</a> ·
   <a href="#王牌功能實錄">王牌功能展示</a> ·
   <a href="#核心能力矩陣">核心能力</a> ·
   <a href="#快速入門">快速入門</a> ·
@@ -55,58 +57,51 @@
 
 ---
 
+## 權威評測 — Harness Leaderboard (Lite)
+
+Nola 的單一執行檔 Rust 代理執行環境（`nola run --json --atif-trajectory`）於 Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite) 完成第三方固定權重盲測（**Terminal-Bench 2.1** 87 題 + **DeepSWE v1.1** 50 題，共 **137 道工程任務 / 411 輪測試**，`network_policy: deny`），完整 ATIF-v1.7 軌跡公開於 [**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)：
+
+- **總榜第 3 名（綜合通過率 `66.9%`，95% CI `62.0%–72.1%`）** — 於 30 個受測代理框架中**統計並列第一梯隊**，同題集超越 **OpenCode**（`66.8%`）、**Oppi**（`66.0%`）與 **Grok Build**（`65.3%`）。
+- 搭配 `DeepSeek-V4.1-Flash (low)` 時，**DeepSWE v1.1 通過率達 `80.0%`（`40/50`）**，綜合通過率 **`77.4%`**（單題平均成本 `$0.051`）；搭配 `GLM-5.3-Flash (low)` 綜合通過率 **`65.3%`**。
+
+---
+
 ## 王牌功能實錄
 
-> 以下 5 組高畫質影片（`.mp4`）與動態 GIF（`.gif`）皆於真實執行的 `nola` 主機與用戶端實機錄製。點擊任意畫面或連結即可開啟高畫質 MP4 影片。
+> 以下 5 組展示皆為於真實 `nola` 主機與用戶端實機錄製、經幀間差分最佳化的 **1280×800 高畫質 GIF**，免載入大型影片即可於頁面內流暢預覽。
 
 ### 1. 工作區深度推理、即時 Mermaid 圖表與可稽核工具軌跡
 
 <p align="center">
-  <a href="../demos/flagship-1-workspace-reasoning.mp4">
-    <img src="../demos/flagship-1-workspace-reasoning.gif" alt="Nola 工作區推理實錄：read_file 工具軌跡、即時 Mermaid 架構圖、表格與程式碼區塊" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-1-workspace-reasoning.mp4">觀看高畫質影片 (MP4)</a> · 🖼️ <a href="../demos/flagship-1-workspace-reasoning.gif">檢視動圖 (GIF)</a></sub>
+  <img src="../demos/flagship-1-workspace-reasoning.gif" alt="Nola 工作區推理實錄：read_file 工具軌跡、即時 Mermaid 架構圖、表格與程式碼區塊" width="100%" />
 </p>
 
 ### 2. 統一模型中心、本機 MLX/llama.cpp 與 10 大外部程式代理
 
 <p align="center">
-  <a href="../demos/flagship-2-models-and-external-agents.mp4">
-    <img src="../demos/flagship-2-models-and-external-agents.gif" alt="Nola 模型中心：API 模型、本機 MLX/llama.cpp 與 10 大外部程式 CLI 代理" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-2-models-and-external-agents.mp4">觀看高畫質影片 (MP4)</a> · 🖼️ <a href="../demos/flagship-2-models-and-external-agents.gif">檢視動圖 (GIF)</a></sub>
+  <img src="../demos/flagship-2-models-and-external-agents.gif" alt="Nola 模型中心：API 模型、本機 MLX/llama.cpp 與 10 大外部程式 CLI 代理" width="100%" />
 </p>
 
 ### 3. 長期 Bot（`soul.md` / `memory.md` / `agents.md`）與臨時 `@專家` 協作
 
 <p align="center">
-  <a href="../demos/flagship-3-bots-and-experts.mp4">
-    <img src="../demos/flagship-3-bots-and-experts.gif" alt="Nola Bot 工作台編輯 soul.md 與 memory.md、Bot 對話與 @專家 即時點名" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-3-bots-and-experts.mp4">觀看高畫質影片 (MP4)</a> · 🖼️ <a href="../demos/flagship-3-bots-and-experts.gif">檢視動圖 (GIF)</a></sub>
+  <img src="../demos/flagship-3-bots-and-experts.gif" alt="Nola Bot 工作台編輯 soul.md 與 memory.md、Bot 對話與 @專家 即時點名" width="100%" />
 </p>
 
 ### 4. 跨裝置主機配對、Tailcat P2P 隧道與原生行動端體驗
 
 <p align="center">
-  <a href="../demos/flagship-4-cross-device-mobile.mp4">
-    <img src="../demos/flagship-4-cross-device-mobile.gif" alt="Nola 桌面主機到純黑 OLED 深色與淺色原生行動端跨裝置體驗" width="100%" />
-  </a>
+  <img src="../demos/flagship-4-cross-device-mobile.gif" alt="Nola 桌面主機到純黑 OLED 深色與淺色原生行動端跨裝置體驗" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-4-cross-device-mobile.mp4">觀看高畫質影片 (MP4)</a> · 🖼️ <a href="../demos/flagship-4-cross-device-mobile.gif">檢視動圖 (GIF)</a> · 🖥️ <a href="../demos/mac-host.gif">Mac 共享主機實錄</a></sub>
+  <sub>🖥️ <a href="../demos/mac-host.gif">Mac 共享主機動圖</a></sub>
 </p>
 
 ### 5. Skills、MCP、自訂工具集、自動化與瀏覽器／桌面控制
 
 <p align="center">
-  <a href="../demos/flagship-5-a2ui-skills-automations.mp4">
-    <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Nola 技能中心、MCP、自訂工具集、自動化與 9 語言設定" width="100%" />
-  </a>
+  <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Nola 技能中心、MCP、自訂工具集、自動化與 9 語言設定" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-5-a2ui-skills-automations.mp4">觀看高畫質影片 (MP4)</a> · 🖼️ <a href="../demos/flagship-5-a2ui-skills-automations.gif">檢視動圖 (GIF)</a> · 🌐 <a href="../demos/browser.gif">瀏覽器自動化實錄</a> · 🖱️ <a href="../demos/desktop.gif">桌面控制實錄</a></sub>
+  <sub>🌐 <a href="../demos/browser.gif">瀏覽器自動化動圖</a> · 🖱️ <a href="../demos/desktop.gif">桌面控制動圖</a></sub>
 </p>
 
 ---

@@ -235,17 +235,36 @@ extension ChatManager {
             while !self.pendingJournalCursors.isEmpty {
                 let next = self.pendingJournalCursors.values.sorted { $0.identity.assistant_message_id < $1.identity.assistant_message_id }
                 self.pendingJournalCursors.removeAll()
+                let generation = self.activeGenerationId
+                var batch: [IOSJournalMessageContent] = []
+                batch.reserveCapacity(next.count)
                 for cursor in next {
-                    let generation = self.activeGenerationId
                     do {
                         let content = try await self.committedJournalReader.read(at: cursor)
-                        self.presentJournalContent(content, generation: generation)
+                        batch.append(content)
                     } catch {
                         self.logger.recovery("journal_presentation", error: error, owner: cursor.identity.conversation_id)
                     }
                 }
+                if !batch.isEmpty {
+                    self.presentJournalBatch(batch, generation: generation)
+                }
             }
         }
+    }
+
+    func presentJournalBatch(_ batch: [IOSJournalMessageContent], generation: UInt64) {
+        guard generation == activeGenerationId, let selected = currentConversationId else { return }
+        let matching = batch.filter {
+            IOSCommittedAssistantProjection.sameConversation(selected.uuidString, $0.cursor.identity.conversation_id)
+        }
+        guard !matching.isEmpty else { return }
+        if let owner = committedAssistantOwner,
+           let activeContent = matching.last(where: { $0.cursor.identity.assistant_message_id == owner.assistantMessageID }) {
+            committedAssistantJournalContent = activeContent
+            applyCommittedJournalText()
+        }
+        committedAssistantJournalBatch = matching
     }
 
     func presentJournalContent(_ content: IOSJournalMessageContent, generation: UInt64) {
@@ -291,7 +310,17 @@ extension ChatManager {
             generation == self.activeGenerationId && self.currentConversationId.map {
                 IOSCommittedAssistantProjection.sameConversation($0.uuidString, conversationID)
             } == true
-        }, operation: { try self.refreshLocalJournalWindow(conversationID: conversationID) })
+        }, operation: { try await self.refreshLocalJournalWindowAsync(conversationID: conversationID) })
+    }
+
+    func refreshLocalJournalWindowAsync(conversationID: String) async throws {
+        guard let selected = currentConversationId,
+              IOSCommittedAssistantProjection.sameConversation(selected.uuidString, conversationID) else { return }
+        let window = try await container.applicationRuntime.loadConversationProjectionWindowV1Async(
+            id: conversationID, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
+        guard let currentSelected = currentConversationId,
+              IOSCommittedAssistantProjection.sameConversation(currentSelected.uuidString, conversationID) else { return }
+        applyLocalJournalWindow(window)
     }
 
     func refreshLocalJournalWindow(conversationID: String) throws {
@@ -307,7 +336,16 @@ extension ChatManager {
             conversationID: window.projection.conversationID, generation: activeGenerationId,
             eventSequence: window.eventSequence, messages: window.projection.messages,
             activeRun: window.projection.activeRun, surface: window.projection.surface)
-        refreshJournalPresentations(window.assistantJournalHeads)
+        let pendingHeads = window.assistantJournalHeads.filter { head in
+            guard let active = committedAssistantJournalContent?.cursor,
+                  active.identity == head.identity,
+                  let activeSeq = UInt64(active.sequence),
+                  let headSeq = UInt64(head.sequence) else { return true }
+            return headSeq > activeSeq
+        }
+        if !pendingHeads.isEmpty {
+            refreshJournalPresentations(pendingHeads)
+        }
     }
 
     func applyAgentTrace(_ events: [AgentTraceEvent]) {

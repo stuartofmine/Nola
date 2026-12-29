@@ -53,6 +53,34 @@ enum MacTranscriptScrollActivity {
     }
 }
 
+@MainActor
+private final class MacStreamingGrowthVelocityTracker {
+    private var samples: [(time: TimeInterval, height: CGFloat)] = []
+    private let windowSeconds: TimeInterval = 1.2
+    private let minSustainedSeconds: TimeInterval = 0.45
+    private let readingPaceCeilingPtPerSec: CGFloat = 190
+
+    func reset() { samples.removeAll(keepingCapacity: true) }
+
+    func record(height: CGFloat, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard height.isFinite, height > 0 else { return }
+        samples.append((now, height))
+        let cutoff = now - windowSeconds
+        while samples.count > 2, let first = samples.first, first.time < cutoff {
+            samples.removeFirst()
+        }
+    }
+
+    func exceedsReadingPace(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard let oldest = samples.first, let newest = samples.last else { return false }
+        let span = newest.time - oldest.time
+        guard span >= minSustainedSeconds, now - newest.time <= 0.6 else { return false }
+        let growth = newest.height - oldest.height
+        guard growth > 44 else { return false }
+        return (growth / CGFloat(span)) > readingPaceCeilingPtPerSec
+    }
+}
+
 /// Owns viewport intent independently of asynchronous layout observations.
 /// Geometry can satisfy an intent, but cannot manufacture a user gesture.
 @MainActor @Observable
@@ -85,6 +113,7 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private var isRunActive = false
     @ObservationIgnored private var activeAssistantMessageID: UUID?
     @ObservationIgnored private var explicitLiveFollow = false
+    @ObservationIgnored private let velocityTracker = MacStreamingGrowthVelocityTracker()
 
     var followsLatest: Bool { intent == .latest }
     var isScrolling: Bool { isActivelyScrolling }
@@ -119,6 +148,7 @@ final class MacTranscriptScrollController {
         explicitLiveFollow = false
         isRunActive = false
         activeAssistantMessageID = nil
+        velocityTracker.reset()
         animatesNextReconcile = false
         settlesWithoutAnimation = true
         programmaticAnimationGeneration = nil
@@ -244,6 +274,7 @@ final class MacTranscriptScrollController {
         let nextAssistantID = isRunning ? activeAssistantID : nil
         if !isRunning || nextAssistantID != activeAssistantMessageID {
             explicitLiveFollow = false
+            velocityTracker.reset()
         }
         isRunActive = isRunning
         activeAssistantMessageID = nextAssistantID
@@ -481,10 +512,12 @@ final class MacTranscriptScrollController {
                assistantView.isDescendant(of: document) {
                 let assistantFrame = assistantView.convert(assistantView.bounds, to: document)
                 if assistantFrame.minY.isFinite && assistantFrame.maxY.isFinite && clip.bounds.height > 0 {
+                    velocityTracker.record(height: assistantFrame.height)
                     let topMargin = min(140, clip.bounds.height * 0.22)
+                    let exceedsPace = velocityTracker.exceedsReadingPace()
                     if document.isFlipped {
                         let readingCeilingY = max(minimumY, min(maximumY, assistantFrame.minY - topMargin))
-                        if targetY > readingCeilingY + 2 {
+                        if exceedsPace && targetY > readingCeilingY + 2 {
                             let cappedY = max(clip.bounds.origin.y, readingCeilingY)
                             if cappedY > clip.bounds.origin.y + 0.5 {
                                 isProgrammaticScroll = true
@@ -503,7 +536,7 @@ final class MacTranscriptScrollController {
                         }
                     } else {
                         let readingCeilingY = max(minimumY, min(maximumY, assistantFrame.maxY + topMargin - clip.bounds.height))
-                        if targetY < readingCeilingY - 2 {
+                        if exceedsPace && targetY < readingCeilingY - 2 {
                             let cappedY = min(clip.bounds.origin.y, readingCeilingY)
                             if cappedY < clip.bounds.origin.y - 0.5 {
                                 isProgrammaticScroll = true
@@ -524,12 +557,16 @@ final class MacTranscriptScrollController {
                 }
             }
         case .reading:
-            guard pendingViewportSave == nil,
-                  let anchor = readingAnchor, let view = markers[anchor.messageID]?.view,
-                  view.isDescendant(of: document) else { return }
-            let frame = view.convert(view.bounds, to: document)
-            targetY = max(minimumY, min(maximumY,
-                (document.isFlipped ? frame.minY : frame.maxY - clip.bounds.height) + anchor.offset))
+            if document.isFlipped && clip.bounds.origin.y > maximumY + 1 {
+                targetY = maximumY
+            } else {
+                guard pendingViewportSave == nil,
+                      let anchor = readingAnchor, let view = markers[anchor.messageID]?.view,
+                      view.isDescendant(of: document) else { return }
+                let frame = view.convert(view.bounds, to: document)
+                targetY = max(minimumY, min(maximumY,
+                    (document.isFlipped ? frame.minY : frame.maxY - clip.bounds.height) + anchor.offset))
+            }
         case .locating:
             return
         }

@@ -580,6 +580,16 @@ struct IOSAgentRoomsView: View {
 typealias IOSBadgeFlowLayout = AppleBadgeFlowLayout
 typealias IOSExpertTimelineOrder = AppleExpertTimelineOrder
 
+private struct IOSRoomInitialBottomAnchor: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            content
+        }
+    }
+}
+
 private struct IOSRoomUserScrollObserver: ViewModifier {
     let began: () -> Void
     let ended: () -> Void
@@ -756,8 +766,11 @@ struct IOSAgentRoomTimeline: View {
                         Color.clear.frame(height: 1).id("room-bottom")
                     }
                     .padding(.horizontal, timelineInset).padding(.vertical, 12).frame(maxWidth: 720).frame(maxWidth: .infinity)
+                    .background(ChatScrollViewOvershootClamp())
                     .background(GeometryReader { Color.clear.preference(key: IOSRoomGeometryPreference.self, value: ["bottom": $0.frame(in: .named("room-viewport")).maxY]) })
                 }
+                .id(ordinaryConversationID?.uuidString ?? workspace.room?.room.id ?? "room")
+                .modifier(IOSRoomInitialBottomAnchor())
                 .accessibilityIdentifier("chat.expert.timeline")
                 .coordinateSpace(name: "room-viewport")
                 .clipped()
@@ -777,7 +790,11 @@ struct IOSAgentRoomTimeline: View {
                     }
                 }
                 .modifier(IOSRoomUserScrollObserver(began: { userScrolling = true; followsBottom = false }, ended: { userScrolling = false; if distanceFromBottom <= 60 { followsBottom = true } }))
-                .onAppear { proxy.scrollTo("room-bottom", anchor: .bottom) }
+                .onAppear {
+                    if #unavailable(iOS 18.0) {
+                        proxy.scrollTo("room-bottom", anchor: .bottom)
+                    }
+                }
                 .onChange(of: workspace.rows.map { "\($0.id):\($0.projected.revision):\($0.message.canonicalJournalCursor?.sequence ?? "")" }) { _, _ in
                     if followsBottom && !userScrolling { proxy.scrollTo("room-bottom", anchor: .bottom) }
                 }

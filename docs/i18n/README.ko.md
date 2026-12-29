@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../demos/nola-mark.svg" alt="Nola" width="76" height="76" />
+<img src="../demos/nola-app-icon.png" alt="Nola 앱 아이콘" width="84" height="84" />
 
 # Nola
 
@@ -8,6 +8,7 @@
 *단일 권위 Rust 코어로 macOS · iOS · Android · Windows · Linux · Web · CLI · TUI를 네이티브 구동합니다.*
 
 <p>
+  <a href="https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite"><img src="https://img.shields.io/badge/Harness%20Leaderboard%20Lite-%233%20%C2%B7%2066.9%25%20(Top%20Tier)-FFD21E?logo=huggingface&logoColor=000&labelColor=111827" alt="Harness Leaderboard Lite #3 · 66.9%" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only License" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
@@ -29,7 +30,8 @@
 </p>
 
 <p>
-  <a href="#핵심-기능-데모-영상--gif">핵심 데모</a> ·
+  <a href="#벤치마크--harness-leaderboard-lite">벤치마크</a> ·
+  <a href="#핵심-기능-데모-hd-gif">핵심 데모</a> ·
   <a href="#기능-매트릭스">기능 요약</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
   <a href="#소스에서-빌드하기">빌드 가이드</a> ·
@@ -53,58 +55,51 @@
 
 ---
 
-## 핵심 기능 데모 (영상 & GIF)
+## 벤치마크 — Harness Leaderboard (Lite)
 
-> 아래의 모든 HD 영상(`.mp4`)과 GIF(`.gif`)는 실제 구동 중인 `nola` 호스트와 클라이언트에서 직접 녹화했습니다. 미리보기나 링크를 클릭하면 HD MP4 영상을 볼 수 있습니다.
+Nola의 단일 바이너리 Rust 에이전트 하네스(`nola run --json --atif-trajectory`)는 Hugging Face [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite)(고정 오픈 웨이트 모델 · 오프라인 격리 조건에서 **Terminal-Bench 2.1** 87개 + **DeepSWE v1.1** 50개 = **총 137개 실제 엔지니어링 과제 / 411회 시도**)에서 독립 검증되었습니다([**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola) ATIF-v1.7 궤적 공개):
+
+- **전체 3위 (종합 통과율 `66.9%`, 95% CI `62.0%–72.1%`)** — 평가된 30개 에이전트 하네스 중 **통계적 최상위 그룹(공동 1위권)**에 올랐으며, 동일 과제 기준 **OpenCode**(`66.8%`), **Oppi**(`66.0%`), **Grok Build**(`65.3%`)를 앞섭니다.
+- `DeepSeek-V4.1-Flash (low)` 조합에서 **DeepSWE v1.1 `80.0%`(`40/50`)**, 종합 **`77.4%`**(시도당 평균 비용 `$0.051`)를 달성했습니다.
+
+---
+
+## 핵심 기능 데모 (HD GIF)
+
+> 아래의 모든 데모는 실제 구동 중인 `nola` 호스트와 클라이언트에서 직접 녹화한 프레임 차분 최적화 **1280×800 HD GIF**로, 무거운 동영상 로딩 없이 즉시 재생됩니다.
 
 ### 1. 워크스페이스 추론, 실시간 Mermaid 다이어그램 및 도구 추적
 
 <p align="center">
-  <a href="../demos/flagship-1-workspace-reasoning.mp4">
-    <img src="../demos/flagship-1-workspace-reasoning.gif" alt="워크스페이스 추론, Mermaid 다이어그램 및 도구 실행 추적 데모" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-1-workspace-reasoning.mp4">HD 영상 보기 (MP4)</a> · 🖼️ <a href="../demos/flagship-1-workspace-reasoning.gif">애니메이션 GIF</a></sub>
+  <img src="../demos/flagship-1-workspace-reasoning.gif" alt="워크스페이스 추론, Mermaid 다이어그램 및 도구 실행 추적 데모" width="100%" />
 </p>
 
 ### 2. 통합 모델 허브, 온디바이스 MLX/llama.cpp 및 10개 외부 코딩 에이전트
 
 <p align="center">
-  <a href="../demos/flagship-2-models-and-external-agents.mp4">
-    <img src="../demos/flagship-2-models-and-external-agents.gif" alt="API 모델, 로컬 MLX/llama.cpp 및 10개 외부 CLI 에이전트 허브 데모" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-2-models-and-external-agents.mp4">HD 영상 보기 (MP4)</a> · 🖼️ <a href="../demos/flagship-2-models-and-external-agents.gif">애니메이션 GIF</a></sub>
+  <img src="../demos/flagship-2-models-and-external-agents.gif" alt="API 모델, 로컬 MLX/llama.cpp 및 10개 외부 CLI 에이전트 허브 데모" width="100%" />
 </p>
 
 ### 3. 영구 Bot (`soul.md` / `memory.md` / `agents.md`) & `@Experts` 협업
 
 <p align="center">
-  <a href="../demos/flagship-3-bots-and-experts.mp4">
-    <img src="../demos/flagship-3-bots-and-experts.gif" alt="Bot 스튜디오 및 @Experts 인라인 호출 데모" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-3-bots-and-experts.mp4">HD 영상 보기 (MP4)</a> · 🖼️ <a href="../demos/flagship-3-bots-and-experts.gif">애니메이션 GIF</a></sub>
+  <img src="../demos/flagship-3-bots-and-experts.gif" alt="Bot 스튜디오 및 @Experts 인라인 호출 데모" width="100%" />
 </p>
 
 ### 4. 크로스 디바이스 호스트 페어링, Tailcat P2P & 네이티브 모바일 경험
 
 <p align="center">
-  <a href="../demos/flagship-4-cross-device-mobile.mp4">
-    <img src="../demos/flagship-4-cross-device-mobile.gif" alt="데스크톱 호스트와 OLED 다크/라이트 네이티브 모바일 경험 데모" width="100%" />
-  </a>
+  <img src="../demos/flagship-4-cross-device-mobile.gif" alt="데스크톱 호스트와 OLED 다크/라이트 네이티브 모바일 경험 데모" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-4-cross-device-mobile.mp4">HD 영상 보기 (MP4)</a> · 🖼️ <a href="../demos/flagship-4-cross-device-mobile.gif">애니메이션 GIF</a> · 🖥️ <a href="../demos/mac-host.gif">Mac 호스트 공유 데모</a></sub>
+  <sub>🖥️ <a href="../demos/mac-host.gif">Mac 호스트 공유 GIF</a></sub>
 </p>
 
 ### 5. Skills, MCP, 커스텀 툴셋, 자동화 & 브라우저/데스크톱 제어
 
 <p align="center">
-  <a href="../demos/flagship-5-a2ui-skills-automations.mp4">
-    <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Skills, MCP, 툴셋, 자동화 및 9개 언어 설정 데모" width="100%" />
-  </a>
+  <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Skills, MCP, 툴셋, 자동화 및 9개 언어 설정 데모" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-5-a2ui-skills-automations.mp4">HD 영상 보기 (MP4)</a> · 🖼️ <a href="../demos/flagship-5-a2ui-skills-automations.gif">애니메이션 GIF</a> · 🌐 <a href="../demos/browser.gif">브라우저 자동화</a> · 🖱️ <a href="../demos/desktop.gif">데스크톱 제어</a></sub>
+  <sub>🌐 <a href="../demos/browser.gif">브라우저 자동화 GIF</a> · 🖱️ <a href="../demos/desktop.gif">데스크톱 제어 GIF</a></sub>
 </p>
 
 ---

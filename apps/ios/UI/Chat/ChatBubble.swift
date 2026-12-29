@@ -816,21 +816,31 @@ struct ChatBubble: View {
     /// paragraph in the same message must not replay the entrance.
     private func assistantContent(_ presentation: ChatAssistantPresentation) -> some View {
         let reveal = presentation.active && presentation.hasStartedText && revealedReplyID != message.id
+        let primaryProse = presentation.primarySingleAnswerProse
         return VStack(alignment: .leading, spacing: 5) {
-            ForEach(presentation.segments) { segment in
-                if segment.kind == .process {
-                    activityRow(segment.parts, presentation: presentation)
-                        .transition(ReasoningMotion.answer)
-                } else {
-                    ForEach(segment.parts, id: \.partID) { part in
-                        canonicalContent(part)
-                    }
-                    .transition(segment.parts.first?.partID == presentation.firstTextID ? ReasoningMotion.answer : .identity)
-                }
-            }
-            if !presentation.fallbackText.isEmpty {
-                answerText(presentation.fallbackText, streaming: presentation.active)
+            if let leadingProcess = presentation.leadingProcessSegment {
+                activityRow(leadingProcess.parts, presentation: presentation)
                     .transition(ReasoningMotion.answer)
+            }
+            if let primaryProse {
+                answerText(primaryProse.markdown, streaming: primaryProse.streaming)
+                    .transition(ReasoningMotion.answer)
+            } else {
+                ForEach(presentation.nonLeadingSegments) { segment in
+                    if segment.kind == .process {
+                        activityRow(segment.parts, presentation: presentation)
+                            .transition(ReasoningMotion.answer)
+                    } else {
+                        ForEach(segment.parts, id: \.partID) { part in
+                            canonicalContent(part)
+                        }
+                        .transition(segment.parts.first?.partID == presentation.firstTextID ? ReasoningMotion.answer : .identity)
+                    }
+                }
+                if !presentation.fallbackText.isEmpty {
+                    answerText(presentation.fallbackText, streaming: presentation.active)
+                        .transition(ReasoningMotion.answer)
+                }
             }
         }
         .animation(reveal ? ReasoningMotion.handoff : nil, value: presentation.hasStartedText)

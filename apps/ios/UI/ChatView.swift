@@ -1053,8 +1053,21 @@ struct ChatView: View {
         }
         observeOnMain(mgr.$committedAssistantJournalContent) { content in
             guard let content, let id = mgr.currentConversationId else { return }
-            ChatMessageDraftReducer.applyJournalContent(content, in: &messages, conversationID: id.uuidString)
-            ChatMessageDraftReducer.applyTaskProjection(mgr.agentTaskProjection, in: &messages, conversationID: id.uuidString)
+            if ChatMessageDraftReducer.applyJournalContent(content, in: &messages, conversationID: id.uuidString) {
+                ChatMessageDraftReducer.applyTaskProjection(mgr.agentTaskProjection, in: &messages, conversationID: id.uuidString)
+            }
+        }
+        observeOnMain(mgr.$committedAssistantJournalBatch) { batch in
+            guard !batch.isEmpty, let id = mgr.currentConversationId else { return }
+            var changed = false
+            for content in batch {
+                if ChatMessageDraftReducer.applyJournalContent(content, in: &messages, conversationID: id.uuidString) {
+                    changed = true
+                }
+            }
+            if changed {
+                ChatMessageDraftReducer.applyTaskProjection(mgr.agentTaskProjection, in: &messages, conversationID: id.uuidString)
+            }
         }
         observeOnMain(mgr.$selectedModelInfo) { modelInfo in
             guard mgr.selectedModelInfo == modelInfo else { return }
@@ -1236,7 +1249,7 @@ struct ChatView: View {
                     activeResponseConversationID = nil
                 }
                 if container.chatManager.currentConversationId == owner {
-                    loadMessages(for: owner)
+                    reloadMessagesAfterTurn(for: owner)
                 }
             }
         responseStateObservers[owner] = AnyCancellable {
@@ -1554,7 +1567,6 @@ struct ChatView: View {
             .sheet(item: $activeSheet, onDismiss: handleActiveSheetDismissed) { sheet in
                 activeSheetContent(sheet)
             }
-            .task(id: container.chatManager.currentConversationId) { reloadActiveBotIdentity() }
             .onCoreChange([.models, .agents, .conversations, .conversationState], refresh: refreshCoreModelSelection)
             .onCoreChange([.models], refresh: refreshAvailableChatModels)
             .onCoreChange([.agents], refresh: refreshLocalExpertDirectory)
@@ -4529,6 +4541,24 @@ struct ChatView: View {
         return true
     }
 
+    /// Reconciles persisted projection state after a turn completes without clearing visible
+    /// bubbles or running 512 KB SQLite/JSON decoding synchronously on `@MainActor`.
+    private func reloadMessagesAfterTurn(for owner: UUID) {
+        guard container.chatManager.currentConversationId == owner else { return }
+        guard container.conversationStore is LocalConversationStore else {
+            loadMessages(for: owner)
+            return
+        }
+        openingHistory?.cancel()
+        let worker = IOSOpeningHistory.start(owner: owner, runtime: container.applicationRuntime)
+        openingHistory = Task { @MainActor in
+            let result = await withTaskCancellationHandler(operation: { await worker.result }, onCancel: { worker.cancel() })
+            guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
+            openingHistory = nil
+            loadMessages(for: owner, openedWindow: result)
+        }
+    }
+
     private func loadMessages(for convId: UUID?, openedWindow: Result<IOSOpeningHistory, Error>? = nil) {
         guard convId == container.chatManager.currentConversationId else { return }
         openingHistory?.cancel()
@@ -4579,7 +4609,10 @@ struct ChatView: View {
                     conversationID: projection.conversationID,
                     fallback: L10n.chatConversationDefaultTitle
                 )
-                let presented = ready?.messages ?? IOSConversationProjectionPresenter.messages(from: projection)
+                let rawPresented = ready?.messages ?? IOSConversationProjectionPresenter.messages(from: projection)
+                let presented = conversationLoadRecovery.confirmedConversationID == id
+                    ? ChatMessageDraftReducer.preservingHydratedJournals(in: rawPresented, existing: messages)
+                    : rawPresented
                 if let ready {
                     IOSOpeningHistory.log.debug("Applying page after \(String(describing: ready.started.duration(to: .now)), privacy: .public)")
                 }
@@ -4595,7 +4628,10 @@ struct ChatView: View {
                 submittedTurns[id] = ChatSubmissionPresentationPolicy.pendingSubmission(
                     submittedTurns[id], persisted: presented
                 )
-                container.chatManager.refreshJournalPresentations(window.assistantJournalHeads)
+                let unappliedHeads = ChatMessageDraftReducer.unappliedJournalHeads(window.assistantJournalHeads, in: messages)
+                if !unappliedHeads.isEmpty {
+                    container.chatManager.refreshJournalPresentations(unappliedHeads)
+                }
                 historySequence = window.eventSequence
                 historyBeforeOrdinal = window.beforeOrdinal
                 hasMoreHistory = window.hasMore
@@ -4886,8 +4922,6 @@ struct ChatView: View {
             hostSkillsInFlightKey = nil
             hostSkillsRequestID = nil
             clearHostResources()
-            hostSkillsLastFailureKey = nil
-            hostSkillsLastFailureAt = nil
             return
         }
         let (baseURL, resolvedToken, expectedHostID) = connection

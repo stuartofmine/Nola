@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/demos/nola-mark.svg" alt="Nola" width="76" height="76" />
+<img src="docs/demos/nola-app-icon.png" alt="Nola App Icon" width="84" height="84" />
 
 # Nola
 
@@ -8,6 +8,7 @@
 *One authoritative Rust core powering native macOS, iOS, Android, Windows, Linux, Web, CLI & TUI.*
 
 <p>
+  <a href="https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite"><img src="https://img.shields.io/badge/Harness%20Leaderboard%20Lite-%233%20%C2%B7%2066.9%25%20(Top%20Tier)-FFD21E?logo=huggingface&logoColor=000&labelColor=111827" alt="Harness Leaderboard Lite #3 · 66.9%" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only License" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
@@ -29,6 +30,7 @@
 </p>
 
 <p>
+  <a href="#benchmark--harness-leaderboard-lite">Benchmark</a> ·
   <a href="#flagship-features-in-action">Flagship Demos</a> ·
   <a href="#capability-matrix">Capabilities</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -55,20 +57,35 @@ Most AI tools force an awkward trade-off: cloud chat apps can't safely touch you
 
 ---
 
+## Benchmark — Harness Leaderboard (Lite)
+
+Nola's single-binary Rust agent harness (`nola run --json --atif-trajectory`) is independently evaluated on Hugging Face's [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite), which holds model weights and reasoning effort fixed across **137 real engineering tasks (411 trials)** spanning **Terminal-Bench 2.1** (87 tasks) and **DeepSWE v1.1** (50 tasks) under offline network isolation (`network_policy: deny`). Full source audit and ATIF-v1.7 trajectories are published on [**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola).
+
+- **#3 Overall (`66.9%`, 95% CI `62.0%–72.1%`)** — statistically **tied in the #1 top tier** across 30 evaluated coding-agent harnesses, ahead of reference harnesses on the same task subset (**OpenCode** `66.8%`, **Oppi** `66.0%`, **Grok Build** `65.3%`).
+- **80.0% (`40/50`) on DeepSWE v1.1** and **77.4% overall** when paired with `DeepSeek-V4.1-Flash (low)` at **$0.051 / trial**.
+
+| Evaluation Slice (Fixed Open-Weight Models · 137 Tasks) | Terminal-Bench 2.1 (87) | DeepSWE v1.1 (50) | Overall Pass Rate | Notes |
+| --- | :---: | :---: | :---: | --- |
+| **Nola — Overall (3-Model Aggregate, 411 Trials)** | **67.8%** | **66.0%** | **66.9%** | **Rank #3 · Top-Tier Group** ([Live Board](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite)) |
+| ↳ `DeepSeek-V4.1-Flash` (`low` effort) | 74.7% (`65/87`) | **80.0%** (`40/50`) | **77.4%** | $0.051 avg cost / trial |
+| ↳ `GLM-5.3-Flash` (`low` effort) | 66.7% (`58/87`) | 64.0% (`32/50`) | **65.3%** | $0.079 avg cost / trial |
+| ↳ `Inkling 2 Mini` (`max` effort) | 62.1% (`54/87`) | 54.0% (`27/50`) | **58.0%** | Native ATIF-v1.7 trajectory output |
+| *Reference on same subset*: **OpenCode** | 64.5% | 69.1% | 66.8% | Rank #4 |
+| *Reference on same subset*: **Oppi** (Hugging Face) | 69.3% | 62.7% | 66.0% | Rank #5 |
+| *Reference on same subset*: **Grok Build** | 65.4% | 65.1% | 65.3% | Rank #7 |
+
+---
+
 ## Flagship Features in Action
 
-> Every video (`.mp4`) and animated GIF (`.gif`) below is recorded live against a real `nola` Host and client runtime. Click any preview or link to open the full HD MP4 video.
+> Every showcase below is a delta-compressed **1280×800 HD GIF** recorded live against a real `nola` Host and client runtime — instant inline playback on GitHub with lightweight bandwidth usage.
 
 ### 1. Workspace Reasoning, Live Mermaid Diagrams & Inspectable Tool Traces
 
 Nola inspects real workspace files under an authoritative Rust policy, streams Markdown smoothly without fighting your reading scroll, renders interactive **Mermaid diagrams**, structured tables, and syntax-highlighted code blocks, and keeps every tool call auditable.
 
 <p align="center">
-  <a href="docs/demos/flagship-1-workspace-reasoning.mp4">
-    <img src="docs/demos/flagship-1-workspace-reasoning.gif" alt="Nola workspace reasoning with live read_file tool trace, Mermaid diagram, table, and Rust code block" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="docs/demos/flagship-1-workspace-reasoning.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-1-workspace-reasoning.gif">Animated GIF</a></sub>
+  <img src="docs/demos/flagship-1-workspace-reasoning.gif" alt="Nola workspace reasoning with live read_file tool trace, Mermaid diagram, table, and Rust code block" width="100%" />
 </p>
 
 ### 2. Unified Model Hub, On-Device MLX/llama.cpp & 10 External Coding CLI Agents
@@ -76,11 +93,7 @@ Nola inspects real workspace files under an authoritative Rust policy, streams M
 Switch seamlessly between **18+ API providers**, hardware-matched **Local Models** (Apple Silicon MLX & llama.cpp), and **10 External Coding CLI Agents** (`Codex`, `Claude Code`, `Antigravity CLI`, `OpenCode`, `DeepSeek Harness`, `Cursor Agent`, `Kimi Code`, `Qwen Code`, `GitHub Copilot CLI`, `Goose`) — complete with live interactive PTY takeover and `nola mcp-serve` passthrough so external CLIs inherit Nola's MCP servers, browser, and native desktop tools.
 
 <p align="center">
-  <a href="docs/demos/flagship-2-models-and-external-agents.mp4">
-    <img src="docs/demos/flagship-2-models-and-external-agents.gif" alt="Nola Model Center showing API models, local llama.cpp/MLX models, and 10 external coding CLI agents" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="docs/demos/flagship-2-models-and-external-agents.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-2-models-and-external-agents.gif">Animated GIF</a></sub>
+  <img src="docs/demos/flagship-2-models-and-external-agents.gif" alt="Nola Model Center showing API models, local llama.cpp/MLX models, and 10 external coding CLI agents" width="100%" />
 </p>
 
 ### 3. Persistent Bots (`soul.md` / `memory.md` / `agents.md`) & Ephemeral `@Experts`
@@ -88,11 +101,7 @@ Switch seamlessly between **18+ API providers**, hardware-matched **Local Models
 **Bots** are durable, long-lived teammates with their own isolated workspace (`soul.md`, `memory.md`, `agents.md`), custom avatar, model binding, and explicit **Mobile Host Access** toggle. **`@Experts`** are ephemeral specialists you invoke inline in any conversation for targeted review without polluting long-term memory.
 
 <p align="center">
-  <a href="docs/demos/flagship-3-bots-and-experts.mp4">
-    <img src="docs/demos/flagship-3-bots-and-experts.gif" alt="Nola Bot Studio editing soul.md and memory.md, chatting with Bot identity, and invoking @Experts inline" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="docs/demos/flagship-3-bots-and-experts.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-3-bots-and-experts.gif">Animated GIF</a></sub>
+  <img src="docs/demos/flagship-3-bots-and-experts.gif" alt="Nola Bot Studio editing soul.md and memory.md, chatting with Bot identity, and invoking @Experts inline" width="100%" />
 </p>
 
 ### 4. Cross-Device Host Pairing, Tailcat P2P & Native Mobile Experience
@@ -100,11 +109,9 @@ Switch seamlessly between **18+ API providers**, hardware-matched **Local Models
 Use your phone to send instructions to Nola on your computer. The computer runs the task with its own models, tools, and workspace permissions. On the Mac, open **Connections → Allow control of this Mac** to start sharing. To send instructions from your Mac to a different computer, choose **Control another device**.
 
 <p align="center">
-  <a href="docs/demos/flagship-4-cross-device-mobile.mp4">
-    <img src="docs/demos/flagship-4-cross-device-mobile.gif" alt="Nola cross-device experience from desktop Host to OLED Dark and Light native mobile screens" width="100%" />
-  </a>
+  <img src="docs/demos/flagship-4-cross-device-mobile.gif" alt="Nola cross-device experience from desktop Host to OLED Dark and Light native mobile screens" width="100%" />
   <br />
-  <sub>🎬 <a href="docs/demos/flagship-4-cross-device-mobile.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-4-cross-device-mobile.gif">Animated GIF</a> · 🖥️ <a href="docs/demos/mac-host.gif">Mac Host Sharing Demo</a></sub>
+  <sub>🖥️ <a href="docs/demos/mac-host.gif">Mac Host Sharing GIF</a></sub>
 </p>
 
 ### 5. Skills, MCP, Scoped Toolsets, Automations & Browser/Desktop Control
@@ -112,11 +119,9 @@ Use your phone to send instructions to Nola on your computer. The computer runs 
 Install **Skills** directly from GitHub, connect **MCP** servers (stdio / HTTP / SSE with OAuth 2.1 / PKCE), constrain capabilities with **Custom Toolsets**, schedule recurring **Automations** & IM channels (Telegram / Feishu / WeChat), and automate both headless/logged-in Chrome tabs and native macOS/Windows desktops.
 
 <p align="center">
-  <a href="docs/demos/flagship-5-a2ui-skills-automations.mp4">
-    <img src="docs/demos/flagship-5-a2ui-skills-automations.gif" alt="Nola Skills, MCP, Scoped Toolsets, Automations, and 9-locale Settings" width="100%" />
-  </a>
+  <img src="docs/demos/flagship-5-a2ui-skills-automations.gif" alt="Nola Skills, MCP, Scoped Toolsets, Automations, and 9-locale Settings" width="100%" />
   <br />
-  <sub>🎬 <a href="docs/demos/flagship-5-a2ui-skills-automations.mp4">Watch HD Video (MP4)</a> · 🖼️ <a href="docs/demos/flagship-5-a2ui-skills-automations.gif">Animated GIF</a> · 🌐 <a href="docs/demos/browser.gif">Browser Automation Demo</a> · 🖱️ <a href="docs/demos/desktop.gif">Desktop Control Demo</a></sub>
+  <sub>🌐 <a href="docs/demos/browser.gif">Browser Automation GIF</a> · 🖱️ <a href="docs/demos/desktop.gif">Desktop Control GIF</a></sub>
 </p>
 
 ---

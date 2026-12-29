@@ -971,9 +971,9 @@ private struct IOSBotsSettingsView: View {
                 .environmentObject(container)
             }
         }
-        .task { await loadBots() }
-        .onCoreChange([.agents, .models]) { Task { await loadBots() } }
-        .refreshable { await loadBots() }
+        .task { await loadBots(retry: false) }
+        .onCoreChange([.agents, .models]) { Task { await loadBots(retry: false) } }
+        .refreshable { await loadBots(retry: true) }
     }
 
     @ViewBuilder
@@ -1063,7 +1063,7 @@ private struct IOSBotsSettingsView: View {
         .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), showShadow: true)
     }
 
-    private func loadBots() async {
+    private func loadBots(retry: Bool = false) async {
         loadRevision &+= 1
         let revision = loadRevision
         loading = true
@@ -1090,7 +1090,9 @@ private struct IOSBotsSettingsView: View {
             let client = try WebAgentProvider.makeEndpoint(
                 baseURL: host.baseURL, token: host.token, pinnedCertificateSHA256: host.pinnedSHA256
             )
-            let bots = try await IOSRemoteBotAPI.list(client)
+            let bots = try await IOSHostReadGate.read(from: host.baseURL, retry: retry) {
+                try await IOSRemoteBotAPI.list(client)
+            }
             guard !Task.isCancelled, revision == loadRevision else { return }
             guard activeHostCredentials()?.hostID == host.hostID else {
                 clearHostBots()

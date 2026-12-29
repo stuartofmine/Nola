@@ -1624,14 +1624,48 @@
         }
     }
 
+    let streamingGrowthSamples: Array<{ t: number; h: number }> = [];
+    let streamingGrowthRow: HTMLElement | null = null;
+
+    function exceedsStreamingReadingPace(row: HTMLElement, height: number): boolean {
+        if (row !== streamingGrowthRow) {
+            streamingGrowthRow = row;
+            streamingGrowthSamples = [];
+        }
+        if (!Number.isFinite(height) || height <= 0) return false;
+        const now = performance.now();
+        streamingGrowthSamples.push({ t: now, h: height });
+        const cutoff = now - 1200;
+        while (streamingGrowthSamples.length > 2 && streamingGrowthSamples[0]!.t < cutoff) {
+            streamingGrowthSamples.shift();
+        }
+        const oldest = streamingGrowthSamples[0];
+        const newest = streamingGrowthSamples[streamingGrowthSamples.length - 1];
+        if (!oldest || !newest) return false;
+        const spanSec = (newest.t - oldest.t) / 1000;
+        if (spanSec < 0.45) return false;
+        const growthPx = newest.h - oldest.h;
+        if (growthPx <= 44) return false;
+        return growthPx / spanSec > 190;
+    }
+
     function applyStreamingReadingCeiling(viewport: HTMLElement): boolean {
-        if (!streaming || explicitLiveFollow) return false;
+        if (!streaming || explicitLiveFollow) {
+            if (!streaming && streamingGrowthSamples.length > 0) {
+                streamingGrowthSamples = [];
+                streamingGrowthRow = null;
+            }
+            return false;
+        }
         // A pinned reader needs the question and its actions together. Keep the heading
-        // in view for long prompts. Readers in history stay put and get the jump button.
+        // in view for long prompts. For normal prose, only pause auto-follow when output
+        // arrives faster than human reading pace; slow/normal output stays pinned smoothly.
         const lastRow = interactionCard ?? viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
         if (!lastRow) return false;
         const vRect = viewport.getBoundingClientRect();
         const rRect = lastRow.getBoundingClientRect();
+        const exceedsPace = interactionCard !== null || exceedsStreamingReadingPace(lastRow, rRect.height);
+        if (!exceedsPace) return false;
         const assistantTopInContent = viewport.scrollTop + (rRect.top - vRect.top);
         const topMargin = interactionCard ? 10 : Math.min(140, viewport.clientHeight * 0.22);
         const readingCeilingTop = Math.max(0, assistantTopInContent - topMargin);

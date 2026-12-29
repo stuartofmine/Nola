@@ -2446,7 +2446,11 @@ class ChatViewModel @Inject constructor(
                     row.id to when { ref == null -> row.id; ref["host"] != JsonPrimitive(config.expectedHostId) -> null; else -> ref.getValue("session").jsonPrimitive.content }
                 }
             }
-            val pins = runCancellable { webAgentProvider.conversationPins(config).read(remoteIds.values.filterNotNull().distinct()) }.getOrNull() ?: return@launchCancellable
+            val pins = runCancellable {
+                com.nola.data.remote.api.AndroidHostReadGate.read(config.hostBaseUrl, retry = false) {
+                    webAgentProvider.conversationPins(config).read(remoteIds.values.filterNotNull().distinct())
+                }
+            }.getOrNull() ?: return@launchCancellable
             if (prefs.pairedWebHost()?.identity != config.expectedHostId || generation != directoryGeneration) return@launchCancellable
             directory.update { list ->
                 list?.map { row -> remoteIds[row.id]?.let(pins::get)?.let { row.copy(shelf = it.shelf.copy(idleSinceMs = it.shelf.idleSinceMs.takeIf { ms -> ms > 0 } ?: row.shelf.idleSinceMs)) } ?: row }
@@ -4212,7 +4216,11 @@ class ChatViewModel @Inject constructor(
         // selection must not report a failed connection before the reply.
         if (!retrying) _uiState.update { if (it.hostOnline == false) it.copy(hostOnline = null, hostConnectionErrorRes = null) else it }
         try {
-            val settings = checkNotNull(webAgentProvider.fetchHostAgentSettings(request.configuration))
+            val settings = checkNotNull(
+                com.nola.data.remote.api.AndroidHostReadGate.read(request.configuration.hostBaseUrl, retry = retrying) {
+                    webAgentProvider.fetchHostAgentSettings(request.configuration)
+                }
+            )
             if (!current()) return
             if (settings.hostIdentity?.permissionProtocolVersion != HOST_PERMISSION_PROTOCOL_VERSION) {
                 _uiState.update { it.withoutHostCapabilities().copy(hostConnectionErrorRes = R.string.chat_error_host_permission_protocol) }

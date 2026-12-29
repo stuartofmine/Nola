@@ -234,6 +234,7 @@ public final class ChatManager: ObservableObject {
     @Published public var sourceReferences: [ChatSourceReference] = []
     @Published var committedAssistantProjection: IOSCommittedAssistantProjection?
     @Published var committedAssistantJournalContent: IOSJournalMessageContent?
+    @Published var committedAssistantJournalBatch: [IOSJournalMessageContent] = []
     @Published var committedJournalPresentation: IOSCommittedJournalPresentation?
     var remoteJournalPresentationCache = IOSRemoteJournalPresentationCache()
     @Published public internal(set) var agentTraceProjection = AgentRunProjection()
@@ -739,7 +740,7 @@ public final class ChatManager: ObservableObject {
             pendingHostPermissionRequest = nil; pendingHostPermissionConversationId = nil
             pendingV2UserQuestions = []; v2UiSurfaces = []; v2SessionID = nil; v2CompactionSummary = nil
             localAgentPermissionRequest = nil; localAgentScopedResourceRequest = nil
-            committedAssistantProjection = nil; committedAssistantJournalContent = nil; committedJournalPresentation = nil
+            committedAssistantProjection = nil; committedAssistantJournalContent = nil; committedAssistantJournalBatch = []; committedJournalPresentation = nil
             agentTraceProjection = AgentRunProjection(); agentTaskProjection = AgentCoreTaskProjection()
             agentCoreSnapshot = nil; permissionConfigurationOwner = .inactive; latestResponseMeta = [:]
             currentTokenCount = 0; retrievalInProgress = false; thinkingFinished = false; sourceReferences = []
@@ -795,6 +796,7 @@ public final class ChatManager: ObservableObject {
         bind(session.$sourceReferences, to: \.sourceReferences)
         bind(session.$committedAssistantProjection, to: \.committedAssistantProjection)
         bind(session.$committedAssistantJournalContent, to: \.committedAssistantJournalContent)
+        bind(session.$committedAssistantJournalBatch, to: \.committedAssistantJournalBatch)
         bind(session.$committedJournalPresentation, to: \.committedJournalPresentation)
         bind(session.$agentTraceProjection, to: \.agentTraceProjection)
         bind(session.$latestResponseMeta, to: \.latestResponseMeta)

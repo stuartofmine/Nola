@@ -372,6 +372,7 @@ internal fun ChatScreen(
     var inlineHostError by remember { mutableStateOf<String?>(null) }
     var inlineHostActionError by remember { mutableStateOf<String?>(null) }
     var inlineHostRefreshTick by remember { mutableIntStateOf(0) }
+    var lastConsumedHostRefreshTick by remember { mutableIntStateOf(0) }
     var acquiringHostRowId by remember { mutableStateOf<String?>(null) }
     val hostUnavailableText = stringResource(R.string.handoff_unavailable)
     LaunchedEffect(showConversations, canHandoff, computerPairing, inlineHostSelectedId, inlineHostRefreshTick) {
@@ -384,6 +385,8 @@ internal fun ChatScreen(
             }
             return@LaunchedEffect
         }
+        val manualRetry = inlineHostRefreshTick != lastConsumedHostRefreshTick
+        lastConsumedHostRefreshTick = inlineHostRefreshTick
         // Wait for any in-flight handoff release to finish so the returned chat does not appear locked.
         if (continuity.releasing.value) {
             continuity.releasing.first { !it }
@@ -398,7 +401,7 @@ internal fun ChatScreen(
             if (target == null) {
                 inlineHostDirectory = null
             } else {
-                inlineHostDirectory = continuity.directory(target)
+                inlineHostDirectory = continuity.directory(target, retry = manualRetry)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -2910,7 +2913,9 @@ internal fun ChatTranscript(
         if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
         val growthSamples = ArrayDeque<Pair<Long, Int>>()
         fun shouldFollow() = followsLatest && !userScrollSession && !reviewingPermission &&
-            !listState.isScrollInProgress && listState.canScrollForward
+            !listState.isScrollInProgress && listState.canScrollForward &&
+            (state.processingState.isGenerating || state.activeResponseId != null ||
+                rows.endsWithQuestion || state.hostPermissionQueue.isNotEmpty() || state.agentPermissionAction != null)
 
         snapshotFlow { if (shouldFollow()) listState.layoutInfo else null }
             .conflate()

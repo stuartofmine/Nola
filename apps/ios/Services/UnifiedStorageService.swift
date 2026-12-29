@@ -27,10 +27,12 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
     private let decoder = JSONDecoder()
     private let fileURL: URL
     private let ioQueue = DispatchQueue(label: "com.nola.unifiedstorage.io", qos: .utility)
+    private let storageLock = NSRecursiveLock()
 
     // In-memory cache. Populated lazily on first read; kept in sync on every
     // write so we never pay the JSON decode cost more than once per process.
-    // Accessed only on `ioQueue`, so no extra locking is needed.
+    // Protected by `storageLock` (never `DispatchQueue.sync`, avoiding Swift
+    // Concurrency `unsafeForcedSync` warnings when called from async tasks).
     private var cache: [ProcessedEvent]?
     private var dedupeIndex: [String: Int] = [:]     // dedupeKey -> index into cache
     private var idIndex: [String: Int] = [:]          // id         -> index into cache
@@ -112,7 +114,7 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
     }
 
     public func saveProcessedEvent(_ event: ProcessedEvent) throws {
-        try ioQueue.sync {
+        try storageLock.withLock {
             var all = try loadAllUnlocked()
             if let idx = dedupeIndex[event.dedupeKey], idx < all.count {
                 all[idx] = event
@@ -124,7 +126,7 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
     }
 
     public func deleteProcessedEvent(withDedupeKey dedupeKey: String) throws {
-        try ioQueue.sync {
+        try storageLock.withLock {
             var all = try loadAllUnlocked()
             guard let idx = dedupeIndex[dedupeKey], idx < all.count else { return }
             all.remove(at: idx)
@@ -133,18 +135,19 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
     }
 
     public func fetchProcessedEvents(limit: Int? = nil) throws -> [ProcessedEvent] {
-        try ioQueue.sync {
+        try storageLock.withLock {
             try fetchProcessedEventsUnlocked(limit: limit)
         }
     }
 
     /// Async variant to avoid blocking the caller thread.
-    /// Safe because all IO + decoding happens on `ioQueue`.
     public func fetchProcessedEventsAsync(limit: Int? = nil) async throws -> [ProcessedEvent] {
         try await withCheckedThrowingContinuation { continuation in
             ioQueue.async {
                 do {
-                    continuation.resume(returning: try self.fetchProcessedEventsUnlocked(limit: limit))
+                    continuation.resume(returning: try self.storageLock.withLock {
+                        try self.fetchProcessedEventsUnlocked(limit: limit)
+                    })
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -153,7 +156,7 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
     }
 
     public func findProcessedEvent(byId id: String) throws -> ProcessedEvent? {
-        try ioQueue.sync {
+        try storageLock.withLock {
             try findProcessedEventUnlocked(byId: id)
         }
     }
@@ -162,7 +165,9 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
         try await withCheckedThrowingContinuation { continuation in
             ioQueue.async {
                 do {
-                    continuation.resume(returning: try self.findProcessedEventUnlocked(byId: id))
+                    continuation.resume(returning: try self.storageLock.withLock {
+                        try self.findProcessedEventUnlocked(byId: id)
+                    })
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -172,7 +177,7 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
 
     // Simple candidate storage: writes a drafts file per request id.
     public func saveDraftsByRequest(_ requestId: String, candidates: [SummaryItem]) throws {
-        try ioQueue.sync {
+        try storageLock.withLock {
             let dir = fileURL.deletingLastPathComponent()
             let draftsURL = dir.appendingPathComponent("draft_\(requestId).json")
             let data = try encoder.encode(candidates)
@@ -182,7 +187,7 @@ public final class FileBasedUnifiedStorage: UnifiedStorageService, @unchecked Se
 
     // Confirm draft: reads candidate file and persists chosen candidate as ProcessedEvent.
     public func confirmDraft(requestId: String, candidateIndex: Int) throws -> ProcessedEvent {
-        try ioQueue.sync {
+        try storageLock.withLock {
             let dir = fileURL.deletingLastPathComponent()
             let draftsURL = dir.appendingPathComponent("draft_\(requestId).json")
             let data = try Data(contentsOf: draftsURL)

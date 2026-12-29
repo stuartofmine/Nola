@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../demos/nola-mark.svg" alt="Nola" width="76" height="76" />
+<img src="../demos/nola-app-icon.png" alt="Nola アプリアイコン" width="84" height="84" />
 
 # Nola
 
@@ -8,6 +8,7 @@
 *単一の権威ある Rust コアで macOS・iOS・Android・Windows・Linux・Web・CLI・TUI をネイティブ駆動。*
 
 <p>
+  <a href="https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite"><img src="https://img.shields.io/badge/Harness%20Leaderboard%20Lite-%233%20%C2%B7%2066.9%25%20(Top%20Tier)-FFD21E?logo=huggingface&logoColor=000&labelColor=111827" alt="Harness Leaderboard Lite #3 · 66.9%" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="AGPL-3.0-only License" /></a>
   <a href="https://github.com/stuartofmine/Nola/releases"><img src="https://img.shields.io/github/v/release/stuartofmine/Nola?display_name=tag&label=Release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Core-Rust%208--Crate%20v2-orange?logo=rust" alt="Rust 8-Crate v2 Core" />
@@ -29,7 +30,8 @@
 </p>
 
 <p>
-  <a href="#主な機能デモ動画--gif">機能デモ</a> ·
+  <a href="#ベンチマーク--harness-leaderboard-lite">ベンチマーク</a> ·
+  <a href="#主な機能デモhd-gif">機能デモ</a> ·
   <a href="#機能マトリクス">機能一覧</a> ·
   <a href="#クイックスタート">クイックスタート</a> ·
   <a href="#ソースからのビルド">ビルドガイド</a> ·
@@ -53,58 +55,51 @@
 
 ---
 
-## 主な機能デモ（動画 ＆ GIF）
+## ベンチマーク — Harness Leaderboard (Lite)
 
-> 以下の動画（`.mp4`）と GIF（`.gif`）はすべて実稼働中の `nola` ホストとクライアントで収録しています。画像またはリンクをクリックすると HD MP4 動画を再生できます。
+Nola の単一バイナリ Rust エージェント（`nola run --json --atif-trajectory`）は、Hugging Face の [**Harness Leaderboard (Lite)**](https://huggingface.co/spaces/harness-hub/harness-leaderboard?page=lite)（モデル固定・オフライン隔離での **Terminal-Bench 2.1** 87 課題 ＋ **DeepSWE v1.1** 50 課題 ＝ **計 137 課題 / 411 試行**）において独立評価されています（ATIF-v1.7 軌跡監査：[**Harness Lens (`nola`)**](https://harness-hub-harness-lens.hf.space/#/h/nola)）：
+
+- **総合 3 位（解決率 `66.9%`、95% CI `62.0%–72.1%`）** — 評価対象 30 ハーネス中で**統計的トップグループ（1 位タイ群）**に入り、同一課題セットのリファレンスである **OpenCode**（`66.8%`）・**Oppi**（`66.0%`）・**Grok Build**（`65.3%`）を上回る成績を記録。
+- `DeepSeek-V4.1-Flash (low)` 構成では **DeepSWE v1.1 で `80.0%`（`40/50`）**、総合 **`77.4%`**（1 試行あたり平均 `$0.051`）を達成。
+
+---
+
+## 主な機能デモ（HD GIF）
+
+> 以下のデモはすべて実稼働中の `nola` ホストとクライアントで収録し、差分最適化された軽量 **1280×800 HD GIF** です（重い動画読み込みなしで即座に再生されます）。
 
 ### 1. ワークスペース推論・リアルタイム Mermaid 図・監査可能なツール履歴
 
 <p align="center">
-  <a href="../demos/flagship-1-workspace-reasoning.mp4">
-    <img src="../demos/flagship-1-workspace-reasoning.gif" alt="ワークスペース推論・Mermaid 図・テーブル・ツール履歴のデモ" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-1-workspace-reasoning.mp4">HD 動画を見る (MP4)</a> · 🖼️ <a href="../demos/flagship-1-workspace-reasoning.gif">アニメーション GIF</a></sub>
+  <img src="../demos/flagship-1-workspace-reasoning.gif" alt="ワークスペース推論・Mermaid 図・テーブル・ツール履歴のデモ" width="100%" />
 </p>
 
 ### 2. 統合モデルハブ・オンデバイス MLX/llama.cpp ＆ 10 種の外部コーディングエージェント
 
 <p align="center">
-  <a href="../demos/flagship-2-models-and-external-agents.mp4">
-    <img src="../demos/flagship-2-models-and-external-agents.gif" alt="API モデル・ローカル MLX/llama.cpp・10 種の外部 CLI エージェントのデモ" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-2-models-and-external-agents.mp4">HD 動画を見る (MP4)</a> · 🖼️ <a href="../demos/flagship-2-models-and-external-agents.gif">アニメーション GIF</a></sub>
+  <img src="../demos/flagship-2-models-and-external-agents.gif" alt="API モデル・ローカル MLX/llama.cpp・10 種の外部 CLI エージェントのデモ" width="100%" />
 </p>
 
 ### 3. 永続 Bot（`soul.md` / `memory.md` / `agents.md`）＆ `@Experts` 連携
 
 <p align="center">
-  <a href="../demos/flagship-3-bots-and-experts.mp4">
-    <img src="../demos/flagship-3-bots-and-experts.gif" alt="Bot Studio と @Experts 呼び出しのデモ" width="100%" />
-  </a>
-  <br />
-  <sub>🎬 <a href="../demos/flagship-3-bots-and-experts.mp4">HD 動画を見る (MP4)</a> · 🖼️ <a href="../demos/flagship-3-bots-and-experts.gif">アニメーション GIF</a></sub>
+  <img src="../demos/flagship-3-bots-and-experts.gif" alt="Bot Studio と @Experts 呼び出しのデモ" width="100%" />
 </p>
 
 ### 4. デバイス間ホスト連携・Tailcat P2P ＆ ネイティブモバイル体験
 
 <p align="center">
-  <a href="../demos/flagship-4-cross-device-mobile.mp4">
-    <img src="../demos/flagship-4-cross-device-mobile.gif" alt="デスクトップホストと OLED ダーク／ライトのモバイル体験デモ" width="100%" />
-  </a>
+  <img src="../demos/flagship-4-cross-device-mobile.gif" alt="デスクトップホストと OLED ダーク／ライトのモバイル体験デモ" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-4-cross-device-mobile.mp4">HD 動画を見る (MP4)</a> · 🖼️ <a href="../demos/flagship-4-cross-device-mobile.gif">アニメーション GIF</a> · 🖥️ <a href="../demos/mac-host.gif">Mac ホスト共有デモ</a></sub>
+  <sub>🖥️ <a href="../demos/mac-host.gif">Mac ホスト共有 GIF</a></sub>
 </p>
 
 ### 5. Skills・MCP・カスタムツールセット・自動化 ＆ ブラウザ／デスクトップ制御
 
 <p align="center">
-  <a href="../demos/flagship-5-a2ui-skills-automations.mp4">
-    <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Skills・MCP・ツールセット・自動化・9 言語設定のデモ" width="100%" />
-  </a>
+  <img src="../demos/flagship-5-a2ui-skills-automations.gif" alt="Skills・MCP・ツールセット・自動化・9 言語設定のデモ" width="100%" />
   <br />
-  <sub>🎬 <a href="../demos/flagship-5-a2ui-skills-automations.mp4">HD 動画を見る (MP4)</a> · 🖼️ <a href="../demos/flagship-5-a2ui-skills-automations.gif">アニメーション GIF</a> · 🌐 <a href="../demos/browser.gif">ブラウザ自動操作</a> · 🖱️ <a href="../demos/desktop.gif">デスクトップ制御</a></sub>
+  <sub>🌐 <a href="../demos/browser.gif">ブラウザ自動操作 GIF</a> · 🖱️ <a href="../demos/desktop.gif">デスクトップ制御 GIF</a></sub>
 </p>
 
 ---

@@ -895,9 +895,9 @@ enum ChatMarkdownBlockParser {
 }
 
 private final class SelectableMessageTextCacheEntry: NSObject {
-    let value: AttributedString; let attributed: NSAttributedString; let naturalWidth: CGFloat
-    init(value: AttributedString, attributed: NSAttributedString, naturalWidth: CGFloat) {
-        self.value = value; self.attributed = attributed; self.naturalWidth = naturalWidth
+    let value: AttributedString; let attributed: NSAttributedString
+    init(value: AttributedString, attributed: NSAttributedString) {
+        self.value = value; self.attributed = attributed
     }
 }
 
@@ -913,8 +913,8 @@ private enum SelectableMessageTextCache {
         guard let hit = attributedCache.object(forKey: key as NSString), hit.value == value else { return nil }
         return hit
     }
-    static func storeAttributed(_ attributed: NSAttributedString, value: AttributedString, naturalWidth: CGFloat, for key: String) {
-        attributedCache.setObject(.init(value: value, attributed: attributed, naturalWidth: naturalWidth), forKey: key as NSString, cost: max(128, attributed.length * 4))
+    static func storeAttributed(_ attributed: NSAttributedString, value: AttributedString, for key: String) {
+        attributedCache.setObject(.init(value: value, attributed: attributed), forKey: key as NSString, cost: max(128, attributed.length * 4))
     }
     private static func sizeKey(_ key: String, _ proposedWidth: CGFloat?) -> NSString {
         let widthToken: String
@@ -978,7 +978,6 @@ struct SelectableMessageText: UIViewRepresentable {
         private var ink: [InkBand] = []
         var source: NSAttributedString?
         var currentCacheKey: String?
-        var cachedNaturalWidth: CGFloat?
         var lastRenderSignature: RenderSignature?
         private var lastMeasuredKey: String?
         private var lastMeasuredProposedWidth: CGFloat?
@@ -1044,7 +1043,7 @@ struct SelectableMessageText: UIViewRepresentable {
 
         func replace(_ output: NSAttributedString, in view: UITextView) {
             ink.removeAll(keepingCapacity: true)
-            source = output; cachedNaturalWidth = nil
+            source = output
             lastMeasuredKey = nil; lastMeasuredProposedWidth = nil; lastMeasuredSize = nil
             view.attributedText = output
         }
@@ -1141,21 +1140,29 @@ struct SelectableMessageText: UIViewRepresentable {
             value: value, font: font, spacing: spacing, userBubble: userBubble,
             readingFontRaw: readingFontPref.rawValue, fontScaleRaw: fontScalePref.rawValue,
             isDark: context.environment.colorScheme == .dark, dynamicTypeSize: context.environment.dynamicTypeSize)
-        if context.coordinator.lastRenderSignature == signature {
-            context.coordinator.updateInk(in: view, mode: revealMode, changed: false)
-            return
-        }
-
         let isActivelyStreaming = revealMode == .newBlock || revealMode == .appendOnly
         if view.isSelectable != !isActivelyStreaming {
             view.isSelectable = !isActivelyStreaming
         }
         let cacheKey = "v2|\(value.characters.count):\(value.hashValue)|f=\(String(describing: font))|s=\(Int((spacing * 10).rounded()))|u=\(userBubble)|rf=\(signature.readingFontRaw)|fs=\(signature.fontScaleRaw)|d=\(signature.isDark)|dt=\(signature.dynamicTypeSize)"
+        if context.coordinator.lastRenderSignature == signature {
+            if !isActivelyStreaming && context.coordinator.currentCacheKey == nil {
+                // Promote the settled tail block into the size & attributed caches without
+                // reassigning `view.attributedText`, so post-stream scrolling hits O(1) cachedSize.
+                context.coordinator.currentCacheKey = cacheKey
+                if let existing = context.coordinator.source {
+                    SelectableMessageTextCache.storeAttributed(existing, value: value, for: cacheKey)
+                }
+            }
+            context.coordinator.updateInk(in: view, mode: revealMode, changed: false)
+            return
+        }
+
         let color = userBubble ? UIColor(DesignTokens.userBubbleForegroundColor) : UIColor.label
-        let output: NSAttributedString, naturalWidth: CGFloat
+        let output: NSAttributedString
 
         if !isActivelyStreaming, let cached = SelectableMessageTextCache.attributed(for: cacheKey, matching: value) {
-            output = cached.attributed; naturalWidth = cached.naturalWidth
+            output = cached.attributed
         } else {
             let mutable = NSMutableAttributedString(attributedString: NSAttributedString(value))
             let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = spacing
@@ -1215,19 +1222,14 @@ struct SelectableMessageText: UIViewRepresentable {
                 }
             }
             output = mutable
-            if isActivelyStreaming {
-                // Skip expensive unbounded single-line CoreText sizing & LRU pollution for transient streaming prefixes.
-                naturalWidth = .greatestFiniteMagnitude
-            } else {
-                naturalWidth = ceil(mutable.size().width)
-                SelectableMessageTextCache.storeAttributed(output, value: value, naturalWidth: naturalWidth, for: cacheKey)
+            if !isActivelyStreaming {
+                SelectableMessageTextCache.storeAttributed(output, value: value, for: cacheKey)
             }
         }
 
         let changed = context.coordinator.source?.isEqual(to: output) != true
         if changed { context.coordinator.replace(output, in: view) }
         context.coordinator.currentCacheKey = isActivelyStreaming ? nil : cacheKey
-        context.coordinator.cachedNaturalWidth = isActivelyStreaming ? nil : naturalWidth
         context.coordinator.lastRenderSignature = signature
         context.coordinator.updateInk(in: view, mode: revealMode, changed: changed)
         if userBubble { view.tintColor = color }
@@ -1248,12 +1250,18 @@ struct SelectableMessageText: UIViewRepresentable {
         let key = context.coordinator.currentCacheKey
         let proposedWidth: CGFloat? = proposal.width.flatMap { $0.isFinite && $0 > 0 ? max(1, ceil($0)) : nil }
         if let key, let cached = context.coordinator.cachedSize(for: key, proposedWidth: proposedWidth) { return cached }
-        let rawNatural = context.coordinator.cachedNaturalWidth ?? ceil(uiView.attributedText.size().width)
-        let natural = rawNatural.isFinite && rawNatural > 0 ? rawNatural : 1
-        context.coordinator.cachedNaturalWidth = natural
-        let width = max(1, min(proposedWidth ?? natural, natural))
-        let rawHeight = ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-        let height = rawHeight.isFinite && rawHeight >= 0 ? rawHeight : 0
+        // Single-pass TextKit measurement: `UITextView.sizeThatFits` returns both the tight
+        // usedRect width (<= proposedWidth for short single-line bubbles) and wrapped height
+        // without running an extra unbounded single-line `attributedText.size()` pass.
+        let fitted = uiView.sizeThatFits(CGSize(width: proposedWidth ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+        let fittedWidth = fitted.width.isFinite && fitted.width > 0 ? ceil(fitted.width) : 1
+        let width: CGFloat
+        if userBubble {
+            width = max(1, min(proposedWidth ?? fittedWidth, fittedWidth))
+        } else {
+            width = max(1, min(proposedWidth ?? fittedWidth, fittedWidth))
+        }
+        let height = fitted.height.isFinite && fitted.height >= 0 ? ceil(fitted.height) : 0
         let result = CGSize(width: width, height: height)
         if let key { context.coordinator.storeCachedSize(result, for: key, proposedWidth: proposedWidth) }
         return result

@@ -1421,7 +1421,17 @@ private fun RichMarkdownRenderer(
                 if (h > 0 && h != measuredContentHeightPx) measuredContentHeightPx = h
             }
             if (textView.breakStrategy != breakStrategy) textView.breakStrategy = breakStrategy
-            if (textView.isTextSelectable != !streamInProgress) textView.setTextIsSelectable(!streamInProgress)
+            if (streamInProgress && textView.isTextSelectable) {
+                textView.setTextIsSelectable(false)
+            } else if (!streamInProgress && !textView.isTextSelectable) {
+                // Defer Editor + Spannable selection installation off the stream-completion
+                // composition frame so immediate post-stream touch scrolling never drops a frame.
+                textView.post {
+                    if (textView.isAttachedToWindow && !textView.isTextSelectable) {
+                        textView.setTextIsSelectable(true)
+                    }
+                }
+            }
             textView.onFormulaClick = { enlarged = it }
             // Recycled rich cells can move between a numeric column and normal prose.
             val gravity = android.view.Gravity.TOP or when (textStyle.textAlign) {

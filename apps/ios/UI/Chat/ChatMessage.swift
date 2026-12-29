@@ -186,6 +186,31 @@ struct ChatAssistantPresentation {
     let activityTitle: String?
     var hasStartedText: Bool { firstTextID != nil || !fallbackText.isEmpty }
 
+    var leadingProcessSegment: AppleMessagePartFlowSegment<Part>? {
+        segments.first?.kind == .process ? segments.first : nil
+    }
+
+    var nonLeadingSegments: ArraySlice<AppleMessagePartFlowSegment<Part>> {
+        leadingProcessSegment == nil ? segments[...] : segments.dropFirst()
+    }
+
+    /// Keeps one stable SwiftUI view identity for `ChatSmoothStreamingMarkdownView` when a live
+    /// streaming draft (`fallbackText`) commits into its single canonical `.text` part, so zero
+    /// `UITextView` instances or cached Markdown partitions are destroyed at stream end.
+    var primarySingleAnswerProse: (markdown: String, streaming: Bool)? {
+        let rest = nonLeadingSegments
+        if !fallbackText.isEmpty, rest.isEmpty {
+            return (fallbackText, active)
+        }
+        guard fallbackText.isEmpty, rest.count == 1, let onlySegment = rest.first,
+              onlySegment.kind == .content, onlySegment.parts.count == 1,
+              case .text(let text) = onlySegment.parts[0],
+              text.isDisclosed, !text.markdown.isEmpty else {
+            return nil
+        }
+        return (text.markdown, active && !text.isFinal)
+    }
+
     /// Copy, quote and share exactly the Markdown that is visible as the
     /// answer. Tool-only turns retain their labels, never private arguments
     /// or reasoning that is visible only in the expanded process.
@@ -297,6 +322,76 @@ struct ChatAssistantPresentation {
 }
 
 enum ChatMessageDraftReducer {
+    /// Retains already-hydrated journal cursors, canonical parts, and attachment captions
+    /// when reconciling a fresh projection window onto the currently displayed conversation,
+    /// avoiding wiping N historical journal cursors and triggering N back-to-back re-hydration diffs.
+    @MainActor static func preservingHydratedJournals(
+        in persisted: [ChatMessage], existing: [ChatMessage]
+    ) -> [ChatMessage] {
+        guard !existing.isEmpty else { return persisted }
+        var existingByID: [UUID: ChatMessage] = [:]
+        existingByID.reserveCapacity(existing.count)
+        for msg in existing { existingByID[msg.id] = msg }
+        return persisted.map { rendered in
+            guard let old = existingByID[rendered.id] else { return rendered }
+            if rendered.role == .user && old.role == .user
+                && old.metadata[ChatAttachmentMessagePayload.metadataKey] != nil
+                && (old.canonicalMessageRevision == nil || old.canonicalMessageRevision == rendered.canonicalMessageRevision) {
+                var metadata = old.metadata
+                metadata.merge(rendered.metadata) { _, canonical in canonical }
+                return ChatMessage(
+                    id: rendered.id, role: rendered.role, content: old.content,
+                    includeInContext: old.includeInContext, thinking: rendered.thinking,
+                    thinkingFinished: rendered.thinkingFinished, hostToolEvents: rendered.hostToolEvents,
+                    traceActivities: old.traceActivities, tracePhase: rendered.tracePhase,
+                    taskProjection: old.taskProjection, canonicalParts: rendered.canonicalParts,
+                    canonicalJournalCursor: rendered.canonicalJournalCursor,
+                    sourceReferences: rendered.sourceReferences,
+                    canonicalEventSequence: rendered.canonicalEventSequence,
+                    canonicalMessageRevision: rendered.canonicalMessageRevision,
+                    metadata: metadata, replyAttribution: rendered.replyAttribution ?? old.replyAttribution
+                )
+            }
+            guard rendered.role == .assistant, let cursor = old.canonicalJournalCursor,
+                  old.metadata["nola.canonicalMessageID"] == rendered.metadata["nola.canonicalMessageID"] else {
+                return rendered
+            }
+            var metadata = old.metadata
+            metadata.merge(rendered.metadata) { _, canonical in canonical }
+            return ChatMessage(
+                id: rendered.id, role: .assistant, content: old.content,
+                includeInContext: old.includeInContext, thinking: old.thinking,
+                thinkingFinished: old.thinkingFinished || rendered.thinkingFinished,
+                hostToolEvents: old.hostToolEvents, traceActivities: old.traceActivities,
+                tracePhase: rendered.tracePhase ?? old.tracePhase, taskProjection: old.taskProjection,
+                canonicalParts: old.canonicalParts, canonicalJournalCursor: cursor,
+                sourceReferences: old.sourceReferences,
+                canonicalEventSequence: rendered.canonicalEventSequence,
+                canonicalMessageRevision: rendered.canonicalMessageRevision,
+                metadata: metadata, replyAttribution: rendered.replyAttribution ?? old.replyAttribution
+            )
+        }
+    }
+
+    @MainActor static func unappliedJournalHeads(
+        _ heads: [IOSAssistantJournalCursor], in messages: [ChatMessage]
+    ) -> [IOSAssistantJournalCursor] {
+        guard !heads.isEmpty, !messages.isEmpty else { return heads }
+        var appliedByAssistantID: [String: IOSAssistantJournalCursor] = [:]
+        for msg in messages where msg.role == .assistant {
+            if let cursor = msg.canonicalJournalCursor {
+                appliedByAssistantID[cursor.identity.assistant_message_id] = cursor
+            }
+        }
+        return heads.filter { head in
+            guard let existing = appliedByAssistantID[head.identity.assistant_message_id],
+                  existing.identity == head.identity,
+                  let existingSeq = UInt64(existing.sequence),
+                  let headSeq = UInt64(head.sequence) else { return true }
+            return headSeq > existingSeq
+        }
+    }
+
     /// Attach complete Core task handles only to their exact journal Run owner.
     /// This remains active after model streaming has ended and on cold reload.
     @MainActor static func applyTaskProjection(

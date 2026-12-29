@@ -819,6 +819,7 @@ struct IOSHostHandoffView: View {
                         }
                 }
                 .padding(16)
+                .background(ChatScrollViewOvershootClamp())
             }
             .defaultScrollAnchor(session.messages.isEmpty && !session.busy ? .center : .bottom)
             .scrollDismissesKeyboard(.interactively)

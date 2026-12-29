@@ -3978,10 +3978,7 @@ final class MacWorkspaceModel {
             do {
                 if conversation.isPersisted { try await localAgentRuntime.deleteSession(id: conversation.id) }
                 if let repo = canonicalRepository {
-                    let targetID = conversation.id
-                    try await Task.detached(priority: .userInitiated) {
-                        try repo.delete(conversationID: targetID)
-                    }.value
+                    try await repo.deleteAsync(conversationID: conversation.id)
                 }
                 commitConversationDeletion(conversation)
             } catch {

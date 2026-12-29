@@ -1099,6 +1099,20 @@ final class MacCanonicalConversationRepository {
         }
     }
 
+    nonisolated func deleteAsync(conversationID: String) async throws {
+        let port = store
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            metadataQueue.async {
+                do {
+                    _ = try port.deleteConversation(conversationID)
+                    continuation.resume(returning: ())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     func restoreBackupSnapshot(_ conversations: [MacStoredConversation]) throws {
         let writer = try MacArchiveRestoreWriter(port: store)
         for conversation in conversations {

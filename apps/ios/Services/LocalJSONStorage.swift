@@ -14,6 +14,15 @@
 
 import Foundation
 
+private struct LocalStorageMutex: @unchecked Sendable {
+    private let lock = NSRecursiveLock()
+    nonisolated func sync<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+}
+
 /// Simple document storage with atomic writes for reminders, journals, and metadata.
 public final class LocalJSONStorage: @unchecked Sendable {
     // Destruction performs no storage operation or actor-bound cleanup.
@@ -24,7 +33,7 @@ public final class LocalJSONStorage: @unchecked Sendable {
     private let storageDir: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
-    private let queue: DispatchQueue
+    private let queue = LocalStorageMutex()
     private let applicationRuntime: IOSApplicationRuntime
     
     // File paths
@@ -38,8 +47,6 @@ public final class LocalJSONStorage: @unchecked Sendable {
     }
 
     init(applicationRuntime: IOSApplicationRuntime?) throws {
-        self.queue = DispatchQueue(label: "com.nola.storage", attributes: .initiallyInactive)
-        self.queue.activate()
         
         let fm = FileManager.default
         let appSupport = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)

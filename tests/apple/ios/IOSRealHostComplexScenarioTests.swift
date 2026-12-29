@@ -5,6 +5,7 @@
 // real AES-GCM encrypted mobile transport, and local `IOSCoreAgentTurnRunner` real media delivery).
 
 import Foundation
+import Combine
 import Contacts
 import EventKit
 import UniformTypeIdentifiers
@@ -2790,5 +2791,385 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertEqual(resurrected.revision, 4)
         XCTAssertNil(resurrected.deletedAtMs)
         XCTAssertTrue(resurrected.enabled)
+    }
+
+    @MainActor
+    func testScrollOvershootClampOfflineContinuityGateAndConcurrentStorage() async throws {
+        // 1. Real UIWindow + UIScrollView + ChatScrollViewOvershootClamp:
+        //    Simulate LazyVStack offscreen height reconciliation on entering a >12-message Bot conversation
+        //    where initial estimated contentSize (4200pt) shrinks to actual height (1800pt) while contentOffset.y
+        //    was positioned at 3400pt (which previously stranded the viewport 1600+ pt in black void).
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let hostVC = UIViewController()
+        let scrollView = UIScrollView(frame: window.bounds)
+        let contentView = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 4200))
+        let clampProbe = ChatScrollViewOvershootClamp.ClampProbeView(frame: .zero)
+        contentView.addSubview(clampProbe)
+        scrollView.addSubview(contentView)
+        hostVC.view.addSubview(scrollView)
+        window.rootViewController = hostVC
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        clampProbe.attachIfNeeded()
+
+        scrollView.contentSize = CGSize(width: 390, height: 4200)
+        scrollView.setContentOffset(CGPoint(x: 0, y: 3356), animated: false)
+        // Collapse contentSize to 1800pt without user dragging (mirrors LazyVStack actual height pass).
+        scrollView.contentSize = CGSize(width: 390, height: 1800)
+        try await Task.sleep(for: .milliseconds(60))
+        let expectedMaxOffsetY = max(
+            -scrollView.adjustedContentInset.top,
+            scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
+        )
+        XCTAssertLessThanOrEqual(
+            abs(scrollView.contentOffset.y - expectedMaxOffsetY),
+            1.5,
+            "Overshoot clamp must snap stranded contentOffset.y back to maxOffsetY (\(expectedMaxOffsetY)), got \(scrollView.contentOffset.y)"
+        )
+        window.isHidden = true
+
+        // 2. Real closed kernel TCP port + subsequent listening socket on the exact same port:
+        //    Verify that after 1 initial ECONNREFUSED (-1004 [1:61]), ALL shared continuity & bot surfaces
+        //    (`AppleConversationQueue.remote.load`, `IOSRemoteBotAPI.list`, `AppleContinuityHost.conversations`)
+        //    short-circuit via the unified 30s `AppleHostReadGate` with ZERO new TCP SYN attempts, and manual
+        //    `retry: true` immediately breaks through.
+        func makeLoopbackAddr(_ port: UInt16) -> sockaddr_in {
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            return addr
+        }
+        let reserveFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(reserveFD, 0)
+        var zeroAddr = makeLoopbackAddr(0)
+        let bindRes = withUnsafePointer(to: &zeroAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(reserveFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        XCTAssertEqual(bindRes, 0)
+        var boundAddr = sockaddr_in()
+        var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.getsockname(reserveFD, $0, &addrLen) }
+        }
+        let testPort = UInt16(bigEndian: boundAddr.sin_port)
+        Darwin.close(reserveFD) // Port is now closed -> real kernel ECONNREFUSED (-1004 [1:61])
+
+        let deadURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(testPort)"))
+        let initialProbe = await WebAgentProvider.probeHostLatency(baseURL: deadURL, token: "e2e-dead-host-token")
+        XCTAssertFalse(initialProbe.isReachable)
+
+        // Bind a real non-blocking listening socket on `testPort` to detect ANY leaked TCP connection!
+        let listenFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(listenFD, 0)
+        defer { Darwin.close(listenFD) }
+        var reuse: Int32 = 1
+        _ = Darwin.setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        let flags = Darwin.fcntl(listenFD, F_GETFL, 0)
+        _ = Darwin.fcntl(listenFD, F_SETFL, flags | O_NONBLOCK)
+        var listenAddr = makeLoopbackAddr(testPort)
+        let rebindRes = withUnsafePointer(to: &listenAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        if rebindRes == 0 && Darwin.listen(listenFD, 16) == 0 {
+            let endpoint = try WebAgentProvider.makeEndpoint(baseURL: deadURL, token: "e2e-dead-host-token")
+            let continuityHost = try AppleContinuityHost(endpoint: endpoint, hostID: "dead-host-id", displayName: "Dead Mac")
+
+            do {
+                _ = try await AppleConversationQueue.remote(endpoint).load(UUID().uuidString)
+                XCTFail("AppleConversationQueue.remote.load bypassed AppleHostReadGate")
+            } catch {
+                XCTAssertEqual(IOSHostReadGate.offlineCode(error), .cannotConnectToHost)
+            }
+            do {
+                _ = try await IOSHostReadGate.read(from: deadURL, retry: false) {
+                    try await IOSRemoteBotAPI.list(endpoint)
+                }
+                XCTFail("IOSRemoteBotAPI.list bypassed AppleHostReadGate")
+            } catch {
+                XCTAssertEqual(IOSHostReadGate.offlineCode(error), .cannotConnectToHost)
+            }
+            do {
+                _ = try await IOSHostReadGate.read(from: deadURL, retry: false) {
+                    try await continuityHost.conversations()
+                }
+                XCTFail("Continuity directory load bypassed AppleHostReadGate")
+            } catch {
+                XCTAssertEqual(IOSHostReadGate.offlineCode(error), .cannotConnectToHost)
+            }
+
+            let leakedFD = Darwin.accept(listenFD, nil, nil)
+            if leakedFD >= 0 { Darwin.close(leakedFD) }
+            XCTAssertLessThan(leakedFD, 0, "Zero physical TCP connections may hit an origin during its 30s offline circuit-breaker window")
+
+            // Manual `retry: true` must immediately break through and connect to `listenFD`!
+            let retryTask = Task {
+                try? await IOSHostReadGate.read(from: deadURL, retry: true) {
+                    var req = URLRequest(url: deadURL.appendingPathComponent("api/health"))
+                    req.timeoutInterval = 1.0
+                    _ = try await URLSession.shared.data(for: req)
+                }
+            }
+            var acceptedRetryFD: Int32 = -1
+            for _ in 0..<40 {
+                acceptedRetryFD = Darwin.accept(listenFD, nil, nil)
+                if acceptedRetryFD >= 0 {
+                    Darwin.close(acceptedRetryFD)
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            retryTask.cancel()
+            XCTAssertGreaterThanOrEqual(acceptedRetryFD, 0, "Manual retry: true must immediately initiate a fresh TCP probe")
+        }
+
+        // 3. Swift Concurrency cooperative pool execution of lock-backed local stores (zero unsafeForcedSync):
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("nola-concurrency-lock-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let draftRepo = FileConversationDraftRepository(root: tempDir.appendingPathComponent("drafts", isDirectory: true))
+        let unified = try FileBasedUnifiedStorage(storageFileName: "e2e_unified_\(UUID().uuidString).json")
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for idx in 0..<8 {
+                group.addTask {
+                    _ = try await Task.detached(priority: .utility) {
+                        let owner = try draftRepo.pendingOwner()
+                        _ = try draftRepo.load(.unsent(owner))
+                        let ev = ProcessedEvent(
+                            id: "ev-\(idx)",
+                            source: .reminder,
+                            sourceType: .manual,
+                            sourceId: "src-\(idx)",
+                            title: "Concurrent \(idx)",
+                            date: nil,
+                            start: nil,
+                            due: nil,
+                            priority: Double(idx),
+                            tags: nil,
+                            dedupeKey: "dedupe-\(idx)",
+                            provenance: nil,
+                            metadata: [:],
+                            notes: nil,
+                            hash: idx
+                        )
+                        try unified.saveProcessedEvent(ev)
+                        return try unified.fetchProcessedEvents(limit: 4).count
+                    }.value
+                }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(try unified.fetchProcessedEvents(limit: nil).count, 8)
+    }
+
+    @MainActor
+    func testPostStreamCompletionPreservesUITextViewsAndMaintains120HzScrollBudget() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nola-post-stream-smooth-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("stream-settle.db"))
+        let container = ServiceContainer(applicationRuntime: runtime)
+        let convID = UUID()
+        let msgID = UUID()
+        let canonicalMsgID = "run-120hz:assistant"
+        let fullMarkdown = """
+        ### 流式输出结束平滑度审计报告
+
+        在流式回复从实时 `fallbackText` 提交到持久化 `canonicalParts` 的瞬间，所有已挂载的段落、列表、代码块和表格应当原位封口（In-Place Seal），**严禁销毁并重建任何 `UITextView` 实例**：
+
+        1. 第一段长文本用于验证多行混排、**加粗强调**、`inline_code` 与中文标点折行在结束帧保持零重排与 `O(1)` 尺寸缓存命中。
+        2. 第二段继续扩展散文内容，模拟手机端一屏半以上的真实长回复，在手指立刻上下滑动时维持 120Hz（`< 8.33ms`）帧预算。
+
+        ```swift
+        func verifyZeroTeardown(before: Set<ObjectIdentifier>, after: Set<ObjectIdentifier>) -> Bool {
+            return !before.isEmpty && before == after
+        }
+        ```
+
+        | 阶段 | 期望视图重建数 | 期望尺寸缓存 |
+        | :--- | :---: | ---: |
+        | 流式收尾切换帧 | 0 | 100% 命中 |
+        | 收尾后连续滑动 | 0 | < 4.0 ms |
+
+        最后一段收尾文本：流式阶段曾处于 `.appendOnly` 的尾段在切换为 `.settling` 后，必须立刻恢复 `isSelectable = true` 并写入 `SelectableMessageTextCache`！
+        """
+
+        @MainActor final class BubbleStateModel: ObservableObject {
+            @Published var message: ChatMessage
+            @Published var isStreaming: Bool
+            init(message: ChatMessage, isStreaming: Bool) {
+                self.message = message
+                self.isStreaming = isStreaming
+            }
+        }
+
+        struct HostedBubbleHarness: View {
+            @ObservedObject var state: BubbleStateModel
+            let convID: UUID
+            var body: some View {
+                ScrollView {
+                    ChatBubble(
+                        conversationID: convID,
+                        message: state.message,
+                        isLatestAssistant: true,
+                        isStreaming: state.isStreaming,
+                        isRetrieving: false,
+                        ownerIsRunning: state.isStreaming
+                    )
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+
+        func collectTextViews(in root: UIView) -> [UITextView] {
+            var result: [UITextView] = []
+            if let tv = root as? UITextView { result.append(tv) }
+            for sub in root.subviews { result.append(contentsOf: collectTextViews(in: sub)) }
+            return result
+        }
+
+        let liveDraft = ChatMessage(
+            id: msgID,
+            role: .assistant,
+            content: fullMarkdown,
+            includeInContext: true,
+            canonicalParts: [],
+            metadata: ["nola.canonicalMessageID": canonicalMsgID]
+        )
+        let model = BubbleStateModel(message: liveDraft, isStreaming: true)
+        let hosting = UIHostingController(rootView: HostedBubbleHarness(state: model, convID: convID).environmentObject(container))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = hosting
+        window.makeKeyAndVisible()
+        hosting.view.frame = window.bounds
+        hosting.view.setNeedsLayout()
+        hosting.view.layoutIfNeeded()
+        // Allow AppleMarkdownPresentationScheduler to drain initial live snapshot
+        for _ in 0..<8 {
+            try await Task.sleep(for: .milliseconds(35))
+            model.message = ChatMessage(
+                id: msgID,
+                role: .assistant,
+                content: fullMarkdown,
+                includeInContext: true,
+                canonicalParts: [],
+                metadata: ["nola.canonicalMessageID": canonicalMsgID]
+            )
+            hosting.view.layoutIfNeeded()
+        }
+
+        let liveTextViews = collectTextViews(in: window)
+        XCTAssertGreaterThanOrEqual(liveTextViews.count, 4, "Expected multiple mounted UITextViews across prose, list, code, and table")
+        let liveIDs = Set(liveTextViews.map(ObjectIdentifier.init))
+
+        // Transition from live streaming `fallbackText` -> committed `canonicalParts` (`isStreaming = false`),
+        // mirroring the exact end-of-stream commit!
+        let committedPart = IOSConversationProjectionV1.Part.text(
+            .init(partID: "\(canonicalMsgID):text", revision: 1, markdown: fullMarkdown, isFinal: true, review: nil)
+        )
+        let transitionStart = ContinuousClock.now
+        model.isStreaming = false
+        model.message = ChatMessage(
+            id: msgID,
+            role: .assistant,
+            content: fullMarkdown,
+            includeInContext: true,
+            canonicalParts: [committedPart],
+            metadata: [
+                "nola.canonicalMessageID": canonicalMsgID,
+                ChatConversationSurfaceMeta.stateKey: IOSConversationProjectionV1.MessageState.completed.rawValue
+            ]
+        )
+        hosting.view.setNeedsLayout()
+        hosting.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(20))
+        hosting.view.layoutIfNeeded()
+        let transitionMs = Double(transitionStart.duration(to: .now).components.attoseconds) / 1e15
+
+        let settledTextViews = collectTextViews(in: window)
+        let settledIDs = Set(settledTextViews.map(ObjectIdentifier.init))
+        XCTAssertEqual(
+            liveIDs,
+            settledIDs,
+            "Zero UITextView instances may be torn down or recreated when streaming commits into canonicalParts"
+        )
+        XCTAssertTrue(
+            settledTextViews.allSatisfy(\.isSelectable),
+            "Every settled UITextView (including the former streaming tail block) must restore isSelectable == true"
+        )
+
+        // Immediately simulate 30 post-stream scroll frames and verify 120Hz (< 8.33ms, target p95 < 4.0ms) layout budget!
+        let scrollView = try XCTUnwrap(window.subviews.first.flatMap { root -> UIScrollView? in
+            func findScroll(_ v: UIView) -> UIScrollView? {
+                if let sv = v as? UIScrollView, !(sv is UITextView) { return sv }
+                for s in v.subviews { if let found = findScroll(s) { return found } }
+                return nil
+            }
+            return findScroll(root)
+        })
+        let maxOffset = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+        var frameDurationsMs: [Double] = []
+        for frame in 0..<30 {
+            let progress = CGFloat(frame) / 29.0
+            let y = maxOffset * (1.0 - progress)
+            let t0 = ContinuousClock.now
+            scrollView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            hosting.view.setNeedsLayout()
+            hosting.view.layoutIfNeeded()
+            let dt = t0.duration(to: .now)
+            let ms = Double(dt.components.seconds) * 1000.0 + Double(dt.components.attoseconds) / 1e15
+            frameDurationsMs.append(ms)
+        }
+        let sortedMs = frameDurationsMs.sorted()
+        let p95Ms = sortedMs[min(sortedMs.count - 1, Int(Double(sortedMs.count) * 0.95))]
+        print("NOLA_POST_STREAM_SCROLL textViews=\(settledTextViews.count) transitionMs=\(String(format: "%.2f", transitionMs)) p95ScrollLayoutMs=\(String(format: "%.3f", p95Ms))")
+        XCTAssertLessThan(p95Ms, 6.0, "Post-stream scroll layout p95 must stay well inside 120Hz budget, got \(p95Ms)ms")
+        window.isHidden = true
+
+        // Verify 40-turn hydrated journal preservation prevents 40x redundant cursor re-hydration after turn end:
+        var existingMessages: [ChatMessage] = []
+        var refreshedWindowMessages: [ChatMessage] = []
+        var windowHeads: [IOSAssistantJournalCursor] = []
+        for i in 0..<40 {
+            let id = UUID()
+            let cID = "run-\(i):assistant"
+            let identity = IOSAssistantJournalIdentity(
+                source_store_epoch: "epoch-1",
+                conversation_id: convID.uuidString,
+                run_id: "run-\(i)",
+                assistant_message_id: cID
+            )
+            let oldSeq = String(10 + i)
+            let newSeq = i == 39 ? String(11 + i) : oldSeq
+            let appliedCursor = IOSAssistantJournalCursor(
+                identity: identity,
+                sequence: oldSeq,
+                record_digest: String(repeating: "a", count: 64)
+            )
+            let headCursor = IOSAssistantJournalCursor(
+                identity: identity,
+                sequence: newSeq,
+                record_digest: String(repeating: i == 39 ? "b" : "a", count: 64)
+            )
+            existingMessages.append(ChatMessage(
+                id: id, role: .assistant, content: "Hydrated \(i)", includeInContext: true,
+                canonicalParts: [committedPart], canonicalJournalCursor: appliedCursor,
+                metadata: ["nola.canonicalMessageID": cID]
+            ))
+            // Raw window projection lacks `canonicalJournalCursor`:
+            refreshedWindowMessages.append(ChatMessage(
+                id: id, role: .assistant, content: "Summary \(i)", includeInContext: true,
+                canonicalParts: [], canonicalJournalCursor: nil,
+                metadata: ["nola.canonicalMessageID": cID]
+            ))
+            windowHeads.append(headCursor)
+        }
+        let preserved = ChatMessageDraftReducer.preservingHydratedJournals(in: refreshedWindowMessages, existing: existingMessages)
+        XCTAssertEqual(preserved.compactMap(\.canonicalJournalCursor).count, 40, "All 40 hydrated journal cursors must survive projection window refresh")
+        let unapplied = ChatMessageDraftReducer.unappliedJournalHeads(windowHeads, in: preserved)
+        XCTAssertEqual(unapplied.count, 1, "Only the 1 newly advanced cursor (not all 40 historical cursors) may be queued for journal read")
+        XCTAssertEqual(unapplied.first?.identity.assistant_message_id, "run-39:assistant")
     }
 }

@@ -42,8 +42,12 @@ nonisolated enum MacConversationSource: Sendable {
         return result.active_conversations
     }
 
-    func status(_ owner: String) async throws -> AppleConversationHandoff {
-        if let client = try client(owner) { return try await client.status() }
+    func status(_ owner: String, retry: Bool = false) async throws -> AppleConversationHandoff {
+        if let client = try client(owner) {
+            return try await AppleHostReadGate.read(from: client.host.endpoint.baseURL, retry: retry) {
+                try await client.status()
+            }
+        }
         let value: AppleConversationHandoff = try await local(.init(type: "conversation_handoff_status", conversation_id: owner))
         guard AppleRemoteHostAPI.sameOwner(value.conversation_id, owner) else { throw AppleContinuityError.invalid }
         return value

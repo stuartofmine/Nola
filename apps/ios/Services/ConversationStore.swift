@@ -185,9 +185,18 @@ extension IOSApplicationRuntime {
     }
 }
 
+private struct ConversationStoreMutex: @unchecked Sendable {
+    private let lock = NSRecursiveLock()
+    nonisolated func sync<T>(execute body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+}
+
 nonisolated final class LocalConversationStore: Sendable, ConversationPermissionStore, ConversationStore, ConversationProjectionStore, ConfiguredConversationCreationStore,
     ConversationRemoteTurnStore, ConversationGenerationOverrideStore, ConversationParameterSnapshotStore, ConversationContextStore {
-    private let queue = DispatchQueue(label: "com.nola.conversation.store")
+    private let queue = ConversationStoreMutex()
     private let applicationRuntime: IOSApplicationRuntime
 
     init(applicationRuntime: IOSApplicationRuntime? = IOSApplicationRuntime.shared) throws {
