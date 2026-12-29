@@ -207,7 +207,16 @@ pub(crate) fn approve_plan(store: &Store, conversation: &str, loc: TuiLocale) ->
     crate::runtime_state::change_plan(store, conversation, nola_engine::planning::PlanChange::Approve).map_err(|(_, message)| message)
 }
 
-pub(crate) fn plan_approved_prompt(loc: TuiLocale) -> &'static str { loc.pick(copy::PLAN_APPROVED) }
+/// Starts the work of an approved plan. A reply in progress goes on with it,
+/// even when it is already writing its last words. Any other time the returned
+/// message has to be sent.
+pub(crate) fn start_approved_plan(store: &Store, conversation: &str, loc: TuiLocale) -> Option<&'static str> {
+    let (runtime, prompt) = (crate::shared_conversation_runtime(), loc.pick(copy::PLAN_APPROVED));
+    let taken = runtime.active_run_id(conversation).is_some_and(|run| {
+        runtime.offer_guidance(store, conversation, &run, prompt) == nola_engine::runtime::GuidanceAdmission::Accepted
+    });
+    (!taken).then_some(prompt)
+}
 
 /// `list`, `search words` or only the words: what a memory command looks for.
 fn memory_words(arg: &str) -> &str {
@@ -557,9 +566,10 @@ pub(crate) fn execute_in(
                 "show" => return Ok(message(plan_text(store, cid, loc), false)),
                 "approve" => {
                     if let Err(message) = approve_plan(store, cid, loc) { return Ok(err_result(cmd, message)); }
-                    // The running reply sees the decision. Otherwise the work starts now.
-                    return Ok(if active_run.is_some() { message(field(copy::PLAN, loc.pick(lists::APPROVED)), true) }
-                        else { ok_prompt(cmd, plan_approved_prompt(loc), true) });
+                    return Ok(match start_approved_plan(store, cid, loc) {
+                        Some(prompt) => ok_prompt(cmd, prompt, true),
+                        None => message(field(copy::PLAN, loc.pick(lists::APPROVED)), true),
+                    });
                 }
                 _ => {
                     patch_control_ack(store, &rt, cid, &json!({ "plan_mode": true }))?;

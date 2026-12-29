@@ -7741,7 +7741,8 @@ async function startLoopbackOpenAiSseServer(replyText, options = {}) {
                 };
                 // Each round thinks, speaks and calls tools; the text of the reply ends the turn.
                 const asked = (body.messages ?? []).findLastIndex(m => m.role === 'user');
-                const round = body.tools && options.rounds?.[(body.messages ?? []).slice(asked).filter(m => m.role === 'assistant').length];
+                const rounds = typeof options.rounds === 'function' ? options.rounds(JSON.stringify(body.messages?.[asked]?.content)) : options.rounds;
+                const round = body.tools && rounds?.[(body.messages ?? []).slice(asked).filter(m => m.role === 'assistant').length];
                 if (round) {
                     writeChunk({ role: 'assistant', reasoning_content: round.reasoning });
                     writeChunk({ content: round.text });
@@ -8765,6 +8766,37 @@ test('Real Chrome E2E: an opened process reads in the order in which the work ha
             const { projection } = (await response.json()).result;
             assert.deepEqual(projection.messages.at(-1).parts.map(part => part.capability_id ?? (part.markdown ?? part.summary).trim()),
                 [...expected, '两步都做完了。']);
+        });
+    } finally {
+        await llm.close();
+    }
+});
+
+test('Real Chrome E2E: a plan approved during the last words of a reply is carried out', { timeout: 60000 }, async t => {
+    const llm = await startLoopbackOpenAiSseServer('计划在这里，请过目。'.repeat(20), { chunkSize: 2, chunkDelayMs: 25, rounds: asked => asked.includes('The plan is approved')
+        ? [{ reasoning: '开始。', text: '现在写。', calls: [['write_file', { path: 'farewell.md', content: '再见' }]] }]
+        : [{ reasoning: '先计划。', text: '我先写计划。', calls: [['propose_agent_plan', { title: '告别', content: '1. 写 farewell.md' }]] }] });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click } = pageActions(cdp);
+            const saved = await fetch(`${baseUrl}/api/models/config`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify({ connection_id: 'plan', endpoint: llm.baseUrl, protocol: 'chat_completions', model: 'nola-e2e-plan', api_key: 'e2e-local-api-key' }),
+            });
+            assert.equal(saved.status, 200, await saved.clone().text());
+            await cdp.navigate(`${baseUrl}/chat?new=1`);
+            await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+            await fill('#chat-composer', '/plan 写一份告别');
+            await click('.composer-send-btn');
+            await ready(`document.querySelector('.message.assistant .message-body')?.textContent.includes('计划在这里') && !!document.querySelector('.composer-stop-btn')`, 30000);
+            await fill('#chat-composer', '/plan approve');
+            await click('.composer-send-btn');
+            await ready(`!document.querySelector('.composer-stop-btn')`, 30000);
+            const started = llm.requests.filter(request => JSON.stringify(request.tail ?? '').includes('The plan is approved'));
+            assert.equal(started.length, 1, 'the approved plan was not carried out exactly once');
+            await ready(`document.querySelector('#chat-composer').value === ''`);
+            await click('.message.assistant .process-trigger.history');
+            await ready(`!!document.querySelector('.message.assistant .process-content .tool-card[data-tool-name="write_file"]')`);
         });
     } finally {
         await llm.close();

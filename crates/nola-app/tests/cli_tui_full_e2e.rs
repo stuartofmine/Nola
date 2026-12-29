@@ -2273,6 +2273,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     );
 
     // --- Turn 3: switch to cautious, then press `3` (ReturnToInput) on Approval modal ---
+    pty.wait_screen_contains("✓ 已完成 ·", t);
     let _ = pty.send_command("/allow cautious");
     pty.wait_screen_contains("谨慎", t);
     let _ = pty.send_command("执行待拦截命令");
@@ -2283,6 +2284,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     pty.vt.assert_boxes_from_row(modal_top);
     let _ = pty.send_raw(b"3");
     pty.wait_screen_contains("前暂停并回到输入框", t);
+    pty.wait_screen_contains("◼ 已停止 ·", t);
     assert!(
         !env.workspace.join("should_not_be_created.txt").exists(),
         "paused command must not have executed"
@@ -2631,6 +2633,7 @@ fn tui_btw_modal_promote_and_session_browser_e2e() {
     pty.wait_for("Main session reply stays clean.", m1, t);
 
     // Open empty `/btw` floating modal
+    pty.wait_screen_contains("✓ 已完成 ·", t);
     let m2 = pty.send_raw(b"/btw\r");
     pty.wait_for("/btw›", m2, t);
     pty.wait_for("Ctrl+P", m2, t);
@@ -3140,8 +3143,28 @@ fn plans_and_goals_start_the_work_from_the_terminal_e2e() {
     pty.wait_screen_contains("Status  Waiting for approval", t);
     pty.wait_screen_contains("1. Write greeting.txt", t);
     mock.push_turn(MockSseTurn::Text { reasoning: None, text: "Working on it now.".into() });
+    pty.wait_screen_contains("✓ Done ·", t);
     let _ = pty.send_command("/plan approve");
     pty.wait_screen_contains("Working on it now.", t);
+    pty.wait_screen_contains("✓ Done ·", t);
+
+    // Approved while the reply still writes its last words, the work follows in the same reply.
+    mock.push_turn(MockSseTurn::ToolCall {
+        call_id: "p2".into(), name: "propose_agent_plan".into(),
+        arguments: json!({"title": "Farewell", "content": "1. Write farewell.txt"}),
+    });
+    mock.push_turn(MockSseTurn::LiveText(format!("LAST WORDS {}", "and so on ".repeat(60))));
+    mock.push_turn(MockSseTurn::ToolCall {
+        call_id: "w1".into(), name: "write_file".into(),
+        arguments: json!({"path": "farewell.txt", "content": "bye"}),
+    });
+    mock.push_turn(MockSseTurn::Text { reasoning: None, text: "The farewell is written.".into() });
+    let _ = pty.send_command("/plan write a farewell");
+    pty.wait_screen_contains("LAST WORDS", t);
+    let _ = pty.send_command("/plan approve");
+    pty.wait_screen_contains("The farewell is written.", t);
+    pty.wait_screen_contains("✓ Done ·", t);
+    assert_eq!(fs::read_to_string(env.workspace.join("farewell.txt")).unwrap(), "bye");
 
     // `/goal <objective>` sets the goal and works on it. A wrong id does neither.
     let _ = pty.send_command("/goal run the tests and fix them");

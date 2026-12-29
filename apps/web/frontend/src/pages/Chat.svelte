@@ -3838,6 +3838,8 @@
             }
             saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
         };
+        // Sent once the command is over. A reply lasts, and must not hold up the next command.
+        let message: { text: string; quote?: typeof quotedMessage } | undefined;
         slashExecuting = true;
         try {
             if (name === '/now') {
@@ -3847,7 +3849,7 @@
                 } else if (running) {
                     if (active && !cancelling) await enqueueActiveDraft('steer', argument);
                 } else {
-                    await sendPrompt(argument, attachments, undefined, { quote: quotedMessage });
+                    message = { text: argument, quote: quotedMessage };
                 }
                 return;
             }
@@ -3880,11 +3882,9 @@
             if (!current()) return;
             if (res.kind === 'prompt' || res.action === 'steer_now') {
                 if (!res.prompt) { consume(); return; }
-                if (streaming || sending || cancelling) {
-                    pushToast(commandFeedback($locale, 'busy'), 'error');
-                    return;
-                }
-                await sendPrompt(res.prompt, attachments);
+                if (!streaming && !sending && !cancelling) message = { text: res.prompt };
+                else if (permissionBlocked || queueHasExtras) pushToast(commandFeedback($locale, 'busy'), 'error');
+                else await enqueueActiveDraft('queue', res.prompt);
                 return;
             }
             switch (res.action) {
@@ -3933,6 +3933,7 @@
             if (serial === generation) pushToast(errorMessage(cause), 'error');
         } finally {
             if (serial === generation) slashExecuting = false;
+            if (message) void sendPrompt(message.text, attachments, undefined, { quote: message.quote });
         }
     }
 

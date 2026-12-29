@@ -1474,6 +1474,21 @@ impl TuiApp {
         self.push_system(self.locale.queue_hint(list.len(), true));
     }
 
+    /// Keeps a message for the end of the current reply.
+    fn queue_message(&mut self, text: &str) -> bool {
+        let rt = crate::shared_conversation_runtime();
+        match crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "queue", None) {
+            Ok((item, list, _)) => {
+                if !self.cancel.load(Ordering::Acquire) && list.first().is_some_and(|head| head.id == item.id) {
+                    self.authorized_queue_head = Some(item.id);
+                }
+                self.push_system(self.locale.queue_hint(list.len(), self.authorized_queue_head.is_none()));
+                true
+            }
+            Err(code) => { self.push_error(self.locale.queue_error(code)); false }
+        }
+    }
+
     fn send_queued_now(&mut self, text: &str) -> bool {
         let rt = crate::shared_conversation_runtime();
         if !self.running {
@@ -3215,8 +3230,9 @@ impl TuiApp {
                         "計画 v{0}（{1}）を承認し、プランモードを終了しました。", "계획 v{0} ({1}) 승인됨 — 플랜 모드를 종료합니다.", "Plan v{0} ({1}) freigegeben und Planmodus beendet.",
                         "Plan v{0} ({1}) aprobado y Modo Plan cerrado.", "Plan v{0} ({1}) approuvé et Mode Plan quitté.", "План v{0} ({1}) утверждён, выход из режима плана.",
                     ], &[("{0}", &rev_s), ("{1}", title)]));
-                    // The running reply sees the decision. Otherwise the work starts now.
-                    if !self.running { self.start_turn(crate::slash_commands::plan_approved_prompt(self.locale).to_owned()); }
+                    if let Some(prompt) = crate::slash_commands::start_approved_plan(&self.store, &self.session_id, self.locale) {
+                        if self.running { self.queue_message(prompt); } else { self.start_turn(prompt.to_owned()); }
+                    }
                 }
                 Err(message) => self.push_error(message),
             },
@@ -5283,16 +5299,7 @@ impl TuiApp {
                     match parse_user_input(&self.composer.buffer) {
                         ParsedInput::LiteralPrompt(prompt) => {
                             if self.running {
-                                let rt = crate::shared_conversation_runtime();
-                                match crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(&prompt, "queue", None) {
-                                    Ok((item, list, _)) => {
-                                        if !self.cancel.load(Ordering::Acquire) && list.first().is_some_and(|head| head.id == item.id) {
-                                            self.authorized_queue_head = Some(item.id);
-                                        }
-                                        self.push_system(self.locale.queue_hint(list.len(), self.authorized_queue_head.is_none()));
-                                    }
-                                    Err(code) => { self.push_error(self.locale.queue_error(code)); return; }
-                                }
+                                if !self.queue_message(&prompt) { return; }
                             } else {
                                 self.start_turn(prompt);
                                 if !self.running { return; }
