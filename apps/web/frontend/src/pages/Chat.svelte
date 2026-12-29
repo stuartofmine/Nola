@@ -608,6 +608,8 @@
     let hydratingControls = $state(false);
     let showLoadingIndicator = $state(false);
     let transcriptRevealed = $state(true);
+    /** The page was empty for a moment before. A chat that is ready at once is simply there. */
+    let revealsFromEmpty = $state(false);
     let loadingIndicatorTimer: ReturnType<typeof setTimeout> | undefined;
     // During a gesture, coalesce layout work without accumulating a second
     // character queue. StreamingText owns the visual reveal of new text.
@@ -3067,6 +3069,8 @@
         // Hide reused transcript until cached messages are laid out and snapped to bottom
         // so switching between cached conversations never flashes a top/stale scroll frame.
         transcriptRevealed = created;
+        revealsFromEmpty = false;
+        const openedAt = performance.now();
         if (cached) {
             messages = cached.messages; sessionUsage = cached.usage; sessionContextBreakdown = cached.contextBreakdown;
             historyCursor = cached.beforeOrdinal; historySequence = cached.eventSequence;
@@ -3117,6 +3121,7 @@
                     });
                 }
                 loading = false;
+                revealsFromEmpty = !cached && performance.now() - openedAt > 150;
                 if (!cached || isPinnedToBottom) {
                     await scrollToBottom(true);
                 }
@@ -4981,7 +4986,7 @@
                                 onselectPrompt={handleSelectWelcomePrompt}
                             />
                         {:else if messages.length > 0}
-                            <div class="messages-list" class:transcript-hydrating={!transcriptRevealed} use:observeTranscriptLayout>
+                            <div class="messages-list" class:transcript-hydrating={!transcriptRevealed} class:from-empty={revealsFromEmpty} use:observeTranscriptLayout>
                                 {#if historyCursor}
                                     <button class="toolbar-btn" type="button" onclick={loadEarlierMessages}
                                         disabled={loading || sending || streaming || !!historyRequest}>
@@ -5659,7 +5664,7 @@
     .transcript-search-btn { width: 26px; height: 26px; min-width: 26px; min-height: 26px; border: 1px solid var(--hairline); background: transparent; color: var(--content); font-size: var(--text-caption); }
     .transcript-search-btn:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .transcript-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .messages-list { transition: opacity 160ms ease-out; }
+    .messages-list.from-empty { transition: opacity 160ms ease-out; }
     .messages-list.transcript-hydrating { opacity: 0; pointer-events: none; transition: none; }
     .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: var(--glass-pill-shadow, none); margin: auto; }
     .transcript-opening-loader.checking { animation: show-model-check 120ms ease-out 220ms backwards; }
