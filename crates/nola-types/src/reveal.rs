@@ -11,6 +11,8 @@ use unicode_segmentation::UnicodeSegmentation;
 const MIN_CHARS_PER_SECOND: f64 = 60.0;
 /// Waiting text is shown within about this fraction of a second.
 const CATCH_UP: f64 = 7.5;
+/// How much faster the rest of a complete text appears. Something is waiting to follow it.
+const END_PACE: f64 = 3.0;
 const MAX_FRAME_SECONDS: f64 = 0.1;
 /// Half a word at the end of a line would jump to the next line once it is complete.
 const MAX_WORD: usize = 32;
@@ -20,10 +22,13 @@ const WORD_WAIT_SECONDS: f64 = 0.12;
 /// Returns how many bytes of `waiting` to show in this frame.
 ///
 /// `elapsed` is the time since the last frame and `quiet` the time since text last
-/// arrived, both in seconds. `carry` keeps the unused part of the pace between frames.
+/// arrived, both in seconds. It is infinite once the text is complete: at the end of a
+/// reply, or before a tool or a question appears below it. The caller shows what comes
+/// next when nothing is waiting any more. `carry` keeps the unused part of the pace
+/// between frames.
 pub fn reveal_step(waiting: &str, elapsed: f64, quiet: f64, carry: &mut f64) -> usize {
     if waiting.is_empty() { *carry = 0.0; return 0; }
-    let pace = (waiting.chars().count() as f64 * CATCH_UP).max(MIN_CHARS_PER_SECOND);
+    let pace = (waiting.chars().count() as f64 * CATCH_UP).max(MIN_CHARS_PER_SECOND) * if quiet == f64::INFINITY { END_PACE } else { 1.0 };
     let budget = pace * elapsed.clamp(0.0, MAX_FRAME_SECONDS) + *carry;
     if budget < 1.0 { *carry = budget; return 0; }
     let count = budget as usize;

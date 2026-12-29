@@ -467,7 +467,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 
     private func commitVisible(_ visibleContent: String, isStreaming: Bool) {
         let next = AppleMarkdownRenderSnapshot(content: visibleContent, isStreaming: isStreaming)
-        let pendingTick = authoritativeStreaming && hasWaitingText
+        let pendingTick = hasWaitingText
         guard next != snapshot || pendingTick != needsFrameTick else { return }
         var transaction = Transaction(animation: nil); transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -491,8 +491,8 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         let content = authoritativeContent
         let start = content.utf8.index(content.startIndex, offsetBy: displayedText.utf8.count)
         var waiting = String(content[start...])
-        // The first words appear at once.
-        let quiet = displayedText.isEmpty ? 1 : lastArrival.map { now.timeIntervalSince($0) } ?? 1
+        // The first words appear at once, and a complete text runs out quickly.
+        let quiet: Double = !authoritativeStreaming ? .infinity : displayedText.isEmpty ? 1 : lastArrival.map { now.timeIntervalSince($0) } ?? 1
         var carry = paceCarry
         let bytes = waiting.withUTF8 { nola_core_reveal_step($0.baseAddress, $0.count, elapsed, quiet, &carry) }
         paceCarry = carry
@@ -503,12 +503,10 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 
     func submit(_ next: AppleMarkdownRenderSnapshot, at now: Date = Date()) {
         if !next.isStreaming {
+            let continues = snapshot.isStreaming && !displayedText.isEmpty && next.content.hasPrefix(displayedText)
             authoritativeContent = next.content
             authoritativeStreaming = false
-            displayedText = next.content
-            paceCarry = 0
-            lastTickDate = nil
-            commitVisible(next.content, isStreaming: false)
+            if continues && hasWaitingText { commitVisible(displayedText, isStreaming: true) } else { settle() }
             return
         }
 
@@ -516,9 +514,8 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         let wasIdle = !needsFrameTick
 
         if next.content == authoritativeContent {
-            if !snapshot.isStreaming {
-                commitVisible(displayedText, isStreaming: true)
-            }
+            // Also continues a text that was still waiting when the view went away.
+            commitVisible(displayedText, isStreaming: true)
             return
         }
 
@@ -537,15 +534,20 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         commitVisible(displayedText, isStreaming: true)
     }
 
+    private func settle() {
+        displayedText = authoritativeContent
+        paceCarry = 0
+        lastTickDate = nil
+        commitVisible(displayedText, isStreaming: false)
+    }
+
     func tick(at now: Date) {
-        guard authoritativeStreaming else {
-            if needsFrameTick { needsFrameTick = false }
-            return
-        }
+        // A last frame can arrive after the view went away.
+        guard needsFrameTick else { return }
         guard hasWaitingText else {
             paceCarry = 0
             lastTickDate = now
-            if needsFrameTick { needsFrameTick = false }
+            needsFrameTick = false
             return
         }
         let rawDelta = lastTickDate.map { now.timeIntervalSince($0) } ?? (1.0 / 60.0)
@@ -559,10 +561,12 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
         #endif
         guard rawDelta >= minCommitInterval else { return }
         lastTickDate = now
-        if reveal(elapsed: rawDelta, at: now) { commitVisible(displayedText, isStreaming: true) }
+        guard reveal(elapsed: rawDelta, at: now) else { return }
+        if authoritativeStreaming || hasWaitingText { commitVisible(displayedText, isStreaming: true) } else { settle() }
     }
 
     func cancel() {
+        if !authoritativeStreaming { return settle() }
         authoritativeStreaming = false
         paceCarry = 0
         lastTickDate = nil

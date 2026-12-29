@@ -2043,17 +2043,23 @@ fun SmoothStreamingMarkdownRenderer(
     val latestText by rememberUpdatedState(text)
     var displayedText by remember { mutableStateOf(text) }
 
+    // False until the rest of a complete reply has run out.
+    var settled by remember { mutableStateOf(!isStreaming) }
+
     // Bursts from the network appear at a steady pace. Core sets it for every client.
     LaunchedEffect(isStreaming) {
-        if (!isStreaming) {
-            displayedText = latestText
-            return@LaunchedEffect
-        }
+        if (isStreaming) settled = false
+        if (settled) return@LaunchedEffect
         val carry = DoubleArray(1)
         var lastFrame = 0L
         var arrived = 0L
         var known = displayedText
         while (true) {
+            if (!isStreaming && (latestText == displayedText || !latestText.startsWith(displayedText))) {
+                displayedText = latestText
+                settled = true
+                return@LaunchedEffect
+            }
             if (latestText == displayedText) {
                 lastFrame = 0L
                 snapshotFlow { latestText }.first { it != displayedText }
@@ -2067,7 +2073,11 @@ fun SmoothStreamingMarkdownRenderer(
             }
             val waiting = target.substring(displayedText.length)
             // The first words appear at once.
-            val quiet = if (displayedText.isEmpty()) 1.0 else (frame - arrived) / 1e9
+            val quiet = when {
+                !isStreaming -> Double.POSITIVE_INFINITY
+                displayedText.isEmpty() -> 1.0
+                else -> (frame - arrived) / 1e9
+            }
             val elapsed = if (lastFrame > 0L) (frame - lastFrame) / 1e9 else 1.0 / 60.0
             lastFrame = frame
             val shown = revealStep(waiting, elapsed, quiet, carry)
@@ -2075,7 +2085,7 @@ fun SmoothStreamingMarkdownRenderer(
         }
     }
 
-    val presented = if (isStreaming) displayedText else text
+    val presented = if (settled && !isStreaming) text else displayedText
 
     // Keep the same TextView, paragraph grouping and keys through the last frame.
     // Closed-fence Mermaid/SVG blocks render during streaming while unclosed fences
@@ -2085,7 +2095,7 @@ fun SmoothStreamingMarkdownRenderer(
         modifier = modifier.semantics { streamingMarkdownPresentedText = presented },
         replyProse = true,
         revealAppendedText = hasStreamed || isStreaming,
-        streamInProgress = isStreaming,
+        streamInProgress = isStreaming || !settled,
         enableMermaid = true,
     )
 }

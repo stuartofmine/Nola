@@ -561,6 +561,8 @@ export interface V2StreamCallbacks {
     onStatusNotice?: (notice: V2StatusNotice) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string, before?: number, after?: number) => void;
+    /** Something new is about to appear below the text. The event waits until the text is shown. */
+    onTextEnds?: () => Promise<void> | undefined;
     onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome, attachments?: V2Attachment[], replyProgress?: V2ReplyProgress) => void;
     onError?: (message: string, canonical?: CanonicalError) => void;
 }
@@ -974,9 +976,23 @@ export function dispatchV2StreamFrame(
     frame: string,
     callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
     allowSnapshots = false,
-): void {
+): Promise<void> | undefined {
     const ev = parseSseEvent(frame);
     if (!ev) return;
+    const waiting = ENDS_TEXT.has(String(ev.type)) ? callbacks.onTextEnds?.() : undefined;
+    if (waiting) return waiting.then(() => dispatchV2StreamEvent(ev, callbacks, allowSnapshots));
+    dispatchV2StreamEvent(ev, callbacks, allowSnapshots);
+}
+
+/** Events that put something below the text shown so far. */
+const ENDS_TEXT = new Set(['tool_started', 'ui_surface', 'permission_requested', 'user_question', 'device_tool_request',
+    'expert_reply', 'room_reply', 'turn_completed', 'turn_failed', 'error']);
+
+function dispatchV2StreamEvent(
+    ev: Record<string, unknown>,
+    callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
+    allowSnapshots: boolean,
+): void {
     const type = String(ev.type ?? '');
     if (allowSnapshots && (type === 'snapshot' || type === 'progress' || (!type && ('active' in ev || 'status' in ev)))) {
         callbacks.onSnapshot?.(parseTurnObservation(ev));
@@ -1046,7 +1062,7 @@ const MAX_SSE_FRAME_BYTES = 16 * 1024 * 1024;
 
 /** Buffer one frame, not one ever-growing string per connection. Line
  * endings and UTF-8 scalars may be split at any network packet boundary. */
-async function readSseFrames(response: Response, handleFrame: (frame: string) => void): Promise<void> {
+async function readSseFrames(response: Response, handleFrame: (frame: string) => Promise<void> | undefined): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) return;
     const decoder = new TextDecoder();
@@ -1055,6 +1071,7 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
     let lineStart = 0;
     let afterCr = false;
     let ended = false;
+    let handling: Promise<void> | undefined;
     function append(chunk: Uint8Array) {
         const needed = length + chunk.length;
         if (needed > MAX_SSE_FRAME_BYTES) {
@@ -1074,7 +1091,7 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
         if (bytes.length > 256 * 1024) bytes = new Uint8Array(8192);
         length = lineStart = 0;
         if (/^data:\s*\[DONE\]\s*$/m.test(frame)) return true;
-        if (frame.trim()) handleFrame(frame);
+        if (frame.trim()) handling = handleFrame(frame);
         return false;
     }
     const lf = new Uint8Array([10]);
@@ -1084,6 +1101,7 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
             if (done) {
                 ended = true;
                 flush();
+                if (handling) await handling;
                 return;
             }
             let start = 0;
@@ -1099,6 +1117,7 @@ async function readSseFrames(response: Response, handleFrame: (frame: string) =>
                 start = i + 1;
                 if (length === lineStart) {
                     if (flush()) return;
+                    if (handling) { await handling; handling = undefined; }
                 } else {
                     append(lf);
                     lineStart = length;

@@ -34,7 +34,7 @@ export function streamFrames(render: () => void) {
 }
 
 const WORD = /[A-Za-z0-9\u00C0-\u024F\u0400-\u04FF'’_-]/;
-const MIN_CHARS_PER_SECOND = 60, CATCH_UP = 7.5, MAX_FRAME_SECONDS = 0.1;
+const MIN_CHARS_PER_SECOND = 60, CATCH_UP = 7.5, END_PACE = 3, MAX_FRAME_SECONDS = 0.1;
 const MAX_WORD = 32, WORD_WAIT_SECONDS = 0.12;
 
 function graphemeCut(source: string, count: number): number {
@@ -67,11 +67,11 @@ function wholeWord(text: string, cut: number, quiet: number): number {
 /**
  * How much of the waiting text to show in this frame, and the pace that is left over.
  * `elapsed` is the time since the last frame and `quiet` the time since text arrived, in
- * seconds. The same rules as `reveal_step` in `crates/nola-types/src/reveal.rs`.
+ * seconds, infinite once the text is complete. The same rules as `reveal_step` in `crates/nola-types/src/reveal.rs`.
  */
 export function revealStep(waiting: string, elapsed: number, quiet: number, carry: number): [cut: number, carry: number] {
     if (!waiting) return [0, 0];
-    const pace = Math.max(MIN_CHARS_PER_SECOND, waiting.length * CATCH_UP);
+    const pace = Math.max(MIN_CHARS_PER_SECOND, waiting.length * CATCH_UP) * (quiet === Infinity ? END_PACE : 1);
     const budget = pace * Math.min(MAX_FRAME_SECONDS, Math.max(0, elapsed)) + carry;
     if (budget < 1) return [0, budget];
     const count = Math.floor(budget);
@@ -83,7 +83,8 @@ export function revealStep(waiting: string, elapsed: number, quiet: number, carr
 /**
  * Adaptive display-synced stream pacer (60/120Hz via requestAnimationFrame).
  * Decouples bursty SSE network arrival from smooth visual character reveal.
- * Tool boundaries, resets, and completion call `flush()` / `cancel()` immediately.
+ * Before a tool, a question or the end appears below the text, `finish()` shows the
+ * rest quickly instead of all at once. `flush()` and `cancel()` act immediately.
  */
 export function createAdaptiveStreamPacer(
     emit: (textChunk: string, reasoningChunk: string) => void
@@ -98,6 +99,7 @@ export function createAdaptiveStreamPacer(
     let lastPush = 0;
     let firstText = true;
     let firstReasoning = true;
+    let ending: { done: Promise<void>; settle: () => void } | undefined;
     const coarse = window.matchMedia('(pointer: coarse)').matches;
 
     function stopTimers() {
@@ -106,8 +108,14 @@ export function createAdaptiveStreamPacer(
         frame = timer = undefined;
     }
 
+    function settle() {
+        ending?.settle();
+        ending = undefined;
+    }
+
     function cancel() {
         stopTimers();
+        settle();
         textBuf = '';
         reasoningBuf = '';
         textCarry = 0;
@@ -127,11 +135,29 @@ export function createAdaptiveStreamPacer(
         textBuf = '';
         reasoningBuf = '';
         if (t || r) emit(t, r);
+        settle();
+    }
+
+    /** Nothing to wait for when no text is waiting. */
+    function finish(): Promise<void> | undefined {
+        if (!textBuf && !reasoningBuf) return;
+        if (document.hidden) return void flush();
+        if (!ending) {
+            let settled = () => {};
+            const done = new Promise<void>(resolve => { settled = resolve; });
+            // Frames can pause while the window is covered.
+            const limit = window.setTimeout(flush, 600);
+            ending = { done, settle: () => { clearTimeout(limit); settled(); } };
+            stopTimers();
+            scheduleNext(0);
+        }
+        return ending.done;
     }
 
     function stepBuffer(buf: string, carry: number, elapsed: number, isFirst: boolean): [string, string, number] {
         // The first words appear at once.
-        const [cut, rest] = revealStep(buf, elapsed, isFirst ? 1 : (performance.now() - lastPush) / 1000, carry);
+        const quiet = ending ? Infinity : isFirst ? 1 : (performance.now() - lastPush) / 1000;
+        const [cut, rest] = revealStep(buf, elapsed, quiet, carry);
         return [buf.slice(0, cut), buf.slice(cut), rest];
     }
 
@@ -157,7 +183,7 @@ export function createAdaptiveStreamPacer(
 
         if (tChunk || rChunk) emit(tChunk, rChunk);
         if (textBuf || reasoningBuf) scheduleNext(0);
-        else lastTick = 0;
+        else { lastTick = 0; settle(); }
     }
 
     function scheduleNext(delayMs: number) {
@@ -211,7 +237,7 @@ export function createAdaptiveStreamPacer(
         scheduleNext(delayMs);
     }
 
-    return { push, flush, cancel };
+    return { push, flush, finish, cancel };
 }
 
 /** Presentation-only ink reveal. */

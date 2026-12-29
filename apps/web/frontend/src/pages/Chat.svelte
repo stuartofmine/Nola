@@ -2179,10 +2179,11 @@
 
         const callbacks: Pick<
             V2StreamCallbacks,
-            | 'onStreamReset' | 'onTextDelta' | 'onReasoningDelta' | 'onToolStarted' | 'onToolFinished'
+            | 'onTextEnds' | 'onStreamReset' | 'onTextDelta' | 'onReasoningDelta' | 'onToolStarted' | 'onToolFinished'
             | 'onUiSurface' | 'onPermissionRequested' | 'onPermissionResolved' | 'onUserQuestion'
             | 'onUserQuestionResolved' | 'onDeviceToolRequest' | 'onStatusNotice' | 'onCompacted' | 'onExpertReply'
         > = {
+            onTextEnds: () => serial === generation ? frames.finish() : undefined,
             onStreamReset: () => {
                 if (serial !== generation) return;
                 frames.cancel();
