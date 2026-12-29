@@ -36,7 +36,6 @@ delete process.env.DEEPSEEK_API_KEY;
 if (useOpenAI) assert.ok(apiKey, 'NOLA_E2E_OPENAI=1 requires OPENAI_API_KEY');
 if (useDeepSeek) assert.ok(deepSeekKey, 'NOLA_E2E_DEEPSEEK=1 requires DEEPSEEK_API_KEY');
 if (useOpenAI || useDeepSeek) delete process.env.NOLA_E2E_LLAMA_PORT;
-const runChatTools = useOpenAI || Boolean(process.env.NOLA_E2E_LLAMA_PORT);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const CHROME_BIN = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -2025,7 +2024,7 @@ test('Real Chrome E2E for permission controls across offline reads, writes and c
             assert.deepEqual(deliveries, []);
         };
         await write('/api/agent/settings', { permission_profile: 'allow_all' });
-        if (process.env.NOLA_E2E_LLAMA_PORT) {
+        if (!useOpenAI) {
             await write('/api/models/config', { connection_id: 'local-chat', ...await chatToolModel(), protocol: 'chat_completions' });
         }
         const cautious = (await write('/api/chat/conversations', { title: '本周计划', permissionProfile: 'cautious' })).conversationId;
@@ -2099,8 +2098,7 @@ test('Real Chrome E2E for permission controls across offline reads, writes and c
         assert.equal(await cdp.evalJson('location.href'), target);
         assert.deepEqual(deliveries, []);
 
-        // A real model is needed to exercise both first-turn admission and a stale second client.
-        if (!runChatTools) return;
+        // A model is needed to exercise both first-turn admission and a stale second client.
         await viewport(1120, 800);
         await cdp.navigate(baseUrl + '/?new=1');
         await ready(query('.permission-control.unrestricted:enabled'));
@@ -2141,10 +2139,21 @@ test('Real Chrome E2E for permission controls across offline reads, writes and c
     });
 });
 
+let scriptedModel;
+async function startScriptedModel() {
+    const child = spawn(process.execPath, [path.join(__dirname, 'scripted_model.mjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const port = await new Promise((resolve, reject) => {
+        child.stdout.once('data', resolve);
+        child.once('error', reject).once('exit', code => reject(new Error('The scripted model stopped with ' + code)));
+    });
+    for (const handle of [child, child.stdin, child.stdout]) handle.unref();
+    return String(port).trim();
+}
+
 // API hosts are fixed. A configurable endpoint must never receive this credential.
 async function chatToolModel() {
     if (useOpenAI) return { endpoint: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' };
-    const port = Number(process.env.NOLA_E2E_LLAMA_PORT);
+    const port = Number(process.env.NOLA_E2E_LLAMA_PORT ?? await (scriptedModel ??= startScriptedModel()));
     assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
     const endpoint = 'http://127.0.0.1:' + port + '/v1';
     const catalog = await (await fetch(endpoint + '/models', { redirect: 'error' })).json();
@@ -2306,7 +2315,7 @@ test('Real Chrome E2E for assigned worker target, claim and return to the origin
     });
 });
 
-if (runChatTools) test('Real Chrome E2E for real worker clarification in open task views', { timeout: 150000 }, async t => {
+test('Real Chrome E2E for real worker clarification in open task views', { timeout: 150000 }, async t => {
     await withChatTools(t, async host => {
         const { cdp } = host;
         const { query, ready, click, viewport, appearance } = pageActions(cdp);
@@ -2805,7 +2814,7 @@ if (useOpenAI) test('Real Chrome E2E for expanding a table during a mobile reply
     });
 });
 
-if (runChatTools) test('Real Chrome E2E for conversation-scoped quotes and a rejected send', { timeout: 125000 }, async t => {
+test('Real Chrome E2E for conversation-scoped quotes and a rejected send', { timeout: 125000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
         const owner = await createToolChat(baseUrl, '甲的计划', '仅读取资料', 'read_file');
@@ -2906,7 +2915,7 @@ if (runChatTools) test('Real Chrome E2E for conversation-scoped quotes and a rej
     });
 });
 
-if (runChatTools) test('Real Chrome E2E for automatic context compaction without invented tool calls', { timeout: 180000 }, async t => {
+test('Real Chrome E2E for automatic context compaction without invented tool calls', { timeout: 180000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl, wsDir }) => {
         const { viewport, query, ready, click, fill, appearance } = pageActions(cdp);
         const { model, endpoint } = await chatToolModel();
@@ -2975,7 +2984,7 @@ if (runChatTools) test('Real Chrome E2E for automatic context compaction without
     });
 });
 
-if (runChatTools) test('Real Chrome E2E for parallel file activity and retained order', { timeout: 85000 }, async t => {
+test('Real Chrome E2E for parallel file activity and retained order', { timeout: 85000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl, wsDir }) => {
         const { viewport, query, ready, click, fill, appearance } = pageActions(cdp);
         fs.writeFileSync(path.join(wsDir, 'report.txt'), 'large report\n'.repeat(850000));
@@ -3121,7 +3130,7 @@ if (useOpenAI) test('Real Chrome E2E for reviewing a command beyond the short ta
     });
 });
 
-if (runChatTools) test('Real Chrome E2E for slash now and text-only queues during tool approval', { timeout: 131000 }, async t => {
+test('Real Chrome E2E for slash now and text-only queues during tool approval', { timeout: 131000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, appearance } = pageActions(cdp);
         const { id, snapshot } = await requestTestCommand(cdp, baseUrl);
@@ -3203,7 +3212,7 @@ if (runChatTools) test('Real Chrome E2E for slash now and text-only queues durin
     });
 });
 
-if (runChatTools) for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit stop', 'interrupt and send']) {
+for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit stop', 'interrupt and send']) {
     test('Real Chrome E2E for queue ownership on ' + finish, { timeout: 133000 }, async t => {
         await withChatTools(t, async ({ cdp, baseUrl }) => {
             const { viewport, query, ready, click, tap, fill, appearance } = pageActions(cdp);
@@ -3306,6 +3315,7 @@ if (runChatTools) for (const finish of ['answer after reconnect', 'interrupted s
                 }
                 await tap('.queue-jump');
                 await ready(visible('.queued-item:last-child .queued-steer-btn'));
+                await ready(query('.queue-jump') + ".textContent.includes('回到首条')");
                 await screenshot(cdp, 'queue-phone-last-light');
                 await tap('.queue-jump');
                 await ready(visible('.queued-item:first-child .queued-steer-btn'));
@@ -3365,7 +3375,7 @@ if (runChatTools) for (const finish of ['answer after reconnect', 'interrupted s
     });
 }
 
-if (runChatTools) test('Real Chrome E2E for another client removing a queued message at admission', { timeout: 56000 }, async t => {
+test('Real Chrome E2E for another client removing a queued message at admission', { timeout: 56000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { viewport, ready, query, click, fill } = pageActions(cdp);
         const id = await createToolChat(baseUrl, '队列核对', '仅读取资料', 'read_file');
@@ -3435,7 +3445,7 @@ if (runChatTools) test('Real Chrome E2E for another client removing a queued mes
     });
 });
 
-if (runChatTools) test('Real Chrome E2E for a different host run during reconnect', { timeout: 125000 }, async t => {
+test('Real Chrome E2E for a different host run during reconnect', { timeout: 125000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { ready, query, click, fill } = pageActions(cdp);
         const { id, snapshot } = await requestTestCommand(cdp, baseUrl);
@@ -3525,7 +3535,7 @@ if (runChatTools) test('Real Chrome E2E for a different host run during reconnec
     });
 });
 
-if (runChatTools) for (const phase of ['approval', 'execution']) {
+for (const phase of ['approval', 'execution']) {
     test('Real Chrome E2E for stopping a local command during ' + phase, { timeout: 85000 }, async t => {
         await withChatTools(t, async ({ cdp, baseUrl }) => {
             const { viewport, query, ready, click, appearance } = pageActions(cdp);
@@ -3571,7 +3581,7 @@ if (runChatTools) for (const phase of ['approval', 'execution']) {
     });
 }
 
-if (runChatTools) test('Real Chrome E2E for live command activity and retained history', { timeout: 110000 }, async t => {
+test('Real Chrome E2E for live command activity and retained history', { timeout: 110000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { viewport, query, ready, click, appearance } = pageActions(cdp);
         const { id, command, card, activity } = await requestTestCommand(cdp, baseUrl);
@@ -3710,7 +3720,7 @@ if (runChatTools) test('Real Chrome E2E for live command activity and retained h
     });
 });
 
-if (runChatTools) test('Real Chrome E2E for live questions across conversations', { timeout: 180000 }, async t => {
+test('Real Chrome E2E for live questions across conversations', { timeout: 180000 }, async t => {
     const { endpoint, model } = await chatToolModel();
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { viewport, query, ready, click, fill, appearance } = pageActions(cdp);
@@ -3793,6 +3803,7 @@ if (runChatTools) test('Real Chrome E2E for live questions across conversations'
             await ready('!' + query('.composer-stop-btn'), 65000);
             assert.equal(await cdp.evalJson(quote + '?.textContent'), ask);
             await click('.composer-quote-bar .chip-remove');
+            await ready('!' + quote);
             const completed = await snapshot();
             assert.deepEqual(completed.pending_interactions, []);
             assert.equal(completed.phase, 'idle');
@@ -3831,8 +3842,7 @@ if (runChatTools) test('Real Chrome E2E for live questions across conversations'
             await click('.message.user [data-action=quote]');
             await fill('#chat-composer', '排队补充一句');
             await click('.composer-queue-btn');
-            await ready(query('.queued-item-text'));
-            assert.ok(!await cdp.evalJson(quote));
+            await ready(query('.queued-item-text') + ' && !' + quote);
             assert.equal((await snapshot(other)).queued_messages[0].content, '> ' + ask + '\n\n排队补充一句');
             await click('.queued-item-actions .chip-remove');
             await ready('!' + query('.queued-item'));

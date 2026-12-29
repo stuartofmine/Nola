@@ -28,6 +28,17 @@ python3 scripts/e2e/ios_queue_openai.py --openai --scenario stale --appearance l
     --ios-xctestrun "$IOS_XCTESTRUN" --simulator-id "$IOS_SIMULATOR" --evidence "$OUT"
 ```
 
+## 不用模型服务的排队、停止与提问验收
+
+[脚本模型](../../apps/web/tests/scripted_model.mjs)按测试里的要求回答，Nola 主机、终端和浏览器都是真的。没有指定模型时，两套测试会自动启动它：
+
+```sh
+node --test apps/web/tests/real_browser_e2e.mjs
+python3 scripts/real_tui_queue_e2e.py
+```
+
+设置 `NOLA_E2E_LLAMA_PORT` 可以改用本机正在运行的真实模型。
+
 ## 终端队列和 Codex 会话恢复的手动验收
 
 这些场景会调用官方 OpenAI Responses API，可能按模型用量计费。它们独立于默认套件。需要能使用工具的模型、已构建的 `target/debug/nola`、Python 3.10 及以上版本和支持 PTY 的终端。Codex 场景需要组织允许使用 Codex，仅能访问普通 Responses API 时仍可能被拒绝。脚本区分服务返回的失败事件、连接提前结束和未触发取消，只报告受限的错误码。运行前还要确认 PATH 中有 `git`、`pgrep` 和支持 `exec --json --ephemeral` 的 Codex CLI。

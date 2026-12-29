@@ -7,6 +7,7 @@ Explicit paid opt-in with OPENAI_API_KEY already in the environment
 Add --case parallel --case cancel-batch for a model supporting batched tool calls.
 The offline case uses an unbound loopback port without any credentials.
 The separate --port mode uses a pre-existing local server only.
+Without either, the scripted model of the browser tests answers.
 """
 import argparse
 import fcntl
@@ -249,10 +250,10 @@ def verify_tool_case(tui, case):
 
     visible = paths if parallel else paths[:1]
     assert expanded_paths() == visible, "Live tool details do not match admitted calls in start order"
-    # With max_iterations=1 there can be only one assistant segment. The
-    # aggregate final_text may include the pre-tool segment already shown.
-    headers = list(tui.frames())[-1].count("nola  " + tui.model)
-    assert headers == int(bool(events[-1].get("final_text"))), "Lost or repeated the pre-tool assistant text"
+    rows = list(tui.frames())[-1]
+    assert rows.count("nola  " + tui.model) == 1, "One reply has one heading, with or without text before its tools"
+    outcome = "◼ Not finished · " if parallel else "◼ Stopped · "
+    assert any(row.startswith(outcome) and row.endswith("2 tools" if parallel else "1 tool") for row in rows), "Wrong outcome in the status line"
     trace = []
     if parallel:
         for frame in tui.frames():
@@ -337,6 +338,10 @@ def main():
         endpoint = OPENAI_ENDPOINT
     else:
         port = args.port if args.port is not None else int(os.environ.get("NOLA_E2E_LLAMA_PORT", "0"))
+        if not port:
+            # It ends with this process, when its input closes.
+            scripted = subprocess.Popen(["node", ROOT / "apps/web/tests/scripted_model.mjs"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            port, args.model = int(scripted.stdout.readline()), "scripted-model"
         if not 1 <= port <= 65535:
             parser.error("Select --openai --model MODEL_ID or provide a local server port via --port")
         args.model = args.model or "nola-local"
@@ -344,7 +349,7 @@ def main():
         with build_opener(ProxyHandler({})).open(endpoint + "/models", timeout=8) as response:
             assert any(row["id"] == args.model for row in json.load(response)["data"]), "Local model unavailable"
     report = []
-    for case in args.case or cases:
+    for case in args.case or ([*cases, *TOOL_CASES] if args.model == "scripted-model" else cases):
         with tempfile.TemporaryDirectory(prefix="nola-real-tui-") as isolated, socket.socket() as offline:
             # An unused, non-listening local port exercises a real connection refusal.
             offline.bind(("127.0.0.1", 0))
