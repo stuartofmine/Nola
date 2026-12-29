@@ -15,6 +15,7 @@
     import SearchField from './SearchField.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
     import PageAction from './PageAction.svelte';
+    import InformationEmpty from './InformationEmpty.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import BotCapabilities, { type Capabilities } from './BotCapabilities.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -671,13 +672,18 @@
 <ConfirmationDialog bind:this={confirmation} />
 
 <div class="bot-mgr" class:showing-detail={showingDetail}>
-    <header class="bot-header" class:first-bot={firstBot}>
+    {#if firstBot}
+        <InformationEmpty page icon={conceptIcons.bots} title={t($locale, 'botEditor.title')} detail={t($locale, 'botEditor.summary')}>
+            {#if loading}
+                <span class="bot-muted" role="status">{t($locale, 'botEditor.loading')}</span>
+            {:else}
+                <PageAction primary labelled label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving} />
+            {/if}
+        </InformationEmpty>
+    {:else}
+    <header class="bot-header">
         <div class="bot-title-group">
-            {#if firstBot}
-                <span class="bot-start-icon" aria-hidden="true"><PrototypeIcon name={conceptIcons.bots} size={24} /></span>
-                <h2>{t($locale, 'botEditor.title')}</h2>
-                <p class="bot-subtitle">{t($locale, 'botEditor.summary')}</p>
-            {:else if pageLocation.key}
+            {#if pageLocation.key}
                 <span class="bot-muted">{t($locale, 'botEditor.botCount', { n: bots.length })}</span>
             {:else}
                 <div class="bot-title-line">
@@ -690,13 +696,12 @@
             {/if}
         </div>
         <div class="page-actions">
-            {#if firstBot && loading}
-                <span class="bot-muted" role="status">{t($locale, 'botEditor.loading')}</span>
-            {:else if !creating}
-                <PageAction primary labelled={firstBot} label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving || loading} />
+            {#if !creating}
+                <PageAction primary label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving || loading} />
             {/if}
         </div>
     </header>
+    {/if}
 
     {#if showingDetail}
         <button type="button" class="mobile-back bot-back" disabled={saving} onclick={backToList}><PrototypeIcon name="back" size={18} />{t($locale, 'botEditor.title')}</button>
@@ -1120,26 +1125,6 @@
     .bot-title-group h2 { margin: 0; font-size: var(--text-title); letter-spacing: -0.02em; }
     .bot-subtitle { margin: 3px 0 0; font-size: var(--text-detail); color: var(--muted); }
     .bot-count-badge { font-size: var(--text-detail); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .bot-header.first-bot {
-        align-self: center;
-        width: min(100%, 520px);
-        flex-direction: column;
-        text-align: center;
-        gap: 18px;
-        padding-block: clamp(32px, 12dvh, 108px) 16px;
-    }
-    .first-bot .bot-title-group { justify-items: center; gap: 8px; }
-    .first-bot .bot-subtitle { margin: 0; text-wrap: pretty; color: var(--content); font-size: 1rem; }
-    .first-bot .page-actions { justify-content: center; }
-    .bot-start-icon {
-        display: grid;
-        place-items: center;
-        width: 48px;
-        height: 48px;
-        background: var(--group-bg);
-        border-radius: var(--panel-radius);
-        color: var(--content);
-    }
     .bot-layout.single { grid-template-columns: minmax(0, 1fr); max-width: 880px; width: 100%; margin-inline: auto; }
     .bot-layout[hidden], .bot-sidebar[hidden] { display: none; }
     .bot-advanced { border: 0; border-radius: var(--field-radius); background: var(--glass-track-bg); }
@@ -1270,10 +1255,10 @@
     @container bots (max-width: 760px) {
         .bot-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
         .showing-detail .bot-sidebar, .bot-mgr:not(.showing-detail) .bot-detail { display: none; }
-        .bot-header:not(.first-bot) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
-        .bot-header:not(.first-bot) > .bot-title-group { display: contents; }
-        .bot-header:not(.first-bot) > .page-actions { grid-area: 1 / 2; margin-block: -5px; }
-        .bot-header:not(.first-bot) .bot-subtitle { grid-column: 1 / -1; }
+        .bot-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
+        .bot-header > .bot-title-group { display: contents; }
+        .bot-header > .page-actions { grid-area: 1 / 2; margin-block: -5px; }
+        .bot-header .bot-subtitle { grid-column: 1 / -1; }
         .showing-detail .bot-header.bot-header { display: none; }
         .bot-list { gap: 0; overflow: hidden; border-radius: var(--panel-radius); background: var(--group-bg); }
         .bot-list li + li { border-top: 1px solid var(--row-divider); }

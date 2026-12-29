@@ -8,6 +8,7 @@
     import Markdown from '../components/Markdown.svelte';
     import ChatMessageToolCalls from '../components/chat/ChatMessageToolCalls.svelte';
     import InformationEmpty from '../components/InformationEmpty.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
 
     const continueLabels: Record<string, string> = {
         'zh-Hans': '在对话中继续',
@@ -116,7 +117,7 @@
 
 <div class="auto-session-page">
     {#if !conversationId}
-    <InformationEmpty icon="automation" title={t($locale, 'settings.connections.automationTabFallback')}
+    <InformationEmpty icon={conceptIcons.automations} title={t($locale, 'settings.connections.automationTabFallback')}
         detail={t($locale, 'settings.automation.chooseRun')}>
         <a class="button primary" href="/scheduled-actions">{t($locale, 'settings.connections.backToAutomations')}</a>
     </InformationEmpty>

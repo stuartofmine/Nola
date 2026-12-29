@@ -1227,7 +1227,7 @@
         max-width: var(--page-width); padding: 0 24px 40px; gap: 20px;
         grid-template-columns: minmax(0, 1fr);
     }
-    .models-content.hosted-in-workspace { padding-top: 16px; gap: 16px; }
+    .models-content.hosted-in-workspace { padding-top: 20px; gap: 16px; }
     .models-toolbar {
         display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
         gap: 10px 16px; padding-bottom: 4px;

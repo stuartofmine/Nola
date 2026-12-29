@@ -100,6 +100,7 @@
     import WorkspacePageTab from '../components/WorkspacePageTab.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import ChatEmptyState from '../components/chat/ChatEmptyState.svelte';
+    import { sidebarNotices } from '../lib/sidebarNotices';
     import ChatMessageItem from '../components/chat/ChatMessageItem.svelte';
     import RuntimePickerPopover from '../components/chat/RuntimePickerPopover.svelte';
     import ChatPermissionCard from '../components/chat/ChatPermissionCard.svelte';
@@ -117,6 +118,7 @@
     let moreActions = $state<ActionDisclosure>();
     let contentTitle = $state<ConversationContentTabsView>();
     let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
+    const notices = sidebarNotices();
     let sidebarOpen = $state(true);
     let inspectorOpen = $state(false);
     let inspectorTab = $state<InspectorRegion>('tasks');
@@ -4673,6 +4675,9 @@
             {/if}
         </div>
 
+        {#if notices().length}
+            <div class="sidebar-notices">{#each notices() as notice (notice)}{@render notice(!sidebarOpen)}{/each}</div>
+        {/if}
         <footer class="sidebar-footer">
             <button type="button" class="sidebar-action sidebar-footer-item"
                 class:active={selectedContentTab?.kind === 'page' && (selectedContentTab.path.startsWith('/connections') || selectedContentTab.path.startsWith('/device-collaboration'))}
@@ -4730,7 +4735,7 @@
                 <div class="topbar-actions">
                     {#if active && handoff.available && (handoff.owned || canPickHandoff)}
                         {@const transferLabel = t($locale, handoff.owned ? 'chatConversations.release' : 'chatConversations.acquire')}
-                        <button type="button" class="handoff-action" class:owned={handoff.owned} title={transferLabel}
+                        <button type="button" class="toolbar-control handoff-action" class:owned={handoff.owned} title={transferLabel}
                             data-testid="handoff-action" aria-label={transferLabel} aria-pressed={handoff.owned}
                             disabled={handoff.busy || hydratingControls || loading} onclick={() => void changeHandoff()}>
                             <PrototypeIcon name="host" size={16} />
@@ -4741,7 +4746,7 @@
                         {#if hostOnline && !isUnauthorizedError && isRemoteHost}
                             <button
                                 type="button"
-                                class="topbar-pill topbar-icon-pill host-status-pill online"
+                                class="toolbar-control topbar-icon-pill host-status-pill"
                                 data-testid="host-status-pill"
                                 title={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
                                 aria-label={t($locale, 'chatPage.hostOnlinePill', { host: hostDisplayName || t($locale, 'chatPage.localHost') })}
@@ -4760,7 +4765,7 @@
                         {@const topBotName = active.botName || 'Bot'}
                         <button
                             type="button"
-                            class="topbar-pill topbar-icon-pill"
+                            class="toolbar-control topbar-icon-pill"
                             data-testid="active-bot-pill"
                             title={t($locale, 'chatPage.editTopBot', { name: topBotName })}
                             aria-label={t($locale, 'chatPage.editTopBot', { name: topBotName })}
@@ -4791,7 +4796,7 @@
                         </button>
                     {/if}
                     {#if active && !inspectorOpen && activeBackgroundTaskCount > 0}
-                        <button type="button" class="topbar-pill topbar-icon-pill bg-tasks-pill" data-testid="bg-tasks-pill" title={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })} aria-label={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })} onclick={() => { inspectorTab = 'tasks'; inspectorOpen = true; }}>
+                        <button type="button" class="toolbar-control bg-tasks-pill" data-testid="bg-tasks-pill" title={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })} aria-label={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })} onclick={() => { inspectorTab = 'tasks'; inspectorOpen = true; }}>
                             <span class="bg-tasks-dot" aria-hidden="true"></span>
                             <span class="bg-tasks-count">{activeBackgroundTaskCount}</span>
                         </button>
@@ -4799,13 +4804,13 @@
                     <LocalModelStatusIndicator />
                     {#snippet searchAction(compact: boolean)}
                         {#if active && !compact}
-                            <button type="button" class="topbar-icon-btn"
+                            <button type="button" class="toolbar-control icon"
                                 data-testid="open-side-question" title={t($locale, 'chatConversations.sideTitle') + ' · /btw'}
                                 aria-label={t($locale, 'chatConversations.sideTitle')} onclick={() => openSideQuestion()}>
                                 <PrototypeIcon name="question" size={16} />
                             </button>
                         {/if}
-                        <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"} class:active={transcriptSearchOpen} data-testid="transcript-search-toggle" title={t($locale, 'chatPage.searchConversation')} aria-label={t($locale, 'chatPage.searchConversation')} aria-pressed={transcriptSearchOpen} onclick={() => { if (compact) moreActions?.close(); if (transcriptSearchOpen) closeTranscriptSearch(); else openTranscriptSearch(); }}>
+                        <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "toolbar-control icon"} class:active={transcriptSearchOpen} data-testid="transcript-search-toggle" title={t($locale, 'chatPage.searchConversation')} aria-label={t($locale, 'chatPage.searchConversation')} aria-pressed={transcriptSearchOpen} onclick={() => { if (compact) moreActions?.close(); if (transcriptSearchOpen) closeTranscriptSearch(); else openTranscriptSearch(); }}>
                             <PrototypeIcon name="search" size={compact ? 14 : 16} />
                             {#if compact}<span class="topbar-btn-label">{t($locale, 'chatPage.searchConversation')}</span>{/if}
                         </button>
@@ -4813,7 +4818,7 @@
                     {#if viewportWidth > 600 && active && selectedExecutionBackend !== 'nola'}
                         <button
                             type="button"
-                            class="topbar-icon-btn"
+                            class="toolbar-control icon"
                             class:active={externalTerminalOpen}
                             data-testid="external-terminal-toggle"
                             title={t($locale,'verifyRuntime.terminal')}
@@ -4837,7 +4842,7 @@
                                 {@const activeRegion = inspectorOpen && inspectorTab === region.id}
                                 {@const regionLabel = t($locale, region.labelKey)}
                                 <button type="button" id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined} class={compact ? "topbar-pill topbar-icon-pill" : "topbar-inspector-seg"} class:active={activeRegion} data-testid={`inspector-toggle-${region.id}`} title={regionLabel} aria-label={regionLabel} aria-pressed={activeRegion} onclick={() => { if (compact) moreActions?.close(); toggleInspectorRegion(region.id); }}>
-                                    <PrototypeIcon name={inspectorIcons[region.id]} size={14} />
+                                    <PrototypeIcon name={inspectorIcons[region.id]} size={compact ? 14 : 16} />
                                     {#if compact || (inspectorOpen && !inspectorOverlay)}
                                         <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
                                     {/if}
@@ -5329,7 +5334,9 @@
     .sidebar-body[hidden] { display: none; }
     .management-panel[hidden] { display: none; }
     .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
-    .chat-shell.sidebar-collapsed .sidebar-footer { margin-top: auto; width: 100%; align-items: center; }
+    .chat-shell.sidebar-collapsed .sidebar-footer { width: 100%; align-items: center; }
+    .chat-shell.sidebar-collapsed :is(.sidebar-notices, .sidebar-footer) { margin-top: auto; }
+    .chat-shell.sidebar-collapsed .sidebar-notices + .sidebar-footer { margin-top: 0; }
     .chat-shell.sidebar-collapsed .sidebar-footer-item { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; justify-content: center; }
     .sidebar-footer-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 0 11px; border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content); text-decoration: none; text-align: start; font: inherit; font-size: var(--text-panel); font-weight: 500; line-height: 1.4; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
     .sidebar-footer-item :global(svg) { color: var(--content); transition: color 140ms ease; }
@@ -5337,7 +5344,7 @@
     .sidebar-footer-item:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: transparent; color: var(--content); }
     .sidebar-footer-item:active:not(:disabled) { background: var(--control-active-bg); }
     .sidebar-footer-item.active, .sidebar-footer-item.active:hover { background: var(--sidebar-active-bg); border-color: transparent; color: var(--content); font-weight: 575; }
-    .icon-btn, .topbar-icon-btn, .transcript-search-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 999px; cursor: pointer; }
+    .icon-btn, .transcript-search-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0; border-radius: 999px; cursor: pointer; }
     .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid transparent; background: transparent; color: var(--muted); }
     .icon-btn:hover { color: var(--content); background: var(--composer-pill-hover-bg); border-color: transparent; }
     .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); contain: layout style; }
@@ -5446,7 +5453,7 @@
     .topbar-bot-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .topbar-icon-pill { display: inline-flex; align-items: center; gap: 6px; }
     .topbar-pill:hover:not(:disabled) { border-color: var(--border); background: var(--sidebar-hover-bg); }
-    .bg-tasks-pill { gap: 6px; padding-inline: 10px; font-variant-numeric: tabular-nums; color: var(--content); background: var(--surface-elevated); border-color: var(--border); }
+    .bg-tasks-pill { font-variant-numeric: tabular-nums; }
     .bg-tasks-dot { width: 7px; height: 7px; border-radius: 999px; background: currentColor; opacity: 0.85; animation: bgTasksPulse 1.8s ease-in-out infinite; }
     .bg-tasks-count { font-size: var(--text-caption); font-weight: 600; line-height: 1; }
     @keyframes bgTasksPulse { 0%, 100% { opacity: 0.35; transform: scale(0.88); } 50% { opacity: 1; transform: scale(1.08); } }
@@ -5467,10 +5474,10 @@
     .handoff-note p { margin: 8px 0 18px; }
     .handoff-note button { min-height: 42px; }
     .topbar-lock { margin-inline: 6px; }
-    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--composer-pill-bg); border-radius: 99px; border: 0; font-size: var(--text-detail); font-weight: 550; }
-    .handoff-action.owned { background: var(--content); color: var(--canvas); }
+    .handoff-action { color: var(--content); font-weight: 550; }
+    .handoff-action.owned, .handoff-action.owned:hover { background: var(--content); border-color: transparent; color: var(--canvas); }
     @media (max-width: 480px) {
-        .handoff-action { min-height: 44px; min-width: 44px; justify-content: center; padding-inline: 10px; gap: 0; }
+        .handoff-action { padding-inline: 10px; gap: 0; }
         .handoff-action :global(.prototype-icon) { display: none; }
     }
     .handoff-note { animation: reveal-handoff var(--motion-base) ease-out; }
@@ -5580,8 +5587,7 @@
     }
     .workspace-picker-row:hover { background: var(--hover); }
     .workspace-picker-hint { margin: 0; font-size: 0.78rem; }
-    .host-status-pill { max-width: 260px; gap: 6px; padding: 4px 12px; border-color: color-mix(in srgb, var(--success) 34%, transparent); background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success); font-size: var(--text-caption); font-weight: 550; }
-    .host-status-pill:hover:not(:disabled) { border-color: color-mix(in srgb, var(--success) 52%, transparent); background: color-mix(in srgb, var(--success) 20%, transparent); }
+    .host-status-pill { max-width: 260px; }
     .host-status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--success); flex: none; }
     .workspace-sandbox-banner { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font-size: 0.84rem; line-height: 1.45; }
 
@@ -5600,10 +5606,7 @@
     .slash-command-usage { font-weight: 400; color: var(--muted); }
     .slash-command-desc { color: var(--muted); font-size: var(--text-detail); }
 
-    .topbar-icon-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; border-radius: 50%; border: 1px solid var(--hairline); background: transparent; color: var(--muted); transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
-    .topbar-icon-btn:hover { background: var(--sidebar-hover-bg); color: var(--content); border-color: var(--border); }
-    .topbar-icon-btn.active { background: var(--sidebar-active-bg); color: var(--content); border-color: var(--border); }
-    .topbar-inspector-segments { display: inline-flex; align-items: center; height: 36px; gap: 2px; padding: 2px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); box-shadow: var(--surface-shadow); box-sizing: border-box; }
+    .topbar-inspector-segments { display: inline-flex; align-items: center; height: 36px; gap: 2px; padding: 2px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); box-sizing: border-box; }
     .topbar-inspector-seg {
         display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 30px; min-height: 30px; min-width: 32px; padding: 0 8px; border: 1px solid transparent; border-radius: 999px;
         background: transparent; color: var(--muted); font-size: var(--text-caption); font-weight: 500; cursor: pointer; white-space: nowrap;

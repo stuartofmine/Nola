@@ -18,6 +18,7 @@
     import DesktopWorker from '../components/DesktopWorker.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import { slideTabs } from '../lib/slideTabs';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
     const api = workspacePageApi(request);
@@ -566,7 +567,7 @@
         <fieldset disabled={!!busy} class="stack">
             <div class="field">
                 <span>{t($locale, 'verifyRuntime.pairDeviceOS')}</span>
-                <div class="segments" role="group" aria-label={t($locale, 'verifyRuntime.pairDeviceOS')}>
+                <div class="tabs segments" use:slideTabs={os} role="group" aria-label={t($locale, 'verifyRuntime.pairDeviceOS')}>
                     {#each platforms as value (value)}
                         <button type="button" data-platform={value} aria-pressed={os === value}
                             onclick={() => os = value}>{verifyOsName(value)}</button>
@@ -575,7 +576,7 @@
             </div>
             <div class="field">
                 <span>{t($locale, 'settings.connections.share.worker.networkMode')}</span>
-                <div class="segments" role="group" aria-label={t($locale, 'settings.connections.share.worker.networkMode')}>
+                <div class="tabs segments" use:slideTabs={network} role="group" aria-label={t($locale, 'settings.connections.share.worker.networkMode')}>
                     <button type="button" data-net="lan" aria-pressed={network === 'lan'} onclick={() => network = 'lan'}>
                         {t($locale, 'settings.connections.share.worker.modeLan')}
                     </button>
@@ -947,7 +948,7 @@
 <div class="connections-page" class:standalone={!page.key} bind:this={root}>
     {#if manageable || !session && !viaRelay}
         <nav bind:offsetHeight={navHeight} aria-label={t($locale, 'settings.connections.tabTitle')}>
-            <div class="segments" class:connection-subnav={phone}
+            <div class="tabs segments" class:connection-subnav={phone} use:slideTabs={section}
                 style:--active-section={directions.findIndex(item => item.key === section)}
                 style:--section-count={directions.length}>
                 {#each directions as item (item.key)}
@@ -994,7 +995,7 @@
             {#if session.localTrust}{@render connection(session)}{/if}
         {:else}
             {#if worker && desktop}
-                <div class="segments roles" role="group" aria-label={t($locale, 'settings.connections.nav.workerPairing')}>
+                <div class="tabs segments roles" use:slideTabs={asWorker} role="group" aria-label={t($locale, 'settings.connections.nav.workerPairing')}>
                     <button type="button" aria-pressed={!asWorker} onclick={() => select('workerPairing')}>
                         {@render directionIcon('out')}
                         {t($locale, 'settings.connections.share.kind.workerTitle')}
@@ -1031,7 +1032,7 @@
     }
     nav {
         display: flex;
-        padding: 16px max(24px, calc((100% - var(--page-width)) / 2 + 24px)) 8px;
+        padding: 20px max(24px, calc((100% - var(--page-width)) / 2 + 24px)) 8px;
         position: sticky;
         top: 0;
         z-index: 2;
@@ -1072,34 +1073,11 @@
         line-height: 1.35;
         white-space: normal;
     }
-    .segments {
-        display: flex;
-        background: var(--glass-track-bg);
-        border-radius: 999px;
-        padding: 3px;
-        gap: 3px;
-        min-width: 0;
-        max-width: 100%;
-        border: 1px solid var(--glass-track-border);
-    }
-    .segments button {
-        flex: 1 1 0;
-        min-width: 0;
-        padding: 6px 14px;
-        background: transparent;
-        color: var(--content-muted);
-        box-shadow: none;
-        border: 1px solid transparent;
-        border-radius: 999px;
-    }
+    .segments { flex-wrap: nowrap; min-width: 0; }
+    .segments button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 0; min-width: 0; }
+    .segments svg { width: 16px; height: 16px; }
     nav .segments button { flex: 1 1 auto; }
-    .segments button[aria-pressed='true'] {
-        color: var(--content);
-        border-color: var(--glass-pill-border);
-        background: var(--glass-pill-bg);
-        box-shadow: var(--glass-pill-shadow);
-        font-weight: 650;
-    }
+    @media (min-width: 761px) and (pointer: fine) { .segments button { min-height: 28px; padding: 4px 14px; font-size: .8125rem; } }
     .segments .compact { display: none; }
     .segments svg, .flow svg { flex: none; }
     .segments.roles { align-self: flex-start; }
@@ -1256,7 +1234,7 @@
     @media (max-width: 760px) {
         .standalone nav { padding: 0 var(--mobile-gutter, 16px); }
         .standalone nav .segments {
-            width: 100%; background: transparent; padding: 0; border: 0; gap: 0;
+            width: 100%; background: transparent; padding: 0; border: 0; gap: 0; box-shadow: none;
             border-radius: 0; border-bottom: 1px solid var(--hairline);
         }
         .standalone nav .segments button {

@@ -476,6 +476,23 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 /* Shared utility primitives */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .nola-empty-icon { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 14px; background: color-mix(in srgb, var(--content) 5%, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); box-shadow: var(--dark-card-rim-lg); }
+/* Every control in a page's top bar. The same glass capsule as `macToolbarIcon` on the Mac. */
+.toolbar-control {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none;
+    height: 36px; min-width: 36px; min-height: 36px; padding: 0 11px; border-radius: 999px;
+    border: 1px solid var(--glass-rim); background: var(--glass-bg); box-shadow: none;
+    color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.2; white-space: nowrap;
+}
+.toolbar-control.icon { width: 36px; padding: 0; }
+.toolbar-control:is(.active, [aria-pressed="true"], [aria-expanded="true"]) { color: var(--content); background: var(--control-active-bg); }
+.toolbar-control:not(:disabled):active { transform: scale(.96); }
+@media (hover: hover) {
+    .toolbar-control:not(:disabled):hover { color: var(--content); background: var(--control-hover-bg); border-color: var(--control-hover-border); }
+}
+@media (pointer: coarse), (max-width: 760px) {
+    .toolbar-control { height: 44px; min-width: 44px; min-height: 44px; }
+    .toolbar-control.icon { width: 44px; }
+}
 .nola-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.35; white-space: nowrap; }
 .nola-chevron { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; transform-origin: 50% 50%; transition: transform 180ms cubic-bezier(0.25, 0.1, 0.25, 1), opacity 160ms ease; }
 

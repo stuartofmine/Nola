@@ -7,6 +7,7 @@
     import VerifyNodesStatusIndicator from './components/VerifyNodesStatusIndicator.svelte';
     import ConfirmationDialog from './components/ConfirmationDialog.svelte';
     import AppBanner from './components/AppBanner.svelte';
+    import { provideSidebarNotices } from './lib/sidebarNotices';
     import ToastHost from './components/ToastHost.svelte';
     import type { ConfirmationHandle } from './lib/confirmation';
     import { onMount, setContext, tick } from 'svelte';
@@ -474,6 +475,14 @@
             drafts.clear();
         };
     });
+
+    const inSidebar = $derived(path === '/chat' && viewportWidth > 760);
+    const notices = $derived([
+        ...(showUpdateBanner && availableUpdate ? [updateNotice] : []),
+        ...(path !== '/login' && inAppBanner ? [inboxNotice] : []),
+    ]);
+    const noticeLayout = (compact: boolean) => !inSidebar ? 'bar' : compact ? 'icon' : 'card';
+    provideSidebarNotices(() => inSidebar ? notices : []);
 </script>
 
 {#snippet pageContent()}
@@ -494,21 +503,27 @@
     {/key}
 {/snippet}
 
+{#snippet updateNotice(compact: boolean)}
+    {#if availableUpdate}
+        <AppBanner layout={noticeLayout(compact)} icon="download" title={t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}
+            action={t($locale, 'softwareUpdate.bannerView')} onaction={openUpdateSettings} ondismiss={dismissUpdateBanner} data-testid="software-update-banner" />
+    {/if}
+{/snippet}
+{#snippet inboxNotice(compact: boolean)}
+    {#if inAppBanner}
+        {@const item = inAppBanner}
+        <AppBanner layout={noticeLayout(compact)} icon={conceptIcons.notifications} tone={item.tier === 'critical' ? 'danger' : item.tier === 'actionable' ? 'warning' : 'info'}
+            title={item.title} body={item.body} action={t($locale, notificationActionKey(item))}
+            onaction={() => openInAppNotification(item)} ondismiss={dismissInAppBanner} data-testid="in-app-notification-banner" data-tier={item.tier} />
+    {/if}
+{/snippet}
+
 <svelte:window bind:innerWidth={viewportWidth} />
 <ConfirmationDialog bind:this={confirmation} />
 <ToastHost hasMobileNav={path !== '/chat' && path !== '/login'} />
 <a class="skip-content" href="#page-main" onclick={event => { event.preventDefault(); (document.getElementById('page-main') ?? content)?.focus(); }}>{t($locale, 'shell.skipContent')}</a>
 <div bind:this={content} tabindex="-1" class="workspace-content" class:chat-route={path === '/chat'} class:with-mobile-navigation={path !== '/chat' && path !== '/login'}>
-{#if showUpdateBanner && availableUpdate}
-    <AppBanner icon="download" title={t($locale, 'softwareUpdate.bannerAvailable', { version: availableUpdate.version })}
-        action={t($locale, 'softwareUpdate.bannerView')} onaction={openUpdateSettings} ondismiss={dismissUpdateBanner} data-testid="software-update-banner" />
-{/if}
-{#if path !== '/login' && inAppBanner}
-    {@const item = inAppBanner}
-    <AppBanner icon={conceptIcons.notifications} tone={item.tier === 'critical' ? 'danger' : item.tier === 'actionable' ? 'warning' : 'info'}
-        title={item.title} body={item.body} action={t($locale, notificationActionKey(item))}
-        onaction={() => openInAppNotification(item)} ondismiss={dismissInAppBanner} data-testid="in-app-notification-banner" data-tier={item.tier} />
-{/if}
+{#if !inSidebar}{#each notices as notice (notice)}{@render notice(false)}{/each}{/if}
 {#if primaryRoot}
     <div class="mobile-brand-bar">
         <a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a>

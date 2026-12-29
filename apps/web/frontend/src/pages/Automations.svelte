@@ -30,6 +30,7 @@
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
     import PageAction from '../components/PageAction.svelte';
+    import InformationEmpty from '../components/InformationEmpty.svelte';
 
     const api = workspacePageApi(unscopedApi), acceptsWorkspaceUnload = workspaceUnloadScope(), pageLocation = workspacePageLocation(), ownDialog = workspaceDialog();
     const hostedInWorkspace = Boolean(pageLocation.key), workspaceHintId = $props.id(), filters = ['all', 'enabled', 'disabled', 'pending'] as const;
@@ -488,16 +489,15 @@
     </div>
     {/if}
     {#if !loaded && refreshing}<p role="status">{t($locale, 'automation.loading')}</p>{:else if loaded && !loadFailed && !visible.length}
-        <div class="mac-empty-card">
-            <div class="nola-empty-icon mac-empty-icon" aria-hidden="true"><PrototypeIcon name="clock" size={20} /></div>
-            {#if filter !== 'all' || query.trim()}
-                <p role="status" class="mac-empty-title">{t($locale, 'automation.noMatches')}</p>
+        {#if filter !== 'all' || query.trim()}
+            <InformationEmpty page icon="search" title={t($locale, 'automation.noMatches')}>
                 <button type="button" onclick={() => { query = ''; filter = 'all'; searchInput?.focus(); }}>{t($locale, 'activity.clear_filters')}</button>
-            {:else}
-                <p class="mac-empty-title">{t($locale, 'automation.empty')}</p>
-                <button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>
-            {/if}
-        </div>
+            </InformationEmpty>
+        {:else}
+            <InformationEmpty page icon={conceptIcons.automations} title={t($locale, 'automation.empty')}>
+                <PageAction primary labelled label={t($locale, 'automation.create')} disabled={busy || creating} onclick={() => openEditor()} />
+            </InformationEmpty>
+        {/if}
     {/if}
     {#each visible as action (action.id)}
         {@const executionSpec = automationExecutionSpec(action)}
@@ -570,7 +570,7 @@
     .embedded-header { max-width: var(--page-width); padding-block: 0 12px; }
     .automation-content > aside { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border: 1px solid var(--hairline); border-radius: 10px; background: color-mix(in srgb, var(--content) 3.5%, var(--surface)); color: var(--muted); font-size: var(--text-detail); line-height: 1.5; }
     .automation-content > aside::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 16%, transparent); }
-    .hosted-empty { padding-top: 16px; } .hosted-empty .mac-empty-card { background: transparent; border: 0; padding-block: clamp(56px, 16vh, 148px); gap: 14px; }
+    .hosted-empty { padding-top: 16px; }
     .task-prompt { margin: 0; font-size: var(--text-section); }
     .load-failed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; } .load-failed p { margin: 0; }
     .execution-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: var(--text-detail); }
@@ -586,14 +586,6 @@
     .mac-filter-tabs button { min-height: var(--control-hit-size); padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: none; }
     .mac-filter-tabs button:not(.active):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
     .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
-    .mac-empty-card { display: grid; justify-items: center; gap: 14px; padding: 52px 24px; border-radius: 16px; border: 1px solid var(--hairline); background: var(--surface); text-align: center; }
-    .mac-empty-icon { border-radius: 50%; }
-    .mac-empty-title { margin: 0; font-size: var(--text-section); font-weight: 550; color: var(--content); max-width: 42ch; text-wrap: balance; }
-    .mac-empty-card button { border-radius: var(--button-radius); min-height: var(--control-hit-size); padding-inline: 16px; font-size: var(--text-button); }
-    .mac-empty-card button.primary { margin-top: 4px; min-height: var(--control-hit-size); padding-inline: 18px; border-radius: var(--button-radius); background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
-    @media (hover: hover) {
-        .mac-empty-card button.primary:not(:disabled):hover { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
-    }
     .skill-option { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; } .skill-option input { width: auto; flex: none; margin: 0; } .skill-option span { min-width: 0; }
     .heading, .buttons, .filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .heading { flex-wrap: nowrap; }
     aside { color: var(--muted); line-height: 1.5; } fieldset { border: 0; padding: 0; display: grid; gap: 14px; min-width: 0; }

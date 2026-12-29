@@ -262,7 +262,7 @@
         gap: 8px;
         flex: 1;
         min-width: 0;
-        padding-inline: 4px;
+        padding-inline-start: 4px;
     }
     .topbar-nodes-trailing {
         margin-left: auto;

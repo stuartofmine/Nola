@@ -176,7 +176,7 @@
     <div class="local-model-indicator-anchor" bind:this={anchorEl}>
         <button
             type="button"
-            class="local-model-trigger"
+            class="toolbar-control local-model-trigger"
             class:active={open}
             data-testid="local-model-status-indicator"
             aria-expanded={open}
@@ -268,30 +268,7 @@
         align-items: center;
     }
 
-    .local-model-trigger {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        height: 30px;
-        min-height: 30px;
-        padding: 0 10px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--surface);
-        color: var(--content);
-        font-size: var(--text-caption);
-        font-weight: 500;
-        cursor: pointer;
-        white-space: nowrap;
-        max-width: 190px;
-        transition: background 140ms ease, border-color 140ms ease;
-    }
-
-    .local-model-trigger:hover,
-    .local-model-trigger.active {
-        background: var(--hover, var(--panel));
-        border-color: var(--glass-rim, var(--border));
-    }
+    .local-model-trigger { max-width: 190px; }
 
     .status-dot {
         width: 7px;

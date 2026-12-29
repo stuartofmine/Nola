@@ -29,6 +29,7 @@
     import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import PageAction from '../components/PageAction.svelte';
+    import InformationEmpty from '../components/InformationEmpty.svelte';
 
     const api = workspacePageApi(unscopedApi), pageElements = workspaceElements(), ownDialog = workspaceDialog(), pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
@@ -439,21 +440,14 @@
                 </section>
                 {:else}
                     {#if hasEntries}
-                        <div class="capability-empty">
-                            <span class="nola-empty-icon" aria-hidden="true"><PrototypeIcon name="search" size={20} /></span>
-                            <h2 aria-live="polite">{t($locale, 'capability.noMatches')}</h2>
-                            {#if mode === 'skills'}<p>{t($locale, 'capability.noMatchesHint')}</p>{/if}
+                        <InformationEmpty page icon="search" title={t($locale, 'capability.noMatches')} detail={mode === 'skills' ? t($locale, 'capability.noMatchesHint') : undefined}>
                             <button type="button" onclick={clearFilters}>{t($locale, 'activity.clear_filters')}</button>
-                        </div>
+                        </InformationEmpty>
                     {:else if !error}
-                        <div class="capability-empty">
-                            <span class="nola-empty-icon" aria-hidden="true">
-                                <PrototypeIcon name={mode === 'mcp' ? conceptIcons.mcp : conceptIcons.capabilities} size={22} />
-                            </span>
-                            <h2>{t($locale, mode === 'mcp' ? 'capability.noMcp' : 'capability.noSkills')}</h2>
-                            {#if mode === 'mcp'}<p>{t($locale, 'capability.mcpHelp')}</p>{/if}
-                            <div class="actions">{@render listActions()}</div>
-                        </div>
+                        <InformationEmpty page icon={mode === 'mcp' ? conceptIcons.mcp : conceptIcons.capabilities}
+                            title={t($locale, mode === 'mcp' ? 'capability.noMcp' : 'capability.noSkills')} detail={mode === 'mcp' ? t($locale, 'capability.mcpHelp') : undefined}>
+                            {@render listActions()}
+                        </InformationEmpty>
                     {/if}
                 {/each}
             {/if}
@@ -621,20 +615,6 @@
     .capability-filters > label { flex: 0 1 176px; min-width: 0; } .capability-filters > :global(.search-field) { flex: 1 1 220px; width: auto; }
     .capability-filters select { border-radius: 8px; min-height: 34px; border: 1px solid var(--input-border); transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .capability-filters select:focus-visible { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
-    .capability-empty {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        justify-items: center;
-        gap: 12px;
-        padding: clamp(44px, 12vh, 128px) 8px;
-        text-align: center;
-        overflow-wrap: anywhere;
-    }
-    .capability-empty h2, .capability-empty p { margin: 0; max-width: 45ch; text-wrap: balance; }
-    .capability-empty h2 { font-size: var(--text-dialog); font-weight: 600; }
-    .capability-empty p { font-size: var(--text-panel); line-height: 1.55; }
-    .capability-empty .actions { justify-content: center; margin-top: 4px; min-width: 0; max-width: 100%; }
-    .capability-empty button { min-height: var(--control-hit-size); max-width: 100%; white-space: normal; }
     .category { display: grid; gap: 10px; margin-bottom: 24px; }
     .category h2 { margin: 0; font-size: var(--text-section); font-weight: 600; color: var(--content); }
     .category h2 .muted { font-size: var(--text-detail); margin-inline-start: 6px; font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -768,7 +748,6 @@
     }
     @media (max-width: 760px) {
         .page-header p { display: none; }
-        .capability-empty { gap: 10px; padding-block: clamp(12px, 35dvh - 230px, 68px); }
         .capability-filters > label { flex: 1 1 90px; } .capability-filters > :global(.search-field) { flex: 2 1 130px; }
         /* One grouped list with the switch at the end of each row. */
         .gallery { gap: 0; overflow: hidden; border-radius: var(--panel-radius); background: var(--surface); }
@@ -781,8 +760,5 @@
         .capability-footer .capability-badge { display: none; }
         .github-result-item { flex-wrap: wrap; }
         .github-result-info { flex: 1 1 min(192px, 100%); }
-    }
-    @media (max-width: 760px) and (max-height: 660px) {
-        .capability-empty .nola-empty-icon { display: none; }
     }
 </style>

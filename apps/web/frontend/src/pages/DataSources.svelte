@@ -633,7 +633,7 @@
                     </div>
                 </article>
             {:else}
-                {#if !sourcesError}<InformationEmpty icon="folder" title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')} />{/if}
+                {#if !sourcesError}<InformationEmpty icon={conceptIcons.sources} title={t($locale, 'data_sources.empty.title')} detail={t($locale, 'data_sources.empty.body')} />{/if}
             {/each}
         {/if}
     </div>
@@ -718,7 +718,7 @@
     p { margin: 0; } .source h2 { font-size: 1rem; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
     .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: var(--text-detail); }
     .data-panel.card > .row.between h2 { font-size: var(--text-section); font-weight: 600; letter-spacing: -0.01em; }
-    .data-toolbar { padding-bottom: 4px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
+    .data-toolbar { padding-bottom: 2px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
     .imap-presets { display: grid; gap: 8px; } .imap-presets-label { font-size: var(--text-panel); color: var(--content); font-weight: 500; }
     .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }
     .imap-preset-pill { min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--content); font-size: var(--text-detail); font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }

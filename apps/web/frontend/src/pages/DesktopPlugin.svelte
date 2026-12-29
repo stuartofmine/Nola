@@ -2,6 +2,7 @@
     import { onMount, untrack } from 'svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import InformationEmpty from '../components/InformationEmpty.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import { api as base, errorMessage } from '../lib/api';
     import { darkAppearance } from '../lib/appearance';
     import {
@@ -393,7 +394,7 @@
                 onload={syncHostContextToIframe}
             ></iframe>
         {:else if error || $desktopPluginCatalog.error || ($desktopPluginCatalog.ready && !catalogPage)}
-            <InformationEmpty icon="puzzle" title={t($locale, 'plugin.unavailable')} detail={error || $desktopPluginCatalog.error || undefined}>
+            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale, 'plugin.unavailable')} detail={error || $desktopPluginCatalog.error || undefined}>
                 {#if error || $desktopPluginCatalog.error}
                     <button type="button" class="primary" onclick={handleRefresh}>{t($locale, 'plugin.refresh')}</button>
                 {/if}

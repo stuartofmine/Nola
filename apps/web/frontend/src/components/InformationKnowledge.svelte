@@ -9,6 +9,7 @@
     import RefreshButton from './RefreshButton.svelte';
     import Markdown from './Markdown.svelte';
     import InformationEmpty from './InformationEmpty.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import SearchField from './SearchField.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
@@ -50,7 +51,7 @@
     {:else if !loaded}
         <p role="status">{t($locale, 'chatKnowledge.loading')}</p>
     {:else if !entries.length}
-        <InformationEmpty icon="file" title={t($locale, 'shell.informationKnowledgeEmpty')} detail={t($locale, 'shell.informationKnowledgeGuide')} />
+        <InformationEmpty icon={conceptIcons.knowledge} title={t($locale, 'shell.informationKnowledgeEmpty')} detail={t($locale, 'shell.informationKnowledgeGuide')} />
     {:else if !visible.length}
         <InformationEmpty icon="search" title={t($locale, 'shell.informationKnowledgeNoMatches')} />
         <button type="button" class="reset" onclick={() => { query = ''; }}>{t($locale, 'data_sources.hub.clear_search')}</button>

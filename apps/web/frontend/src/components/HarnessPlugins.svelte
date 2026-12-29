@@ -25,6 +25,8 @@
     import { workspacePageApi, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import InformationEmpty from './InformationEmpty.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import PageAction from './PageAction.svelte';
     import RefreshButton from './RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -429,10 +431,7 @@
                 {/each}
             </ul>
         {:else if profiles && !error && !readError && !profileErrors.length}
-            <p class="empty">
-                <PrototypeIcon name="puzzle" size={24} />
-                {t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')}
-            </p>
+            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')} />
         {/if}
     {/if}
     {#if busy || (refreshing && !profiles)}<p class="feedback" role="status">{t($locale,'plugin.working')}</p>{/if}
@@ -470,7 +469,7 @@
     .open-ui-link { display:inline-flex; align-items:center; min-height:36px; padding:0 12px; border-radius:var(--radius-control); background:var(--accent-subtle); color:var(--accent); font-size:var(--text-detail); font-weight:600; text-decoration:none; }
     .open-ui-link:hover { filter:brightness(0.96); }
     .resource a { display:flex;align-items:center;flex-wrap:wrap;gap:.4em;min-height:44px;width:fit-content;color:var(--content);text-decoration:underline;text-decoration-color:var(--border);text-underline-offset:.24em; }
-    .metadata,.site-link small,.empty,.feedback { color: var(--muted); }
+    .metadata,.site-link small,.feedback { color: var(--muted); }
     .plugin-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .plugin-badge {
         display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
@@ -508,17 +507,7 @@
     form { display:grid;gap:1.25rem;max-width:32rem; }
     label { display:grid;gap:.45rem;font-size:.93rem; }
     .form-actions { justify-content: flex-end; flex-wrap: wrap; }
-    .empty,.feedback { margin:.8rem 0; }
-    .library .empty { max-width: none; }
-    .empty {
-        display: grid;
-        justify-items: center;
-        text-align: center;
-        gap: 12px;
-        background: var(--surface);
-        padding: 40px 20px;
-        border-radius: var(--panel-radius);
-    }
+    .feedback { margin:.8rem 0; }
     dialog form > small { color: var(--content); font-size: var(--text-panel); }
     @media (max-width: 580px) {
         .library .resource { flex: 1 1 160px; }

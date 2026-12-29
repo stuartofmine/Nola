@@ -7,6 +7,7 @@
     import PageAction from './PageAction.svelte';
     import RefreshButton from './RefreshButton.svelte';
     import InformationEmpty from './InformationEmpty.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import ActionDisclosure from './ActionDisclosure.svelte';
     import { menuOpener } from '../lib/dismissibleDisclosure';
@@ -172,7 +173,7 @@
             {#if (query.trim() || selectedKind) && records.length > 0}
                 <div class="empty-search"><p role="status">{t($locale, 'memoryCenter.empty')}</p><button type="button" onclick={() => { query = ''; selectedKind = ''; }}>{t($locale, 'memoryCenter.clearSearch')}</button></div>
             {:else if !readFailed && !coreProfileItems.length}
-                <InformationEmpty icon="brain" title={t($locale, 'memoryCenter.noMemories')} />
+                <InformationEmpty icon={conceptIcons.memory} title={t($locale, 'memoryCenter.noMemories')} />
             {/if}
         {/each}
         {#if visible.length > shown}<button type="button" onclick={() => (shown += pageSize)}>{t($locale, 'activity.loadMore')} ({shown} / {visible.length})</button>{/if}

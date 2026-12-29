@@ -106,7 +106,8 @@
 <div class="nodes-indicator-root" bind:this={rootEl}>
     <button
         type="button"
-        class="nodes-trigger"
+        class="toolbar-control nodes-trigger"
+        class:icon={!unavailable && !host?.total_nodes}
         bind:this={button}
         class:is-invoked={active}
         class:is-sharing={sharing}
@@ -252,28 +253,6 @@
         display: none;
     }
 
-    .nodes-trigger {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        height: 30px;
-        padding: 0 9px;
-        border-radius: 999px;
-        border: 1px solid var(--glass-rim);
-        background: var(--control-bg);
-        box-shadow: var(--control-shadow);
-        color: var(--content);
-        cursor: pointer;
-        -webkit-tap-highlight-color: transparent;
-        transition: transform 0.14s ease, border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-    }
-    .nodes-trigger:active {
-        transform: scale(0.96);
-    }
-    .nodes-trigger:hover {
-        background: var(--control-hover-bg);
-        border-color: var(--control-hover-border);
-    }
     .nodes-trigger.is-sharing, .nodes-trigger.is-invoked {
         border-color: color-mix(in srgb, var(--info) 30%, transparent);
         background: color-mix(in srgb, var(--info) 10%, var(--surface));
@@ -291,7 +270,6 @@
         justify-content: center;
         width: 20px;
         height: 20px;
-        color: var(--content);
     }
     .host-badge.invoked::after {
         content: '';
@@ -450,14 +428,8 @@
     }
 
     @media (max-width: 760px) {
-        .nodes-trigger {
-            height: 44px;
-            min-width: 44px;
-            padding: 0 11px;
-            gap: 7px;
-        }
         /* At rest this is one quiet toolbar icon. Sharing and running keep their tint. */
-        .nodes-trigger:not(.is-sharing, .is-invoked) { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
+        .nodes-trigger:not(.is-sharing, .is-invoked) { border-color: transparent; background: transparent; }
         .nodes-sheet-backdrop {
             display: block;
             position: fixed;

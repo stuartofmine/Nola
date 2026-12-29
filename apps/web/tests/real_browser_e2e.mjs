@@ -982,8 +982,8 @@ test('Real Chrome E2E for empty activity guidance, filtering and opening automat
             await ready(loaded + ' && ' + query(jump) + ' && !' + query(reset));
             assert.equal(await cdp.evalJson(query('.activity-list.full .act-search') + '.value'), '');
             await click(jump);
-            await ready(query('.automation-content .mac-empty-card'));
-            await click('.automation-content .mac-empty-card button.primary');
+            await ready(query('.automation-content .information-empty'));
+            await click('.automation-content .information-empty button.primary');
             const form = '.automation-dialog[open] ';
             const format = query(form + '.automation-format');
             const input = query(form + '.automation-source');
@@ -1362,7 +1362,7 @@ test('Real Chrome E2E for the capability catalog, MCP edits and clearing filters
         const route = '/api/agent/settings?view=capabilities';
         const endpoint = baseUrl + route;
         const add = '[data-testid="capability-add"]';
-        const empty = '.capability-empty ' + add;
+        const empty = '.capability-list-panel .information-empty ' + add;
         const list = '.capability-list-panel .capability-open';
         const edit = 'dialog[open] form ';
         const address = 'https://mcp.example.invalid/sse';
@@ -1435,7 +1435,7 @@ test('Real Chrome E2E for the capability catalog, MCP edits and clearing filters
         await ready(query(list) + "?.textContent.includes('Catalog QA')");
         const search = '.capability-filters input[type=search]';
         await fill(search, 'another server');
-        await click('.capability-empty button');
+        await click('.capability-list-panel .information-empty button');
         await ready('document.activeElement === ' + query(search) + ' && ' + query(search) + ".value === ''");
         await click(list);
         // Change this disabled server from a second client while Chrome is editing its old revision.
@@ -1513,7 +1513,7 @@ test('Real Chrome E2E for the capability catalog, MCP edits and clearing filters
         await screenshot(cdp, 'capability-empty-phone');
         assert.equal(await cdp.evalJson(`(() => {
             const navTop = document.querySelector('.mobile-primary-navigation').getBoundingClientRect().top;
-            return [...document.querySelectorAll('.capability-empty .actions button')].every(b =>
+            return [...document.querySelectorAll('.capability-list-panel .information-empty .actions button')].every(b =>
                 b.getBoundingClientRect().bottom <= navTop);
         })()`), true, 'Both add actions should fit above the mobile navigation');
         await click(empty);
@@ -1521,7 +1521,7 @@ test('Real Chrome E2E for the capability catalog, MCP edits and clearing filters
         await escape();
         await ready('!' + query('dialog[open]'));
         await viewport(320, 480, true);
-        const addLocal = '.capability-empty .actions button:not(.primary)';
+        const addLocal = '.capability-list-panel .information-empty .actions button:not(.primary)';
         const toJson = edit + '.launch-fields button:last-child';
         const toForm = edit + '.launch-fields button:first-child';
         const command = edit + 'input[name=command]';
@@ -1714,7 +1714,7 @@ test('Real Chrome E2E for mobile detail navigation and recovery links', async t 
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         await cdp.navigate(baseUrl + '/settings');
         await tap('.settings-overview a[href="/bots"]');
-        await ready(query('.bot-header.first-bot .primary'));
+        await ready(query('.bot-mgr .information-empty .primary'));
         assert.equal(await cdp.evalJson(query(selected) + '.pathname'), '/settings');
         await tap(back);
         await ready(query('.settings-overview'));
@@ -1775,7 +1775,7 @@ test('Real Chrome E2E for stable capability tabs and scoped search in nine phone
             await cdp.evalJson('document.fonts.ready.then(() => true)');
             const before = await measure();
             await tap('#capability-mcp');
-            await ready("document.querySelector('#capability-mcp[aria-selected=true]') && document.querySelector('.capability-empty')");
+            await ready("document.querySelector('#capability-mcp[aria-selected=true]') && document.querySelector('.capability-list-panel .information-empty')");
             await ready("!document.querySelector('.capabilities-toolbar .tabs').getAnimations({ subtree: true }).some(a => a.playState === 'running')");
             const after = await measure();
             await screenshot(cdp, 'capability-mcp-' + language);
@@ -5032,10 +5032,10 @@ test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and com
             });
             await cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
         };
-        await ready(query('.bot-header.first-bot .primary'));
+        await ready(query('.bot-mgr .information-empty .primary'));
         assert.equal(await cdp.evalJson("document.querySelectorAll('.bot-mgr .primary').length"), 1);
         await snap('first');
-        await click('.bot-header .page-actions .primary');
+        await click('.bot-mgr .information-empty .primary');
         const name = '.bot-form input[required]';
         await ready('document.activeElement === ' + query(name));
         await fill(name, '远程验收 QA');
