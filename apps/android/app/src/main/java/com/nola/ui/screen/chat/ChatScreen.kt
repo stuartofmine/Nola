@@ -350,7 +350,9 @@ internal fun ChatScreen(
     }
     LaunchedEffect(showConversations) { onDetailVisibilityChanged(!showConversations) }
     val continuity = viewModel.continuity
-    val handoff = rememberConversationLock(continuity, state.conversationId, !showConversations, state.executionHostBinding != null)
+    val handoff = rememberConversationLock(
+        continuity, state.conversationId, !showConversations, state.executionHostBinding != null, viewModel::startedHere,
+    )
     val commandLocale = LocalConfiguration.current.locales[0]
     val commandLanguage = remember(commandLocale) { ComposerCommand.localeIndex(commandLocale) }
     // Keep the document launcher registered while the system picker backgrounds this screen.
@@ -575,12 +577,13 @@ internal fun ChatScreen(
     val retryMessage = if (state.error != null) state.messages.lastOrNull { it.role == ChatRole.user && it.text.isNotEmpty() } else null
     var inputText by composerDraft.text
     val accessOwner = composerDrafts.ownerKey(state.conversationId)
+    val pageOwner = composerDrafts.pageKey(state.conversationId)
     var showModelMenu by remember(accessOwner) { mutableStateOf(false) }
     var showAccess by rememberSaveable(accessOwner, state.executionHostBinding, state.currentModel?.source) { mutableStateOf(false) }
     var showIMSearch by rememberSaveable { mutableStateOf(false) }
     var imSearch by rememberSaveable { mutableStateOf("") }
     var pendingScrollToMessageId by remember(state.conversationId) { mutableStateOf<String?>(null) }
-    var scrollToBottomNonce by remember(state.conversationId) { mutableIntStateOf(0) }
+    var scrollToBottomNonce by remember(pageOwner) { mutableIntStateOf(0) }
     var showActions by remember { mutableStateOf(false) }
     var renameTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameDraft by rememberSaveable { mutableStateOf("") }
@@ -807,7 +810,7 @@ internal fun ChatScreen(
         val trimmed = if (mentions.isEmpty()) inputText.trim() else inputText
         if (!isImportingAttachments && (trimmed.isNotBlank() || attachments.isNotEmpty())) {
             scrollToBottomNonce += 1
-            viewModel.sendMessage(
+            val sent = viewModel.sendMessage(
                 trimmed,
                 expertParticipantAgentIds = mentions.map { it.agentId }.toSet(), inlineMentions = mentions,
                 messageMeta = attachmentMessageMeta(trimmed, attachments),
@@ -827,8 +830,9 @@ internal fun ChatScreen(
                     )
                 },
             )
-            // The owner store clears input only after submission
-            // CAS succeeds. A conflict must preserve this draft.
+            // The editor is empty from here. Its saved draft goes only after submission
+            // CAS succeeds; a conflict puts it back.
+            if (sent) { undoMention = null; slashCommandOutput = null; navigationKeyboard?.hide() }
         }
     }
     fun executeCommand(): Boolean {
@@ -2019,8 +2023,9 @@ internal fun ChatScreen(
                 },
                 LocalNolaImageLoader provides nolaImageLoader,
             ) {
-            transcriptStates.SaveableStateProvider(state.conversationId ?: "new-conversation") {
+            transcriptStates.SaveableStateProvider(pageOwner) {
             ChatTranscript(
+            owner = pageOwner,
             activeBot = activeBotConversation,
             state = state,
             hostDisplayName = displayComputerName,
@@ -2722,6 +2727,7 @@ internal fun ChatTranscript(
     onScrollToMessageConsumed: () -> Unit = {},
     scrollToBottomNonce: Int = 0,
     openingConversation: Boolean = false,
+    owner: String = state.conversationId ?: "new-conversation",
 ) {
     val uiEntryUnavailable = stringResource(R.string.chat_ui_entry_unavailable)
     val effectiveOnUiSubmit: suspend (com.nola.data.local.UiSubmission) -> com.nola.ui.generative.UiSubmissionOutcome =
@@ -2732,7 +2738,7 @@ internal fun ChatTranscript(
         state.toolEvents, state.activeResponseStartedAt, state.replyProgress,
     ) { state.timelineMessages() }
     val currentTimelineIds = remember(timelineMessages) { timelineMessages.map { it.id } }
-    var knownTimelineIds by remember(state.conversationId) { mutableStateOf<List<String>?>(null) }
+    var knownTimelineIds by remember(owner) { mutableStateOf<List<String>?>(null) }
     val appendedMessageIds = ChatTimelineMotionPolicy.appendedMessageIds(knownTimelineIds, currentTimelineIds)
     LaunchedEffect(currentTimelineIds) {
         if (knownTimelineIds != currentTimelineIds) knownTimelineIds = currentTimelineIds
@@ -2747,18 +2753,18 @@ internal fun ChatTranscript(
     val rows = TranscriptLayout(state, timelineMessages.size, showEarlierHistory, uiSurfaceFailure != null)
     // Keep LazyListState stable across the empty -> first-message transition so sending
     // the first prompt in a new conversation never tears down list/coroutine state.
-    val listState = key(state.conversationId) {
+    val listState = key(owner) {
         rememberLazyListState(initialFirstVisibleItemIndex = rows.tailIndex)
     }
-    var hydratedInitialTail by remember(state.conversationId) { mutableStateOf(timelineMessages.isNotEmpty()) }
-    LaunchedEffect(state.conversationId, timelineMessages.isNotEmpty()) {
+    var hydratedInitialTail by remember(owner) { mutableStateOf(timelineMessages.isNotEmpty()) }
+    LaunchedEffect(owner, timelineMessages.isNotEmpty()) {
         if (!hydratedInitialTail && timelineMessages.isNotEmpty()) {
             hydratedInitialTail = true
             listState.scrollToItem(rows.tailIndex)
         }
     }
-    var followsLatest by rememberSaveable(state.conversationId) { mutableStateOf(true) }
-    val replyHold = remember(state.conversationId) { ReplyHold() }
+    var followsLatest by rememberSaveable(owner) { mutableStateOf(true) }
+    val replyHold = remember(owner) { ReplyHold() }
     var reviewingPermission by remember(listState) { mutableStateOf(false) }
     var userScrollSession by remember(listState) { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -2862,7 +2868,7 @@ internal fun ChatTranscript(
         }
     }
 
-    val readerScroll = remember(listState, state.conversationId) {
+    val readerScroll = remember(listState, owner) {
         object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
             private var towardLatest = false
             override fun onPreScroll(available: androidx.compose.ui.geometry.Offset,
@@ -2922,7 +2928,7 @@ internal fun ChatTranscript(
         }
     }
     val reply = timelineMessages.lastOrNull()?.takeIf { it.role == ChatRole.assistant }
-        ?.let { ChatTimelineMotionPolicy.itemKey(state.conversationId, it.presentationId) }
+        ?.let { ChatTimelineMotionPolicy.itemKey(owner, it.presentationId) }
     val currentReply by rememberUpdatedState(reply.takeUnless { rows.endsWithQuestion })
     fun holdReply(layout: androidx.compose.foundation.lazy.LazyListLayoutInfo) {
         if (!moves || !followsLatest) return
@@ -3077,7 +3083,7 @@ internal fun ChatTranscript(
             val lastAssistantMessageId = timelineMessages.lastOrNull { it.role == com.nola.domain.model.ChatRole.assistant }?.id
             items(
                 timelineMessages,
-                key = { ChatTimelineMotionPolicy.itemKey(state.conversationId, it.presentationId) },
+                key = { ChatTimelineMotionPolicy.itemKey(owner, it.presentationId) },
                 // New tools or surfaces do not change the identity of a live reply.
                 contentType = { if (it.role == ChatRole.user) "msg_user" else "msg_assistant" },
             ) { message ->

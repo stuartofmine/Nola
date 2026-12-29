@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun rememberConversationLock(
-    actions: ChatContinuity, id: String?, visible: Boolean, remote: Boolean,
+    actions: ChatContinuity, id: String?, visible: Boolean, remote: Boolean, startedHere: (String) -> Boolean,
 ): ConversationLock? {
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
@@ -56,8 +56,13 @@ internal fun rememberConversationLock(
     }
     // While the selected Host chat opens, keep the previous conversation out of view.
     if (visible && held != null && held != id) return null
+    // A new chat gets its id with the first message. Nobody else can hold it yet,
+    // and covering the page would tear down the transcript, the editor and the keyboard.
+    val draft = remember(actions) { booleanArrayOf(false) }
+    val continuesDraft = remember(actions, id) { draft[0] && id != null && startedHere(id) }
+    SideEffect { draft[0] = visible && id == null }
     var result by remember(actions, id, visible, remote, held) {
-        mutableStateOf<ConversationLock?>(if (visible && remote && id != null) null else ConversationLock())
+        mutableStateOf<ConversationLock?>(if (visible && remote && id != null && !continuesDraft) null else ConversationLock())
     }
     if (visible && id != null) {
         DisposableEffect(id, actions) {

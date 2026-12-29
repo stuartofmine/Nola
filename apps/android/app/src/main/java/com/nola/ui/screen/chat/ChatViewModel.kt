@@ -3191,10 +3191,13 @@ class ChatViewModel @Inject constructor(
                 throw cancelled
             } catch (failure: Exception) {
                 markOpening("Host read failed ${failure.javaClass.simpleName}")
-                if (current()) _uiState.update { state -> state.copy(
-                    processingState = if (session.directPrepared != null && !session.v2TurnCompleted) ProcessingState.AwaitingRecovery else ProcessingState.Error,
-                    error = failure.message,
-                ) }
+                if (current()) {
+                    val reason = hostFailureText(failure)
+                    _uiState.update { state -> state.copy(
+                        processingState = if (session.directPrepared != null && !session.v2TurnCompleted) ProcessingState.AwaitingRecovery else ProcessingState.Error,
+                        error = reason,
+                    ) }
+                }
             }
         }
     }
@@ -4221,9 +4224,25 @@ class ChatViewModel @Inject constructor(
         }
         if (!sameSelection()) return
         refreshHostAgentSettings(id, generation, retrying = true)
-        if (id == null || !sameSelection() || _uiState.value.hostOnline != true) return
+        if (!sameSelection() || _uiState.value.hostOnline != true) return
+        val gone = setOf(R.string.models_error_host_unreachable, R.string.models_error_host_timeout).map(context::getString)
+        fun answered(state: ChatUiState) = if (state.error in gone) state.copy(error = null, hostOnline = true) else state
+        runRegistry.find(composerDrafts.ownerKey(id))?.state?.update(::answered)
+        displayedState.update(::answered)
+        if (id == null) return
         runRegistry.find(composerDrafts.ownerKey(id))?.let { refreshQueue(it, id) }
         if (sameSelection() && _uiState.value.processingState == ProcessingState.AwaitingRecovery) recheckHostTurn(id)
+    }
+
+    /** What to say when a request failed. If the computer did not answer, ask it once more
+     * in the background, so the page does not go on showing it as online. */
+    private fun hostFailureText(failure: Throwable): String? {
+        val state = _uiState.value
+        if (state.currentModel?.source != ModelInfo.ModelSource.WebHost ||
+            !com.nola.data.remote.api.AndroidHostReadGate.isOfflineException(failure)) return failure.message
+        val generation = modelSelectionGeneration
+        executionScope.launch { refreshHostAgentSettings(state.conversationId, generation, retrying = true) }
+        return com.nola.ui.screen.models.webHostConnectionMessage(context, failure)
     }
 
     private suspend fun refreshHostAgentSettings(conversationId: String?, selectionGeneration: Long, retrying: Boolean = false) {
@@ -4512,7 +4531,9 @@ class ChatViewModel @Inject constructor(
         }
         if (request != workspaceRead || modelSelectionGeneration != generation) return
         _uiState.update {
-            if (HostConversationTarget(it) != target || it.hostWorkspaceSwitching || it.hostWorkspaceRoot == folder) it
+            if (HostConversationTarget(it) != target || it.hostWorkspaceSwitching || it.hostWorkspaceRoot == folder ||
+                // The computer learns of a new chat with its first message. Until then it has no folder to report.
+                folder == null && startedHere(target.owner)) it
             else it.copy(
                 hostWorkspaceRoot = folder,
                 hostWorkspaceIsScratch = folder != null && folder == it.hostWorkspaceListing?.defaultWorkspaceDir &&
@@ -4660,12 +4681,16 @@ class ChatViewModel @Inject constructor(
         val sourceChanged = context.getString(R.string.chat_edit_source_changed)
         return try {
             val cfg = state.executionHostBinding?.let { resolveBoundHost(it) }
-                ?: checkNotNull(remoteObservationConfiguration)
-            val remoteId = readHostSession(cfg.expectedHostId, convId) ?: checkNotNull(state.v2SessionId)
+                ?: remoteObservationConfiguration ?: webAgentProvider.config
+                ?: error(context.getString(R.string.chat_error_web_host_not_configured))
+            val remoteId = readHostSession(cfg.expectedHostId, convId) ?: state.v2SessionId ?: convId
             val history = checkNotNull(webAgentProvider.v2ChatHistory(convId, remoteId, cfg, checkExists = true)) { sourceChanged }
-            check(!history.active && history.messages.size == state.messages.size &&
-                history.messages.zip(state.messages).all { (remote, shown) -> remote.role == shown.role && remote.text == shown.text }) { sourceChanged }
-            val target = history.messages[boundaryIndex]
+            // The page may show only the latest part of a long chat.
+            val earlier = history.messages.size - state.messages.size
+            check(!history.active && (earlier == 0 || earlier > 0 && state.hasMoreHistory)) { sourceChanged }
+            val shownHistory = history.messages.drop(earlier)
+            check(shownHistory.zip(state.messages).all { (remote, shown) -> remote.role == shown.role && remote.text == shown.text }) { sourceChanged }
+            val target = shownHistory[boundaryIndex]
             val seq = checkNotNull(target.meta?.get("nola.v2Seq")?.toLongOrNull()) { sourceChanged }
             check(message.meta?.get("nola.v2Seq")?.let { it == seq.toString() && message.id == target.id } != false) { sourceChanged }
             check(_uiState.value.conversationId == convId && !_uiState.value.processingState.blocksInput) { sourceChanged }
@@ -4674,8 +4699,8 @@ class ChatViewModel @Inject constructor(
                 composerDrafts.forConversation(convId).restoreRetryTextIfEmpty(trimmed)
                 return false
             }
-            _uiState.update { it.copy(messages = history.messages.take(boundaryIndex), error = null) }
-            sendMessage(trimmed).also { accepted ->
+            _uiState.update { it.copy(messages = shownHistory.take(boundaryIndex), error = null) }
+            sendMessage(trimmed, fromComposer = false).also { accepted ->
                 if (!accepted) composerDrafts.forConversation(convId).restoreRetryTextIfEmpty(trimmed)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -5079,33 +5104,14 @@ class ChatViewModel @Inject constructor(
         val prompt = userMessage.text.trim()
         if (prompt.isEmpty()) return
         if (_uiState.value.currentModel?.source == ModelInfo.ModelSource.WebHost) {
-            val state = _uiState.value; val convId = state.conversationId; val seq = userMessage.meta?.get("nola.v2Seq")?.toLongOrNull()
-            if (convId != null && seq != null) {
-                viewModelScope.launch {
-                    val truncated = runCancellable {
-                        val cfg = state.executionHostBinding?.let { resolveBoundHost(it) } ?: remoteObservationConfiguration ?: webAgentProvider.config
-                            ?: throw IllegalStateException("Host configuration unavailable")
-                        val remoteId = readHostSession(cfg.expectedHostId, convId) ?: state.v2SessionId ?: convId
-                        webAgentProvider.v2TruncateConversation(remoteId, seq, cfg)
-                        val idx = _uiState.value.messages.indexOfFirst { it.id == userMessage.id }
-                        if (idx >= 0 && _uiState.value.conversationId == convId) _uiState.update { it.copy(messages = it.messages.take(idx), error = null) }
-                    }
-                    if (truncated.isSuccess) {
-                        if (_uiState.value.conversationId == convId && !_uiState.value.processingState.blocksInput) {
-                            sendMessage(prompt)
-                        }
-                    } else if (_uiState.value.conversationId == convId) {
-                        val msg = truncated.exceptionOrNull()?.localizedMessage ?: context.getString(R.string.common_error)
-                        _uiState.update { it.copy(error = msg) }
-                    }
-                }
-                return
-            }
-            sendMessage(prompt); return
+            // A question sent from this page has no position on the computer yet, so ask
+            // for it. Sending it again would leave the question and its old reply behind.
+            viewModelScope.launch { truncateAndResendV2Message(userMessage, prompt) }
+            return
         }
         val canonicalId = userMessage.meta?.get("nola.canonicalMessageID")
         val expectedRevision = userMessage.meta?.get("nola.canonicalMessageRevision")?.toLongOrNull()
-        if (canonicalId == null || expectedRevision == null) { sendMessage(prompt); return }
+        if (canonicalId == null || expectedRevision == null) { sendMessage(prompt, fromComposer = false); return }
         val owner = userMessage.conversationId
         launchCancellable(onError = { err ->
             if (_uiState.value.conversationId.equals(owner, ignoreCase = true)) {
@@ -5253,6 +5259,8 @@ class ChatViewModel @Inject constructor(
         capturedExpertModel: com.nola.core.AndroidTurnModelSnapshot? = null,
         inlineMentions: List<InlineExpertMention> = emptyList(),
         uiAction: JsonObject? = null,
+        /** False when the text did not come from the editor: whatever is being written there stays. */
+        fromComposer: Boolean = submissionIdentity == null,
     ): Boolean {
         if (text.isBlank() && attachments.isEmpty()) return false
         val state = capturedExpertModel?.let { _uiState.value.copy(currentModel = it.model, currentParameters = it.parameters) } ?: _uiState.value
@@ -5317,7 +5325,7 @@ class ChatViewModel @Inject constructor(
             text, messageMeta, attachments, submissionIdentity, queuedAdmission,
             remoteQueuedCommandId, remoteQueuedConfiguration, expertParticipantAgentIds,
             editedResend, canonicalUserMessageId, capturedExpertModel, inlineMentions,
-            uiAction = uiAction,
+            uiAction = uiAction, fromComposer = fromComposer,
         )
     }
 
@@ -5360,7 +5368,7 @@ class ChatViewModel @Inject constructor(
         canonicalUserMessageId: String? = null, capturedExpertModel: com.nola.core.AndroidTurnModelSnapshot? = null,
         inlineMentions: List<InlineExpertMention> = emptyList(), expectedConversationId: String? = null, uiAction: JsonObject? = null,
         queuedMessageId: String? = null, queuedContinuation: List<String> = emptyList(),
-        goalInstruction: JsonObject? = null,
+        goalInstruction: JsonObject? = null, fromComposer: Boolean = submissionIdentity == null,
     ): Boolean {
         val state = capturedExpertModel?.let { _uiState.value.copy(currentModel = it.model, currentParameters = it.parameters) } ?: _uiState.value
         if (expectedConversationId != null && state.conversationId != expectedConversationId) return false
@@ -5377,6 +5385,8 @@ class ChatViewModel @Inject constructor(
         if (blockedError != null) { _uiState.update { it.copy(error = context.getString(blockedError)) }; return false }
         val session = runRegistry.beginExecution(executionOwner, state)
         session.queuedMessageId = queuedMessageId
+        var handedOver: ConversationComposerDraft? = null
+        var outcomeUnknown = false
         try {
             if (state.currentModel?.source == ModelInfo.ModelSource.Local) check(runRegistry.acquireLocal(session))
             conversationLoads.invalidate()
@@ -5386,10 +5396,16 @@ class ChatViewModel @Inject constructor(
             val submissionId = submissionIdentity ?: UUID.randomUUID().toString().lowercase()
             val responseId = "$submissionId:assistant"
             val responseStartedAt = System.currentTimeMillis()
-            _uiState.update { it.beginAssistantTurn(responseId, responseStartedAt) }
-            session.state.value = _uiState.value
             val submittedDraftOwner = composerDrafts.ownerKey(state.conversationId)
-            val submittedDraftCapture = if (submissionIdentity == null) composerDrafts.captureSubmission(submittedDraftOwner) else null
+            val submittedDraftCapture = if (fromComposer) composerDrafts.captureSubmission(submittedDraftOwner) else null
+            // The question stands above its reply from the first frame and leaves the editor in the same one.
+            val asked = if (submissionIdentity != null) null else ConversationMessage(
+                id = submissionId, conversationId = state.conversationId ?: draftConversationId(submittedDraftOwner),
+                role = ChatRole.user, text = text, meta = messageMeta,
+            )
+            handedOver = submittedDraftCapture?.draft?.also { it.handOver() }
+            _uiState.update { it.beginAssistantTurn(responseId, responseStartedAt).run { if (asked == null) this else copy(messages = messages + asked) } }
+            session.state.value = _uiState.value
             runRegistry.start(session) {
                 try {
                     if (submittedDraftCapture != null) { session.submittedDraft = composerDrafts.prepareSubmission(submittedDraftCapture); session.submittedDraftRunId = submissionId }
@@ -5415,7 +5431,8 @@ class ChatViewModel @Inject constructor(
                     check(remoteQueuedConfiguration == null || frozenHost == remoteQueuedConfiguration) { "The queued UI command's Host connection changed; reload the original conversation" }
                     val publishConversation = composerDrafts.ownerKey(displayedState.value.conversationId) == submittedDraftOwner
                     runRegistry.bind(session, convId)
-                    if (publishConversation) displayedState.update { it.copy(conversationId = convId) }
+                    // Together: an identity without its revision reads as a chat that is still opening, and the page would be replaced.
+                    if (publishConversation) displayedState.update { it.copy(conversationId = convId, configurationRevision = conv.configurationRevision) }
                     _uiState.update { it.copy(conversationId = convId, configurationRevision = conv.configurationRevision) }
                     val usesCanonicalDeviceCore = model.source != ModelInfo.ModelSource.WebHost
                     val requestedPermission = conv.permissionMode?.takeIf { state.conversationId == null || !usesCanonicalDeviceCore }
@@ -5453,7 +5470,12 @@ class ChatViewModel @Inject constructor(
                     // A different client may have already consumed this queue head.
                     // Publish queued user text only after the matching admission receipt.
                     _uiState.update {
-                        it.copy(messages = if (queuedMessageId == null) it.messages + userMsg else it.messages,
+                        it.copy(messages = when {
+                                queuedMessageId != null -> it.messages
+                                asked != null && it.messages.any { shown -> shown.id == asked.id } ->
+                                    it.messages.map { shown -> if (shown.id == asked.id) userMsg else shown }
+                                else -> it.messages + userMsg
+                            },
                             processingState = ProcessingState.Streaming, conversationId = convId)
                     }
                     if (usesCanonicalDeviceCore) {
@@ -5506,7 +5528,7 @@ class ChatViewModel @Inject constructor(
                     }
                     Log.e("ChatViewModel", "Chat turn failed", e)
                     val failureMessage = if (e is com.nola.data.local.AndroidApplicationRuntime.RejectedMutation && (mainExpertRequiresTools(e.code) || mainExpertRequiresTools(e.message)))
-                        context.getString(R.string.expert_main_requires_tools) else e.message
+                        context.getString(R.string.expert_main_requires_tools) else hostFailureText(e)
                     if (!session.dispatchStarted && remoteSubmissionIntent == null) {
                         val visible = displayedState.value.activeResponseId == responseId
                         // A prepared draft may already have acquired a real conversation owner.
@@ -5562,13 +5584,17 @@ class ChatViewModel @Inject constructor(
                         }
                         finalized
                     }
+                    outcomeUnknown = observeHost
                     if (observeHost) _uiState.value.conversationId?.let(::startRemoteConversationObservation)
                 } finally {
+                    if (!session.draftRetired) submittedDraftCapture?.draft?.takeBack(outcomeUnknown)
                     if (queuedAdmission != null && state.conversationId != null) releaseQueuedUiLease(state.conversationId, queuedAdmission)
                     clearGenerationJobIfCurrent(coroutineContext[Job])
                 }
             }
-        } catch (error: Throwable) { runRegistry.releaseLocal(session); runRegistry.remove(executionOwner); throw error }
+        } catch (error: Throwable) {
+            handedOver?.takeBack(); runRegistry.releaseLocal(session); runRegistry.remove(executionOwner); throw error
+        }
         return true
     }
 
@@ -6862,6 +6888,8 @@ class ChatViewModel @Inject constructor(
     internal val preparingExpertPicker = MutableStateFlow(false)
     private val conversationCreationMutex = kotlinx.coroutines.sync.Mutex()
     private val preparedDraftConversations = mutableMapOf<String, String>()
+    /** The chat grew out of a new one on this phone. */
+    internal fun startedHere(id: String) = preparedDraftConversations.containsValue(id)
 
     /** Source provenance comes from Core, never the current model or endpoint. */
     internal suspend fun prepareExpertPicker(): Boolean {
@@ -7108,6 +7136,9 @@ class ChatViewModel @Inject constructor(
         rows
     }
 
+    private fun draftConversationId(draftOwner: String): String =
+        preparedDraftConversations[draftOwner] ?: UUID.fromString(draftOwner.removePrefix("draft:")).toString()
+
     private suspend fun ensureConversation(state: ChatUiState, draftOwner: String): String = conversationCreationMutex.withLock {
         state.conversationId?.let { return@withLock it }
         // Use the mode the composer showed when this was sent. With nothing chosen,
@@ -7115,7 +7146,7 @@ class ChatViewModel @Inject constructor(
         val default = withContext(Dispatchers.IO) { applicationRuntime.defaultPermissionMode() }
         val selected = composerDrafts.pendingConfiguration()?.takeIf { composerDrafts.ownerKey(null) == draftOwner }?.permissionMode
             ?: state.permissionMode.takeIf { it != (default ?: AndroidAgentPermissionMode.WorkspaceAuto) } ?: default
-        val id = preparedDraftConversations[draftOwner] ?: UUID.fromString(draftOwner.removePrefix("draft:")).toString()
+        val id = draftConversationId(draftOwner)
         val prepared = conversationRepo.getConversation(id)
         val conv = when {
             prepared == null -> conversationRepo.createConversation(

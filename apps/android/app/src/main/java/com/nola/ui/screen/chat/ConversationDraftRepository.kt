@@ -258,7 +258,7 @@ internal class ConversationDraftRepository(
         // send. A foreign window or tombstone still invalidates the read.
         if (current?.deleted == true || (current?.revision != frozen.revision && current?.revision != revisions[frozen.owner])) throw Conflict()
     } }
-    suspend fun retireForSubmission(frozen: SubmissionRevision): Boolean = withContext(dispatcher) {
+    suspend fun retireForSubmission(frozen: SubmissionRevision): SubmissionRevision? = withContext(dispatcher) {
         val committed = locked {
             val current = manifest(frozen.owner)
             if (current?.deleted == true || current?.revision != frozen.revision) return@locked null
@@ -266,11 +266,11 @@ internal class ConversationDraftRepository(
             // queued while this IO runs must remain writable, including pending drafts.
             // Explicit deletion alone creates a tombstone.
             saveToDisk(frozen.owner, Snapshot())
-        } ?: return@withContext false
+        } ?: return@withContext null
         if (committed.conversationId != null) {
             runCatching { syncDraft(committed.manifest, committed.conversationId) }
         }
-        true
+        committed.submissionRevision
     }
     private fun removeFromDisk(key: String): String? {
             val conversationId = conversationIdFor(key)

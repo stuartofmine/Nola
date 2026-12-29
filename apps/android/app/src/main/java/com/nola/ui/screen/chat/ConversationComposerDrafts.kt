@@ -21,6 +21,8 @@ private class PersistedDraftState<T>(initial: T, private val changed: () -> Unit
     var edited = false
         private set
     fun restoreIfUnedited(value: T) { if (!edited) state.value = value }
+    /** Changes what is shown, not what is saved. */
+    fun show(value: T) { state.value = value }
     override var value: T
         get() = state.value
         set(value) { edited = true; state.value = value; changed() }
@@ -33,7 +35,9 @@ internal class ConversationComposerDraft(
     changed: () -> Unit = {},
 ) {
     enum class PersistenceStatus { Loading, Ready, Conflict, Error }
-    private val content = PersistedDraftState(saved.text to saved.mentions, changed)
+    private var touched = false
+    private val edited = { touched = true; changed() }
+    private val content = PersistedDraftState(saved.text to saved.mentions, edited)
     val mentions get() = content.value.second
     fun setContent(value: String, mentions: List<InlineExpertMention>) {
         if (content.value != (value to mentions)) content.value = value to mentions
@@ -64,8 +68,37 @@ internal class ConversationComposerDraft(
     val textEdited get() = content.edited
     fun restoreText(text: String, mentions: List<InlineExpertMention>) = content.restoreIfUnedited(text to mentions)
     var caret: Int? = null
-    val attachments: MutableState<List<AndroidChatAttachment>> = PersistedDraftState(saved.attachments, changed)
-    val configuration: MutableState<ConversationDraftRepository.Configuration?> = PersistedDraftState(saved.configuration, changed)
+    private val files = PersistedDraftState(saved.attachments, edited)
+    val attachments: MutableState<List<AndroidChatAttachment>> get() = files
+    private var sent: ConversationDraftRepository.Snapshot? = null
+    /** The editor is free for the next message at once. The saved draft stays until the sent one is accepted. */
+    fun handOver() {
+        if (sent != null) return
+        sent = ConversationDraftRepository.Snapshot(text.value, attachments.value, mentions = mentions)
+        touched = false
+        content.show("" to emptyList()); files.show(emptyList())
+    }
+    /** The message was accepted while the next one was already being written. */
+    fun forgetSent() { sent = null }
+    /** The message was not accepted: put it back, before anything written since.
+     * While its outcome is unknown it stays out of the next message, or it could be sent twice. */
+    fun takeBack(outcomeUnknown: Boolean = false) {
+        val back = sent ?: return
+        if (outcomeUnknown && touched) return
+        sent = null
+        if (!touched) { content.show(back.text to back.mentions); files.show(back.attachments); return }
+        val separator = if (back.text.isEmpty() || text.value.isEmpty()) "" else "\n"
+        val shift = back.text.length + separator.length
+        setContent(back.text + separator + text.value, back.mentions + mentions.map { it.copy(start = it.start + shift) })
+        if (back.attachments.isNotEmpty()) attachments.value = back.attachments + attachments.value
+    }
+    /** The message was accepted. The editor stays the same one, with its focus and the keyboard. */
+    fun startNext() {
+        sent = null; touched = false; caret = null; notice.value = null; persistenceError.value = null
+        content.show("" to emptyList()); files.show(emptyList()); setup.show(null)
+    }
+    private val setup = PersistedDraftState(saved.configuration, changed)
+    val configuration: MutableState<ConversationDraftRepository.Configuration?> get() = setup
     val notice = mutableStateOf<String?>(null)
     val persistenceError = mutableStateOf<String?>(null)
     val importing = mutableStateOf(false)
@@ -80,6 +113,7 @@ internal class ConversationComposerDrafts(
 ) {
     data class ReadOwner(val key: String, val selectionGeneration: Long)
     data class SubmissionCapture internal constructor(val owner: String, internal val draft: ConversationComposerDraft?,
+        internal val content: ConversationDraftRepository.Snapshot,
         internal val editRevision: Long, internal val save: Deferred<ConversationDraftRepository.SubmissionRevision>?,
         internal val loadedRevision: ConversationDraftRepository.SubmissionRevision?)
     data class SubmissionTicket internal constructor(internal val capture: SubmissionCapture,
@@ -209,6 +243,8 @@ internal class ConversationComposerDrafts(
     // Execution identity is canonical. Disk ownership may retain the original
     // pending draft to preserve edits/imports across metadata preparation.
     fun ownerKey(id: String?): String = id?.let { "conversation:$it" } ?: key(null)
+    /** The page of a new chat and of the chat it becomes are the same page. */
+    fun pageKey(id: String?): String = key(id)
     private fun storageOwner(owner: String): String = if (owner.startsWith("conversation:"))
         conversationOwners[owner.removePrefix("conversation:")] ?: owner else owner
     fun editRevision(id: String?): Long = editRevisions[storageOwner(ownerKey(id))] ?: 0
@@ -220,7 +256,9 @@ internal class ConversationComposerDrafts(
     }
     fun captureSubmission(owner: String): SubmissionCapture = storageOwner(owner).let { storage ->
         flushOwnerNow(storage)
-        SubmissionCapture(storage, drafts[storage], editRevisions[storage] ?: 0, lastSaves[storage], loadedRevisions[storage])
+        val draft = drafts[storage]
+        val content = ConversationDraftRepository.Snapshot(draft?.text?.value.orEmpty(), draft?.attachments?.value.orEmpty(), mentions = draft?.mentions.orEmpty())
+        SubmissionCapture(storage, draft, content, editRevisions[storage] ?: 0, lastSaves[storage], loadedRevisions[storage])
     }
     suspend fun prepareSubmission(capture: SubmissionCapture): SubmissionTicket {
         check(initialized && capture.draft != null && !capture.draft.loading.value) { "Draft is still loading" }
@@ -234,11 +272,20 @@ internal class ConversationComposerDrafts(
     suspend fun submitted(ticket: SubmissionTicket): Boolean {
         val capture = ticket.capture
         val owner = capture.owner
-        if (drafts[owner] !== capture.draft || (editRevisions[owner] ?: 0) != capture.editRevision) return false
-        val retiredDisk = repository?.retireForSubmission(ticket.frozen) ?: true
+        if (drafts[owner] !== capture.draft || (editRevisions[owner] ?: 0) != capture.editRevision) { capture.draft?.forgetSent(); return false }
+        val retiredDisk = repository?.retireForSubmission(ticket.frozen)
         // An ACK for an earlier edit version cannot clear equal-text re-edits,
         // newly attached files, or a successor draft created during IO.
-        if (!retiredDisk || drafts[owner] !== capture.draft || (editRevisions[owner] ?: 0) != capture.editRevision) return false
+        if (repository != null && retiredDisk == null || drafts[owner] !== capture.draft || (editRevisions[owner] ?: 0) != capture.editRevision) {
+            capture.draft?.forgetSent(); return false
+        }
+        if (retiredDisk != null && (owner != key(null) || conversationOwners.containsValue(owner))) {
+            capture.draft?.startNext()
+            lastSaves.remove(owner); loadedRevisions[owner] = retiredDisk
+            // The new chat keeps this editor. The next new chat gets its own.
+            if (owner == key(null)) pending.value = checkNotNull(repository).pendingOwner()
+            return true
+        }
         if (owner.startsWith("draft:") && repository == null) retired += owner
         drafts.remove(owner)
         lastSaves.remove(owner); loadedRevisions.remove(owner)
@@ -251,10 +298,10 @@ internal class ConversationComposerDrafts(
     fun restoreBlockedSubmission(ticket: SubmissionTicket, conversationId: String): Boolean {
         val capture=ticket.capture
         if(storageOwner(ownerKey(conversationId))!=capture.owner || (editRevisions[capture.owner]?:0)!=capture.editRevision)return false
-        val original=capture.draft?:return false
+        val original=capture.content
         val current=forConversation(conversationId)
         if(current.text.value.isNotEmpty()||current.attachments.value.isNotEmpty())return false
-        current.setContent(original.text.value, original.mentions);current.attachments.value=original.attachments.value
+        current.setContent(original.text, original.mentions);current.attachments.value=original.attachments
         return true
     }
     fun forConversation(id: String?): ConversationComposerDraft {
