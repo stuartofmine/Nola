@@ -826,10 +826,7 @@
     <string name="expert_actions">Acciones para %1$s</string>
     <string name="expert_archive">Archivar</string>
     <string name="expert_archived">Archivado</string>
-    <string name="expert_color_action">Color</string>
     <string name="expert_color_preview">Vista previa de la respuesta de este experto.</string>
-    <string name="expert_color_save_failed">No se pudo guardar el color. Tu selección se conserva.</string>
-    <string name="expert_color_title">Configurar %1$s · Color de burbuja</string>
     <string name="expert_host_awaiting_confirmation">Esperando confirmación. Se conservan la solicitud original y el borrador.</string>
     <string name="expert_host_check_original">Revisar solicitud original</string>
     <string name="expert_host_reopen_confirmation">Esperando confirmación. Revisa la solicitud original para restablecer la conexión local.</string>

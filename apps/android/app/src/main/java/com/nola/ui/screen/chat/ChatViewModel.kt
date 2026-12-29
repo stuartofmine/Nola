@@ -135,7 +135,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
@@ -4434,19 +4433,34 @@ class ChatViewModel @Inject constructor(
                 val result = withContext(Dispatchers.IO) { webAgentProvider.v2BranchConversation(state.v2SessionId?.takeIf(String::isNotBlank) ?: convId, cfg) }
                 val branchedObj = result["conversation"] as? JsonObject
                 val branchedRemoteId = branchedObj?.optNonBlank("id") ?: result.optNonBlank("conversationId", "id") ?: error("WebHost returned no branched conversation ID")
-                val sourceTitle = conversationCatalog.value?.firstOrNull { it.id == convId }?.title?.takeIf(String::isNotBlank) ?: "Chat"
-                val title = branchedObj?.optNonBlank("title") ?: context.getString(R.string.chat_conversation_copy_title, sourceTitle)
-                val localCopy = withContext(Dispatchers.IO) { conversationRepo.createConversation(
-                    title = title, modelInfo = state.currentModel, parameters = state.currentParameters, hostBinding = state.executionHostBinding,
-                ) }
-                rememberHostSession(cfg.expectedHostId, localCopy.id, branchedRemoteId)
-                loadConversations(); loadConversation(localCopy.id)
+                openHostCopy(state, convId, cfg.expectedHostId, branchedRemoteId, branchedObj?.optNonBlank("title"))
             } else {
                 val result = withContext(Dispatchers.IO) { applicationRuntime.v2BranchConversation(convId) }
                 val newId = result.optNonBlank("id", "conversation_id") ?: (result["conversation"] as? JsonObject)?.optNonBlank("id")
                 loadConversations(); if (newId != null) loadConversation(newId)
             }
         }
+    }
+
+    /** Opens the copy that a `/fork` command made. */
+    fun openForkedConversation(copyId: String) {
+        val state = _uiState.value
+        val convId = state.conversationId ?: return
+        launchCancellable(onError = { e -> _uiState.update { it.copy(error = e.userMessage(R.string.chat_v2_branch_failed)) } }) {
+            val host = commandHost(convId, state.v2SessionId)
+            if (host != null) openHostCopy(state, convId, host.config.expectedHostId, copyId, null)
+            else { loadConversations(); loadConversation(copyId) }
+        }
+    }
+
+    private suspend fun openHostCopy(state: ChatUiState, sourceId: String, hostId: String, copyId: String, copyTitle: String?) {
+        val sourceTitle = conversationCatalog.value?.firstOrNull { it.id == sourceId }?.title?.takeIf(String::isNotBlank) ?: "Chat"
+        val localCopy = withContext(Dispatchers.IO) { conversationRepo.createConversation(
+            title = copyTitle ?: context.getString(R.string.chat_conversation_copy_title, sourceTitle),
+            modelInfo = state.currentModel, parameters = state.currentParameters, hostBinding = state.executionHostBinding,
+        ) }
+        rememberHostSession(hostId, localCopy.id, copyId)
+        loadConversations(); loadConversation(localCopy.id)
     }
 
     private var workspaceRead = 0L

@@ -23,7 +23,7 @@ import kotlinx.serialization.json.*
 internal data class BotFields(
     val name: String = "",
     val description: String = "",
-    val color: String = "teal",
+    val color: String = NolaIdentityColor.Blue.key,
     val avatar: String? = null,
     val tags: String = "",
     val model: String = "",
@@ -69,7 +69,7 @@ internal data class BotDraft(
             return BotDraft(
                 BotFields(
                     name = row.name, description = row.description, avatar = row.avatarImage,
-                    color = row.avatarColor?.takeIf(String::isNotBlank) ?: "teal", tags = row.tags.joinToString(", "),
+                    color = NolaIdentityColor.fromCore(row.avatarColor).key, tags = row.tags.joinToString(", "),
                     model = row.modelOverride.orEmpty(), effort = row.reasoningEffort.orEmpty(),
                     permission = row.permissionProfile.orEmpty(), enabled = row.enabled,
                     capabilities = raw["capabilities"] as? JsonObject ?: JsonObject(emptyMap()),

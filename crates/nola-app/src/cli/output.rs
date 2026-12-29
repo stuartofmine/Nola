@@ -125,6 +125,21 @@ fn on_terminal() -> bool { !JSON.load(Ordering::Relaxed) && std::io::stdout().is
 /// A pipe has no edge to wrap at.
 fn columns() -> usize { if on_terminal() { crossterm::terminal::size().map_or(80, |(columns, _)| usize::from(columns)) } else { usize::MAX } }
 
+/// Whether the result goes to a program, as JSON.
+pub(super) fn for_programs() -> bool { !on_terminal() }
+
+/// The result of each check, with a mark that does not depend on color.
+pub(super) fn checks(rows: &[(&'static str, &'static str, String)]) {
+    let width = rows.iter().map(|(name, ..)| crate::tui::str_display_width(say(name))).max().unwrap_or(0);
+    for (name, state, detail) in rows {
+        let mark = match *state { "ok" => style("32", "✓"), "warn" => style("33", "!"), _ => style("31", "✗") };
+        let name = say(name);
+        let gap = " ".repeat(width.saturating_sub(crate::tui::str_display_width(name)));
+        let detail = strip_untrusted_terminal_escapes(detail).replace('\n', &format!("\n{}", " ".repeat(width + 4)));
+        println!("{mark} {}{gap}  {detail}", style("2", name));
+    }
+}
+
 /// The name or description of a built-in record in the language of the reader.
 pub(super) fn localized(record: &Value, field: &str) -> String {
     let own = record["localized"][field][TuiLocale::detect().code()].as_str().filter(|_| on_terminal());
@@ -195,6 +210,25 @@ pub(super) fn command_for(system: &str, command: &str) { println!("\n{}\n  {comm
 pub(super) fn text(value: &Value, missing: &str) -> String { value.as_str().unwrap_or(missing).to_owned() }
 
 const WORDS: &[[&str; 9]] = &[
+    ["No MCP servers yet. Add one with: nola mcp add", "还没有 MCP 服务。可用此命令添加：nola mcp add", "還沒有 MCP 服務。可用此命令新增：nola mcp add", "MCP サーバーはまだありません。追加するには: nola mcp add", "아직 MCP 서버가 없습니다. 추가: nola mcp add", "Noch keine MCP-Server. Hinzufügen mit: nola mcp add", "Aún no hay servidores MCP. Añade uno con: nola mcp add", "Aucun serveur MCP. Ajoutez-en un avec : nola mcp add", "Серверов MCP пока нет. Добавить: nola mcp add"],
+    ["ADDRESS", "地址", "位址", "アドレス", "주소", "ADRESSE", "DIRECCIÓN", "ADRESSE", "АДРЕС"],
+    ["Added {id}. New messages can use its tools.", "已添加 {id}，新消息即可使用它的工具。", "已新增 {id}，新訊息即可使用它的工具。", "{id} を追加しました。次のメッセージからツールを使えます。", "{id}을(를) 추가했습니다. 새 메시지부터 도구를 쓸 수 있습니다.", "{id} hinzugefügt. Neue Nachrichten können die Werkzeuge nutzen.", "{id} añadido. Los mensajes nuevos pueden usar sus herramientas.", "{id} ajouté. Les nouveaux messages peuvent utiliser ses outils.", "{id} добавлен. Его инструменты доступны в новых сообщениях."],
+    ["Removed {id}.", "已移除 {id}。", "已移除 {id}。", "{id} を削除しました。", "{id}을(를) 제거했습니다.", "{id} entfernt.", "{id} eliminado.", "{id} supprimé.", "{id} удалён."],
+    ["Open this address to sign in:", "请打开此地址登录：", "請開啟此位址登入：", "次のアドレスを開いてサインインしてください:", "이 주소를 열어 로그인하세요:", "Zum Anmelden diese Adresse öffnen:", "Abre esta dirección para iniciar sesión:", "Ouvrez cette adresse pour vous connecter :", "Откройте этот адрес для входа:"],
+    ["Signed in to {id}.", "已登录 {id}。", "已登入 {id}。", "{id} にサインインしました。", "{id}에 로그인했습니다.", "Bei {id} angemeldet.", "Sesión iniciada en {id}.", "Connecté à {id}.", "Вход в {id} выполнен."],
+    ["Version", "版本", "版本", "バージョン", "버전", "Version", "Versión", "Version", "Версия"],
+    ["Database", "数据库", "資料庫", "データベース", "데이터베이스", "Datenbank", "Base de datos", "Base de données", "База данных"],
+    ["Model", "模型", "模型", "モデル", "모델", "Modell", "Modelo", "Modèle", "Модель"],
+    ["Connection", "连接", "連線", "接続", "연결", "Verbindung", "Conexión", "Connexion", "Подключение"],
+    ["Git", "Git", "Git", "Git", "Git", "Git", "Git", "Git", "Git"],
+    ["MCP", "MCP", "MCP", "MCP", "MCP", "MCP", "MCP", "MCP", "MCP"],
+    ["Instructions", "项目说明", "專案說明", "指示ファイル", "지침", "Anweisungen", "Instrucciones", "Instructions", "Инструкции"],
+    ["Sandbox", "沙盒", "沙盒", "サンドボックス", "샌드박스", "Sandbox", "Entorno aislado", "Bac à sable", "Песочница"],
+    ["not installed", "未安装", "未安裝", "未インストール", "설치되지 않음", "nicht installiert", "no instalado", "non installé", "не установлен"],
+    ["not a repository", "不是 Git 仓库", "不是 Git 儲存庫", "リポジトリではありません", "저장소가 아님", "kein Repository", "no es un repositorio", "pas un dépôt", "не репозиторий"],
+    ["none", "无", "無", "なし", "없음", "keine", "ninguna", "aucune", "нет"],
+    ["command not found", "找不到命令", "找不到命令", "コマンドが見つかりません", "명령을 찾을 수 없음", "Befehl nicht gefunden", "comando no encontrado", "commande introuvable", "команда не найдена"],
+    ["{name} does not work here. Commands run without a sandbox.", "{name} 在此不可用，命令将不经沙盒运行。", "{name} 在此無法使用，命令將不經沙盒執行。", "{name} はここでは使えません。コマンドはサンドボックスなしで実行されます。", "여기서는 {name}을(를) 쓸 수 없습니다. 명령은 샌드박스 없이 실행됩니다.", "{name} funktioniert hier nicht. Befehle laufen ohne Sandbox.", "{name} no funciona aquí. Los comandos se ejecutan sin aislamiento.", "{name} ne fonctionne pas ici. Les commandes s’exécutent sans bac à sable.", "{name} здесь не работает. Команды выполняются без песочницы."],
     ["Bots, experts and rooms", "Bot、专家与房间", "Bot、專家與房間", "Bot・エキスパート・ルーム", "봇, 전문가 및 룸", "Bots, Experten und Räume", "Bots, expertos y salas", "Bots, experts et salons", "Боты, эксперты и комнаты"],
     ["Bots", "Bot", "Bot", "Bot", "봇", "Bots", "Bots", "Bots", "Боты"],
     ["Experts", "专家", "專家", "エキスパート", "전문가", "Experten", "Expertos", "Experts", "Эксперты"],

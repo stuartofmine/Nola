@@ -2339,11 +2339,11 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
             if is_cancelled() { return Err("cancelled".into()); }
             let extract_status = if *is_zip {
                 #[cfg(windows)]
-                { hide_console_window(&mut Command::new("tar.exe")).args(["-xf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status() }
+                { hide_console_window(&mut Command::new("tar.exe")).args(["-xf"]).arg(archive_path).arg("-C").arg(&runtime_dir).stdin(Stdio::null()).status() }
                 #[cfg(not(windows))]
-                { hide_console_window(&mut Command::new("unzip")).args(["-o", "-q"]).arg(archive_path).arg("-d").arg(&runtime_dir).status() }
+                { hide_console_window(&mut Command::new("unzip")).args(["-o", "-q"]).arg(archive_path).arg("-d").arg(&runtime_dir).stdin(Stdio::null()).status() }
             } else {
-                hide_console_window(&mut Command::new("tar")).args(["-xzf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status()
+                hide_console_window(&mut Command::new("tar")).args(["-xzf"]).arg(archive_path).arg("-C").arg(&runtime_dir).stdin(Stdio::null()).status()
             };
             match extract_status {
                 Ok(st) if st.success() => {}
@@ -2397,7 +2397,7 @@ fn install_managed_python_venv_engine(canonical: &str, package: &str) -> Result<
     };
     let ensure_venv = |bin: &Path, args: &[&str], label: &str| -> Result<(), String> {
         if venv_dir.exists() { return Ok(()); }
-        let st = hide_console_window(&mut Command::new(bin)).args(args).arg(&venv_dir).status()
+        let st = hide_console_window(&mut Command::new(bin)).args(args).arg(&venv_dir).stdin(Stdio::null()).status()
             .map_err(|e| format!("failed to create venv via {label}: {e}"))?;
         if !st.success() { return Err(format!("{label} venv exited with {:?}", st.code())); }
         Ok(())
@@ -2985,7 +2985,7 @@ fn install_staged_plugin_dir(
             );
             let _ = hide_console_window(&mut npm_cmd)
                 .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts"])
-                .current_dir(&dest_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                .current_dir(&dest_dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
     }
 

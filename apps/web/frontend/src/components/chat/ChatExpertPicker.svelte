@@ -1,6 +1,7 @@
 <script lang="ts">
     import { fly } from 'svelte/transition';
     import { locale, t } from '../../lib/i18n';
+    import { identityAccent } from '../../lib/identityColors';
     import { expertDisplay, type V2Expert } from '../../lib/v2Chat';
 
     let {
@@ -9,7 +10,6 @@
         loading,
         failed,
         highlightIdx,
-        resolveAccent,
         popupEl = $bindable(),
         onselect,
         onrefresh,
@@ -20,11 +20,6 @@
         loading: boolean;
         failed: boolean;
         highlightIdx: number;
-        resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => {
-            accent: string;
-            light: string;
-            dark: string;
-        };
         popupEl?: HTMLDivElement;
         onselect: (expert: V2Expert) => void;
         onrefresh: () => void;
@@ -43,7 +38,6 @@
     {:else}
         {#each experts as exp, idx (exp.id)}
             {@const display = expertDisplay(exp, $locale)}
-            {@const expPalette = resolveAccent(exp.id, exp.name, exp.color)}
             <button
                 type="button"
                 role="option"
@@ -51,7 +45,7 @@
                 disabled={loading}
                 class:highlighted={idx === highlightIdx}
                 aria-selected={idx === highlightIdx}
-                style:--expert-accent={expPalette.accent}
+                style:--expert-accent={identityAccent(exp.color)}
                 onclick={() => onselect(exp)}
             >
                 <span class="expert-option-avatar" aria-hidden="true">
@@ -135,9 +129,9 @@
         justify-content: center;
         font-size: var(--text-caption);
         font-weight: 650;
-        color: var(--expert-accent, var(--info));
-        background: color-mix(in srgb, var(--expert-accent, var(--info)) 14%, transparent);
-        border: 1px solid color-mix(in srgb, var(--expert-accent, var(--info)) 28%, transparent);
+        color: var(--expert-accent);
+        background: color-mix(in srgb, var(--expert-accent) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--expert-accent) 28%, transparent);
     }
     .expert-option-body {
         display: flex;

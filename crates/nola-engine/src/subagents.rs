@@ -267,7 +267,7 @@ impl SubagentManager {
                 .ok_or_else(|| "parent model route is not configured for subagent spawning".to_string())?;
             let policy = self.base_policy.lock().unwrap().clone().unwrap_or(EffectivePolicy {
                 profile: ctx.permission_profile, workspace_trusted: false, network_allowed: ctx.network_allowed,
-                rules: Vec::new(), plan_mode: false, domain_ask_patterns: Vec::new(),
+                rules: Vec::new(), plan_mode: false, read_only: false, domain_ask_patterns: Vec::new(),
             });
             (route, policy, self.base_hooks.lock().unwrap().clone(),
                 (!background).then(|| self.parent_cancel.lock().unwrap().clone()).flatten(),

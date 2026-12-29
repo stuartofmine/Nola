@@ -72,6 +72,12 @@ pub(crate) fn session_revision(meta: &Value) -> i64 { meta.i64_any(&["revision"]
 
 pub fn session_meta_key(id: &str) -> String { format!("conv_meta:{id}") }
 
+/// Archived by hand and without a new message since.
+pub(crate) fn session_is_archived(store: &Store, session: &Session) -> bool {
+    let meta = store.get_kv(&session_meta_key(&session.id)).ok().flatten().unwrap_or_default();
+    ConversationShelf::read(&meta, store.last_user_message_at_ms(&session.id).ok().flatten(), session.created_at_ms).archived
+}
+
 pub fn conversation_knowledge_key(id: &str) -> String { format!("conv_knowledge:{id}") }
 
 /// Strictly normalize any persisted or caller-supplied permission profile name to

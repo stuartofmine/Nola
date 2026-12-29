@@ -242,6 +242,9 @@ fn sleep_interruptible(duration: Duration, cancel: Option<&Arc<AtomicBool>>) -> 
     }
 }
 
+/// The longest wait a provider can ask for before the next attempt.
+const MAX_REQUESTED_DELAY_MS: u64 = 60_000;
+
 fn retry_backoff_ms(attempt: usize) -> u64 {
     250u64.saturating_mul(1u64 << attempt.min(4))
 }
@@ -250,15 +253,37 @@ fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504 | 529)
 }
 
-fn is_premature_sse_eof(err: &LlmError) -> bool {
-    matches!(err, LlmError::Wire(msg) if msg.contains("SSE stream ended prematurely"))
+/// The stream ended early or carried an event that cannot be read. Skipping the
+/// event could lose part of the reply, so the request is sent again.
+fn is_broken_stream(err: &LlmError) -> bool {
+    matches!(err, LlmError::Json(_)) || matches!(err, LlmError::Wire(msg) if msg.contains("SSE stream ended prematurely"))
+}
+
+/// A spent quota does not come back within a turn.
+fn is_quota_exhausted(status: u16, body: &str) -> bool {
+    status == 429 && ["insufficient_quota", "billing_hard_limit_reached"].iter().any(|code| body.contains(code))
+}
+
+/// How long the provider asks to wait, from its headers or the text of a rate limit.
+fn requested_delay_ms(headers: &reqwest::header::HeaderMap, body: &str) -> Option<u64> {
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<f64>().ok();
+    let spoken = || {
+        let lower = body.to_ascii_lowercase();
+        let rest = lower.split_once("try again in ")?.1;
+        let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len());
+        let value: f64 = rest[..digits].trim_end_matches('.').parse().ok()?;
+        let unit = rest[digits..].trim_start();
+        if unit.starts_with("ms") || unit.starts_with("milli") { Some(value) } else if unit.starts_with('s') { Some(value * 1000.0) } else { None }
+    };
+    number("retry-after-ms").or_else(|| number("retry-after").map(|s| s * 1000.0)).or_else(spoken)
+        .filter(|ms| ms.is_finite() && *ms >= 0.0).map(|ms| (ms as u64).min(MAX_REQUESTED_DELAY_MS))
 }
 
 fn should_try_fallback(err: &LlmError) -> bool {
     match err {
         LlmError::Status { status, .. } => is_retryable_status(*status),
         LlmError::Http(_) | LlmError::Io(_) => true,
-        err if is_premature_sse_eof(err) => true,
+        err if is_broken_stream(err) => true,
         LlmError::Cancelled
         | LlmError::RepetitiveReasoning
         | LlmError::Media(_)
@@ -390,7 +415,7 @@ impl LlmClient {
             transport_loopback,
             connect_timeout,
             request_timeout,
-            max_retries: 3,
+            max_retries: 5,
             max_timeout_retries: 1,
             privacy_redaction: true,
             audit_dir,
@@ -795,7 +820,7 @@ impl LlmClient {
                                 }
                                 Err(err)
                                     if (!emitted_text_delta
-                                        || (is_premature_sse_eof(&err)
+                                        || (is_broken_stream(&err)
                                             && call_params.on_stream_reset.is_some()))
                                         && attempt < self.max_retries
                                         && match &err {
@@ -814,7 +839,7 @@ impl LlmClient {
                                             LlmError::Status { status, .. } => {
                                                 is_retryable_status(*status)
                                             }
-                                            other => is_premature_sse_eof(other),
+                                            other => is_broken_stream(other),
                                         } =>
                                 {
                                     if matches!(&err, LlmError::Io(io_err) if is_io_timeout(io_err))
@@ -844,12 +869,7 @@ impl LlmClient {
                         })?;
                         return adapter.decode_response(route, &body);
                     }
-                    let retry_after_secs = resp
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                        .map(|s| s.min(30));
+                    let headers = resp.headers().clone();
                     let body = transport::wait(runtime, self.request_timeout, cancel, resp.text())
                         .unwrap_or_default();
                     check_cancelled(cancel)?;
@@ -866,14 +886,13 @@ impl LlmClient {
                         last_err = Some(LlmError::Status { status, body });
                         continue;
                     }
-                    let retryable = is_retryable_status(status);
+                    let retryable = is_retryable_status(status) && !is_quota_exhausted(status, &body);
+                    let requested_delay = requested_delay_ms(&headers, &body);
                     last_err = Some(LlmError::Status { status, body });
                     if !retryable || attempt == self.max_retries {
                         break;
                     }
-                    let delay_ms = retry_after_secs
-                        .map(|s| s.saturating_mul(1000))
-                        .unwrap_or_else(|| retry_backoff_ms(attempt));
+                    let delay_ms = requested_delay.unwrap_or_else(|| retry_backoff_ms(attempt));
                     self.notify_and_sleep_retry(call_params, route, attempt, Some(status), delay_ms)?;
                     continue;
                 }

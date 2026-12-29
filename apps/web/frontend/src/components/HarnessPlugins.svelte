@@ -15,7 +15,7 @@
 
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, type Snippet } from 'svelte';
     import { api as base, ApiError, errorMessage } from '../lib/api';
     import { desktopPluginPath, desktopPluginsChanged } from '../lib/desktopPluginPages';
     import { locale, t } from '../lib/i18n';
@@ -25,6 +25,8 @@
     import { workspacePageApi, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import PageAction from './PageAction.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
     const RUNTIME_LABELS: Record<string, string> = {
@@ -97,7 +99,9 @@
     let disposed = false;
     let gate: ConfirmationHandle;
     let field = $state<HTMLInputElement>();
-    let addButton = $state<HTMLButtonElement>();
+    /** The page draws the action beside its title or tabs. */
+    let { place }: { place: (actions: Snippet) => void } = $props();
+    let addButton = $state<HTMLElement>();
     let list = $state<HTMLUListElement>();
     const selected = $derived(
         chosen === 'auto'
@@ -262,7 +266,7 @@
     const pageLocation = workspacePageLocation();
     const ownedDialog = workspaceDialog();
     let requested = '';
-    onMount(() => { void refresh(); return () => { disposed = true; }; });
+    onMount(() => { place(addAction); void refresh(); return () => { disposed = true; }; });
     $effect(() => {
         const url = pageLocation.read();
         const id = url.searchParams.get('tab') === 'plugins' ? url.searchParams.get('plugin') : null;
@@ -275,6 +279,9 @@
     });
 </script>
 <ConfirmationDialog bind:this={gate}/>
+{#snippet addAction()}
+    {#if !adding && usable}<PageAction primary label={t($locale,'plugin.add')} disabled={busy || !!readError} onclick={begin} bind:element={addButton} />{/if}
+{/snippet}
 <section class="library" aria-label={t($locale,'plugin.title')}>
     <dialog use:ownedDialog bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
         {#if configuration}
@@ -342,10 +349,7 @@
     <header>
         <h2>{t($locale,adding ? 'plugin.add' : 'plugin.title')}</h2>
         {#if !adding && profiles && !readError && !error && usable && !profileErrors.length}
-            <button type="button" class="library-refresh" disabled={busy || refreshing} onclick={refresh}>{t($locale,'plugin.refresh')}</button>
-        {/if}
-        {#if !adding && usable}
-            <button type="button" class="primary add" bind:this={addButton} disabled={busy || !!readError} onclick={begin}><PrototypeIcon name="plus" size={16}/>{t($locale,'plugin.add')}</button>
+            <RefreshButton disabled={busy} loading={refreshing} label={t($locale,'plugin.refresh')} {refresh} />
         {/if}
     </header>
     {#if adding}
@@ -448,16 +452,14 @@
     label.flag { display:flex; align-items:center; justify-content:space-between; }
     label.flag input { width:auto; }
 
-    .library-refresh { margin-inline-start: auto; }
     .library { max-width: none; padding: 0; }
-    header,.form-actions,li,.add { display:flex;align-items:center;gap:.6rem; }
+    header,.form-actions,li { display:flex;align-items:center;gap:.6rem; }
     header { flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
     h2 { margin: 0; font-size: var(--text-dialog); line-height: 1.4; }
     .library button,.library input:not([role="switch"]),.library select { min-height:44px; }
     .plugin-controls { display: flex; align-items: center; gap: 8px; flex: none; max-width: 100%; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; }
     .plugin-toggle { display:inline-flex;align-items:center;min-height:44px;padding:0; }
     .plugin-toggle input { width:auto;margin:0; }
-    .add { white-space:nowrap; }
     .collection { list-style: none; margin: 0; padding: 0 16px; background: var(--surface); border-radius: var(--panel-radius); }
     li { justify-content: space-between; padding: 14px 0; border-bottom: 1px solid var(--row-divider); }
     li:last-child { border-bottom:0; }
@@ -519,7 +521,6 @@
     }
     dialog form > small { color: var(--content); font-size: var(--text-panel); }
     @media (max-width: 580px) {
-        .library header button { white-space: normal; }
         .library .resource { flex: 1 1 160px; }
         .library li { flex-wrap: wrap; }
     }

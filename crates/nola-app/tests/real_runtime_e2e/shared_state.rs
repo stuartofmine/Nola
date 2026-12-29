@@ -416,3 +416,43 @@ fn real_archive_is_shared_by_web_native_and_phone_e2e() {
     app.store.append_event(id, "user_message", json!({"text": "hello"}), 100).unwrap();
     assert_eq!(seen(), (false, false));
 }
+
+/// Core chooses the colour of a Bot and of an expert, so every device shows the same one.
+#[test]
+fn real_identity_colors_come_from_core_e2e() {
+    let app = App::new();
+    let known = |color: &Value| nola_types::identity_color::IDENTITY_COLORS.iter().any(|name| color == name);
+
+    let bot = app.web(Method::POST, "/api/bots", json!({"name": "Colourless"}))["bot"].clone();
+    let id = bot["id"].as_str().unwrap();
+    assert!(known(&bot["avatar_color"]), "{bot}");
+    assert_eq!(app.native_bot(id)["avatar_color"], bot["avatar_color"]);
+    let conversation = app.native("bot_conversation_create", json!({"bot_id": id}))["conversation_id"].as_str().unwrap().to_owned();
+    assert_eq!(app.settings(&conversation)["botAvatarColor"], bot["avatar_color"]);
+    // A name from an earlier version of the Web app.
+    app.native("bot_upsert", json!({"id": id, "avatar_color": "rose"}));
+    assert_eq!(app.web_bot(id)["avatar_color"], "pink");
+
+    let native = || app.native("agent_room", json!({"command": {"type": "directory"}}))["agents"].clone();
+    let web = || app.web(Method::GET, "/api/agent-rooms", Value::Null)["experts"].clone();
+    let of = |rows: Value, id: &Value| rows.as_array().unwrap().iter().find(|row| row["id"] == *id).unwrap()["color"].clone();
+    let (seeded, before) = (native(), app.cursor());
+    let expert = seeded[0].clone();
+    assert!(seeded.as_array().unwrap().iter().all(|row| known(&row["color"])), "{seeded}");
+    assert_eq!(of(web(), &expert["id"]), expert["color"]);
+    let changed = if expert["color"] == "pink" { "teal" } else { "pink" };
+    let room = app.native("agent_room", json!({"command": {"type": "create", "title": "Colours", "at_ms": 1}}));
+    let joined = app.native("agent_room", json!({"command": {"type": "join", "input": {
+        "room_id": room["room"]["id"], "expected_room_revision": room["revision"], "agent_id": expert["id"],
+        "expected_agent_revision": expert["revision"], "at_ms": 2,
+    }}}));
+    assert_eq!(joined["room"]["participants"][0]["color"], expert["color"], "{joined}");
+    app.web(Method::POST, "/api/agent-rooms", json!({"command": {"type": "configure_agent", "input": {
+        "id": expert["id"], "expected_agent_revision": expert["revision"], "name": expert["name"],
+        "defaults": expert["defaults"], "color": changed,
+    }}}));
+    assert_eq!(of(native(), &expert["id"]), changed);
+    let read = app.native("agent_room", json!({"command": {"type": "read", "room_id": room["room"]["id"]}}));
+    assert_eq!(read["room"]["participants"][0]["color"], changed, "{read}");
+    assert!(app.topics(&before).contains("agents"), "{}", app.topics(&before));
+}

@@ -1,5 +1,6 @@
 <script module lang="ts">
     import type { ActivityCursor, ActivityEntry } from '../lib/activity';
+    import RefreshButton from './RefreshButton.svelte';
 
     interface ActivityCacheEntry { entries: ActivityEntry[]; cursor: ActivityCursor | null; attentionCount?: number; }
 
@@ -217,10 +218,7 @@
         </div>
         <div class="act-search-wrap">
             <SearchField class="act-search" bind:input={searchInput} bind:value={query} maxlength={512} title={t($locale, 'activity.canonicalSearch')} label={t($locale, 'activity.canonicalSearch')} placeholder={t($locale, 'activity.search')} />
-            <button type="button" class="act-refresh" onclick={() => { onrefresh?.(); void load(false, true); }} disabled={loading}
-                aria-label={t($locale, 'activity.refresh')} title={t($locale, 'activity.refresh')}>
-                <PrototypeIcon name="refresh" size={17} />
-            </button>
+            <RefreshButton {loading} label={t($locale, 'activity.refresh')} refresh={() => { onrefresh?.(); void load(false, true); }} />
         </div>
     </div>
     {#if showLoader && loading && entries.length === 0 && !hasCached}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
@@ -362,8 +360,6 @@
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; position: relative; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); }
     .full .act-search-wrap { flex-basis: 100%; }
-    .act-refresh { min-height: max(38px, var(--control-hit-size)); border-radius: 999px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); }
-    .act-refresh { flex: none; width: max(38px, var(--control-hit-size)); display: grid; place-items: center; padding: 0; box-shadow: none; }
     .act-section { display: grid; gap: 10px; }
     .act-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 2px; }
     .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--muted); }
@@ -404,7 +400,7 @@
     .act-progress-bar { width: 45%; height: 100%; border-radius: 999px; background: var(--success); animation: act-indeterminate 1.4s ease-in-out infinite; }
     @keyframes act-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
     .act-card-actions { flex: none; display: flex; align-items: center; gap: 8px; }
-    .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: 999px; font-size: var(--text-detail); font-weight: 550; white-space: nowrap; }
+    .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: var(--button-radius); font-size: var(--text-button); font-weight: 550; white-space: nowrap; }
     .act-pill-btn.is-primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
     button.act-pill-btn.is-primary:hover:not(:disabled), button.act-pill-btn.is-primary:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
     .act-empty-message { display: grid; gap: 6px; font-size: var(--text-section); line-height: 1.5; color: var(--content); }
@@ -434,7 +430,7 @@
     .detail-close-btn:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
     .explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
     dialog { width: min(760px, calc(100vw - 24px)); }
-    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn { min-height: 44px; } .detail-close-btn { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     @media (max-width: 760px) {
         .act-tabs { flex-wrap: nowrap; align-items: stretch; width: 100%; border-radius: 22px; --tab-radius: 18px; }
         .act-tabs button {

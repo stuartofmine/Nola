@@ -63,9 +63,11 @@ nonisolated struct AppleExpertRoleTemplate: Codable, Equatable, Identifiable, Se
     let prompt: String
     let toolPack: ToolPack
     let skills: [Skill]
+    var color: String? = nil
     enum CodingKeys: String, CodingKey {
-        case id, roleID = "role_id", name, description, prompt, toolPack = "tool_pack", skills
+        case id, roleID = "role_id", name, description, prompt, toolPack = "tool_pack", skills, color
     }
+    var identityColor: AppleIdentityColor { .init(core: color) }
     func localizedName(locale: Locale = .current) -> String { Self.localized(name, locale: locale) }
     func localizedDescription(locale: Locale = .current) -> String { Self.localized(description, locale: locale) }
 

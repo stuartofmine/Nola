@@ -1134,7 +1134,7 @@ impl ManagedBrowser {
         #[cfg(target_os = "linux")]
         cmd.arg("--password-store=basic");
         if headless { cmd.arg("--headless=new"); }
-        cmd.arg("about:blank").stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.arg("about:blank").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         configure_process_group(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| {

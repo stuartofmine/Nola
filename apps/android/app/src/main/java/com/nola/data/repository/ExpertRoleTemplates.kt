@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class ExpertRoleToolPack(val id: String, val tools: List<String>)
 @Serializable data class ExpertRoleTemplate(val id: String, @SerialName("role_id") val roleId: String,
     val name: Map<String, String>, val description: Map<String, String>, val prompt: String,
-    @SerialName("tool_pack") val toolPack: ExpertRoleToolPack, val skills: List<ExpertRoleSkill>)
+    @SerialName("tool_pack") val toolPack: ExpertRoleToolPack, val skills: List<ExpertRoleSkill>, val color: String? = null)
 @Serializable data class ExpertRoleFeatures(@SerialName("reasoning_effort") val reasoningEffort: Boolean,
     @SerialName("explicit_generation_reasoning") val explicitGenerationReasoning: Boolean, val rejoin: Boolean,
     @SerialName("main_agent_delegation") val mainAgentDelegation: Boolean = false,

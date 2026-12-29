@@ -40,7 +40,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.ReceiveContentListener
-import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -121,7 +120,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -142,6 +140,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.foundation.selection.selectable
+import com.nola.ui.components.NolaGroupDivider
+import com.nola.ui.components.nolaGroupItem
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
@@ -186,7 +187,6 @@ import com.nola.domain.model.ProcessingState
 import com.nola.domain.model.decodeAgentThinkingFromMeta
 import com.nola.domain.model.decodeAnswerSourcesFromMeta
 import com.nola.domain.model.decodeHostToolEventsFromMeta
-import com.nola.domain.projection.CONVERSATION_SURFACE_LIVE_META_KEY
 import com.nola.domain.projection.CompactionSourceNavigator
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.ui.components.HostToolCard
@@ -482,6 +482,7 @@ internal fun ChatScreen(
         viewModel::prepareExpertPicker, viewModel::inlineMentionCandidate) }
 
     val expertReplyProjections by viewModel.conversationExpertReplies.collectAsStateWithLifecycle()
+    val expertColors = remember(availableExperts) { availableExperts?.agents.orEmpty().associate { it.id to it.color } }
     val expertReplies = remember(state.conversationId, expertReplyProjections) {
         expertReplyProjections.filterKeys { it.conversationId == state.conversationId }.mapKeys { it.key.messageId }
     }
@@ -703,7 +704,6 @@ internal fun ChatScreen(
     var expertSourceAvailable by remember(state.conversationId) { mutableStateOf(false) }
     var showExpertPicker by rememberSaveable { mutableStateOf(false) }
     var showExpertManagement by rememberSaveable { mutableStateOf(false) }
-    var colorEditingExpertId by rememberSaveable { mutableStateOf<String?>(null) }
     val inlineMentions = composerDraft.mentions
     val selectedExpertIds = inlineMentions.map { it.agentId }.toSet()
     val pickerMembers by viewModel.pickerMembers.collectAsStateWithLifecycle()
@@ -766,13 +766,13 @@ internal fun ChatScreen(
         if (commandQuery == null) emptyList()
         else ComposerCommand.entries.filter {
             it.validationError(commandRunning, commandOwner, commandLanguage) == null &&
-                (it.name.startsWith(commandQuery) || (it == ComposerCommand.command && commandQuery == "commands") ||
-                    it.descriptions[commandLanguage].contains(commandQuery, ignoreCase = true))
+                (it.startsWith(commandQuery) || it.descriptions[commandLanguage].contains(commandQuery, ignoreCase = true))
         }.sortedBy {
             when {
                 it.name == commandQuery -> 0
                 it.name.startsWith(commandQuery) -> 1
-                else -> 2
+                it.startsWith(commandQuery) -> 2
+                else -> 3
             }
         }
     }
@@ -844,7 +844,7 @@ internal fun ChatScreen(
         val owner = viewModel.uiState.value
         val convId = owner.conversationId
         val running = owner.processingState.blocksInput
-        command.validationError(running, !convId.isNullOrBlank(), commandLanguage)?.let {
+        command.validationError(running, !convId.isNullOrBlank(), commandLanguage, parsed.second)?.let {
             commandError = it
             return true
         }
@@ -915,6 +915,7 @@ internal fun ChatScreen(
                         return@launch
                     }
                     if (res.stateChanged) viewModel.reloadContextState()
+                    if (command == ComposerCommand.rename || command == ComposerCommand.archive) viewModel.loadConversations()
                     if (!res.ok || res.kind == "error") {
                         commandError = res.output.ifBlank { invalid }
                         return@launch
@@ -936,6 +937,11 @@ internal fun ChatScreen(
                             applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
                             slashCommandOutput = null
                             viewModel.newConversation()
+                        }
+                        res.kind == "action" && res.action == "open_conversation" && res.argument.isNotBlank() -> {
+                            if (unchanged) applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
+                            slashCommandOutput = null
+                            viewModel.openForkedConversation(res.argument)
                         }
                         res.kind == "action" && res.action == "open_model_picker" -> {
                             applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
@@ -981,11 +987,6 @@ internal fun ChatScreen(
         }
         inputText = ""; commandError = null
         when (command) {
-            ComposerCommand.command -> {
-                applyEdit(MentionEdit(TextFieldValue("/", TextRange(1)), emptyList()))
-                commandDismissed = null
-                focusComposer()
-            }
             ComposerCommand.model -> showModelMenu = true
             ComposerCommand.experts -> openExpertPicker()
             ComposerCommand.resources -> inspector = ConversationInspector.Resources
@@ -995,7 +996,6 @@ internal fun ChatScreen(
                 initialGoalObjective = parsed.second.trim()
                 inspector = ConversationInspector.Progress
             }
-            ComposerCommand.compact -> scope.launch { viewModel.compactNow() }
             ComposerCommand.search -> { conversationSearch = parsed.second; setShowConversations(true); dismissNavigationKeyboard() }
             ComposerCommand.stop -> if (state.processingState.isGenerating) {
                 viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
@@ -1016,7 +1016,7 @@ internal fun ChatScreen(
             conversationTools.ask("")
             return
         }
-        if (executeIfNoArg && !command.acceptsArgument) {
+        if (executeIfNoArg && !command.needsArgument) {
             val completed = "/${command.name}"
             applyEdit(MentionEdit(TextFieldValue(completed, TextRange(completed.length)), emptyList()))
             undoMention = null
@@ -1229,51 +1229,47 @@ internal fun ChatScreen(
         }
     }
 
-    availableExperts?.agents?.firstOrNull { it.id == colorEditingExpertId }?.let { agent ->
-        ExpertBubbleColorEditor(agentId = agent.id, name = agent.name, onDismiss = { colorEditingExpertId = null })
-    }
-
     if (showExpertPicker) {
-        com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = { showExpertPicker = false; showExpertManagement = false }) {
+        com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = { showExpertPicker = false; showExpertManagement = false }, grouped = true) {
             if (showExpertManagement) {
                 ExpertManagementPanel(viewModel, onBack = {
                     showExpertManagement = false
                     if (expertSourceAvailable) viewModel.refreshConversationExperts(restoreSelection = false) else showExpertPicker = false
                 })
             } else Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                TextButton(onClick = { showExpertManagement = true }, modifier = Modifier.testTag("chat.experts.manage").heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_manage)) }
-                Text(stringResource(R.string.chat_experts), style = MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.chat_experts_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.chat_experts), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { showExpertManagement = true }, modifier = Modifier.testTag("chat.experts.manage").heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_manage)) }
+                }
+                Text(stringResource(R.string.chat_experts_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 12.dp))
                 val agents = availableExperts?.agents.orEmpty().filter { expertSourceAvailable && it.availability == "active" }
                 if (agents.isEmpty()) Text(stringResource(R.string.chat_experts_empty), modifier = Modifier.padding(vertical = 20.dp))
                 else LazyColumn(Modifier.weight(1f, fill = false).testTag("chat.experts.list")) {
-                    items(agents, key = { it.id }, contentType = { "expert_picker_row" }) { agent ->
-                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            com.nola.ui.components.NolaChoiceFilterChip(
-                                selected = agent.id in selectedExpertIds,
-                                onClick = { selectMention(agent.id, editorValue.selection); showExpertPicker = false },
-                                label = {
-                                    Column {
-                                        Text(agent.shownName(expertLanguage), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        mentionDetailsById[agent.id]?.takeIf { it.isNotBlank() }?.let {
-                                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        }
+                    itemsIndexed(agents, key = { _, agent -> agent.id }, contentType = { _, _ -> "expert_picker_row" }) { position, agent ->
+                        val chosen = agent.id in selectedExpertIds
+                        Column(Modifier.nolaGroupItem(position == 0, position == agents.lastIndex)) {
+                            if (position > 0) NolaGroupDivider(inset = 68.dp)
+                            Row(
+                                Modifier.fillMaxWidth().selectable(chosen, role = Role.Checkbox) { selectMention(agent.id, editorValue.selection); showExpertPicker = false }
+                                    .heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                NolaExpertAvatar(agent.shownName(expertLanguage), agent.color, 40.dp)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(agent.shownName(expertLanguage), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    mentionDetailsById[agent.id]?.takeIf { it.isNotBlank() }?.let {
+                                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
-                                },
-                                leadingIcon = { Text(agent.shownName(expertLanguage).take(1).uppercase(), fontWeight = FontWeight.Bold) },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                            )
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (pickerMembers[agent.id]?.let { it.agentRevision != agent.revision } == true) {
-                                    TextButton(onClick = { viewModel.requestLatestExpert(agent.id) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_rejoin_action)) }
                                 }
-                                TextButton(onClick = { colorEditingExpertId = agent.id }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_color_action)) }
+                                if (chosen) Icon(NolaIcons.Check, null, Modifier.size(18.dp))
+                            }
+                            if (pickerMembers[agent.id]?.let { it.agentRevision != agent.revision } == true) {
+                                TextButton(onClick = { viewModel.requestLatestExpert(agent.id) }, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_rejoin_action)) }
                             }
                         }
                     }
                 }
-                TextButton(onClick = { showExpertPicker = false }, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text(stringResource(R.string.common_done)) }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -2045,6 +2041,7 @@ internal fun ChatScreen(
             } else null,
             onQuoteMessage = quoteMessage,
             expertReplies = expertReplies,
+            expertColors = expertColors,
             resumableExpertMessages = resumableExpertMessages,
             resumingExpertMessage = resumingExpertMessage,
             onResumeExpertMessage = viewModel::resumeOriginalExpertMessage,
@@ -2234,7 +2231,7 @@ internal fun ChatScreen(
                             Text("/${command.name}", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                             Text(command.descriptions[commandLanguage], color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             Text(
-                                if (command == ComposerCommand.btw || !command.acceptsArgument) "↵" else "Tab",
+                                if (command == ComposerCommand.btw || !command.needsArgument) "↵" else "Tab",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                             )
@@ -2655,6 +2652,7 @@ internal fun ChatTranscript(
     hostDisplayName: String? = state.hostDisplayName,
     streamingState: kotlinx.coroutines.flow.StateFlow<StreamingTurnState>? = null,
     expertReplies: Map<String, List<ChatViewModel.ConversationExpertReply>> = emptyMap(),
+    expertColors: Map<String, String?> = emptyMap(),
     resumableExpertMessages: Set<String> = emptySet(),
     resumingExpertMessage: String? = null,
     onResumeExpertMessage: (String) -> Unit = {},
@@ -3169,7 +3167,7 @@ internal fun ChatTranscript(
                     if (message.role == com.nola.domain.model.ChatRole.user) {
                         expertReplies[message.id].orEmpty().forEach { reply ->
                             key(reply.submissionId) {
-                                ConversationExpertReplyBubble(reply, Modifier.padding(top = 6.dp), onResolveHostPermission,
+                                ConversationExpertReplyBubble(reply, expertColors[reply.participant.agentId], Modifier.padding(top = 6.dp), onResolveHostPermission,
                                     onAllowAlwaysHostPermission,
                                     onResolveLocalPermission, onHostPermissionInstruction, onLocalPermissionInstruction,
                                     uiPartContent = { part -> CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview) })
@@ -4016,7 +4014,7 @@ private fun expertThinkingLength(reply: ChatViewModel.ConversationExpertReply): 
     reply.message?.canonicalParts?.filterIsInstance<ConversationProjectionV1.Part.Reasoning>()?.sumOf { it.summary?.length ?: 0 } ?: 0)
 
 @Composable
-internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpertReply, modifier: Modifier = Modifier,
+internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpertReply, color: String?, modifier: Modifier = Modifier,
     onResolveHostPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onAllowAlwaysHostPermission: ((String) -> Unit)? = null,
     onResolveLocalPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
@@ -4029,9 +4027,7 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
             modifier = modifier.testTag("expert.reply.owner-error.${reply.submissionId}"))
         return
     }
-    val color = rememberExpertBubbleColor(reply.participant.agentId)
-    val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val tint = color.background(dark)
+    val tint = com.nola.ui.components.NolaIdentityColor.fromCore(color).bubble(com.nola.ui.components.NolaColors.isDark)
     val narrow = LocalConfiguration.current.screenWidthDp < 360
     val bubblePadding = if (narrow) 12.dp else 14.dp
     val enteredLive = remember(reply.submissionId) { reply.isStreaming }
@@ -4048,7 +4044,7 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
         .testTag("expert.reply.${reply.submissionId}")
         .semantics { expertReplyStreaming = reply.isStreaming; expertReplyThinkingLength = expertThinkingLength(reply) },
         verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(if (narrow) 8.dp else 10.dp)) {
-        ExpertReplyIdentity(reply.participant.displayName)
+        ExpertReplyIdentity(reply.participant.displayName, color)
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
             val label = stringResource(when (reply.state) {
                 "accepted", "queued" -> R.string.room_submission_accepted

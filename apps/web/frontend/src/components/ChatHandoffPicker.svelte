@@ -8,6 +8,7 @@
     import { isRelayTransportActive, relayTransportRevision } from '../lib/relayTransport';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import ChatHandoffLock from './ChatHandoffLock.svelte';
+    import RefreshButton from './RefreshButton.svelte';
 
     let { hostName, ownedId, onclose, onacquire }: {
         hostName: string;
@@ -159,10 +160,7 @@
             <span class="host" title={computer}><PrototypeIcon name="host" size={16} /><bdi>{computer}</bdi></span>
         </div>
         {#if !selected}
-            <button type="button" class="refresh" disabled={loading} onclick={() => load()}
-                title={t($locale, 'chatConversations.refresh')} aria-label={t($locale, 'chatConversations.refresh')}>
-                <PrototypeIcon name="refresh" size={19} />
-            </button>
+            <RefreshButton {loading} label={t($locale, 'chatConversations.refresh')} refresh={() => load()} />
             <button type="button" class="close" aria-label={t($locale, 'a2ui.close')} onclick={onclose}><PrototypeIcon name="close" size={18} /></button>
         {/if}
     </header>
@@ -241,8 +239,8 @@
     .host { font-size: .9375rem; font-weight: 500; }
     .host bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     button { min-height: 44px; max-width: 100%; white-space: normal; }
-    .close, .refresh { flex: 0 0 44px; padding: 0; background: transparent; box-shadow: none; border: 0; }
-    .close:hover, .refresh:hover, .choice:hover:not(:disabled) { background: var(--row-hover); }
+    .close { flex: 0 0 44px; padding: 0; background: transparent; box-shadow: none; border: 0; }
+    .close:hover, .choice:hover:not(:disabled) { background: var(--row-hover); }
     .directory:not([hidden]) { display: flex; flex-direction: column; min-height: 0; height: min(59dvh, 550px); }
     label { flex-shrink: 0; margin: 0 20px 12px; background: var(--input-bg); padding-left: 12px; border-radius: var(--field-radius); border: 1px solid var(--row-divider); }
     label:focus-within { outline: 2px solid var(--info); }

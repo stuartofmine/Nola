@@ -2631,18 +2631,10 @@ class RealModelE2EAndroidTest {
         composeRule.waitUntil(10_000) { composeRule.onAllNodes(editableComposer).fetchSemanticsNodes().size == 1 }
         composeRule.onNode(editableComposer).performProductClick()
         composeRule.onNode(editableComposer).performTextReplacement("/help")
-        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithTag("chat.command.help").fetchSemanticsNodes().isNotEmpty() }
-        // The clean emulator starts its keyboard on first input. Wait for the popup
-        // to move above it before tapping the row at its on-screen coordinates.
-        if (InstrumentationRegistry.getArguments().getString("isolatedAvdRunId") != null &&
-            android.os.Build.VERSION.SDK_INT >= 30) {
-            val window = composeRule.activity.window.decorView
-            composeRule.waitUntil(10_000) {
-                composeRule.runOnUiThread { window.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == true }
-            }
-        }
+        // Phones keep the command menu closed. The command itself lists everything.
+        composeRule.onNodeWithTag("chat.command.help").assertDoesNotExist()
         captureScreenshot("android-composer-command.png")
-        composeRule.onNodeWithTag("chat.command.help").assertIsDisplayed().performTouchInput { click() }
+        composeRule.onNode(hasContentDescription(context.getString(R.string.chat_send)) and isEnabled()).performProductClick()
         composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("chat.command.result.close").fetchSemanticsNodes().isNotEmpty() }
         captureScreenshot("android-composer-help.png")
         composeRule.onNodeWithTag("chat.command.result.close").performProductClick()

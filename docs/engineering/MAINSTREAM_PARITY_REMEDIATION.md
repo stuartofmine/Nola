@@ -119,7 +119,34 @@
 
 ---
 
-## 4. 验证策略（v2）
+## 4. 与 Codex 对标的第三轮
+
+功能：
+
+| 能力 | 实现 |
+| --- | --- |
+| 分层读取 `AGENTS.md` | `crates/nola-engine/src/project_instructions.rs`，在引擎入口统一加载，会话、子代理、目标、自动化和群聊共用 |
+| `/review`、`/init`、`/fork`、`/rename`、`/archive` | `crates/nola-app/src/slash_commands.rs` |
+| 命令的唯一定义 | `crates/nola-types/src/commands.rs`。终端、消息渠道和 Core 直接读取，各客户端由 `scripts/generate_command_contract.py` 生成 |
+| 列表类命令（`/mcp`、`/skills`、`/memory`、`/tools`、`/goal`） | `crates/nola-modules/src/command_lists.rs`，终端、图形客户端和消息渠道输出相同 |
+| `nola review`、`mcp`、`doctor`、`completion` 和会话管理 | `crates/nola-app/src/cli/project_cmd.rs`、`cli/domain_cmds.rs` |
+| 只读任务 | `policy.rs` 的 `EffectivePolicy.read_only`，任何批准都不能放开 |
+| `!` 命令、Ctrl+R、连按 Esc 编辑、后台通知 | `crates/nola-app/src/tui.rs` |
+
+稳定性：
+
+- 模型给出无法解析的工具参数时，把错误交还给模型重试，不结束任务。
+- 流中断、单条坏数据和临时限流会重试；额度用完立即报告，不反复请求。
+- 空回复算作失败，并给出原因 `empty_reply`。
+- 模型运行的命令脱离终端，不会抢走键盘输入或一直等待回答。
+- 工具运行前先保存记录。Nola 被杀后，模型知道哪条命令可能已经执行了一部分。
+- 进程意外退出时，已收到的回复会补回会话，原因记为 `interrupted`。判断依据是会话的文件锁（`continuity/turn.rs`）：能拿到锁，就说明没有进程还在运行这一轮。Web、终端和 `nola run` 共用这套恢复。
+
+回归测试在 `crates/nola-app/tests/cli_tui_full_e2e.rs`，使用真实进程、真实终端和本机的模拟模型服务。
+
+---
+
+## 5. 验证策略（v2）
 
 - **文档与目录检查**：
   - `python3 scripts/check_docs.py`

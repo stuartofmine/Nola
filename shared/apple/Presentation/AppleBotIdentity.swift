@@ -9,91 +9,6 @@ import AppKit
 import UIKit
 #endif
 
-nonisolated enum AppleExpertBubbleColor: String, CaseIterable, Identifiable {
-    case red, orange, yellow, green, teal, blue, purple, pink
-    var id: String { rawValue }
-    var localizationKey: String { "expert.color.\(rawValue)" }
-    var lightHex: UInt32 {
-        switch self {
-        case .red: 0xF8F1F1
-        case .orange: 0xF8F4EF
-        case .yellow: 0xF7F6ED
-        case .green: 0xF1F6F2
-        case .teal: 0xEFF6F6
-        case .blue: 0xF2F6F8
-        case .purple: 0xF6F3F7
-        case .pink: 0xF8F2F5
-        }
-    }
-    var darkHex: UInt32 {
-        switch self {
-        case .red: 0x1C1313
-        case .orange: 0x1C1712
-        case .yellow: 0x1A190F
-        case .green: 0x111A14
-        case .teal: 0x101A1B
-        case .blue: 0x11171B
-        case .purple: 0x18141C
-        case .pink: 0x1C1318
-        }
-    }
-    func fill(_ scheme: ColorScheme) -> Color {
-        let value = scheme == .dark ? darkHex : lightHex
-        return Color(red: Double((value >> 16) & 255) / 255,
-            green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
-    }
-    var lightAccentHex: UInt32 {
-        switch self {
-        case .red: 0xC94A4A
-        case .orange: 0xC86D2D
-        case .yellow: 0xA9831B
-        case .green: 0x2F855A
-        case .teal: 0x20808A
-        case .blue: 0x2B6CB0
-        case .purple: 0x7B52AB
-        case .pink: 0xB84A7F
-        }
-    }
-    var darkAccentHex: UInt32 {
-        switch self {
-        case .red: 0xF07B7B
-        case .orange: 0xF29E5B
-        case .yellow: 0xE5C158
-        case .green: 0x5CC689
-        case .teal: 0x52C0CC
-        case .blue: 0x6AA8F0
-        case .purple: 0xB692E8
-        case .pink: 0xEC82B4
-        }
-    }
-    func accent(_ scheme: ColorScheme) -> Color {
-        let value = scheme == .dark ? darkAccentHex : lightAccentHex
-        return Color(red: Double((value >> 16) & 255) / 255,
-            green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
-    }
-    static func deterministic(for seed: String) -> AppleExpertBubbleColor {
-        let cases = Self.allCases
-        let hash = seed.utf8.reduce(5381) { (($0 << 5) &+ $0) &+ Int($1) }
-        return cases[abs(hash) % cases.count]
-    }
-}
-
-nonisolated enum AppleExpertAppearance {
-    static let storageKey = "nola.experts.bubble-colors"
-    static func colors(_ data: Data) -> [String: String] {
-        (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
-    }
-    static func selected(_ data: Data, agentID: String) -> AppleExpertBubbleColor {
-        colors(data)[agentID].flatMap(AppleExpertBubbleColor.init(rawValue:)) ?? .blue
-    }
-    static func saving(_ color: AppleExpertBubbleColor, agentID: String, in data: Data) -> Data? {
-        guard !agentID.isEmpty else { return nil }
-        var values = colors(data)
-        values[agentID] = color.rawValue
-        return try? JSONEncoder().encode(values)
-    }
-}
-
 /// Identity of the long-lived Bot bound to a conversation, used to replace the default
 /// "Nola" assistant signature with the Bot's own avatar badge and display name.
 nonisolated struct AppleBotReplyIdentity: Hashable, Sendable {
@@ -108,9 +23,7 @@ nonisolated struct AppleBotReplyIdentity: Hashable, Sendable {
         return String(first).uppercased()
     }
 
-    var bubbleColor: AppleExpertBubbleColor {
-        avatarColor.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
-    }
+    var color: AppleIdentityColor { .init(core: avatarColor) }
 }
 
 /// UTF-8 comparison is normally a pointer/length check for an unchanged Swift string.
@@ -267,7 +180,7 @@ struct AppleBotAvatarBadge: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let accent = bot.bubbleColor.accent(colorScheme)
+        let accent = bot.color.solid
         ZStack {
             if let data = bot.avatarImage, !data.isEmpty {
                 AppleInlineThumbnail(source: .init(kind: .avatar, id: bot.id, encoded: data)) { image in

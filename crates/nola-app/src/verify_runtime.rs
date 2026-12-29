@@ -536,7 +536,7 @@ fn online_capabilities_for<'a>(nodes: impl IntoIterator<Item = &'a VerifyNodeRec
     caps
 }
 
-fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git_env(dir, args, &[])
 }
 

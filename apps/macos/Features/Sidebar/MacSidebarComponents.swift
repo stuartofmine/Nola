@@ -96,7 +96,7 @@ struct MacConversationRow: View {
                     AppleBotAvatarBadge(bot: bot, size: 18)
                     Text(verbatim: bot.name)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isSelected ? MacDesignColor.brand : bot.bubbleColor.accent(colorScheme))
+                        .foregroundStyle(isSelected ? MacDesignColor.brand : bot.color.accent(colorScheme))
                         .lineLimit(1)
                         .layoutPriority(1)
                     Text(verbatim: "·")

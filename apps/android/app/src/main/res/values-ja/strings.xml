@@ -275,7 +275,7 @@
     <string name="settings_generating">生成中...</string>
     <string name="settings_client_uuid_copied">クライアント UUID をコピーしました</string>
     <string name="notifications_title">通知センター</string>
-    <string name="scheduled_title">自動化とスケジュール</string>
+    <string name="scheduled_title">オートメーション</string>
     <string name="scheduled_channel_desc">ローカルのスケジュールアクション結果</string>
     <string name="scheduled_notification_completed">スケジュールアクションが完了しました</string>
     <string name="scheduled_notification_failed">スケジュールアクションに失敗しました</string>
@@ -828,10 +828,7 @@
     <string name="expert_actions">%1$sの操作</string>
     <string name="expert_archive">アーカイブ</string>
     <string name="expert_archived">アーカイブ済み</string>
-    <string name="expert_color_action">色</string>
     <string name="expert_color_preview">このエキスパートの応答のプレビュー。</string>
-    <string name="expert_color_save_failed">色を保存できませんでした。選択内容は保持されています。</string>
-    <string name="expert_color_title">%1$sを設定 · 吹き出しの色</string>
     <string name="expert_host_awaiting_confirmation">確認を待っています。元のリクエストと下書きは保持されています。</string>
     <string name="expert_host_check_original">元のリクエストを確認</string>
     <string name="expert_host_reopen_confirmation">確認を待っています。ローカル接続を復旧するには元のリクエストを確認してください。</string>

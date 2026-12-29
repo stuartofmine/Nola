@@ -361,7 +361,7 @@ fn decode_responses_body_with_default_stop(
                     tool_calls.push(ModelToolCall {
                         call_id,
                         name,
-                        arguments: parse_tool_arguments(raw_args)?,
+                        arguments: parse_tool_arguments(raw_args),
                     });
                 }
             }

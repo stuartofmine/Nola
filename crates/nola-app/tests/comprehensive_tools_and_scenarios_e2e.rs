@@ -124,6 +124,7 @@ fn test_policy(profile: PermissionProfile) -> EffectivePolicy {
         network_allowed: true,
         rules: vec![],
         plan_mode: false,
+        read_only: false,
         domain_ask_patterns: vec![],
     }
 }

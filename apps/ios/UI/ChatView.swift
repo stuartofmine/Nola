@@ -3330,7 +3330,7 @@ struct ChatView: View {
             conversationActions.ask("", onPromote: openPromotedSideConversation)
             return
         }
-        if executeIfNoArg, cmd?.acceptsArgument == false {
+        if executeIfNoArg, cmd?.needsArgument == false {
             inputText = "/" + id
             _ = executeComposerCommand()
             return
@@ -3368,7 +3368,7 @@ struct ChatView: View {
         guard pendingCommand == nil else { return true }
         let owner = container.chatManager.currentConversationId
         let running = processingState.blocksInput
-        if let error = command.validationError(running: running, hasConversation: owner != nil) {
+        if let error = command.validationError(running: running, hasConversation: owner != nil, argument: parsed.argument) {
             commandError = error
             return true
         }
@@ -3457,6 +3457,14 @@ struct ChatView: View {
                         composerDrafts.acknowledgeSubmittedText(draftTicket)
                         slashCommandOutput = nil
                         _ = container.chatManager.startConversation()
+                    } else if result.action == "open_conversation", let copy = result.argument, !copy.isEmpty {
+                        composerDrafts.acknowledgeSubmittedText(draftTicket)
+                        // A copy on another host stays there until its list syncs.
+                        if case .local = runtime {
+                            NotificationCenter.default.post(name: .nolaOpenChatTab, object: copy)
+                        } else if let out = result.output {
+                            slashCommandOutput = .init(title: result.title ?? "/\(command.rawValue)", text: out)
+                        }
                     } else if result.kind == "prompt" {
                         inputText = result.prompt ?? ""
                         if !inputText.isEmpty { sendMessage(skipSlashCommands: true) }
@@ -3491,7 +3499,6 @@ struct ChatView: View {
         }
         inputText = ""
         switch command {
-        case .command: inputText = "/"; composerFocused = true
         case .model: openModelTab()
         case .experts: openExpertPicker()
         case .resources: activeSheet = .inspector(.resources)

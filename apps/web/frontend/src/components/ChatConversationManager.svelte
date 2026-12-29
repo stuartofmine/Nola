@@ -21,7 +21,8 @@
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { anchoredPopover } from '../lib/anchoredPopover';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
-    import { botAccentColor, botAvatarInitial } from '../lib/expertBubbleColors';
+    import { avatarInitial } from '../lib/avatarInitial';
+    import { identitySolid } from '../lib/identityColors';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
@@ -512,8 +513,8 @@
                             {@const botDisplayName = conversation.botName || 'Bot'}
                             {@const rowTitle = labelFor(conversation)}
                             <span class="conv-bot-prefix" title={botDisplayName}>
-                                <span class="conv-bot-avatar" style:background={conversation.botAvatarImage ? 'transparent' : botAccentColor(conversation.botAvatarColor)} aria-hidden="true">
-                                    {#if conversation.botAvatarImage}<img src={conversation.botAvatarImage} alt="" />{:else}{botAvatarInitial(botDisplayName)}{/if}
+                                <span class="conv-bot-avatar" style:background={conversation.botAvatarImage ? 'transparent' : identitySolid(conversation.botAvatarColor)} aria-hidden="true">
+                                    {#if conversation.botAvatarImage}<img src={conversation.botAvatarImage} alt="" />{:else}{avatarInitial(botDisplayName)}{/if}
                                 </span>
                                 <span class="conv-bot-name">{botDisplayName}</span>
                             </span>

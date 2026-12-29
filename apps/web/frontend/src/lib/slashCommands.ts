@@ -3,19 +3,22 @@ import { coreComposerCommands, coreComposerLocales, coreComposerCopy } from './c
 
 export interface CoreSlashCommandSpec {
     name: string;
+    aliases?: string[];
     usage: string;
     description: string;
     accepts_argument: boolean;
     allow_mid_run: boolean;
+    requires_conversation?: boolean;
     category: string;
     arguments?: string[];
 }
 
 export interface SlashCommandItem {
     command: string;
+    /** Other names that work when typed. The menu shows only `command`. */
+    aliases: readonly string[];
     usage: string;
     description?: string;
-    descriptionKey?: string;
     acceptsArgument: boolean;
     allowMidRun: boolean;
     requiresActiveConversation: boolean;
@@ -36,15 +39,33 @@ export interface SlashCommandExecuteResult {
 
 const activeCommands = new Set<string>(coreComposerCommands.filter(item => item.requiresActiveConversation).map(item => item.command));
 
+const answersTo = (item: Pick<SlashCommandItem, 'command' | 'aliases'>, name: string) => item.command === name || item.aliases.includes(name);
+
 export function commandFeedback(locale: string, key: keyof typeof coreComposerCopy): string {
     return coreComposerCopy[key][Math.max(0, coreComposerLocales.indexOf(locale))];
 }
 
 export function bundledSlashCommands(locale: string): readonly SlashCommandItem[] {
     const index = Math.max(0, coreComposerLocales.indexOf(locale));
-    return coreComposerCommands.map(({descriptions, usages, ...item}) => ({
-        ...item, description: descriptions[index], usage: usages[index] ?? item.usage,
+    return coreComposerCommands.map(({descriptions, usage, ...item}) => ({
+        ...item, description: descriptions[index], acceptsArgument: usage.length > 0,
+        usage: usage.length ? `${item.command} ${usage[index]}` : item.command,
     }));
+}
+
+/** The command that a typed name means. */
+export function findSlashCommand(name: string, catalog: readonly SlashCommandItem[]): SlashCommandItem | undefined {
+    return catalog.find(item => answersTo(item, name));
+}
+
+/** The name this client uses for a command, also when an older host still calls it by a former one. */
+export function currentCommandName(name: string): string {
+    return coreComposerCommands.find(item => answersTo(item, name))?.command ?? name;
+}
+
+/** The menu writes these into the composer. The others run as soon as they are chosen. */
+export function needsArgument(item: SlashCommandItem): boolean {
+    return item.usage.slice(item.command.length).trimStart().startsWith('<');
 }
 
 export function splitComposerCommand(text: string): {name: string; argument: string} | null {
@@ -52,17 +73,18 @@ export function splitComposerCommand(text: string): {name: string; argument: str
     const firstSpace = text.search(/\s/);
     const name = (firstSpace < 0 ? text : text.slice(0, firstSpace)).toLowerCase();
     if (name.indexOf('/', 1) >= 0) return null;
-    return { name: name === '/commands' ? '/command' : name, argument: firstSpace < 0 ? '' : text.slice(firstSpace).trim() };
+    return { name, argument: firstSpace < 0 ? '' : text.slice(firstSpace).trim() };
 }
 
 export function mapCoreSlashCommand(spec: CoreSlashCommandSpec): SlashCommandItem {
     return {
         command: spec.name,
+        aliases: spec.aliases ?? [],
         usage: spec.usage || spec.name,
         description: spec.description,
         acceptsArgument: Boolean(spec.accepts_argument),
         allowMidRun: Boolean(spec.allow_mid_run),
-        requiresActiveConversation: activeCommands.has(spec.name),
+        requiresActiveConversation: spec.requires_conversation ?? activeCommands.has(spec.name),
         category: spec.category,
     };
 }
@@ -116,13 +138,13 @@ export function filterSlashCommands(
 ): readonly SlashCommandItem[] {
     const normalized = query.trim().toLowerCase();
     if (!normalized) return catalog;
-    const key = normalized === 'commands' ? 'command' : normalized;
+    const typed = `/${normalized}`;
     const rank = (item: SlashCommandItem) => {
-        const command = item.command.slice(1).toLowerCase();
-        if (command === key) return 0;
-        if (command.startsWith(key)) return 1;
-        if (command.includes(key)) return 2;
-        return item.description?.toLowerCase().includes(key) ? 3 : 4;
+        if (answersTo(item, typed)) return 0;
+        if (item.command.startsWith(typed)) return 1;
+        if (item.aliases.some(name => name.startsWith(typed))) return 2;
+        if (item.command.includes(normalized)) return 3;
+        return item.description?.toLowerCase().includes(normalized) ? 4 : 5;
     };
-    return catalog.filter(item => rank(item) < 4).sort((a, b) => rank(a) - rank(b));
+    return catalog.filter(item => rank(item) < 5).sort((a, b) => rank(a) - rank(b));
 }

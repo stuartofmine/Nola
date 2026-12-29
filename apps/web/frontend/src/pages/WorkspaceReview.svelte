@@ -31,6 +31,7 @@
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
     import HeterogeneousVerifyPanel from '../components/HeterogeneousVerifyPanel.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
+    import RefreshButton from '../components/RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
 
@@ -498,11 +499,7 @@
                             </button>
                         {/each}
                     {/if}
-                    <button type="button" class="compact-control review-refresh" onclick={() => void load()}
-                        disabled={loading || !selected || checkpointBusy || !!orchestrationBusyId}
-                        aria-label={t($locale, 'rooms.refresh')} title={t($locale, 'rooms.refresh')}>
-                        <PrototypeIcon name="refresh" size={16} />
-                    </button>
+                    <RefreshButton {loading} disabled={!selected || checkpointBusy || !!orchestrationBusyId} refresh={() => void load()} />
                 </div>
             </div>
         </div>
@@ -1048,7 +1045,6 @@
         .summary-actions .compact-control, .pill-toggle {
             flex: 1; padding-inline: 6px; justify-content: center; overflow-wrap: anywhere; line-height: 1.25;
         }
-        .summary-actions .review-refresh { flex: 0 0 44px; }
         .file-row-dir { direction: rtl; text-align: end; unicode-bidi: plaintext; }
         .collapsible-drawer { padding: 10px 12px; }
         .review-workbench { min-height: 0; }

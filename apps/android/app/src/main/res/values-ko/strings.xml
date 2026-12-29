@@ -337,7 +337,7 @@
     <string name="settings_generating">생성 중...</string>
     <string name="settings_client_uuid_copied">클라이언트 UUID가 복사되었습니다</string>
     <string name="notifications_title">알림 센터</string>
-    <string name="scheduled_title">자동화 및 일정</string>
+    <string name="scheduled_title">자동화</string>
     <string name="scheduled_channel_desc">로컬 예약 작업 실행 결과</string>
     <string name="scheduled_notification_completed">예약 작업 완료됨</string>
     <string name="scheduled_notification_failed">예약 작업 실패</string>
@@ -791,8 +791,6 @@
     <string name="goal_operation_retry">확인 후 원래 요청 다시 시도</string>
     <string name="scheduled_result_delegated">위임됨</string>
     <string name="chat_task_return_parent">상위 대화로 돌아가기</string>
-    <string name="expert_color_action">색상</string>
-    <string name="expert_color_title">%1$s 구성 · 말풍선 색상</string>
     <string name="expert_color_red">빨강</string>
     <string name="expert_color_orange">주황</string>
     <string name="expert_color_yellow">노랑</string>
@@ -801,7 +799,6 @@
     <string name="expert_color_blue">파랑</string>
     <string name="expert_color_purple">보라</string>
     <string name="expert_color_pink">분홍</string>
-    <string name="expert_color_save_failed">색상을 저장할 수 없습니다. 선택한 색상은 그대로 유지됩니다.</string>
     <string name="chat_copy_manually">텍스트를 선택하여 복사하세요</string>
     <string name="chat_edit_resend">수정 후 다시 전송</string>
     <string name="chat_edit_text">메시지</string>

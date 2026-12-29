@@ -23,17 +23,17 @@ pub(super) fn handle_agent_cmd(
     json_mode: bool,
 ) -> Result<u8, String> {
     let default_sub = match cmd_alias {
-        "room" | "rooms" => "rooms",
+        "room" => "rooms",
         "orch" => "orch",
         _ => "status",
     };
-    let sub = args.first().map(String::as_str).unwrap_or(default_sub);
+    let sub = args.first().map(String::as_str).filter(|word| *word != "list").unwrap_or(default_sub);
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
     let out_json = json_mode || rest.iter().any(|a| a == "--json");
 
     match sub {
         "help" | "--help" | "-h" => {
-            print!("{}", super::help::command("agent", crate::tui::i18n::TuiLocale::detect()).unwrap_or_default());
+            print!("{}", super::help::command(cmd_alias, crate::tui::i18n::TuiLocale::detect()).unwrap_or_default());
             Ok(0)
         }
         "status" => {
@@ -139,7 +139,7 @@ pub(super) fn handle_agent_cmd(
             let rid = rest
                 .iter()
                 .find(|a| !a.starts_with('-'))
-                .ok_or("usage: nola agent room-show <room_id> [--json]")?;
+                .ok_or("usage: nola room show <id> [--json]")?;
             let val = crate::daemon::rooms::dispatch_agent_room_command(
                 store,
                 suite,
@@ -193,7 +193,7 @@ pub(super) fn handle_agent_cmd(
                 i += 1;
             }
             if name.trim().is_empty() {
-                return Err("usage: nola agent room-create --name <name> [--experts <id1,id2>] [--workspace <path>]".into());
+                return Err("usage: nola room create --name <name> [--experts <id1,id2>] [--workspace <path>]".into());
             }
             let val = crate::daemon::rooms::dispatch_agent_room_command(
                 store,
@@ -249,7 +249,7 @@ pub(super) fn handle_agent_cmd(
             let work_id = rest
                 .iter()
                 .find(|a| !a.starts_with('-'))
-                .ok_or("usage: nola agent orch-diff <work_id> [--json]")?;
+                .ok_or("usage: nola orch diff <work_id> [--json]")?;
             let orch = ExternalAgentOrchestrator::new();
             let report = orch.inspect_work_diff(store, work_id)?;
             if out_json {
@@ -267,7 +267,7 @@ pub(super) fn handle_agent_cmd(
             let run_id = rest
                 .iter()
                 .find(|a| !a.starts_with('-'))
-                .ok_or("usage: nola agent orch-cancel <run_id> [--json]")?;
+                .ok_or("usage: nola orch cancel <run_id> [--json]")?;
             let orch = ExternalAgentOrchestrator::new();
             let val = orch.cancel_run(store, run_id)?;
             if out_json {
@@ -278,7 +278,7 @@ pub(super) fn handle_agent_cmd(
             Ok(0)
         }
         other => Err(format!(
-            "unknown agent subcommand '{other}' (expected status|bots|experts|templates|rooms|room-show|room-create|orch|orch-diff|orch-cancel)"
+            "unknown {cmd_alias} subcommand '{other}'. Run 'nola {cmd_alias} --help' for usage."
         )),
     }
 }

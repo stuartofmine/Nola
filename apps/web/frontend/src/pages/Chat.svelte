@@ -50,7 +50,7 @@
     import { conversationErrorKey } from '../lib/conversationErrors';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
-    import { bundledSlashCommands, splitComposerCommand, commandFeedback, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, type SlashCommandItem } from '../lib/slashCommands';
+    import { bundledSlashCommands, splitComposerCommand, commandFeedback, currentCommandName, detectSlashCommandQuery, executeCoreSlashCommand, fetchCoreSlashCommands, filterSlashCommands, findSlashCommand, needsArgument, type SlashCommandItem } from '../lib/slashCommands';
     import { dequeueByRequestId, enqueueByRequestId } from '../lib/interactionQueue';
     import { formatDisplayError, isEmptyAssistantMessage, settleInterruptedToolCalls, mergeCanonicalWithPartialAssistant, nextPastedTextFilename, processAttachmentFiles, shouldConvertPastedTextToFile } from '../lib/chatHelpers';
     import { pushToast } from '../lib/toast';
@@ -59,7 +59,8 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { composerHeightFor } from '../lib/composerSize';
     import { inspectorUsesOverlay, layoutDefaults, setWorkspaceWidth, visiblePanelWidths, workspaceWidths } from '../lib/workspaceLayout';
-    import { botAccentColor, botAvatarInitial, expertAccentPalette, expertBubbleColor, expertBubblePalette, observeExpertBubbleColors } from '../lib/expertBubbleColors';
+    import { avatarInitial } from '../lib/avatarInitial';
+    import { identitySolid } from '../lib/identityColors';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
@@ -1022,7 +1023,6 @@
         !isLoopbackBrowserHost && Boolean(hostId && hostId !== 'local' && !hostId.startsWith('local:')),
     );
     let expertManagerOpen = $state(false);
-    let expertColorVersion = $state(0);
     let expertDirectoryRequest = $state.raw<AbortController>();
     let expertsLoaded = $state(false);
     let expertDirectoryFailed = $state(false);
@@ -1100,19 +1100,8 @@
     let workspaceSaving = $state(false);
 
     // Slash command autocomplete popup (Core-converged CLI-style commands)
-    const webCommandPaletteItem: SlashCommandItem = {
-        command: '/command',
-        usage: '/command',
-        descriptionKey: 'chatPage.slashCommands',
-        acceptsArgument: false,
-        allowMidRun: true,
-        requiresActiveConversation: false,
-        category: 'session',
-    };
     let hostCatalog = $state.raw<{locale: string; items: readonly SlashCommandItem[]} | null>(null);
-    const knownCommands = $derived([webCommandPaletteItem, ...(
-        hostCatalog?.locale === $locale ? hostCatalog.items : bundledSlashCommands($locale)
-    )]);
+    const knownCommands = $derived(hostCatalog?.locale === $locale ? hostCatalog.items : bundledSlashCommands($locale));
     const slashCatalog = $derived(knownCommands.filter(item =>
         (!(streaming || cancelling || sending) || item.allowMidRun) && (active || !item.requiresActiveConversation)));
     let slashCommandResult = $state<{ title: string; output: string } | null>(null);
@@ -1125,9 +1114,12 @@
     const filteredSlashCommands = $derived.by(() => {
         if (!slashPickerOpen) return [];
         const matches = filterSlashCommands(slashQuery, slashCatalog);
-        return slashQuery.trim() === '' ? matches.filter(item => item.command !== '/command') : matches;
+        // Text that is already there becomes the argument, so nothing gets lost.
+        return writtenText ? matches.filter(item => item.acceptsArgument) : matches;
     });
     const commandDraft = $derived(splitComposerCommand(draft));
+    /** The text in the composer, without a command in front of it. */
+    const writtenText = $derived((commandDraft?.argument ?? draft).trim());
     const queueHasExtras = $derived(importingFiles || attachments.length > 0 || selectedExperts.length > 0);
     const queueHint = $derived.by(() => {
         if (commandDraft?.name === '/now' && !commandDraft.argument)
@@ -1149,7 +1141,7 @@
         const controller = new AbortController();
         void fetchCoreSlashCommands(currentLocale, false, controller.signal).then(items => {
             if (!controller.signal.aborted) {
-                hostCatalog = { locale: currentLocale, items: items.filter(item => item.command !== '/command') };
+                hostCatalog = { locale: currentLocale, items };
             }
         }).catch(() => { if (!controller.signal.aborted) hostCatalog = null; });
         return () => controller.abort();
@@ -2003,16 +1995,11 @@
         }
     }
 
-    function resolveExpertAccent(expertId?: string, expertName?: string, explicitColor?: string) {
-        void expertColorVersion;
-        const key = expertId || expertName || 'expert';
-        const color = expertBubbleColor(hostId, key, explicitColor);
-        return {
-            accent: expertAccentPalette[color],
-            light: expertBubblePalette[color][0],
-            dark: expertBubblePalette[color][1],
-        };
-    }
+    /** Core owns the colours, so a changed one also reaches the replies above. */
+    const expertColor = (id?: string, name?: string) =>
+        availableExperts.find(expert => id ? expert.id === id : expert.name === name)?.color;
+    const showsExperts = $derived(messages.some(msg => msg.expertId || msg.expertReplies?.length));
+    $effect(() => { if (showsExperts) untrack(() => void ensureExpertsLoaded()); });
 
     async function handlePlanDecision(action: 'approve' | 'reject' | 'clear') {
         if (!active || planBusy) return;
@@ -2459,16 +2446,18 @@
 
     function closeSlashPicker(restoreFocus = false) { slashPickerOpen = false; slashQuery = ''; slashHighlightIdx = 0; if (restoreFocus) composerEl?.focus(); }
 
+    async function writeSlashCommand(item: SlashCommandItem) {
+        draft = `${item.command} ${writtenText}`;
+        closeSlashPicker();
+        saveDraftForKey(currentDraftKey());
+        await focusComposerEnd();
+    }
+
     async function selectSlashCommand(item: SlashCommandItem) {
         if (shielded || (item.requiresActiveConversation && !active)) return;
+        if (writtenText || needsArgument(item) && item.command !== '/btw') { await writeSlashCommand(item); return; }
         if (item.command === '/btw') { openSideQuestion('', true); return; }
         closeSlashPicker();
-        if (item.acceptsArgument) {
-            draft = `${item.command} `;
-            saveDraftForKey(currentDraftKey());
-            await focusComposerEnd();
-            return;
-        }
         draft = item.command;
         saveDraftForKey(currentDraftKey());
         await send();
@@ -2922,6 +2911,25 @@
         slashCommandResult = null;
         await openNewConversation(fresh);
         void conversationManager?.refresh();
+    }
+
+    /** Opens a conversation that Core just made from the current one. */
+    async function openCopiedConversation(conversationId: string, title = '') {
+        const nowIso = new Date().toISOString();
+        void conversationManager?.refresh();
+        await openConversation({
+            conversationId,
+            title,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            selectedModelSource: active?.selectedModelSource ?? '',
+            selectedModelId: active?.selectedModelId ?? '',
+            executionBackend: active?.executionBackend ?? 'nola',
+            workspaceRoot: active?.workspaceRoot,
+            isPinned: false,
+            revision: 1,
+            configurationRevision: 1,
+        }, false, false, true);
     }
 
     async function confirmDiscardDraftIfNeeded(hasUnsaved: boolean): Promise<boolean> {
@@ -3775,7 +3783,7 @@
             active = {...active, selectedModelId, selectedModelSource: resolveModelSource(selectedModelId)};
         }
         if (name === '/plan') conversationPlan = { ...conversationPlan, enabled: control.plan_mode };
-        if (name === '/agent') selectedExperts = [...(control.draft_experts ?? [])];
+        if (name === '/experts') selectedExperts = [...(control.draft_experts ?? [])];
         if (name === '/compact') await reloadActiveConversation(id, serial);
     }
 
@@ -3783,9 +3791,10 @@
     // queued and edited turns already contain their final, literal text.
     async function submitCommand(command: { name: string; argument: string }) {
         if (shielded || slashExecuting || loading || importingFiles) return;
-        const { name, argument } = command;
+        const { argument } = command;
+        const item = findSlashCommand(command.name, knownCommands);
+        const name = currentCommandName(command.name);
         if (name === '/btw' && active) { openSideQuestion(argument, true); return; }
-        const item = knownCommands.find(entry => entry.command === name);
         const running = streaming || cancelling || sending;
         if (!item || (!item.acceptsArgument && argument)) {
             pushToast(commandFeedback($locale, 'invalid'), 'error');
@@ -3800,7 +3809,7 @@
             return;
         }
         closeSlashPicker();
-        if (name === '/command') {
+        if (name === '/help') {
             draft = '/';
             saveDraftForKey(currentDraftKey());
             slashQuery = '';
@@ -3835,10 +3844,10 @@
                 }
                 return;
             }
-            if (name === '/new' || name === '/clear') {
+            if (name === '/new') {
                 if (!await confirmDiscardDraftIfNeeded(!!(attachments.length || selectedExperts.length)) || !current()) return;
             }
-            if (!active && (name === '/goal' || name === '/plan' || (argument && (name === '/agent' || name === '/model')))) {
+            if (!active && (name === '/goal' || name === '/plan' || (argument && (name === '/experts' || name === '/permissions' || name === '/model')))) {
                 if (!await ensureActiveConversation(serial) || !current()) return;
             }
             const id = active?.conversationId;
@@ -3874,6 +3883,12 @@
             switch (res.action) {
                 case 'new_conversation':
                     await createAndOpenFreshConversation(serial, current);
+                    return;
+                case 'open_conversation':
+                    if (!res.argument) return;
+                    consume();
+                    await openCopiedConversation(res.argument);
+                    if (res.output) pushToast(res.output, 'success');
                     return;
                 case 'stop':
                     if (res.output) slashCommandResult = { title: res.title || name, output: res.output };
@@ -4107,13 +4122,8 @@
                 const target = candidate && !isDisabled(candidate) ? candidate : filteredSlashCommands.find(c => !isDisabled(c));
                 if (target) {
                     event.preventDefault();
-                    if (target.command === '/btw') { openSideQuestion('', true); return; }
-                    if (event.key === 'Tab') {
-                        closeSlashPicker();
-                        draft = `${target.command} `;
-                        saveDraftForKey(currentDraftKey());
-                        void focusComposerEnd();
-                    } else if (target.command === '/now' && commandDraft?.name === '/now') {
+                    if (event.key === 'Tab' && target.command !== '/btw') void writeSlashCommand(target);
+                    else if (target.command === '/now' && commandDraft?.name === '/now') {
                         if (cachedSendShortcut === 'mod_enter' && !(event.metaKey || event.ctrlKey)) closeSlashPicker();
                         else void send();
                     } else void selectSlashCommand(target);
@@ -4290,7 +4300,6 @@
         };
         document.addEventListener('visibilitychange', updateHandoffVisibility);
         for (const [ev, fn] of listeners) window.addEventListener(ev, fn);
-        const stopColorObserver = observeExpertBubbleColors(() => { expertColorVersion++; });
 
         let disposed = false;
         const bootGeneration = generation;
@@ -4348,7 +4357,6 @@
             ++modelRequest;
             ++hostRequest;
             for (const [ev, fn] of listeners) window.removeEventListener(ev, fn);
-            stopColorObserver();
             for (const reader of legacyTurnReaders) reader.abort();
             legacyTurnReaders.clear();
             document.removeEventListener('visibilitychange', updateHandoffVisibility);
@@ -4427,22 +4435,7 @@
             question={sideQuestion}
             onclose={() => { sideQuestion = null; }}
             onpromote={async (promotedId, title) => {
-                const nowIso = new Date().toISOString();
-                const promotedConv: ChatConversation = {
-                    conversationId: promotedId,
-                    title: title || '',
-                    createdAt: nowIso,
-                    updatedAt: nowIso,
-                    selectedModelSource: active?.selectedModelSource ?? '',
-                    selectedModelId: active?.selectedModelId ?? '',
-                    executionBackend: active?.executionBackend ?? 'nola',
-                    workspaceRoot: active?.workspaceRoot,
-                    isPinned: false,
-                    revision: 1,
-                    configurationRevision: 1,
-                };
-                void conversationManager?.refresh();
-                await openConversation(promotedConv, false, false, true);
+                await openCopiedConversation(promotedId, title);
             }}
         />
     {/key}
@@ -4756,7 +4749,6 @@
                     {#if viewportWidth > 600}{@render secondaryActions()}{/if}
                     {#if active?.botId}
                         {@const topBotName = active.botName || 'Bot'}
-                        {@const topBotColor = botAccentColor(active.botAvatarColor)}
                         <button
                             type="button"
                             class="topbar-pill topbar-icon-pill"
@@ -4773,7 +4765,7 @@
                                 style:display="inline-flex"
                                 style:align-items="center"
                                 style:justify-content="center"
-                                style:background={active.botAvatarImage ? 'transparent' : topBotColor}
+                                style:background={active.botAvatarImage ? 'transparent' : identitySolid(active.botAvatarColor)}
                                 style:color="#fff"
                                 style:font-size="11px"
                                 style:font-weight="700"
@@ -4783,7 +4775,7 @@
                                 {#if active.botAvatarImage}
                                     <img src={active.botAvatarImage} alt="" style:width="100%" style:height="100%" style:object-fit="cover" style:display="block" />
                                 {:else}
-                                    {botAvatarInitial(topBotName)}
+                                    {avatarInitial(topBotName)}
                                 {/if}
                             </span>
                             <span class="topbar-bot-name">{topBotName}</span>
@@ -4962,7 +4954,7 @@
                                 {#each messages as msg, msgIndex (`${active?.conversationId}/${messageRenderKey(msg)}`)}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
-                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#if interactionLabel}
@@ -5076,12 +5068,12 @@
                                     <div class="slash-picker-list">
                                         {#each filteredSlashCommands as cmd, idx (cmd.command)}
                                             {@const disabled = cmd.requiresActiveConversation && !active}
-                                            {@const actionHint = cmd.command === '/btw'
+                                            {@const actionHint = cmd.command === '/btw' && !writtenText
                                                 ? t($locale, 'chatConversations.slashActionOpen')
-                                                : (cmd.acceptsArgument ? t($locale, 'chatConversations.slashActionTab') : t($locale, 'chatConversations.slashActionRun'))}
+                                                : (writtenText || needsArgument(cmd) ? t($locale, 'chatConversations.slashActionTab') : t($locale, 'chatConversations.slashActionRun'))}
                                             <button type="button" role="option" class="slash-option" class:highlighted={idx === slashHighlightIdx} aria-selected={idx === slashHighlightIdx} {disabled} onmouseenter={() => (slashHighlightIdx = idx)} onmousedown={e => e.preventDefault()} onclick={() => void selectSlashCommand(cmd)}>
-                                                <code class="slash-command-name">{cmd.usage || cmd.command}</code>
-                                                <span class="slash-command-desc">{cmd.description || (cmd.descriptionKey ? t($locale, cmd.descriptionKey) : '')}</span>
+                                                <code class="slash-command-name">{cmd.command}{#if cmd.acceptsArgument}<span class="slash-command-usage">{cmd.usage.slice(cmd.command.length)}</span>{/if}</code>
+                                                <span class="slash-command-desc">{cmd.description ?? ''}</span>
                                                 {#if idx === slashHighlightIdx}
                                                     <span class="slash-key-hint" aria-hidden="true">{actionHint}</span>
                                                 {/if}
@@ -5097,7 +5089,7 @@
                                 <ChatExpertPicker
                                     experts={filteredExperts} hasFilter={!!expertQuery.trim()}
                                     loading={!!expertDirectoryRequest} failed={expertDirectoryFailed}
-                                    highlightIdx={expertHighlightIdx} resolveAccent={resolveExpertAccent}
+                                    highlightIdx={expertHighlightIdx}
                                     bind:popupEl={expertPopupEl} onselect={selectExpert}
                                     onrefresh={() => void ensureExpertsLoaded(true)}
                                     onmanage={() => { closeExpertPicker(); expertManagerOpen = true; }}
@@ -5140,7 +5132,7 @@
                                         <button type="button" class="chip-remove" title={t($locale, 'chatPage.removeQuote')} aria-label={t($locale, 'chatPage.removeQuote')} onclick={clearQuotedMessage}><PrototypeIcon name="close" size={11} /></button>
                                     </div>
                                 {/if}
-                                <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading || shielded} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
+                                <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading || shielded || handoff.checking} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
                                 <div class="composer-footer">
                                     <input bind:this={fileInputEl} type="file" multiple hidden onchange={handleFileSelect} />
                                     <button type="button" class="toolbar-btn composer-plus-btn" title={t($locale, 'chatInspector.attach')} aria-label={t($locale, 'chatInspector.attach')} disabled={draftToolsDisabled} onclick={() => fileInputEl?.click()}>
@@ -5466,7 +5458,7 @@
     .handoff-note p { margin: 8px 0 18px; }
     .handoff-note button { min-height: 42px; }
     .topbar-lock { margin-inline: 6px; }
-    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--control-bg); border-radius: 99px; border: 0; font-size: var(--text-detail); font-weight: 550; }
+    .handoff-action { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 10px; color: var(--content); background: var(--composer-pill-bg); border-radius: 99px; border: 0; font-size: var(--text-detail); font-weight: 550; }
     .handoff-action.owned { background: var(--content); color: var(--canvas); }
     @media (max-width: 480px) {
         .handoff-action { min-height: 44px; min-width: 44px; justify-content: center; padding-inline: 10px; gap: 0; }
@@ -5596,6 +5588,7 @@
     }
     .slash-option:disabled { opacity: 0.5; cursor: not-allowed; }
     .slash-command-name { font-weight: 600; color: var(--content); flex: none; }
+    .slash-command-usage { font-weight: 400; color: var(--muted); }
     .slash-command-desc { color: var(--muted); font-size: var(--text-detail); }
 
     .topbar-icon-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; border-radius: 50%; border: 1px solid var(--hairline); background: transparent; color: var(--muted); transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
@@ -5681,6 +5674,9 @@
         .topbar-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
         .workspace-topbar .icon-btn,
         .workspace-topbar .topbar-icon-pill { width: 40px; min-width: 40px; min-height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+        /* Plain symbols, as on the other phone pages. */
+        .workspace-topbar .icon-btn { background: transparent; border-color: transparent; box-shadow: none; }
+        .workspace-topbar .icon-btn:active { background: var(--composer-pill-hover-bg); }
         .workspace-topbar .host-status-pill { width: 44px; padding: 0; gap: 2px; }
         .chat-conversation-column { --transcript-inset: 18px; }
         .composer-wrap { padding: 8px 12px max(12px, env(safe-area-inset-bottom)); }

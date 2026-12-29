@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Help of the command line. One table lists every command, what it does and
-//! how it is called. The overview, the help of one command and the hint for a
-//! mistyped name are made from it.
+//! The commands of the command line. One table lists every command, its other
+//! names, what it does and how it is called. The parser, the overview, the help
+//! of one command and the hint for a mistyped name are made from it.
 
 use std::io::IsTerminal;
 
-use crate::tui::i18n::{slash_commands, TuiLocale};
+use nola_types::commands::{find_slash_command, TERMINAL};
+
+use crate::tui::i18n::TuiLocale;
 
 type Text = [&'static str; 9];
 
@@ -23,8 +25,10 @@ const GROUPS: &[(Text, &[Command])] = &[
             usage: &["nola tui [--resume] [--session <id>] [-m <model>]"] },
         Command { name: "run", aliases: &["ask", "exec"], text: ["Run one task and print the reply", "执行一次任务并输出回复", "執行一次任務並輸出回覆", "タスクを一度実行して回答を出力", "작업을 한 번 실행하고 답변 출력", "Eine Aufgabe ausführen und die Antwort ausgeben", "Ejecutar una tarea y mostrar la respuesta", "Exécuter une tâche et afficher la réponse", "Выполнить одну задачу и вывести ответ"],
             usage: &["nola run \"<task>\" [--session <id> | --continue] [-m <model>] [--reasoning-effort <level>]", "nola run \"<task>\" [--json | --json-schema <file>] [--output <file>]", "nola run \"<task>\" [--no-tools] [--max-steps <n>] [--allowed-dir <dir>] [--yes]"] },
+        Command { name: "review", aliases: &[], text: ["Review code changes and list real problems", "审查代码改动，列出真实问题", "審查程式碼變更，列出真實問題", "コードの変更をレビューして問題点を挙げる", "코드 변경을 검토하고 실제 문제를 나열", "Codeänderungen prüfen und echte Probleme nennen", "Revisar cambios de código y listar problemas reales", "Relire les modifications et lister les vrais problèmes", "Проверить изменения кода и перечислить проблемы"],
+            usage: &["nola review [--uncommitted | --base <branch> | --commit <id>] [\"<focus>\"] [-m <model>] [--json] [--output <file>]"] },
         Command { name: "sessions", aliases: &["session", "history"], text: ["Find, show, delete or back up chats", "查找、查看、删除或备份会话", "尋找、檢視、刪除或備份工作階段", "会話の検索・表示・削除・バックアップ", "대화 검색, 보기, 삭제, 백업", "Chats suchen, anzeigen, löschen oder sichern", "Buscar, ver, borrar o respaldar chats", "Rechercher, afficher, supprimer ou sauvegarder", "Поиск, просмотр, удаление и копия чатов"],
-            usage: &["nola sessions [list] [--limit <n>] [-q <text>] [-w [dir]] [--all]", "nola sessions show <id>", "nola sessions delete <id>", "nola sessions backup <file>"] },
+            usage: &["nola sessions [list] [--limit <n>] [-q <text>] [-w [dir]] [--all] [--archived]", "nola sessions show <id>", "nola sessions rename <id> <title>", "nola sessions fork <id> [title]", "nola sessions <archive | unarchive | delete> <id>", "nola sessions backup <file>"] },
         Command { name: "memory", aliases: &["memories"], text: ["List and change what Nola remembers", "查看和修改记忆", "檢視和修改記憶", "記憶の一覧と変更", "기억 보기 및 변경", "Erinnerungen ansehen und ändern", "Ver y cambiar lo que recuerda Nola", "Voir et modifier la mémoire", "Просмотр и изменение памяти"],
             usage: &["nola memory [list]", "nola memory add --title <title> --content <text> [--summary <text>] [--kind <kind>] [--scope <scope>] [--tags <a,b>]", "nola memory revise <id> [--title <title>] [--content <text>] …", "nola memory delete <id>"] },
         Command { name: "scheduler", aliases: &["schedule", "automation", "automations", "cron"], text: ["List automations and run the due ones", "查看自动化并执行到期任务", "檢視自動化並執行到期任務", "自動化の一覧と期限到来分の実行", "자동화 보기 및 예정 작업 실행", "Automationen anzeigen und fällige starten", "Ver automatizaciones y ejecutar las pendientes", "Voir les automatisations et lancer celles dues", "Автоматизации: список и запуск"],
@@ -39,12 +43,14 @@ const GROUPS: &[(Text, &[Command])] = &[
             usage: &["nola plugin [list]", "nola plugin install <package | repository | path> [--id <id>] [--version <version>] [--entry <path>]", "nola plugin <enable | disable | remove> <id>"] },
         Command { name: "channel", aliases: &["channels", "gateway"], text: ["Chat with Nola from Telegram, Feishu or Weixin", "通过 Telegram、飞书或微信与 Nola 对话", "透過 Telegram、飛書或微信與 Nola 對話", "Telegram・Feishu・Weixin から Nola と会話", "Telegram, Feishu, Weixin 에서 Nola 와 대화", "Mit Nola über Telegram, Feishu oder Weixin chatten", "Hablar con Nola desde Telegram, Feishu o Weixin", "Parler à Nola depuis Telegram, Feishu ou Weixin", "Чат с Nola из Telegram, Feishu или Weixin"],
             usage: &["nola channel [list]", "nola channel add <telegram | feishu | weixin> …", "nola channel approve <id> <code>", "nola channel remove <id>", "nola channel run"] },
-        Command { name: "mcp-serve", aliases: &["mcp"], text: ["Offer the tools of Nola to other programs over MCP", "通过 MCP 向其他程序提供 Nola 的工具", "透過 MCP 向其他程式提供 Nola 的工具", "MCP で Nola のツールを他のプログラムに提供", "MCP 로 다른 프로그램에 Nola 도구 제공", "Werkzeuge von Nola über MCP bereitstellen", "Ofrecer las herramientas de Nola por MCP", "Fournir les outils de Nola via MCP", "Инструменты Nola для других программ по MCP"],
+        Command { name: "mcp", aliases: &[], text: ["Connect MCP servers", "连接 MCP 服务", "連接 MCP 服務", "MCP サーバーを接続", "MCP 서버 연결", "MCP-Server verbinden", "Conectar servidores MCP", "Connecter des serveurs MCP", "Подключить серверы MCP"],
+            usage: &["nola mcp [list]", "nola mcp add <name> [--env <NAME=value>] -- <command> [args]", "nola mcp add <name> --url <address> [--header \"<Name: value>\"]", "nola mcp remove <id>", "nola mcp login <id>"] },
+        Command { name: "mcp-serve", aliases: &[], text: ["Offer the tools of Nola to other programs over MCP", "通过 MCP 向其他程序提供 Nola 的工具", "透過 MCP 向其他程式提供 Nola 的工具", "MCP で Nola のツールを他のプログラムに提供", "MCP 로 다른 프로그램에 Nola 도구 제공", "Werkzeuge von Nola über MCP bereitstellen", "Ofrecer las herramientas de Nola por MCP", "Fournir les outils de Nola via MCP", "Инструменты Nola для других программ по MCP"],
             usage: &["nola mcp-serve"] },
     ]),
     (["Agents and computers", "智能体与电脑", "智慧體與電腦", "エージェントとコンピューター", "에이전트 및 컴퓨터", "Agenten und Computer", "Agentes y equipos", "Agents et ordinateurs", "Агенты и компьютеры"], &[
         Command { name: "agent", aliases: &["agents", "bot", "bots", "expert", "experts"], text: ["Bots, experts and their work", "Bot、专家及其工作", "Bot、專家及其工作", "Bot・エキスパートとその作業", "봇, 전문가 및 작업", "Bots, Experten und ihre Arbeit", "Bots, expertos y su trabajo", "Bots, experts et leur travail", "Боты, эксперты и их работа"],
-            usage: &["nola agent [status | bots | experts | templates | rooms | orch] [--json]", "nola agent room-show <id>", "nola agent room-create --name <name> [--experts <id1,id2>] [--workspace <dir>]", "nola agent <orch-diff | orch-cancel> <id>"] },
+            usage: &["nola agent [status | bots | experts | templates] [--json]"] },
         Command { name: "room", aliases: &["rooms"], text: ["Rooms in which experts work together", "专家协作房间", "專家協作房間", "エキスパートの共同作業ルーム", "전문가 협업 룸", "Räume, in denen Experten zusammenarbeiten", "Salas donde colaboran los expertos", "Salons où les experts collaborent", "Комнаты совместной работы экспертов"],
             usage: &["nola room [list] [--json]", "nola room show <id>", "nola room create --name <name>"] },
         Command { name: "orch", aliases: &["orchestrate"], text: ["Runs of external coding agents", "外部编码智能体的运行记录", "外部編碼智慧體的執行記錄", "外部コーディングエージェントの実行", "외부 코딩 에이전트 실행", "Läufe externer Coding-Agenten", "Ejecuciones de agentes externos", "Exécutions d’agents de code externes", "Запуски внешних агентов"],
@@ -61,6 +67,10 @@ const GROUPS: &[(Text, &[Command])] = &[
             usage: &["nola worker --host <url> --token <nola_wrk_…> [--cap <cap>] [--slots <n>]", "nola worker --relay-stdin"] },
     ]),
     (["Nola itself", "Nola 本身", "Nola 本身", "Nola 本体", "Nola 자체", "Nola selbst", "Nola", "Nola", "Nola"], &[
+        Command { name: "doctor", aliases: &[], text: ["Check what Nola needs on this computer", "检查这台电脑的运行环境", "檢查這台電腦的執行環境", "このコンピューターの環境を確認", "이 컴퓨터의 환경 확인", "Umgebung auf diesem Computer prüfen", "Comprobar el entorno de este equipo", "Vérifier l’environnement de cet ordinateur", "Проверить окружение на этом компьютере"],
+            usage: &["nola doctor [--json]"] },
+        Command { name: "completion", aliases: &["completions"], text: ["Complete commands with the Tab key", "用 Tab 键补全命令", "用 Tab 鍵補全命令", "Tab キーでコマンドを補完", "Tab 키로 명령어 완성", "Befehle mit der Tabulatortaste ergänzen", "Completar comandos con la tecla Tab", "Compléter les commandes avec Tab", "Дополнять команды клавишей Tab"],
+            usage: &["nola completion <bash | zsh | fish>"] },
         Command { name: "update", aliases: &["upgrade"], text: ["Look for a new version", "检查新版本", "檢查新版本", "新しいバージョンを確認", "새 버전 확인", "Nach einer neuen Version suchen", "Buscar una versión nueva", "Rechercher une nouvelle version", "Проверить обновления"],
             usage: &["nola update [check [manifest_url]]", "nola update download <dir>"] },
         Command { name: "version", aliases: &[], text: ["Show the version", "显示版本", "顯示版本", "バージョンを表示", "버전 표시", "Version anzeigen", "Mostrar la versión", "Afficher la version", "Показать версию"],
@@ -84,6 +94,28 @@ const OPTIONS: &[(&str, Text)] = &[
 fn commands() -> impl Iterator<Item = &'static Command> { GROUPS.iter().flat_map(|(_, commands)| commands.iter()) }
 
 fn find(name: &str) -> Option<&'static Command> { commands().find(|c| c.name == name || c.aliases.contains(&name)) }
+
+/// Commands without options of their own: they take those of a task.
+const TASK_OPTIONS: &[&str] = &["tui", "run", "review", "scheduler", "mcp-serve", "doctor", "completion", "version", "help"];
+/// What the apps call. The help does not show them.
+const INTERNAL: &[&str] = &["model-import-bridge", "model-siwc-bridge"];
+
+pub(super) fn exists(name: &str) -> bool { find(name).is_some() || INTERNAL.contains(&name) }
+
+pub(super) fn has_own_options(name: &str) -> bool { exists(name) && !TASK_OPTIONS.contains(&name) }
+
+/// The words that a first word stands for: `ask` means `run`.
+pub(super) fn expand(typed: &str) -> Vec<&str> {
+    match typed {
+        "bot" | "bots" => vec!["agent", "bots"],
+        "expert" | "experts" => vec!["agent", "experts"],
+        "pair" => vec!["relay", "pair"],
+        "resume" => vec!["tui", "--resume"],
+        // Without a port it serves the socket of the desktop app.
+        "daemon" => vec![typed],
+        _ => vec![find(typed).map_or(typed, |command| command.name)],
+    }
+}
 
 /// Bold and dim text on a terminal, plain text elsewhere.
 fn style(code: &str, text: &str) -> String {
@@ -121,7 +153,11 @@ pub(super) fn overview(locale: TuiLocale) -> String {
 pub(super) fn command(name: &str, locale: TuiLocale) -> Option<String> {
     let command = find(name)?;
     let usage: String = command.usage.iter().map(|line| format!("  {line}\n")).collect();
-    Some(format!("{}\n\n{usage}", locale.pick(command.text)))
+    let also = if command.aliases.is_empty() { String::new() } else {
+        let label = locale.pick(["Also", "也可以输入", "也可以輸入", "別名", "다른 이름", "Auch", "También", "Aussi", "Также"]);
+        format!("\n{label}: {}\n", command.aliases.join(", "))
+    };
+    Some(format!("{}\n\n{usage}{also}", locale.pick(command.text)))
 }
 
 /// What to say about a command that does not exist.
@@ -132,11 +168,12 @@ pub(super) fn unknown(name: &str, locale: TuiLocale) -> String {
     ], &[("{0}", name)]);
     let lower = name.to_ascii_lowercase();
     let near = find(&lower).or_else(|| commands().filter(|c| distance(c.name, &lower) <= 2).min_by_key(|c| distance(c.name, &lower)));
-    let hint = if slash_commands().any(|slash| slash[1..] == lower) && find(&lower).is_none() {
+    let slash = find_slash_command(&format!("/{lower}"), TERMINAL).filter(|_| find(&lower).is_none());
+    let hint = if let Some(slash) = slash {
         locale.fmt([
-            "Open `nola` and type /{0}.", "请运行 nola，然后输入 /{0}。", "請執行 nola，然後輸入 /{0}。", "nola を開いて /{0} と入力してください。", "nola 를 열고 /{0} 를 입력하세요.",
-            "Öffne `nola` und gib /{0} ein.", "Abre `nola` y escribe /{0}.", "Ouvrez `nola` et tapez /{0}.", "Откройте `nola` и введите /{0}.",
-        ], &[("{0}", &lower)])
+            "Open `nola` and type {0}.", "请运行 nola，然后输入 {0}。", "請執行 nola，然後輸入 {0}。", "nola を開いて {0} と入力してください。", "nola 를 열고 {0} 를 입력하세요.",
+            "Öffne `nola` und gib {0} ein.", "Abre `nola` y escribe {0}.", "Ouvrez `nola` et tapez {0}.", "Откройте `nola` и введите {0}.",
+        ], &[("{0}", slash.name)])
     } else if let Some(command) = near {
         locale.fmt([
             "Did you mean `nola {0}`?", "你要找的是 nola {0} 吗？", "你要找的是 nola {0} 嗎？", "nola {0} のことですか？", "nola {0} 을(를) 찾으셨나요?",
@@ -166,4 +203,50 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// The words that can follow a command, taken from its usage.
+fn subcommands(command: &Command) -> Vec<&'static str> {
+    let mut words: Vec<&str> = Vec::new();
+    for line in command.usage {
+        let rest = line.strip_prefix("nola ").and_then(|l| l.strip_prefix(command.name)).unwrap_or("").trim_start();
+        let group = rest.strip_prefix(['[', '<']).and_then(|r| r.split_once([']', '>'])).map(|(inner, _)| inner);
+        let found: Vec<&str> = match group {
+            Some(inner) if inner.contains('|') || rest.starts_with('[') => inner.split('|').map(str::trim).collect(),
+            Some(_) => Vec::new(),
+            None => rest.split_whitespace().take(1).collect(),
+        };
+        for word in found.into_iter().filter(|w| !w.is_empty() && w.bytes().all(|c| c.is_ascii_lowercase() || c == b'-') && !w.starts_with('-')) {
+            if !words.contains(&word) { words.push(word); }
+        }
+    }
+    words
+}
+
+/// A script that completes commands. It comes from the same table as the help.
+pub(super) fn completion(shell: &str) -> Option<String> {
+    let names = commands().map(|c| c.name).collect::<Vec<_>>().join(" ");
+    let flags = OPTIONS.iter().flat_map(|(name, _)| name.split([',', ' '])).filter(|w| w.starts_with('-')).collect::<Vec<_>>().join(" ");
+    let nested: Vec<(&str, String)> = commands().map(|c| (c.name, subcommands(c).join(" "))).filter(|(_, words)| !words.is_empty()).collect();
+    let cases = |line: &dyn Fn(&str, &str) -> String| nested.iter().map(|(name, words)| line(name, words)).collect::<String>();
+    Some(match shell {
+        "bash" => format!(
+            "_nola() {{\n  local cur=\"${{COMP_WORDS[COMP_CWORD]}}\" words=\"\"\n  COMPREPLY=()\n  if [[ $cur == -* ]]; then words=\"{flags}\"\n  \
+             elif [[ $COMP_CWORD -eq 1 ]]; then words=\"{names}\"\n  elif [[ $COMP_CWORD -eq 2 ]]; then\n    case \"${{COMP_WORDS[1]}}\" in\n{}    esac\n  fi\n  \
+             [[ -n $words ]] && COMPREPLY=($(compgen -W \"$words\" -- \"$cur\"))\n}}\ncomplete -o default -F _nola nola\n",
+            cases(&|name, words| format!("      {name}) words=\"{words}\" ;;\n")),
+        ),
+        "zsh" => format!(
+            "#compdef nola\n_nola() {{\n  if [[ $PREFIX == -* ]]; then compadd -- {flags}\n  elif (( CURRENT == 2 )); then compadd -- {names}\n  \
+             elif (( CURRENT == 3 )); then\n    case $words[2] in\n{}      *) _files ;;\n    esac\n  else _files\n  fi\n}}\n\
+             if [[ $funcstack[1] == _nola ]]; then _nola \"$@\"; else compdef _nola nola; fi\n",
+            cases(&|name, words| format!("      {name}) compadd -- {words} ;;\n")),
+        ),
+        "fish" => format!(
+            "{}{}",
+            commands().map(|c| format!("complete -c nola -n __fish_use_subcommand -f -a {} -d '{}'\n", c.name, c.text[0].replace('\'', "\\'"))).collect::<String>(),
+            cases(&|name, words| format!("complete -c nola -n '__fish_seen_subcommand_from {name}' -f -a '{words}'\n")),
+        ),
+        _ => return None,
+    })
 }

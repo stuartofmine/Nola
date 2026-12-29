@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture,
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 use crossterm::style::{Attribute, SetAttribute};
@@ -32,7 +32,7 @@ use crossterm::terminal::{
 };
 use crossterm::QueueableCommand;
 use nola_engine::{
-    compact_session_now, is_plan_mode, load_session_plan, load_session_todos,
+    compact_session_now, is_plan_mode, load_session_todos,
     load_session_usage, register_planning_tools, register_subagent_tools,
     AgentEngine, AgentEvent, AgentRunConfig, AgentRunResult, ApprovalCallback, EffectivePolicy,
     ForceToolSet, HttpModelCaller, ModelCaller, PlanningState, SubagentManager,
@@ -42,20 +42,20 @@ use nola_llm::{CallParams, LlmClient, LlmError, PrivacyRedactor};
 use nola_mcp::{
     run_interactive_oauth_flow_with_options, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
 };
+use nola_modules::command_lists;
 use nola_modules::local_models_plugins::find_binary_on_path;
 use nola_modules::{
     effective_mcp_servers,
-    built_in_role_templates, index_data_source, save_memory_v2, search_memory_v2,
-    ExtendedGoalRecord, GoalWorker, MemoryKind, MemoryMetadata, MemoryOwner, MemoryProvenance,
-    MemoryScope, MemorySearchFilter, MemorySensitivity, ModulesSuite, RoomRuntime,
+    built_in_role_templates, index_data_source, ExtendedGoalRecord, GoalWorker, ModulesSuite, RoomRuntime,
 };
 use nola_store::{Store, Vault};
 use nola_tools::{
     extract_document_text_from_bytes, SandboxMode, ToolContext, ToolRegistry,
 };
+use nola_types::commands::{find_slash_command, slash_commands, SlashCommand, TERMINAL};
 use nola_types::{
-    new_id, now_ms, sha256_hex, AgentRoom, ExpertPeer, GoalStatus,
-    HistoryMessage, HostCapabilities, MediaAttachment, MemoryItem,
+    new_id, now_ms, sha256_hex, ExpertPeer, GoalStatus,
+    HistoryMessage, HostCapabilities, MediaAttachment,
     ModelProtocol, ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, PermissionProfile,
     Session, StructuredModelRequest, TokenUsage, ToolModelPayload,
     reveal::reveal_step,
@@ -63,7 +63,7 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::config::{
-    connection_has_api_key, default_vault_path, load_active_config,
+    default_vault_path, load_active_config,
     fallback_resolver, AppliedConfig,
 };
 
@@ -71,7 +71,7 @@ pub(crate) mod i18n;
 mod markdown;
 pub(crate) mod reply_printer;
 mod theme;
-use i18n::{slash_command_description, slash_commands, TuiLocale, COMMAND_GROUPS};
+use i18n::TuiLocale;
 use markdown::{render_markdown, wrap, Lines, LiveMarkdown};
 
 const MAX_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
@@ -138,7 +138,7 @@ impl ModelCaller for TuiModelCaller {
 
 fn restore_terminal_best_effort() {
     let mut out = io::stdout();
-    let _ = out.queue(Show).and_then(|o| o.queue(DisableBracketedPaste))
+    let _ = out.queue(Show).and_then(|o| o.queue(DisableBracketedPaste)).and_then(|o| o.queue(DisableFocusChange))
         .and_then(|o| o.queue(DisableMouseCapture)).and_then(|o| o.queue(LeaveAlternateScreen))
         .and_then(|o| o.flush());
     let _ = disable_raw_mode();
@@ -203,7 +203,7 @@ impl InteractiveTerminalGuard {
         let mut out = io::stdout();
         out.queue(EnterAlternateScreen)?;
         if mouse_capture { out.queue(EnableMouseCapture)?; }
-        out.queue(EnableBracketedPaste)?.queue(Hide)?.flush()?;
+        out.queue(EnableBracketedPaste)?.queue(EnableFocusChange)?.queue(Hide)?.flush()?;
         Ok(guard)
     }
 
@@ -252,12 +252,16 @@ enum ParsedInput {
     Empty,
     LiteralPrompt(String),
     Slash { cmd: String, arg: String },
+    /// `!git status` runs a command on this computer.
+    Shell(String),
 }
 
 fn parse_user_input(raw: &str) -> ParsedInput {
     let trimmed = raw.trim();
     if trimmed.is_empty() { return ParsedInput::Empty; }
     if let Some(escaped) = trimmed.strip_prefix("//") { return ParsedInput::LiteralPrompt(format!("/{escaped}")); }
+    if let Some(escaped) = trimmed.strip_prefix("!!") { return ParsedInput::LiteralPrompt(format!("!{escaped}")); }
+    if let Some(command) = trimmed.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty()) { return ParsedInput::Shell(command.to_owned()); }
     if trimmed.starts_with('/') {
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -304,34 +308,19 @@ fn complete_composer_input(buffer: &str, cursor: usize, expert_names: &[String])
 
     if token_start == 0 && token.starts_with('/') {
         let lower = token.to_ascii_lowercase();
-        let matches = slash_commands().filter(|c| c.starts_with(&lower)).map(str::to_string).collect();
+        let mut matches: Vec<String> = slash_commands(TERMINAL).filter(|c| c.name.starts_with(&lower)).map(|c| c.name.to_owned()).collect();
+        if matches.is_empty() {
+            matches = slash_commands(TERMINAL).filter(|c| c.starts_with(&lower)).map(|c| c.name.to_owned()).collect();
+        }
         return build_completion(token_start, safe_cursor, token, matches);
     }
 
     let trimmed_before = before.trim_start();
     if trimmed_before.starts_with('/') {
         let cmd = trimmed_before.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-        let static_opts: &[&str] = match cmd.as_str() {
-            "/model" => &["stop"],
-            "/plan" => &["on", "off", "show", "approve"],
-            "/allow" => &["workspace_auto", "cautious", "allow_all"],
-            "/thinking" => &["none", "low", "medium", "high", "automatic"],
-            "/goal" | "/goals" => &["list", "create", "run", "pause", "cancel", "status"],
-            "/worktree" => &["list", "create", "remove", "integrate"],
-            "/sources" => &["list", "add", "index", "search", "enable", "disable"],
-            "/mcp" => &["list", "tools", "auth"],
-            "/memory" => &["list", "search", "save"],
-            "/attach" => &["list", "clear"],
-            "/lang" => &["en", "zh-Hans", "zh-Hant", "ja", "ko", "de", "es", "fr", "ru"],
-            "/tasks" => &["list", "read", "wait", "stop"],
-            "/verbose" | "/sidebar" => &["on", "off"],
-            _ => &[],
-        };
-        let mut sub_options: Vec<String> = static_opts.iter().map(|s| (*s).to_string()).collect();
-        if cmd == "/agent" {
-            sub_options.push("clear".to_string());
-            sub_options.extend(expert_names.iter().cloned());
-        }
+        let command = find_slash_command(&cmd, TERMINAL);
+        let mut sub_options: Vec<String> = command.map_or_else(Vec::new, |c| c.choices(TERMINAL)).into_iter().map(str::to_owned).collect();
+        if command.is_some_and(|c| c.name == "/experts") { sub_options.extend(expert_names.iter().cloned()); }
         if !sub_options.is_empty() {
             let lower = token.to_ascii_lowercase();
             let mut matches: Vec<String> = sub_options.into_iter()
@@ -343,6 +332,16 @@ fn complete_composer_input(buffer: &str, cursor: usize, expert_names: &[String])
     }
 
     CompletionResult { replacement: None, candidates: Vec::new() }
+}
+
+/// The title of a goal and where it stands.
+fn goal_line(goal: &ExtendedGoalRecord, locale: TuiLocale) -> String {
+    let status = serde_json::to_value(&goal.status).unwrap_or_default();
+    format!("{}: {}", goal.title, command_lists::status(status.as_str().unwrap_or_default(), locale as usize))
+}
+
+fn effort_levels() -> Vec<&'static str> {
+    find_slash_command("/thinking", TERMINAL).map_or_else(Vec::new, |command| command.choices(TERMINAL))
 }
 
 fn build_completion(token_start: usize, cursor: usize, current_token: &str, matches: Vec<String>) -> CompletionResult {
@@ -505,6 +504,15 @@ impl ComposerState {
         self.history_idx = None;
         self.draft.clear();
         text
+    }
+
+    /// Puts what the user wrote in earlier chats before the entries of this one.
+    fn prepend_history(&mut self, newest_first: Vec<String>) {
+        let mut seen: std::collections::HashSet<String> = self.history.iter().cloned().collect();
+        let mut older: Vec<String> = newest_first.into_iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty() && seen.insert(t.clone())).collect();
+        older.reverse();
+        older.append(&mut self.history);
+        self.history = older;
     }
 
     fn history_up(&mut self) {
@@ -1014,12 +1022,13 @@ enum WorkerMsg {
     },
     TurnFinished { result: Result<AgentRunResult, String>, tools: Vec<ToolCallRecord> },
     Notice { is_error: bool, text: String },
+    ShellFinished { command: String, output: String, ok: bool },
     AssistantEntry { title: String, body: String },
     SubagentUpdate(SubagentTaskSnapshot),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PickerKind { Model, Thinking, Permission, Expert, Session, Language, Command }
+enum PickerKind { Model, Thinking, Permission, Expert, Session, Language, Command, History }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PickerItem {
@@ -1327,6 +1336,13 @@ struct TuiApp {
     user_starts: Vec<usize>,
     last_turn: Option<TurnSummary>,
     exit_armed: Option<Instant>,
+    /// Esc on an empty editor. A second one opens the last message to edit it.
+    edit_armed: Option<Instant>,
+    history_loaded: bool,
+    /// Stops the command that the user started with `!`.
+    user_shell: Option<Arc<AtomicBool>>,
+    /// Whether the terminal window has the focus, if the terminal tells.
+    focused: bool,
     stream_shown: usize,
     stream_carry: f64,
     stream_tick: Instant,
@@ -1944,10 +1960,18 @@ impl TuiApp {
         self.subagents.set_approval_callback(Some(self.build_approval_callback()));
     }
 
+    /// The chats to choose from, without those in the archive.
+    fn saved_sessions(&self, limit: usize) -> Result<Vec<Session>, nola_store::StoreError> {
+        let mut list = self.store.list_root_sessions(200)?;
+        list.retain(|s| s.id == self.session_id || !crate::web_api::session_is_archived(&self.store, s));
+        list.truncate(limit);
+        Ok(list)
+    }
+
     fn cmd_resume(&mut self, rest: &str) {
         let arg = rest.trim();
         if arg.is_empty() {
-            match self.store.list_root_sessions(50) {
+            match self.saved_sessions(50) {
                 Ok(list) if !list.is_empty() => {
                     if self.interactive {
                         let now_ms = std::time::SystemTime::now()
@@ -2009,8 +2033,19 @@ impl TuiApp {
                             ).to_string());
                         }
                         self.open_or_queue_modal(ActiveModal::Picker(picker));
-                    } else if let Some(latest) = pick_best_resume_session(&self.store, &self.workspace, self.git_root.as_deref()) {
-                        self.resume_session(&latest);
+                    } else {
+                        let now_ms = now_ms();
+                        let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
+                        let lines: Vec<String> = list.into_iter().take(15).map(|s| {
+                        let mark = if s.id == self.session_id { "●" } else { " " };
+                        let short_id: String = s.id.chars().take(8).collect();
+                        let count = session_message_count(&self.store, &s.id);
+                        let rel = format_relative_time(s.updated_at_ms, now_ms, self.locale);
+                        let model = truncate_with_ellipsis(s.model_id.as_deref().unwrap_or("-"), 18);
+                        let title = s.title.replace('\n', " ");
+                        format!("{mark} {short_id}  {:<10} {:>5}  [{}]  {title}", rel, format!("{count}{msgs_unit}"), model)
+                            }).collect();
+                        self.push_system(lines.join("\n"));
                     }
                 }
                 Ok(_) => self.push_system(self.locale.t("No saved sessions to resume.", "暂无可恢复的历史会话。")),
@@ -2082,9 +2117,9 @@ impl TuiApp {
     }
 
     fn open_command_picker(&mut self) {
-        let items = COMMAND_GROUPS.iter().flat_map(|(_, commands)| commands.iter()).map(|(name, usage)| {
-            PickerItem::new(*name, format!("{name} {usage}").trim_end().to_owned(), slash_command_description(name, self.locale), false)
-        }).collect();
+        let items = slash_commands(TERMINAL).map(|command| PickerItem::new(
+            command.name, crate::slash_commands::written(command, TERMINAL, self.locale), self.locale.pick(command.text), false,
+        )).collect();
         self.open_picker(PickerKind::Command, self.locale.pick([
             "Commands", "命令", "命令", "コマンド", "명령어", "Befehle", "Comandos", "Commandes", "Команды",
         ]), items);
@@ -2092,7 +2127,7 @@ impl TuiApp {
 
     /// Runs a command, or writes it into the editor when it needs arguments.
     fn choose_command(&mut self, name: &str) {
-        let needs_arguments = COMMAND_GROUPS.iter().flat_map(|(_, commands)| commands.iter()).any(|(n, usage)| *n == name && usage.starts_with('<'));
+        let needs_arguments = find_slash_command(name, TERMINAL).is_some_and(|c| c.arguments(TERMINAL)[0].starts_with('<'));
         if needs_arguments {
             self.composer.buffer = format!("{name} ");
             self.composer.cursor = self.composer.buffer.len();
@@ -2443,6 +2478,9 @@ impl TuiApp {
         }
         if self.auto_follow { self.scroll_offset = 0; }
         self.drain_next_queued_turn(completed, cancelled);
+        if !self.running && !cancelled {
+            self.notify_user(self.session_title.as_deref().unwrap_or(if completed { "✓" } else { "!" }));
+        }
     }
 
     fn finish_tool(&mut self, active: ActiveToolCall, status: Option<ToolCallStatus>, cancelled: bool, summary: &str) {
@@ -2528,7 +2566,7 @@ impl TuiApp {
                 },
                 WorkerMsg::ApprovalRequest { session_id, tool_name, target_key, summary, reason, reply } => {
                     if session_id != self.session_id { let _ = reply.send(ApprovalChoice::Deny); }
-                    else { self.open_or_queue_modal(ActiveModal::Approval { tool_name, target_key, summary, reason, selected: 0, scroll: 0, reply }); }
+                    else { self.notify_user(&reason); self.open_or_queue_modal(ActiveModal::Approval { tool_name, target_key, summary, reason, selected: 0, scroll: 0, reply }); }
                 }
                 WorkerMsg::ApprovalClosed(id) => {
                     let retired = |modal: &ActiveModal| matches!(modal, ActiveModal::Approval { reply, .. } if reply.request_id == id);
@@ -2540,9 +2578,10 @@ impl TuiApp {
                 }
                 WorkerMsg::UserQuestion { session_id, id, question, options, reply } => {
                     if session_id != self.session_id { let _ = reply.send(None); }
-                    else { self.open_or_queue_modal(ActiveModal::AskUser { id, question, options, input: ComposerState::default(), reply }); }
+                    else { self.notify_user(&question); self.open_or_queue_modal(ActiveModal::AskUser { id, question, options, input: ComposerState::default(), reply }); }
                 }
                 WorkerMsg::TurnFinished { result, tools } => self.finish_turn(result, tools),
+                WorkerMsg::ShellFinished { command, output, ok } => self.finish_user_shell(command, output, ok),
                 WorkerMsg::Notice { is_error, text } => if is_error { self.push_error(text) } else { self.push_system(text) },
                 WorkerMsg::AssistantEntry { title, body } => self.push_entry(TranscriptKind::Assistant, title, body),
                 WorkerMsg::SubagentUpdate(snap) => self.upsert_subagent_snapshot(snap),
@@ -2560,59 +2599,140 @@ impl TuiApp {
         }
     }
 
+    /// Runs what the user typed after `!`, with the rights of the user. The
+    /// output goes along with the next message.
+    fn run_user_shell(&mut self, command: String) {
+        if self.user_shell.is_some() {
+            return self.push_error(self.locale.pick([
+                "Another command is still running. Press Esc to stop it.", "上一条命令还在运行，按 Esc 可停止。", "上一條命令還在執行，按 Esc 可停止。",
+                "前のコマンドがまだ実行中です。Esc で停止できます。", "이전 명령이 아직 실행 중입니다. Esc로 중지하세요.",
+                "Ein anderer Befehl läuft noch. Mit Esc stoppen.", "Otro comando sigue en ejecución. Pulsa Esc para detenerlo.",
+                "Une autre commande est en cours. Échap pour l’arrêter.", "Другая команда ещё выполняется. Esc — остановить.",
+            ]));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.user_shell = Some(Arc::clone(&cancel));
+        self.push_system(format!("$ {command}"));
+        let mut ctx = self.ctx.clone();
+        ctx.workspace_root.clone_from(&self.workspace);
+        ctx.permission_profile = PermissionProfile::AllowAll;
+        ctx.sandbox_mode = SandboxMode::Disabled;
+        ctx.network_allowed = true;
+        ctx.cancel = Some(cancel);
+        let (registry, tx) = (Arc::clone(&self.registry), self.worker_tx.clone());
+        thread::spawn(move || {
+            let result = registry.execute("bash", &ctx, json!({"command": command, "timeout_secs": 1800}));
+            let data = result.payload.to_model_value();
+            let part = |key: &str| data[key].as_str().unwrap_or_default().trim_end();
+            let mut output = [part("stdout"), part("stderr")].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+            if output.is_empty() && result.is_error { output = part("message").to_owned(); }
+            let code = data["exit_code"].as_i64();
+            if let Some(code) = code.filter(|code| *code != 0) { output = format!("{output}\n[exit {code}]").trim_start().to_owned(); }
+            let _ = tx.send(WorkerMsg::ShellFinished { command, output, ok: !result.is_error && code.is_none_or(|code| code == 0) });
+        });
+    }
+
+    fn finish_user_shell(&mut self, command: String, output: String, ok: bool) {
+        let cancelled = self.user_shell.take().is_some_and(|flag| flag.load(Ordering::SeqCst));
+        let shown = if output.is_empty() { self.locale.pick(["(no output)", "（无输出）", "（無輸出）", "（出力なし）", "(출력 없음)", "(keine Ausgabe)", "(sin salida)", "(aucune sortie)", "(нет вывода)"]).to_owned() } else { output.clone() };
+        let (kind, title) = if ok { (TranscriptKind::System, "") } else { (TranscriptKind::Error, "!") };
+        self.push_entry(kind, title, shown);
+        if cancelled { return; }
+        let name = format!("$ {}", truncate_with_ellipsis(command.lines().next().unwrap_or_default(), 40));
+        self.pending_attachments.push(PendingAttachment {
+            display_name: name, kind: AttachmentKind::Document { filename: "command-output.txt".into(), text: format!("$ {command}\n{output}") },
+        });
+    }
+
+    fn load_prompt_history(&mut self) {
+        if std::mem::replace(&mut self.history_loaded, true) { return; }
+        if let Ok(texts) = self.store.recent_user_texts(300) { self.composer.prepend_history(texts); }
+    }
+
+    fn open_history_picker(&mut self) {
+        self.load_prompt_history();
+        let mut seen = std::collections::HashSet::new();
+        let items: Vec<PickerItem> = self.composer.history.iter().rev().filter(|text| seen.insert(text.as_str()))
+            .map(|text| PickerItem::new(text.clone(), text.replace('\n', " "), "", false)).collect();
+        if items.is_empty() {
+            return self.push_system(self.locale.pick([
+                "No earlier messages.", "还没有历史消息。", "還沒有歷史訊息。", "過去のメッセージはありません。", "이전 메시지가 없습니다.",
+                "Keine früheren Nachrichten.", "No hay mensajes anteriores.", "Aucun message précédent.", "Предыдущих сообщений нет.",
+            ]));
+        }
+        self.open_picker(PickerKind::History, self.locale.pick([
+            "Earlier messages", "历史消息", "歷史訊息", "過去のメッセージ", "이전 메시지", "Frühere Nachrichten", "Mensajes anteriores", "Messages précédents", "Предыдущие сообщения",
+        ]), items);
+    }
+
+    /// Tells the terminal that Nola needs the user, when its window is in the
+    /// background. `NOLA_NOTIFICATIONS=off` keeps it silent.
+    fn notify_user(&self, text: &str) {
+        if self.focused || !self.interactive || std::env::var("NOLA_NOTIFICATIONS").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false")) { return; }
+        let named = |key: &str, names: &[&str]| std::env::var(key).is_ok_and(|v| names.iter().any(|name| v.to_ascii_lowercase().contains(name)));
+        // The other terminals would ignore the text, so they get the bell.
+        let shows_text = named("TERM_PROGRAM", &["iterm", "wezterm", "ghostty", "warp"]) || named("TERM", &["kitty", "ghostty"]);
+        let clean: String = strip_untrusted_terminal_escapes(text).chars().filter(|c| !c.is_control()).take(120).collect();
+        let signal = if shows_text { format!("\x1b]9;Nola: {clean}\x07") } else { "\x07".to_owned() };
+        let mut out = io::stdout();
+        let _ = out.write_all(signal.as_bytes()).and_then(|()| out.flush());
+    }
+
     fn execute_input(&mut self, raw: &str) {
         match parse_user_input(raw) {
             ParsedInput::Empty => {}
             ParsedInput::LiteralPrompt(prompt) => self.start_turn(prompt),
+            // A script that pipes lines into Nola means text.
+            ParsedInput::Shell(_) if !self.interactive => self.start_turn(raw.trim().to_owned()),
+            ParsedInput::Shell(command) => self.run_user_shell(command),
             ParsedInput::Slash { cmd, arg } => self.execute_slash_command(&cmd, &arg),
         }
     }
 
-    fn execute_slash_command(&mut self, cmd: &str, rest: &str) {
+    /// The right way to write a command, for one that was typed wrongly.
+    fn push_usage(&mut self, name: &str) {
+        if let Some(command) = find_slash_command(name, TERMINAL) {
+            self.push_error(crate::slash_commands::usage_text(command, TERMINAL, self.locale));
+        }
+    }
+
+    fn execute_slash_command(&mut self, typed: &str, rest: &str) {
+        let Some(command) = find_slash_command(typed, TERMINAL) else {
+            return self.push_error(self.locale.format_unknown_slash(typed));
+        };
+        let cmd = command.name;
         // A piped command may arrive long after the prompt was printed.
-        if !self.first_turn && !matches!(cmd, "/exit" | "/quit" | "/resume" | "/new") {
+        if !self.first_turn && !matches!(cmd, "/exit" | "/resume" | "/new") {
             if let Err(error) = crate::continuity::authorize(&self.store, &self.session_id) {
                 return self.push_error(self.locale.continuity_error(error));
             }
         }
-        // Commands allowed live while a turn is actively running
-        if self.running && !matches!(
-            cmd,
-            "/help" | "/btw" | "/sessions" | "/model" | "/thinking" | "/lang" | "/guide" | "/now" | "/stop" | "/tasks" | "/sidebar"
-                | "/focus" | "/delegate" | "/experts" | "/jobs" | "/status" | "/questions" | "/verbose"
-                | "/mouse" | "/copy" | "/clear" | "/plan" | "/exit" | "/quit"
-        ) {
-            self.push_error(self.locale.t(
-                "Command unavailable while a turn is running. Live mid-run commands: /model, /thinking, /guide, /stop, /tasks, /sidebar, /focus, /delegate, /experts, /jobs, /status, /questions, /verbose, /mouse, /copy, /plan show, /clear.",
-                "当前轮次运行中不可执行该命令。运行中可用命令：/model、/thinking、/guide、/stop、/tasks、/sidebar、/focus、/delegate、/experts、/jobs、/status、/questions、/verbose、/mouse、/copy、/plan show、/clear。",
-            ));
-            return;
+        if !command.takes_arguments(TERMINAL) && !rest.trim().is_empty() { return self.push_usage(cmd); }
+        if self.running && !command.during_reply.covers(rest) {
+            return self.push_error(crate::slash_commands::busy_text(self.locale));
         }
         match cmd {
-            "/exit" | "/quit" => {
+            "/exit" => {
                 self.stop_current_turn();
                 self.clear_session_modals();
                 self.should_exit = true;
             }
             "/help" if self.interactive => self.open_command_picker(),
-            "/help" => self.push_system(self.locale.format_tui_help()),
-            "/clear" => self.clear_transcript(),
             "/verbose" => {
                 match rest.trim().to_ascii_lowercase().as_str() {
                     "" => self.verbose_tools = !self.verbose_tools,
                     "on" => self.verbose_tools = true,
                     "off" => self.verbose_tools = false,
-                    other => return self.push_error(format!("Unknown /verbose option '{other}'. Usage: /verbose [on|off]")),
+                    _ => return self.push_usage(cmd),
                 }
                 let state = if self.verbose_tools { self.locale.t("expanded", "已展开") } else { self.locale.t("compact", "已折叠") };
                 self.push_system(format!("{}: {state}", self.locale.t("Reasoning & tool detail display", "思考过程与工具详情显示")));
             }
             "/mouse" => self.cmd_mouse(rest),
             "/copy" => self.cmd_copy(),
-            "/cancel-edit" => self.cancel_message_edit(),
             "/edit" => {
                 if let Some(message) = self.turn_blocker() { return self.push_error(message); }
-                let seq = if rest.is_empty() { None } else if let Ok(v) = rest.parse::<i64>() { Some(v) } else { return self.push_error("/edit [seq]"); };
+                let seq = if rest.is_empty() { None } else if let Ok(v) = rest.parse::<i64>() { Some(v) } else { return self.push_usage(cmd); };
                 match self.store.user_turn_for_edit(&self.session_id, seq) {
                     Ok(Some((from, latest, text))) if self.interactive => {
                         let draft = std::mem::replace(&mut self.composer.buffer, text);
@@ -2652,81 +2772,13 @@ impl TuiApp {
                 if self.live_route.is_none() { self.push_system(format!("/model · {}", self.locale.unavailable_model())); }
             }
             "/resume" => self.cmd_resume(rest),
-            "/sessions" => {
-                if self.interactive && rest.trim().is_empty() {
-                    self.cmd_resume("");
-                } else {
-                    match self.store.list_root_sessions(rest.trim().parse::<usize>().unwrap_or(15).clamp(1, 50)) {
-                        Ok(list) if !list.is_empty() => {
-                            let now_ms = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map_or(0, |d| d.as_millis() as i64);
-                            let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
-                            let lines: Vec<String> = list.into_iter().map(|s| {
-                                let mark = if s.id == self.session_id { "●" } else { " " };
-                                let short_id: String = s.id.chars().take(8).collect();
-                                let count = session_message_count(&self.store, &s.id);
-                                let rel = format_relative_time(s.updated_at_ms, now_ms, self.locale);
-                                let model = truncate_with_ellipsis(s.model_id.as_deref().unwrap_or("-"), 18);
-                                let title = s.title.replace('\n', " ");
-                                format!("{mark} {short_id}  {:<10} {:>5}  [{}]  {title}", rel, format!("{count}{msgs_unit}"), model)
-                            }).collect();
-                            self.push_system(lines.join("\n"));
-                        }
-                        Ok(_) => self.push_system(self.locale.t("No sessions recorded yet.", "暂无历史会话记录。")),
-                        Err(e) => self.push_err_t("sessions error", "会话列表错误", e),
-                    }
-                }
-            }
             "/now" => { self.send_queued_now(rest.trim()); }
             "/compact" => self.cmd_compact(),
             "/model" => self.cmd_model(rest),
             "/thinking" => self.cmd_thinking(rest),
             "/lang" => self.cmd_lang(rest),
-            "/allow" => self.cmd_allow(rest),
-            "/config" => {
-                let Some(route) = &self.live_route else { return self.push_system(self.locale.unavailable_model()); };
-                self.push_system(format_redacted_tui_config(&self.cfg, route, self.permission_profile, &self.workspace, &self.db_path));
-            }
+            "/permissions" => self.cmd_permissions(rest),
             "/plan" => self.cmd_plan(rest),
-            "/checkpoint" => match self.ctx.checkpoints.create(&self.workspace, if rest.is_empty() { "tui" } else { rest }) {
-                Ok((id, files)) => self.push_system(self.locale.fmt(
-                    ["Created checkpoint {0} ({1} files)", "已创建检查点 {0}（{1} 个文件）", "已建立檢查點 {0}（{1} 個檔案）",
-                     "チェックポイント {0} を作成しました（{1} ファイル）", "체크포인트 {0} 생성됨 ({1}개 파일)", "Prüfpunkt {0} erstellt ({1} Dateien)",
-                     "Punto de control {0} creado ({1} archivos)", "Point de contrôle {0} créé ({1} fichiers)", "Создана точка восстановления {0} ({1} файлов)"],
-                    &[("{0}", &id), ("{1}", &files.to_string())],
-                )),
-                Err(e) => self.push_err_t("checkpoint error", "创建检查点失败", e),
-            },
-            "/checkpoints" => {
-                let list = self.ctx.checkpoints.list_in(&self.workspace);
-                let (undo_d, redo_d) = self.ctx.checkpoints.stack_depths(&self.workspace);
-                let (ud, rd) = (undo_d.to_string(), redo_d.to_string());
-                if list.is_empty() {
-                    self.push_system(self.locale.fmt(
-                        ["No checkpoints found. (undo_depth={0}, redo_depth={1})", "暂无检查点（可撤销={0}，可重做={1}）",
-                         "暫無檢查點（可復原={0}，可重做={1}）", "チェックポイントがありません（元に戻す={0}、やり直す={1}）",
-                         "체크포인트가 없습니다 (실행 취소={0}, 다시 실행={1})", "Keine Prüfpunkte gefunden (Rückgängig={0}, Wiederholen={1})",
-                         "No hay puntos de control (deshacer={0}, rehacer={1})", "Aucun point de contrôle (annuler={0}, rétablir={1})",
-                         "Точки восстановления не найдены (отмена={0}, повтор={1})"],
-                        &[("{0}", &ud), ("{1}", &rd)],
-                    ));
-                } else {
-                    let unit = self.locale.t("files", "个文件");
-                    let mut lines = vec![self.locale.fmt(
-                        ["Checkpoints (undo_depth={0}, redo_depth={1}):", "检查点列表（可撤销={0}，可重做={1}）：",
-                         "檢查點列表（可復原={0}，可重做={1}）：", "チェックポイント一覧（元に戻す={0}、やり直す={1}）：",
-                         "체크포인트 목록 (실행 취소={0}, 다시 실행={1}):", "Prüfpunkte (Rückgängig={0}, Wiederholen={1}):",
-                         "Puntos de control (deshacer={0}, rehacer={1}):", "Points de contrôle (annuler={0}, rétablir={1}) :",
-                         "Точки восстановления (отмена={0}, повтор={1}):"],
-                        &[("{0}", &ud), ("{1}", &rd)],
-                    )];
-                    lines.extend(list.into_iter().map(|cp| format!(
-                        "  {}  [{}]  ({} {unit})", cp["id"].as_str().unwrap_or(""), cp["label"].as_str().unwrap_or(""), cp["files"].as_u64().unwrap_or(0)
-                    )));
-                    self.push_system(lines.join("\n"));
-                }
-            }
             "/undo" | "/redo" => {
                 let is_undo = cmd == "/undo";
                 let res = if is_undo { self.ctx.checkpoints.undo(&self.ctx) } else { self.ctx.checkpoints.redo(&self.ctx) };
@@ -2750,47 +2802,29 @@ impl TuiApp {
                     Err(e) => self.push_err_t(if is_undo { "undo error" } else { "redo error" }, if is_undo { "撤销失败" } else { "重做失败" }, e),
                 }
             }
-            "/diff" => self.cmd_diff(rest),
             "/worktree" => self.cmd_worktree(rest),
-            "/tasks" | "/jobs" => self.cmd_tasks(rest),
+            "/tasks" => self.cmd_tasks(rest),
             "/sidebar" => self.cmd_sidebar(rest),
             "/focus" => self.cmd_focus(rest),
             "/delegate" => self.cmd_delegate(rest),
             "/experts" => self.cmd_experts(rest),
             "/stop" => self.cmd_stop(rest),
-            "/goal" | "/goals" => self.cmd_goal(rest),
+            "/goal" => self.cmd_goal(rest),
             "/sources" => self.cmd_sources(rest),
             "/mcp" => self.cmd_mcp(rest),
-            "/memory" => self.cmd_memory(rest),
-            "/agent" => self.cmd_agent(rest),
             "/guide" => self.cmd_guide(rest),
             "/questions" => self.cmd_questions(),
             "/btw" => self.cmd_side_question(rest),
-            "/history" => self.cmd_history(rest),
             "/status" => self.cmd_status(),
-            "/continue" => self.start_turn(if rest.is_empty() { "Continue from where you left off.".into() } else { format!("Continue: {rest}") }),
             "/export" => self.cmd_export(rest),
             "/attach" => self.cmd_attach(rest),
             "/paste" => self.cmd_paste(),
-            "/skills" => {
-                let skills = nola_modules::skills::discover_skills_detailed(&self.store, &self.workspace, self.suite.user_home.as_deref());
-                if skills.is_empty() {
-                    self.push_system(self.locale.t("No skills discovered.", "暂未发现可用技能。"));
-                } else {
-                    self.push_system(skills.into_iter().map(|s| {
-                        let state = if s["enabled"].as_bool().unwrap_or(true) { self.locale.t("on", "启用") } else { self.locale.t("off", "停用") };
-                        format!("  [{state}] {} — {}", s["name"].as_str().unwrap_or(""), s["description"].as_str().unwrap_or(""))
-                    }).collect::<Vec<_>>().join("\n"));
-                }
-            }
             "/tools" => {
-                let specs = if rest.is_empty() { self.registry.all_specs() } else { self.registry.search_specs(rest) };
-                let lines: Vec<String> = specs.into_iter().map(|s| format!("  [{:?}] {} — {}", s.tier, s.schema.name, s.schema.description)).collect();
-                self.push_system(if lines.is_empty() { self.locale.t("No matching tools.", "没有匹配的工具。").to_string() } else { lines.join("\n") });
+                let specs = self.registry.search_specs(rest);
+                self.push_system(crate::slash_commands::list_style(TERMINAL, self.locale).tools(&specs));
             }
-            "/rooms" => self.cmd_list_rooms(),
-            "/room" => self.cmd_room(rest),
-            other => self.push_error(self.locale.format_unknown_slash(other)),
+            "/rooms" => self.cmd_rooms(rest),
+            _ => self.cmd_shared(cmd, rest),
         }
     }
 
@@ -2981,25 +3015,20 @@ impl TuiApp {
     }
 
     fn cycle_reasoning_effort(&mut self, forward: bool) {
-        const LEVELS: [Option<&str>; 5] = [None, Some("none"), Some("low"), Some("medium"), Some("high")];
         let Some(mut route) = self.live_route.clone() else { return self.push_error(self.locale.unavailable_model()); };
-        let cur_idx = LEVELS.iter().position(|lvl| *lvl == route.reasoning_effort.as_deref()).unwrap_or(0);
-        route.reasoning_effort = LEVELS[cycle_index(cur_idx, LEVELS.len(), forward)].map(ToOwned::to_owned);
+        let levels = effort_levels();
+        let current = route.reasoning_effort.as_deref().unwrap_or("auto");
+        let cur_idx = levels.iter().position(|level| *level == current).unwrap_or(0);
+        let Some(next) = crate::slash_commands::checked_effort(levels[cycle_index(cur_idx, levels.len(), forward)]) else { return };
+        route.reasoning_effort = next;
         self.update_route(route);
     }
 
     fn open_thinking_picker(&mut self, for_model: Option<&str>) {
         let Some(route) = &self.live_route else { return };
-        let cur = route.reasoning_effort.as_deref().unwrap_or("automatic");
-        let items = [
-            ("automatic", "automatic", "自动 (auto)", "Follow model default", "跟随模型默认推理策略"),
-            ("none", "none", "关闭 (none)", "Disable extended reasoning", "关闭深度思考"),
-            ("low", "low", "轻度 (low)", "Fast brief reasoning", "快速轻量思考"),
-            ("medium", "medium", "中等 (medium)", "Balanced depth and speed", "兼顾速度与思考深度"),
-            ("high", "high", "深度 (high)", "Maximum reasoning budget", "最大深度推理预算"),
-        ].into_iter().map(|(val, l_en, l_zh, d_en, d_zh)| {
-            PickerItem::new(val, self.locale.t(l_en, l_zh), self.locale.t(d_en, d_zh), cur.eq_ignore_ascii_case(val))
-        }).collect();
+        let cur = route.reasoning_effort.as_deref().unwrap_or("auto");
+        let items = effort_levels().into_iter()
+            .map(|level| PickerItem::new(level, self.locale.effort_label(Some(level)), level, cur.eq_ignore_ascii_case(level))).collect();
         let title = for_model.map_or_else(
             || self.locale.t("Select Reasoning Effort", "选择思考强度").to_string(),
             |m| format!("{} · {}", self.locale.t("Reasoning Effort", "选择思考强度"), truncate_with_ellipsis(m, 32)),
@@ -3007,31 +3036,22 @@ impl TuiApp {
         self.open_picker(PickerKind::Thinking, title, items);
     }
 
+    /// A setting of this conversation and the values it can take.
+    fn push_setting(&mut self, name: &str, value: &str) {
+        if let Some(command) = find_slash_command(name, TERMINAL) {
+            self.push_system(crate::slash_commands::setting_text(command, TERMINAL, self.locale, value));
+        }
+    }
+
     fn cmd_thinking(&mut self, arg: &str) {
         let Some(mut route) = self.live_route.clone() else { return self.push_error(self.locale.unavailable_model()); };
         if arg.is_empty() {
             if self.interactive { self.open_thinking_picker(None); return; }
-            let cur_label = self.locale.effort_label(route.reasoning_effort.as_deref());
-            return self.push_system(self.locale.fmt([
-                "Reasoning effort: {0} (options: none | low | medium | high | automatic)", "当前思考强度：{0}（可选：none | low | medium | high | auto）",
-                "目前思考強度：{0}（可選：none | low | medium | high | auto）", "現在の思考強度：{0}（選択：none | low | medium | high | auto）",
-                "현재 사고 강도: {0} (옵션: none | low | medium | high | auto)", "Aktuelle Denktiefe: {0} (Optionen: none | low | medium | high | auto)",
-                "Intensidad de razonamiento: {0} (opciones: none | low | medium | high | auto)", "Intensité de réflexion : {0} (options : none | low | medium | high | auto)",
-                "Глубина мышления: {0} (варианты: none | low | medium | high | auto)",
-            ], &[("{0}", cur_label)]));
+            let current = self.locale.effort_label(route.reasoning_effort.as_deref());
+            return self.push_setting("/thinking", current);
         }
-        match arg.trim().to_ascii_lowercase().as_str() {
-            "none" | "off" => route.reasoning_effort = Some("none".into()),
-            lvl @ ("low" | "medium" | "high") => route.reasoning_effort = Some(lvl.into()),
-            "auto" | "automatic" | "default" => route.reasoning_effort = None,
-            other => return self.push_error(self.locale.fmt([
-                "Invalid thinking level '{0}'. Expected: none | low | medium | high | automatic", "无效的思考强度 '{0}'，可选：none | low | medium | high | auto",
-                "無效的思考強度 '{0}'，可選：none | low | medium | high | auto", "無効な思考強度 '{0}'。指定可能：none | low | medium | high | auto",
-                "잘못된 사고 강도 '{0}'. 사용 가능: none | low | medium | high | auto", "Ungültige Denktiefe '{0}'. Erwartet: none | low | medium | high | auto",
-                "Nivel de razonamiento inválido '{0}'. Esperado: none | low | medium | high | auto", "Niveau de réflexion invalide '{0}'. Attendu : none | low | medium | high | auto",
-                "Недопустимый уровень мышления '{0}'. Доступно: none | low | medium | high | auto",
-            ], &[("{0}", other)])),
-        }
+        let Some(effort) = crate::slash_commands::checked_effort(arg.trim()) else { return self.push_usage("/thinking") };
+        route.reasoning_effort = effort;
         let eff_opt = route.reasoning_effort.clone();
         self.update_route(route);
         self.push_system(self.locale.format_switched_thinking(eff_opt.as_deref(), self.running));
@@ -3063,8 +3083,7 @@ impl TuiApp {
             self.entry_render_cache.clear();
             self.push_system(loc.format_switched_lang(loc, is_sys));
         } else {
-            let codes: Vec<&str> = TuiLocale::ALL.iter().map(|l| l.code()).collect();
-            self.push_error(format!("Unsupported language '{arg}'. Available: system | {}", codes.join(" | ")));
+            self.push_usage("/lang");
         }
     }
 
@@ -3117,7 +3136,7 @@ impl TuiApp {
         });
     }
 
-    fn cmd_allow(&mut self, rest: &str) {
+    fn cmd_permissions(&mut self, rest: &str) {
         if rest.is_empty() {
             if self.interactive {
                 let cur = self.permission_profile.as_canonical_str();
@@ -3131,22 +3150,11 @@ impl TuiApp {
                 self.open_picker(PickerKind::Permission, self.locale.t("Select Permission Mode", "选择权限模式"), items);
                 return;
             }
-            let perm_label = self.locale.permission_label(self.permission_profile);
-            return self.push_system(self.locale.fmt([
-                "Active permission profile: {0} (use `/allow workspace_auto`, `/allow cautious`, or `/allow allow_all`)",
-                "当前权限模式：{0}（可用 `/allow workspace_auto`、`/allow cautious` 或 `/allow allow_all` 切换）",
-                "目前權限模式：{0}（可用 `/allow workspace_auto`、`/allow cautious` 或 `/allow allow_all` 切換）",
-                "現在の権限モード：{0}（`/allow workspace_auto`、`/allow cautious`、`/allow allow_all` で切替）",
-                "현재 권한 모드: {0} (`/allow workspace_auto`, `/allow cautious`, `/allow allow_all` 로 전환)",
-                "Aktiver Berechtigungsmodus: {0} (`/allow workspace_auto`, `/allow cautious` oder `/allow allow_all`)",
-                "Perfil de permisos activo: {0} (usa `/allow workspace_auto`, `/allow cautious` o `/allow allow_all`)",
-                "Mode de permissions actif : {0} (`/allow workspace_auto`, `/allow cautious` ou `/allow allow_all`)",
-                "Активный режим разрешений: {0} (`/allow workspace_auto`, `/allow cautious` или `/allow allow_all`)",
-            ], &[("{0}", perm_label)]));
+            return self.push_setting("/permissions", self.permission_profile.as_canonical_str());
         }
         match PermissionProfile::parse_strict(rest) {
             Ok(next) => self.apply_permission_profile(next, true),
-            Err(e) => self.push_error(e),
+            Err(_) => self.push_usage("/permissions"),
         }
     }
 
@@ -3192,24 +3200,12 @@ impl TuiApp {
                 }
             }
             "show" => {
-                let (plan, todos) = (load_session_plan(&self.store, &self.session_id), load_session_todos(&self.store, &self.session_id));
-                let mut out = format!("{}: {}\n", self.locale.t("Plan Mode", "计划模式"),
-                    if self.current_plan_mode() { self.locale.t("ON", "已开启") } else { self.locale.t("OFF", "已关闭") });
-                if plan.is_null() {
-                    out.push_str(self.locale.t("No proposed plan yet.", "暂无待审批计划。"));
-                } else {
-                    out.push_str(&format!("{} v{} [{}]: {}\n{}", self.locale.t("Plan", "计划"),
-                        plan["revision"].as_u64().unwrap_or(1), plan["status"].as_str().unwrap_or("proposed"),
-                        plan["title"].as_str().unwrap_or("Plan"), plan["content"].as_str().unwrap_or("")));
-                }
-                let items = nola_engine::planning::session_todo_items(&todos);
-                if !items.is_empty() {
-                    out.push_str(self.locale.t("\n\nTodos:", "\n\n待办清单："));
-                    for t in items { out.push_str(&format!("\n  [{}] {}", t.status, t.title)); }
-                }
+                let mode = self.locale.pick(if self.current_plan_mode() { command_lists::ON } else { command_lists::OFF });
+                let mut out = format!("{}: {mode}\n\n", self.locale.t("Plan Mode", "计划模式"));
+                out.push_str(&crate::slash_commands::plan_text(&self.store, &self.session_id, self.locale));
                 self.push_system(out);
             }
-            "approve" => match crate::runtime_state::change_plan(&self.store, &self.session_id, nola_engine::planning::PlanChange::Approve).map_err(|(_, m)| m) {
+            "approve" => match crate::slash_commands::approve_plan(&self.store, &self.session_id, self.locale) {
                 Ok(plan) => {
                     (self.base_policy.plan_mode, self.cached_plan_mode) = (false, false);
                     let (rev_s, title) = (plan["revision"].as_u64().unwrap_or(1).to_string(), plan["title"].as_str().unwrap_or("Plan"));
@@ -3218,38 +3214,19 @@ impl TuiApp {
                         "計画 v{0}（{1}）を承認し、プランモードを終了しました。", "계획 v{0} ({1}) 승인됨 — 플랜 모드를 종료합니다.", "Plan v{0} ({1}) freigegeben und Planmodus beendet.",
                         "Plan v{0} ({1}) aprobado y Modo Plan cerrado.", "Plan v{0} ({1}) approuvé et Mode Plan quitté.", "План v{0} ({1}) утверждён, выход из режима плана.",
                     ], &[("{0}", &rev_s), ("{1}", title)]));
+                    // The running reply sees the decision. Otherwise the work starts now.
+                    if !self.running { self.start_turn(crate::slash_commands::plan_approved_prompt(self.locale).to_owned()); }
                 }
-                Err(e) => self.push_err_t("plan approve error", "批准计划失败", e),
+                Err(message) => self.push_error(message),
             },
-            other => self.push_error(self.locale.fmt([
-                "Unknown /plan option '{0}'. Usage: /plan [on|off|show|approve]", "未知 /plan 参数 '{0}'。用法：/plan [on|off|show|approve]",
-                "未知 /plan 參數 '{0}'。用法：/plan [on|off|show|approve]", "不明な /plan オプション '{0}'。使用法：/plan [on|off|show|approve]",
-                "알 수 없는 /plan 옵션 '{0}'. 사용법: /plan [on|off|show|approve]", "Unbekannte /plan-Option '{0}'. Verwendung: /plan [on|off|show|approve]",
-                "Opción /plan desconocida '{0}'. Uso: /plan [on|off|show|approve]", "Option /plan inconnue '{0}'. Usage : /plan [on|off|show|approve]",
-                "Неизвестный параметр /plan '{0}'. Использование: /plan [on|off|show|approve]",
-            ], &[("{0}", other)])),
+            _ => {
+                match crate::runtime_state::change_plan(&self.store, &self.session_id, nola_engine::planning::PlanChange::Mode(true)) {
+                    Ok(_) => (self.base_policy.plan_mode, self.cached_plan_mode) = (true, true),
+                    Err((_, message)) => return self.push_err_t("plan error", "计划模式错误", message),
+                }
+                if self.running { self.push_error(crate::slash_commands::busy_text(self.locale)) } else { self.start_turn(rest.trim().to_owned()) }
+            }
         }
-    }
-
-    fn cmd_diff(&mut self, rest: &str) {
-        let staged = match rest.trim() {
-            "" => false,
-            "--staged" | "--cached" => true,
-            _ => return self.push_error(self.locale.t("Usage: /diff [--staged]", "用法：/diff [--staged]")),
-        };
-        let status_res = self.registry.execute("git", &self.ctx, json!({"action": "status"}));
-        if status_res.is_error {
-            let hint = self.locale.t("Open a Git working tree to view changes with /diff.", "请在 Git 工作目录中打开 Nola，再用 /diff 查看改动。");
-            return self.push_error(format!("{}\n{hint}", extract_git_stdout(&status_res)));
-        }
-        let diff_res = self.registry.execute("git", &self.ctx, json!({"action": "diff", "staged": staged, "stat_only": true}));
-        if diff_res.is_error { return self.push_error(extract_git_stdout(&diff_res)); }
-        let (status_txt, diff_txt) = (extract_git_stdout(&status_res), extract_git_stdout(&diff_res));
-        self.push_system(format!(
-            "=== git status ===\n{}\n=== git diff --stat ===\n{}",
-            if status_txt.trim().is_empty() { self.locale.t("(clean)\n", "（干净）\n") } else { &status_txt },
-            if diff_txt.trim().is_empty() { self.locale.t("(no diff)", "（无差异）") } else { &diff_txt }
-        ));
     }
 
     fn cmd_worktree(&mut self, rest: &str) {
@@ -3258,27 +3235,21 @@ impl TuiApp {
         let args = match sub {
             "list" => json!({"action": "worktree_list"}),
             "create" => {
-                let Some(target) = parts.get(1) else { return self.push_error(self.locale.t("Usage: /worktree create <path> [branch]", "用法：/worktree create <路径> [分支]")); };
+                let Some(target) = parts.get(1) else { return self.push_usage("/worktree"); };
                 match parts.get(2) {
                     Some(branch) => json!({"action": "worktree_create", "target": target, "branch": branch}),
                     None => json!({"action": "worktree_create", "target": target}),
                 }
             }
             "remove" => {
-                let Some(target) = parts.get(1) else { return self.push_error(self.locale.t("Usage: /worktree remove <path>", "用法：/worktree remove <路径>")); };
+                let Some(target) = parts.get(1) else { return self.push_usage("/worktree"); };
                 json!({"action": "worktree_remove", "target": target})
             }
             "integrate" => {
-                let Some(target) = parts.get(1) else { return self.push_error(self.locale.t("Usage: /worktree integrate <path> [merge|cherry_pick]", "用法：/worktree integrate <路径> [merge|cherry_pick]")); };
+                let Some(target) = parts.get(1) else { return self.push_usage("/worktree"); };
                 json!({"action": "worktree_integrate", "target": target, "strategy": parts.get(2).copied().unwrap_or("merge")})
             }
-            other => return self.push_error(self.locale.fmt([
-                "Unknown /worktree action '{0}'. Usage: /worktree [list|create|remove|integrate]", "未知 /worktree 操作 '{0}'。用法：/worktree [list|create|remove|integrate]",
-                "未知 /worktree 操作 '{0}'。用法：/worktree [list|create|remove|integrate]", "不明な /worktree 操作 '{0}'。使用法：/worktree [list|create|remove|integrate]",
-                "알 수 없는 /worktree 작업 '{0}'. 사용법: /worktree [list|create|remove|integrate]", "Unbekannte /worktree-Aktion '{0}'. Verwendung: /worktree [list|create|remove|integrate]",
-                "Acción /worktree desconocida '{0}'. Uso: /worktree [list|create|remove|integrate]", "Action /worktree inconnue '{0}'. Usage : /worktree [list|create|remove|integrate]",
-                "Неизвестное действие /worktree '{0}'. Использование: /worktree [list|create|remove|integrate]",
-            ], &[("{0}", other)])),
+            _ => return self.push_usage("/worktree"),
         };
         let res = self.registry.execute("git", &self.ctx, args);
         let body = extract_git_stdout(&res);
@@ -3331,7 +3302,7 @@ impl TuiApp {
         let (raw_role, prompt) = split_subcmd(rest);
         let raw_role = raw_role.trim_start_matches('@');
         if raw_role.is_empty() || prompt.is_empty() {
-            return self.push_error(self.locale.t("Usage: /delegate <@expert_or_role> <task prompt>", "用法：/delegate <@专家或角色名> <委派任务内容>"));
+            return self.push_usage("/delegate");
         }
         if self.route_for_send().is_none() { return; }
         let mut args = json!({"prompt": prompt, "background": true});
@@ -3355,10 +3326,6 @@ impl TuiApp {
             }
             Err(e) => self.push_error(format!("delegate error: {e}")),
         }
-    }
-
-    fn cmd_experts(&mut self, rest: &str) {
-        if rest.trim().is_empty() && self.interactive { self.open_expert_picker(); } else { self.cmd_agent(rest); }
     }
 
     fn open_expert_picker(&mut self) {
@@ -3423,7 +3390,7 @@ impl TuiApp {
         let (sub, arg) = split_subcmd(rest);
         match sub.to_ascii_lowercase().as_str() {
             "" | "list" => {}
-            "read" | "wait" | "stop" if arg.is_empty() => return self.push_error(format!("Usage: /tasks {sub} <task_id>")),
+            "read" | "wait" | "stop" if arg.is_empty() => return self.push_usage("/tasks"),
             "read" => return match self.find_task_snapshot(arg) {
                 Some(snap) => self.push_system(self.format_task_detail(&snap, true)),
                 None => self.push_error(self.locale.fmt([
@@ -3533,165 +3500,118 @@ impl TuiApp {
         }
     }
 
+    /// `/goal <objective>` sets a goal and works on it. `run`, `pause`, `cancel`
+    /// and `status` need a goal, so "run the tests and fix them" is an objective.
     fn cmd_goal(&mut self, rest: &str) {
+        let rest = rest.trim();
         let (sub, body) = split_subcmd(rest);
-        let goal_not_found = |locale: TuiLocale, id: &str| locale.fmt(
-            ["Goal '{0}' not found.", "未找到目标 '{0}'。", "找不到目標 '{0}'。", "目標 '{0}' が見つかりません。",
-             "목표 '{0}'을(를) 찾을 수 없습니다.", "Ziel '{0}' nicht gefunden.", "Objetivo '{0}' no encontrado.",
-             "Objectif '{0}' introuvable.", "Цель '{0}' не найдена."], &[("{0}", id)],
-        );
-        match sub {
-            "" | "list" => match self.suite.list_records::<ExtendedGoalRecord>("goal") {
-                Ok(list) if !list.is_empty() => self.push_system(list.into_iter().map(|g| {
-                    let needs = g.needs_user_question.as_deref().map(|q| format!(" [NEEDS_USER: {q}]")).unwrap_or_default();
-                    format!("  {} [{:?}] {} — {}{needs}", g.id, g.status, g.title, g.objective)
-                }).collect::<Vec<_>>().join("\n")),
-                Ok(_) => self.push_system(self.locale.t("No goals found. Create one with `/goal create <title> | <objective>`.", "暂无自主目标，可用 `/goal create <标题> | <目标>` 创建。")),
-                Err(e) => self.push_err_t("goal list error", "获取目标列表失败", e),
-            },
-            "create" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /goal create <title> | <objective>", "用法：/goal create <标题> | <目标>")); }
-                let (title, objective) = body.split_once('|').map_or((body, body), |(t, o)| (t.trim(), o.trim()));
-                if title.is_empty() || objective.is_empty() {
-                    return self.push_error(self.locale.t("Goal title and objective must not be empty.", "目标标题和内容不能为空。"));
-                }
-                let ts = now_ms();
-                let rec = ExtendedGoalRecord {
-                    id: new_id(), title: title.into(), objective: objective.into(), workspace_root: self.workspace.display().to_string(),
-                    status: GoalStatus::Pending, progress_notes: Vec::new(), created_at_ms: ts, updated_at_ms: ts,
-                    lease_until_ms: None, retry_count: 0, next_retry_at_ms: None, needs_user_question: None,
-                    acceptance_criteria: Vec::new(), accepted: false,
-                };
-                match self.suite.upsert_record("goal", &rec.id, &rec) {
-                    Ok(()) => self.push_system(self.locale.fmt(
-                        ["Created goal {0} — {1}", "已创建目标 {0} — {1}", "已建立目標 {0} — {1}", "目標を作成しました {0} — {1}",
-                         "목표 생성됨 {0} — {1}", "Ziel erstellt {0} — {1}", "Objetivo creado {0} — {1}", "Objectif créé {0} — {1}", "Создана цель {0} — {1}"],
-                        &[("{0}", &rec.id), ("{1}", &rec.title)],
-                    )),
-                    Err(e) => self.push_err_t("goal create error", "创建目标失败", e),
-                }
+        if rest.is_empty() || rest == "list" { return self.cmd_shared("/goal", ""); }
+        if sub == "create" {
+            if let Some((title, objective)) = body.split_once('|').map(|(t, o)| (t.trim(), o.trim())) {
+                if title.is_empty() || objective.is_empty() { return self.push_usage("/goal"); }
+                self.create_goal(title, objective);
+                return;
             }
-            "status" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /goal status <goal-id>", "用法：/goal status <目标ID>")); }
-                match self.suite.get_record::<ExtendedGoalRecord>("goal", body) {
-                    Ok(Some(g)) => {
-                        let notes = if g.progress_notes.is_empty() { self.locale.t("(none)", "（无）").into() } else { g.progress_notes.join("\n  - ") };
-                        let (st, rt, ac) = (format!("{:?}", g.status), g.retry_count.to_string(), g.accepted.to_string());
-                        self.push_system(self.locale.fmt(
-                            ["Goal {0} [{1}]\nTitle: {2}\nObjective: {3}\nRetries: {4}\nAccepted: {5}\nNotes:\n  - {6}",
-                             "目标 {0} [{1}]\n标题：{2}\n目标内容：{3}\n重试次数：{4}\n已验收：{5}\n记录：\n  - {6}",
-                             "目標 {0} [{1}]\n標題：{2}\n目標內容：{3}\n重試次數：{4}\n已驗收：{5}\n記錄：\n  - {6}",
-                             "目標 {0} [{1}]\nタイトル：{2}\n目的：{3}\nリトライ：{4}\n承認済み：{5}\nメモ：\n  - {6}",
-                             "목표 {0} [{1}]\n제목: {2}\n목표 내용: {3}\n재시도: {4}\n승인됨: {5}\n메모:\n  - {6}",
-                             "Ziel {0} [{1}]\nTitel: {2}\nZielsetzung: {3}\nWiederholungen: {4}\nAkzeptiert: {5}\nNotizen:\n  - {6}",
-                             "Objetivo {0} [{1}]\nTítulo: {2}\nObjetivo: {3}\nReintentos: {4}\nAceptado: {5}\nNotas:\n  - {6}",
-                             "Objectif {0} [{1}]\nTitre : {2}\nObjectif : {3}\nEssais : {4}\nAccepté : {5}\nNotes :\n  - {6}",
-                             "Цель {0} [{1}]\nНазвание: {2}\nОписание: {3}\nПовторы: {4}\nПринято: {5}\nЗаметки:\n  - {6}"],
-                            &[("{0}", &g.id), ("{1}", &st), ("{2}", &g.title), ("{3}", &g.objective), ("{4}", &rt), ("{5}", &ac), ("{6}", &notes)],
-                        ));
-                    }
-                    Ok(None) => self.push_error(goal_not_found(self.locale, body)),
-                    Err(e) => self.push_err_t("goal status error", "获取目标状态失败", e),
-                }
-            }
-            "pause" | "cancel" => {
-                let is_pause = sub == "pause";
-                if body.is_empty() { return self.push_error(format!("{}: /goal {sub} <goal-id>", self.locale.t("Usage", "用法"))); }
-                let (err_en, err_zh) = if is_pause { ("goal pause error", "暂停目标失败") } else { ("goal cancel error", "取消目标失败") };
-                match self.suite.get_record::<ExtendedGoalRecord>("goal", body) {
-                    Ok(Some(mut g)) => {
-                        g.status = if is_pause { GoalStatus::Paused } else { GoalStatus::Failed };
-                        g.lease_until_ms = None;
-                        if !is_pause { g.progress_notes.push("[cancelled by user in TUI]".into()); }
-                        g.updated_at_ms = now_ms();
-                        match self.suite.upsert_record("goal", &g.id, &g) {
-                            Ok(()) => self.push_system(self.locale.fmt(if is_pause {
-                                ["Paused goal {0}", "已暂停目标 {0}", "已暫停目標 {0}", "目標 {0} を一時停止しました", "목표 {0} 일시 중지됨", "Ziel {0} pausiert", "Objetivo {0} pausado", "Objectif {0} mis en pause", "Цель {0} приостановлена"]
-                            } else {
-                                ["Cancelled goal {0}", "已取消目标 {0}", "已取消目標 {0}", "目標 {0} をキャンセルしました", "목표 {0} 취소됨", "Ziel {0} abgebrochen", "Objetivo {0} cancelado", "Objectif {0} annulé", "Цель {0} отменена"]
-                            }, &[("{0}", &g.id)])),
-                            Err(e) => self.push_err_t(err_en, err_zh, e),
-                        }
-                    }
-                    Ok(None) => self.push_error(goal_not_found(self.locale, body)),
-                    Err(e) => self.push_err_t(err_en, err_zh, e),
-                }
-            }
-            "run" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /goal run <goal-id>", "用法：/goal run <目标ID>")); }
-                let Some(route) = self.route_for_send() else { return };
-                let (suite, caller, policy) = (Arc::clone(&self.suite), Arc::clone(&self.raw_caller), self.base_policy.clone());
-                let (goal_id, max_steps, cancel, locale) = (body.to_string(), self.cfg.max_iterations.unwrap_or(24), Arc::new(AtomicBool::new(false)), self.locale);
-                if self.interactive {
-                    let tx = self.worker_tx.clone();
-                    self.push_system(locale.fmt(
-                        ["Started autonomous goal {0} in background...", "已在后台启动自主目标 {0}...", "已在背景啟動自主目標 {0}...",
-                         "自律目標 {0} をバックグラウンドで開始しました...", "자율 목표 {0}을(를) 백그라운드에서 시작했습니다...",
-                         "Autonomes Ziel {0} im Hintergrund gestartet...", "Objetivo autónomo {0} iniciado en segundo plano...",
-                         "Objectif autonome {0} démarré en arrière-plan...", "Автономная цель {0} запущена в фоне..."],
-                        &[("{0}", &goal_id)],
-                    ));
-                    thread::spawn(move || {
-                        let msg = match GoalWorker::execute_goal_ext(&suite, caller, route, policy, &goal_id, max_steps, cancel) {
-                            Ok(g) => WorkerMsg::Notice {
-                                is_error: false,
-                                text: locale.fmt(
-                                    ["Goal {0} finished with status {1}", "目标 {0} 执行结束，状态：{1}", "目標 {0} 執行結束，狀態：{1}",
-                                     "目標 {0} が完了しました（状態：{1}）", "목표 {0} 완료됨 (상태: {1})", "Ziel {0} abgeschlossen (Status: {1})",
-                                     "Objetivo {0} finalizado con estado {1}", "Objectif {0} terminé (statut : {1})", "Цель {0} завершена со статусом {1}"],
-                                    &[("{0}", &g.id), ("{1}", &format!("{:?}", g.status))],
-                                ),
-                            },
-                            Err(e) => WorkerMsg::Notice {
-                                is_error: true,
-                                text: locale.fmt(
-                                    ["Goal {0} error: {1}", "目标 {0} 执行出错：{1}", "目標 {0} 執行出錯：{1}",
-                                     "目標 {0} エラー：{1}", "목표 {0} 오류: {1}", "Ziel {0} Fehler: {1}",
-                                     "Error del objetivo {0}: {1}", "Erreur de l'objectif {0} : {1}", "Ошибка цели {0}: {1}"],
-                                    &[("{0}", &goal_id), ("{1}", &e.to_string())],
-                                ),
-                            },
-                        };
-                        let _ = tx.send(msg);
-                    });
-                } else {
-                    match GoalWorker::execute_goal_ext(&suite, caller, route, policy, &goal_id, max_steps, cancel) {
-                        Ok(g) => self.push_system(locale.fmt(
-                            ["Goal {0} status: {1}", "目标 {0} 状态：{1}", "目標 {0} 狀態：{1}", "目標 {0} の状態：{1}",
-                             "목표 {0} 상태: {1}", "Ziel {0} Status: {1}", "Estado del objetivo {0}: {1}", "Statut de l'objectif {0} : {1}", "Статус цели {0}: {1}"],
-                            &[("{0}", &g.id), ("{1}", &format!("{:?}", g.status))],
-                        )),
-                        Err(e) => self.push_err_t("goal run error", "执行目标失败", e),
-                    }
-                }
-            }
-            _ => self.push_error(self.locale.t(
-                "Usage: /goal [list|create <title> | <objective>|run <id>|pause <id>|cancel <id>|status <id>]",
-                "用法：/goal [list|create <标题> | <目标>|run <id>|pause <id>|cancel <id>|status <id>]",
-            )),
         }
+        if matches!(sub, "run" | "pause" | "cancel" | "status") && !body.contains(char::is_whitespace) {
+            if body.is_empty() { return self.push_usage("/goal"); }
+            let goals = match self.suite.list_records::<ExtendedGoalRecord>("goal") {
+                Ok(goals) => goals,
+                Err(e) => return self.push_err_t("goal list error", "获取目标列表失败", e),
+            };
+            let mut named = goals.iter().filter(|g| g.id == body).chain(goals.iter().filter(|g| g.id != body && g.id.starts_with(body)));
+            match (named.next(), named.next()) {
+                (Some(goal), next) if next.is_none() || goal.id == body => return self.change_goal(sub, goal.clone()),
+                (None, _) if !body.contains(|c: char| c.is_ascii_digit()) => {}
+                _ => return self.push_error(self.locale.fmt(
+                    ["Goal '{0}' not found.", "未找到目标 '{0}'。", "找不到目標 '{0}'。", "目標 '{0}' が見つかりません。",
+                     "목표 '{0}'을(를) 찾을 수 없습니다.", "Ziel '{0}' nicht gefunden.", "Objetivo '{0}' no encontrado.",
+                     "Objectif '{0}' introuvable.", "Цель '{0}' не найдена."], &[("{0}", body)],
+                )),
+            }
+        }
+        let title: String = rest.lines().next().unwrap_or(rest).chars().take(80).collect();
+        if let Some(goal) = self.create_goal(&title, rest) { self.run_goal(goal); }
+    }
+
+    fn change_goal(&mut self, action: &str, mut goal: ExtendedGoalRecord) {
+        match action {
+            "run" => self.run_goal(goal),
+            "status" => {
+                let mut text = goal_line(&goal, self.locale);
+                if goal.objective.trim() != goal.title.trim() { text.push_str(&format!("\n\n{}", goal.objective.trim())); }
+                if let Some(question) = goal.needs_user_question.as_deref().filter(|q| !q.trim().is_empty()) { text.push_str(&format!("\n\n{question}")); }
+                if !goal.progress_notes.is_empty() { text.push_str(&format!("\n\n• {}", goal.progress_notes.join("\n• "))); }
+                self.push_system(text);
+            }
+            _ => {
+                goal.status = if action == "pause" { GoalStatus::Paused } else { GoalStatus::Failed };
+                goal.lease_until_ms = None;
+                if action == "cancel" { goal.progress_notes.push("[cancelled by user in TUI]".into()); }
+                goal.updated_at_ms = now_ms();
+                match self.suite.upsert_record("goal", &goal.id, &goal) {
+                    Ok(()) => {
+                        let status = self.locale.pick(if action == "pause" { command_lists::PAUSED } else { command_lists::STOPPED });
+                        self.push_system(format!("{}: {status}", goal.title));
+                    }
+                    Err(e) => self.push_err_t("goal status error", "更新目标失败", e),
+                }
+            }
+        }
+    }
+
+    fn create_goal(&mut self, title: &str, objective: &str) -> Option<ExtendedGoalRecord> {
+        let ts = now_ms();
+        let goal = ExtendedGoalRecord {
+            id: new_id(), title: title.into(), objective: objective.into(), workspace_root: self.workspace.display().to_string(),
+            status: GoalStatus::Pending, progress_notes: Vec::new(), created_at_ms: ts, updated_at_ms: ts,
+            lease_until_ms: None, retry_count: 0, next_retry_at_ms: None, needs_user_question: None,
+            acceptance_criteria: Vec::new(), accepted: false,
+        };
+        if let Err(e) = self.suite.upsert_record("goal", &goal.id, &goal) {
+            self.push_err_t("goal create error", "创建目标失败", e);
+            return None;
+        }
+        let short: String = goal.id.chars().take(8).collect();
+        self.push_system(self.locale.fmt(
+            ["Goal set: {0} ({1})", "已设定目标：{0}（{1}）", "已設定目標：{0}（{1}）", "目標を設定しました：{0}（{1}）", "목표 설정됨: {0} ({1})",
+             "Ziel gesetzt: {0} ({1})", "Objetivo fijado: {0} ({1})", "Objectif défini : {0} ({1})", "Цель поставлена: {0} ({1})"],
+            &[("{0}", title), ("{1}", &short)],
+        ));
+        Some(goal)
+    }
+
+    fn run_goal(&mut self, goal: ExtendedGoalRecord) {
+        let Some(route) = self.route_for_send() else { return };
+        let (suite, caller, policy) = (Arc::clone(&self.suite), Arc::clone(&self.raw_caller), self.base_policy.clone());
+        let (max_steps, cancel, locale) = (self.cfg.max_iterations.unwrap_or(24), Arc::new(AtomicBool::new(false)), self.locale);
+        let work = move || match GoalWorker::execute_goal_ext(&suite, caller, route, policy, &goal.id, max_steps, cancel) {
+            Ok(done) => (false, goal_line(&done, locale)),
+            Err(error) => (true, format!("{}: {error}", goal.title)),
+        };
+        if !self.interactive {
+            let (is_error, text) = work();
+            return if is_error { self.push_error(text) } else { self.push_system(text) };
+        }
+        self.push_system(locale.pick([
+            "Working on it in the background. The result will appear here.", "正在后台处理，完成后会在这里告诉你。", "正在背景處理，完成後會在這裡告訴你。",
+            "バックグラウンドで作業中です。結果はここに表示されます。", "백그라운드에서 작업 중입니다. 결과는 여기에 표시됩니다.",
+            "Läuft im Hintergrund. Das Ergebnis erscheint hier.", "Trabajando en segundo plano. El resultado aparecerá aquí.",
+            "Travail en arrière-plan. Le résultat s'affichera ici.", "Выполняется в фоне. Результат появится здесь.",
+        ]));
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            let (is_error, text) = work();
+            let _ = tx.send(WorkerMsg::Notice { is_error, text });
+        });
     }
 
     fn cmd_sources(&mut self, rest: &str) {
         let (sub, body) = split_subcmd(rest);
         match sub {
-            "" | "list" => match self.suite.list_records::<Value>("data_source") {
-                Ok(raw_list) => {
-                    let lines: Vec<String> = raw_list.into_iter()
-                        .filter(|v| v.get("deleted_at_ms").is_none_or(Value::is_null))
-                        .map(|ds| {
-                            let id = ds.str_or(&["id"], "");
-                            let loc = ds.pointer("/configuration/location").or_else(|| ds.get("location")).and_then(Value::as_str).unwrap_or("");
-                            format!("  {id}  [{}]  {}  -> {loc} (chunks={})", ds.str_or(&["kind"], "unknown"), ds.str_any(&["name"]).unwrap_or(id), ds.pointer("/metadata/indexed_chunks").and_then(Value::as_u64).unwrap_or(0))
-                        }).collect();
-                    if lines.is_empty() {
-                        self.push_system(self.locale.t("No data sources registered. Use `/sources add <name> <dir|file> <path>`.", "暂未注册数据源，可用 `/sources add <名称> <dir|file> <路径>` 添加。"));
-                    } else { self.push_system(lines.join("\n")); }
-                }
-                Err(e) => self.push_err_t("sources list error", "获取数据源列表失败", e),
-            },
+            "" | "list" => self.cmd_shared("/sources", ""),
             "enable" | "disable" => {
-                if body.is_empty() { return self.push_error("/sources enable|disable <source-id>"); }
+                if body.is_empty() { return self.push_usage("/sources"); }
                 match crate::set_conversation_source(&self.store, &self.suite, &self.session_id, body, sub == "enable") {
                     Ok(()) => self.push_system(format!("✓ {sub} {body}")),
                     Err((_, message)) => self.push_error(message),
@@ -3700,7 +3620,7 @@ impl TuiApp {
             "add" => {
                 let toks: Vec<&str> = body.splitn(3, char::is_whitespace).collect();
                 if toks.len() < 3 {
-                    return self.push_error(self.locale.t("Usage: /sources add <name> <dir|file|url> <location>", "用法：/sources add <名称> <dir|file|url> <位置>"));
+                    return self.push_usage("/sources");
                 }
                 let (id, name, kind, location, ts) = (new_id(), toks[0].trim(), toks[1].trim(), toks[2].trim(), now_ms());
                 let (connector_id, location_kind) = match kind.to_ascii_lowercase().as_str() {
@@ -3727,7 +3647,7 @@ impl TuiApp {
                 }
             }
             "index" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /sources index <source-id>", "用法：/sources index <数据源ID>")); }
+                if body.is_empty() { return self.push_usage("/sources"); }
                 match index_data_source(&self.store, body) {
                     Ok(chunks) => self.push_system(self.locale.fmt(
                         ["Indexed data source {0}: {1} chunk(s).", "已索引数据源 {0}：共 {1} 个片段。", "已索引資料來源 {0}：共 {1} 個片段。",
@@ -3739,7 +3659,7 @@ impl TuiApp {
                 }
             }
             "search" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /sources search <query>", "用法：/sources search <关键词>")); }
+                if body.is_empty() { return self.push_usage("/sources"); }
                 match self.store.search_doc_chunks(None, body, 8) {
                     Ok(hits) if !hits.is_empty() => self.push_system(hits.into_iter().map(|h| {
                         format!("  [{}#{}] {}: {}", h.source_id, h.chunk_index, h.path, h.content.replace('\n', " ").chars().take(160).collect::<String>())
@@ -3753,32 +3673,22 @@ impl TuiApp {
                     Err(e) => self.push_err_t("sources search error", "检索数据源失败", e),
                 }
             }
-            _ => self.push_error(self.locale.t(
-                "Usage: /sources [list|add <name> <kind> <location>|index <id>|search <query>]",
-                "用法：/sources [list|add <名称> <类型> <位置>|index <id>|search <关键词>]",
-            )),
+            _ => self.push_usage("/sources"),
         }
     }
 
     fn cmd_mcp(&mut self, rest: &str) {
         let (sub, body) = split_subcmd(rest);
         match sub {
-            "" | "list" => match effective_mcp_servers(&self.store, &self.workspace) {
-                Ok(servers) if !servers.is_empty() => self.push_system(servers.into_iter().map(|s| {
-                    format!("  [{}] {} ({:?}) — {} ({})", if s.enabled { "on" } else { "off" }, s.id, s.transport, s.name, s.url.or(s.command).unwrap_or_else(|| "-".into()))
-                }).collect::<Vec<_>>().join("\n")),
-                Ok(_) => self.push_system(self.locale.t("No MCP servers configured.", "暂未配置 MCP 服务。")),
-                Err(e) => self.push_err_t("mcp list error", "获取 MCP 列表失败", e),
-            },
+            "" | "list" => self.cmd_shared("/mcp", ""),
             "tools" => {
                 let prefix = if body.is_empty() { "mcp__".into() } else { format!("mcp__{body}__") };
-                let matched: Vec<String> = self.registry.all_specs().into_iter()
-                    .filter(|s| s.schema.name.starts_with(&prefix))
-                    .map(|s| format!("  {} — {}", s.schema.name, s.schema.description)).collect();
-                self.push_system(if matched.is_empty() { self.locale.t("No discovered MCP tools matched.", "未匹配到已发现的 MCP 工具。").into() } else { matched.join("\n") });
+                let mut specs = self.registry.all_specs();
+                specs.retain(|s| s.schema.name.starts_with(&prefix));
+                self.push_system(crate::slash_commands::list_style(TERMINAL, self.locale).tools(&specs));
             }
             "auth" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /mcp auth <server-id>", "用法：/mcp auth <服务ID>")); }
+                if body.is_empty() { return self.push_usage("/mcp"); }
                 let servers = match effective_mcp_servers(&self.store, &self.workspace) {
                     Ok(s) => s,
                     Err(e) => return self.push_err_t("mcp auth error", "MCP 授权失败", e),
@@ -3856,58 +3766,11 @@ impl TuiApp {
                     }
                 }
             }
-            _ => self.push_error(self.locale.t("Usage: /mcp [list|tools [server-id]|auth <server-id>]", "用法：/mcp [list|tools [服务ID]|auth <服务ID>]")),
+            _ => self.push_usage("/mcp"),
         }
     }
 
-    fn cmd_memory(&mut self, rest: &str) {
-        let (sub, body) = split_subcmd(rest);
-        match sub {
-            "" | "list" => match search_memory_v2(&self.store, "", &MemorySearchFilter::default(), 15) {
-                Ok(items) if !items.is_empty() => self.push_system(items.into_iter().map(|r| {
-                    format!("  [{}|{}|{}] {}: {}", r.kind.as_str(), r.owner.as_str(), r.scope.as_string(), r.item.title, r.item.content.chars().take(120).collect::<String>())
-                }).collect::<Vec<_>>().join("\n")),
-                Ok(_) => self.push_system(self.locale.t("No memories saved yet.", "暂无已保存的记忆。")),
-                Err(e) => self.push_err_t("memory list error", "读取记忆失败", e),
-            },
-            "search" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /memory search <query>", "用法：/memory search <关键词>")); }
-                match search_memory_v2(&self.store, body, &MemorySearchFilter::default(), 10) {
-                    Ok(items) if !items.is_empty() => self.push_system(items.into_iter().map(|r| {
-                        format!("  [{}] {}: {}", r.kind.as_str(), r.item.title, r.item.content.chars().take(160).collect::<String>())
-                    }).collect::<Vec<_>>().join("\n")),
-                    Ok(_) => self.push_system(self.locale.fmt(
-                        ["No memory records matched '{0}'.", "未找到匹配 '{0}' 的记忆记录。", "找不到符合 '{0}' 的記憶記錄。", "'{0}' に一致するメモリ記録がありません。",
-                         "'{0}'와(과) 일치하는 메모리 기록이 없습니다.", "Keine Speichereinträge für '{0}' gefunden.", "No hay registros de memoria para '{0}'.",
-                         "Aucun souvenir ne correspond à '{0}'.", "Записи памяти по запросу '{0}' не найдены."], &[("{0}", body)],
-                    )),
-                    Err(e) => self.push_err_t("memory search error", "检索记忆失败", e),
-                }
-            }
-            "save" => {
-                if body.is_empty() { return self.push_error(self.locale.t("Usage: /memory save <title> | <content>", "用法：/memory save <标题> | <内容>")); }
-                let (title, content) = body.split_once('|').map_or_else(
-                    || (body.chars().take(48).collect::<String>(), body.to_string()),
-                    |(t, c)| (t.trim().to_string(), c.trim().to_string()),
-                );
-                let ts = now_ms();
-                let item = MemoryItem { id: new_id(), namespace: "tui".into(), title, content, tags: vec!["tui".into()], created_at_ms: ts, updated_at_ms: ts };
-                let meta = MemoryMetadata {
-                    owner: MemoryOwner::User, scope: MemoryScope::Workspace(self.workspace.display().to_string()),
-                    kind: MemoryKind::Fact, confidence: 0.95, importance: 0.75, sensitivity: MemorySensitivity::Normal,
-                    provenance: MemoryProvenance { source: "tui_manual".into(), session_id: Some(self.session_id.clone()), turn_id: None, supersedes: Vec::new() },
-                    ..Default::default()
-                };
-                match save_memory_v2(&self.store, item, meta) {
-                    Ok(saved) => self.push_system(format!("{} {} ({})", self.locale.t("Saved Memory v2 record", "已保存记忆"), saved.item.id, saved.item.title)),
-                    Err(e) => self.push_err_t("memory save error", "保存记忆失败", e),
-                }
-            }
-            _ => self.push_error(self.locale.t("Usage: /memory [list|search <query>|save <title> | <content>]", "用法：/memory [list|search <关键词>|save <标题> | <内容>]")),
-        }
-    }
-
-    fn cmd_agent(&mut self, rest: &str) {
+    fn cmd_experts(&mut self, rest: &str) {
         let arg = rest.trim().trim_start_matches('@');
         if arg.is_empty() {
             if self.interactive { return self.open_expert_picker(); }
@@ -3946,7 +3809,7 @@ impl TuiApp {
 
     fn cmd_guide(&mut self, rest: &str) {
         if rest.is_empty() {
-            return self.push_error(self.locale.t("Usage: /guide <steering message>", "用法：/guide <实时引导内容>"));
+            return self.push_usage("/guide");
         }
         if self.running {
             let id = crate::shared_conversation_runtime().active_run_id(&self.session_id).unwrap_or_default();
@@ -3963,7 +3826,7 @@ impl TuiApp {
         let mut lines = Vec::new();
         let pending = self.pending_questions.lock().unwrap().clone();
         if !pending.is_empty() {
-            lines.push("Pending interactive questions:".to_string());
+            lines.push(self.locale.pick(["Questions for you:", "待回答的提问：", "待回答的提問：", "回答待ちの質問：", "답변 대기 중인 질문:", "Offene Fragen:", "Preguntas pendientes:", "Questions en attente :", "Вопросы к вам:"]).to_string());
             for q in pending {
                 lines.push(format!("  [{}] {}", q.id, q.question));
                 lines.extend(q.options.iter().enumerate().map(|(i, opt)| format!("    {}. {opt}", i + 1)));
@@ -3972,7 +3835,7 @@ impl TuiApp {
         if let Ok(goals) = self.suite.list_records::<ExtendedGoalRecord>("goal") {
             let goal_qs: Vec<_> = goals.into_iter().filter(|g| g.is_needs_user()).collect();
             if !goal_qs.is_empty() {
-                lines.push("Goals awaiting user input:".to_string());
+                lines.push(self.locale.pick(["Goals waiting for you:", "等待你处理的目标：", "等待你處理的目標：", "対応待ちの目標：", "응답을 기다리는 목표:", "Ziele, die auf dich warten:", "Objetivos que te esperan:", "Objectifs en attente de votre réponse :", "Цели, ожидающие вас:"]).to_string());
                 lines.extend(goal_qs.into_iter().map(|g| format!("  [goal:{}] {}: {}", g.id, g.title, g.needs_user_question.as_deref().unwrap_or(""))));
             }
         }
@@ -3983,15 +3846,34 @@ impl TuiApp {
         }
     }
 
-    fn cmd_history(&mut self, rest: &str) {
-        let limit = rest.parse::<usize>().unwrap_or(20).clamp(1, 100);
-        match self.read_tail_events(&self.session_id, limit) {
-            Ok(events) if !events.is_empty() => self.push_system(events.into_iter().map(|e| {
-                let snippet: String = e.payload.str_or(&["final_text", "summary", "name"], "").replace('\n', " ").chars().take(100).collect();
-                format!("  #{} [{}] {snippet}", e.seq, e.kind)
-            }).collect::<Vec<_>>().join("\n")),
-            Ok(_) => self.push_system(self.locale.t("No persisted events in current session yet.", "当前会话暂无已持久化事件。")),
-            Err(e) => self.push_err_t("history error", "读取历史事件失败", e),
+    /// Runs a command that Core defines for every client.
+    fn cmd_shared(&mut self, cmd: &str, rest: &str) {
+        let stored = matches!(self.store.get_session(&self.session_id), Ok(Some(_)));
+        let result = crate::slash_commands::execute_in(
+            TERMINAL, &self.store, &self.suite, stored.then_some(self.session_id.as_str()), &format!("{cmd} {rest}"), Some(self.locale.code()),
+        );
+        let result = match result {
+            Ok(value) => value,
+            Err((_, detail)) => return self.push_error(detail),
+        };
+        let text = |key: &str| result[key].as_str().unwrap_or_default().to_owned();
+        match result["kind"].as_str() {
+            Some("prompt") => self.start_turn(text("prompt")),
+            Some("error") => self.push_error(text("output")),
+            Some("action") if result["action"] == "open_conversation" => match self.store.get_session(&text("argument")) {
+                Ok(Some(copy)) => match self.restore_session(&copy, true, true) {
+                    Ok(()) => self.push_system(text("output")),
+                    Err(message) => self.push_error(message),
+                },
+                Ok(None) => self.push_error(self.locale.format_session_not_found(&text("argument"))),
+                Err(error) => self.push_error(error.to_string()),
+            },
+            _ => {
+                if let Ok(Some(saved)) = self.store.get_session(&self.session_id) {
+                    self.session_title = Some(saved.title).filter(|title| !title.trim().is_empty());
+                }
+                self.push_system(text("output"));
+            }
         }
     }
 
@@ -4003,11 +3885,22 @@ impl TuiApp {
         let usage_line = self.last_usage.as_ref().zip(route)
             .map(|(u, route)| self.locale.format_context_usage_line(route, u))
             .unwrap_or_else(|| self.locale.t("Context: n/a", "上下文：暂无数据").to_string());
-        self.push_system(self.locale.format_status_overview(
+        let mut overview = self.locale.format_status_overview(
             &self.session_id, route, self.permission_profile, self.current_plan_mode(),
             &expert, self.running, self.active_background_count(), undo_d, redo_d,
             self.pending_attachments.len(), &usage_line,
-        ));
+        );
+        let mut add = |label: &str, value: &str| overview.push_str(&format!("\n{label}: {value}"));
+        add(self.locale.pick(["Folder", "目录", "目錄", "フォルダー", "폴더", "Ordner", "Carpeta", "Dossier", "Папка"]), &self.workspace.display().to_string());
+        if let Some(route) = route {
+            add(self.locale.pick(["Endpoint", "接口地址", "介面位址", "エンドポイント", "엔드포인트", "Endpunkt", "Punto de acceso", "Point d'accès", "Адрес API"]), &route.endpoint);
+        }
+        add(self.locale.pick(["Database", "数据库", "資料庫", "データベース", "데이터베이스", "Datenbank", "Base de datos", "Base de données", "База данных"]), &self.db_path.display().to_string());
+        if let Some(rules) = crate::slash_commands::project_instruction_line(self.locale, &self.workspace, ": ") {
+            overview.push('\n');
+            overview.push_str(&rules);
+        }
+        self.push_system(overview);
     }
 
     fn spawn_side_question_request(&self, ticket: String, question: String) {
@@ -4025,7 +3918,7 @@ impl TuiApp {
         let trimmed = rest.trim();
         if !self.interactive {
             if trimmed.is_empty() {
-                println!("{}", sanitize_display_text(slash_command_description("/btw", self.locale)));
+                self.push_usage("/btw");
                 return;
             }
             let out = crate::continuity::side_question(&self.store, &self.session_id, trimmed, Some(self.locale.code()))
@@ -4166,26 +4059,15 @@ impl TuiApp {
         }
     }
 
-    fn cmd_list_rooms(&mut self) {
-        match self.suite.list_records::<AgentRoom>("agent_room") {
-            Ok(list) if !list.is_empty() => self.push_system(list.into_iter().map(|r| format!("  {} — {}", r.id, r.name)).collect::<Vec<_>>().join("\n")),
-            Ok(_) => self.push_system(self.locale.t("No agent rooms found.", "暂无多智能体协作房间。")),
-            Err(e) => self.push_err_t("room list error", "获取协作房间失败", e),
-        }
-    }
-
-    fn cmd_room(&mut self, rest: &str) {
-        if rest.is_empty() || rest == "list" {
-            return self.cmd_list_rooms();
-        }
-        let usage = || self.locale.t("Usage: /room <room-id> [@recipient] <message>", "用法：/room <房间ID> [@接收者] <消息>");
+    fn cmd_rooms(&mut self, rest: &str) {
+        if rest.is_empty() || rest == "list" { return self.cmd_shared("/rooms", ""); }
         let mut parts = rest.splitn(2, char::is_whitespace);
         let (room_id, tail) = (parts.next().unwrap_or("").trim(), parts.next().unwrap_or("").trim());
-        if room_id.is_empty() || tail.is_empty() { return self.push_error(usage()); }
+        if room_id.is_empty() || tail.is_empty() { return self.push_usage("/rooms"); }
         let (recipient, message) = if let Some(after_at) = tail.strip_prefix('@') {
             let mut rparts = after_at.splitn(2, char::is_whitespace);
             let (rec, msg) = (rparts.next().unwrap_or("").trim(), rparts.next().unwrap_or("").trim());
-            if rec.is_empty() || msg.is_empty() { return self.push_error(usage()); }
+            if rec.is_empty() || msg.is_empty() { return self.push_usage("/rooms"); }
             (Some(rec), msg)
         } else {
             (None, tail)
@@ -4194,7 +4076,11 @@ impl TuiApp {
         if self.interactive {
             let (suite, caller, policy, tx) = (Arc::clone(&self.suite), Arc::clone(&self.raw_caller), self.base_policy.clone(), self.worker_tx.clone());
             let (rid, msg, rec) = (room_id.to_string(), message.to_string(), recipient.map(ToString::to_string));
-            self.push_system(format!("Sending message to room {room_id} in background..."));
+            self.push_system(self.locale.fmt([
+                "Message sent to room {0}. The replies will appear here.", "已发送到房间 {0}，回复会显示在这里。", "已傳送到房間 {0}，回覆會顯示在這裡。",
+                "ルーム {0} に送信しました。返信はここに表示されます。", "방 {0}에 보냈습니다. 답변은 여기에 표시됩니다.", "An Raum {0} gesendet. Die Antworten erscheinen hier.",
+                "Mensaje enviado a la sala {0}. Las respuestas aparecerán aquí.", "Message envoyé au salon {0}. Les réponses s'afficheront ici.", "Сообщение отправлено в комнату {0}. Ответы появятся здесь.",
+            ], &[("{0}", room_id)]));
             thread::spawn(move || match RoomRuntime::send_message_to(&suite, caller, route, policy, &rid, &msg, rec.as_deref()) {
                 Ok(replies) => for r in replies {
                     let _ = tx.send(WorkerMsg::AssistantEntry {
@@ -4218,12 +4104,15 @@ impl TuiApp {
     // Fullscreen Viewport Rendering & Input Handling
     // ========================================================================
 
-    fn slash_menu_candidates(&self) -> Vec<&'static str> {
+    fn slash_menu_candidates(&self) -> Vec<&'static SlashCommand> {
         if self.active_modal.is_some() || self.slash_menu_dismissed { return Vec::new(); }
         let buf = self.composer.buffer.as_str();
         if !buf.starts_with('/') || buf.starts_with("//") || buf.contains(char::is_whitespace) { return Vec::new(); }
         let lower = buf.to_ascii_lowercase();
-        slash_commands().filter(|cmd| cmd.starts_with(&lower)).collect()
+        // A command that another name opens comes after those that match by name.
+        let (mut named, renamed): (Vec<_>, Vec<_>) = slash_commands(TERMINAL).filter(|c| c.starts_with(&lower)).partition(|c| c.name.starts_with(&lower));
+        named.extend(renamed);
+        named
     }
 
     fn build_slash_menu_lines(&self, cols: usize, max_rows: usize) -> Vec<String> {
@@ -4237,10 +4126,9 @@ impl TuiApp {
         let inner_w = box_w.saturating_sub(4);
         let cmd_col_w = if inner_w < 54 { 12usize } else { 15usize };
         let mut rows: Vec<String> = candidates[scroll..end].iter().enumerate().map(|(offset, cmd)| {
-            let desc = slash_command_description(cmd, self.locale);
-            let pad = cmd_col_w.saturating_sub(cmd.len()).max(1);
-            let clipped = truncate_with_ellipsis(desc, inner_w.saturating_sub(2 + cmd.len() + pad));
-            let label = format!("{cmd}{}", " ".repeat(pad));
+            let pad = cmd_col_w.saturating_sub(cmd.name.len()).max(1);
+            let clipped = truncate_with_ellipsis(self.locale.pick(cmd.text), inner_w.saturating_sub(2 + cmd.name.len() + pad));
+            let label = format!("{}{}", cmd.name, " ".repeat(pad));
             render_selectable_row(scroll + offset == selected, "\x1b[48;5;237m", "\x1b[36m› ", "  ", &label, &clipped, "\x1b[38;5;250m", "\x1b[2m", inner_w)
         }).collect();
         if total > max_visible { rows.push(format!("\x1b[2m  … {}-{end} / {total}\x1b[0m", scroll + 1)); }
@@ -5119,11 +5007,16 @@ impl TuiApp {
                 match picker.kind {
                     PickerKind::Model => { self.cmd_model(&chosen.value); if self.interactive { self.open_thinking_picker(Some(&chosen.label)); } }
                     PickerKind::Thinking => self.cmd_thinking(&chosen.value),
-                    PickerKind::Permission => self.cmd_allow(&chosen.value),
-                    PickerKind::Expert => self.cmd_agent(&chosen.value),
+                    PickerKind::Permission => self.cmd_permissions(&chosen.value),
+                    PickerKind::Expert => self.cmd_experts(&chosen.value),
                     PickerKind::Session => if chosen.value == "__new__" { self.execute_slash_command("/new", ""); } else { self.cmd_resume(&chosen.value); }
                     PickerKind::Language => self.cmd_lang(&chosen.value),
                     PickerKind::Command => self.choose_command(&chosen.value),
+                    PickerKind::History => {
+                        self.composer.buffer = chosen.value;
+                        self.composer.cursor = self.composer.buffer.len();
+                        self.reset_slash_menu();
+                    }
                 }
                 self.advance_modal_queue();
                 return;
@@ -5279,6 +5172,7 @@ impl TuiApp {
                         }
                     } else {
                         self.last_ctrl_c_while_running = None;
+                        if let Some(cancel) = &self.user_shell { cancel.store(true, Ordering::SeqCst); return; }
                         if !self.composer.buffer.is_empty() { self.composer.clear(); self.reset_slash_menu(); }
                         else if self.exit_armed.is_some_and(|at| at.elapsed() <= Duration::from_secs(2)) { self.should_exit = true; }
                         else {
@@ -5314,6 +5208,7 @@ impl TuiApp {
                 KeyCode::Char('t' | 'T') => { self.verbose_tools = !self.verbose_tools; self.entry_render_cache.clear(); return; }
                 KeyCode::Char('l' | 'L') => { self.clear_transcript(); return; }
                 KeyCode::Char('o' | 'O') => { self.cmd_resume(""); return; }
+                KeyCode::Char('r' | 'R') => { self.open_history_picker(); return; }
                 KeyCode::End => { self.scroll_offset = 0; self.auto_follow = true; return; }
                 _ => {}
             }
@@ -5327,7 +5222,20 @@ impl TuiApp {
                 if slash_menu_open { self.slash_menu_dismissed = true; self.slash_menu_selected = 0; }
                 else if self.running {
                     self.stop_current_turn();
-                } else { self.composer.clear(); }
+                } else if let Some(cancel) = &self.user_shell {
+                    cancel.store(true, Ordering::SeqCst);
+                } else if !self.composer.buffer.is_empty() {
+                    self.composer.clear();
+                } else if self.edit_armed.take().is_some_and(|at| at.elapsed() <= Duration::from_secs(1)) {
+                    self.execute_slash_command("/edit", "");
+                } else if !self.first_turn {
+                    self.edit_armed = Some(Instant::now());
+                    self.completion_hint = Some(self.locale.pick([
+                        "Press Esc again to edit your last message", "再按一次 Esc 编辑上一条消息", "再按一次 Esc 編輯上一則訊息", "もう一度 Esc で直前のメッセージを編集",
+                        "Esc를 다시 누르면 마지막 메시지 편집", "Esc erneut drücken, um die letzte Nachricht zu bearbeiten", "Pulsa Esc otra vez para editar tu último mensaje",
+                        "Appuyez encore sur Échap pour modifier le dernier message", "Нажмите Esc ещё раз, чтобы изменить последнее сообщение",
+                    ]).to_owned());
+                }
             }
             KeyCode::PageUp => self.scroll_transcript_up(12),
             KeyCode::PageDown => self.scroll_transcript_down(12),
@@ -5338,13 +5246,13 @@ impl TuiApp {
             KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) && !slash_menu_open => self.jump_to_adjacent_turn(true),
             KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) && !slash_menu_open => self.jump_to_adjacent_turn(false),
             KeyCode::Up => if slash_menu_open { self.slash_menu_selected = cycle_index(self.slash_menu_selected, slash_candidates.len(), false); }
-                else if !self.composer.move_up() { self.composer.history_up(); },
+                else if !self.composer.move_up() { self.load_prompt_history(); self.composer.history_up(); },
             KeyCode::Down => if slash_menu_open { self.slash_menu_selected = cycle_index(self.slash_menu_selected, slash_candidates.len(), true); }
                 else if !self.composer.move_down() { self.composer.history_down(); },
             KeyCode::Backspace => { self.composer.backspace(); self.reset_slash_menu(); }
             KeyCode::Delete => { self.composer.delete(); self.reset_slash_menu(); }
             KeyCode::Tab => if slash_menu_open {
-                let chosen = slash_candidates[self.slash_menu_selected.min(slash_candidates.len() - 1)];
+                let chosen = slash_candidates[self.slash_menu_selected.min(slash_candidates.len() - 1)].name;
                 self.composer.buffer = format!("{chosen} ");
                 self.composer.cursor = self.composer.buffer.len();
                 self.slash_menu_selected = 0;
@@ -5358,15 +5266,14 @@ impl TuiApp {
             }
             KeyCode::Enter => {
                 if let Some((from, latest, _)) = self.editing_turn.as_ref() {
-                    if self.composer.buffer.trim() == "/cancel-edit" { self.cancel_message_edit(); return; }
                     if !self.composer.buffer.trim().is_empty() { self.submit_turn(self.composer.buffer.clone(), Some((*from, *latest))); }
                     return;
                 }
                 if slash_menu_open {
-                    let chosen = slash_candidates[self.slash_menu_selected.min(slash_candidates.len() - 1)].to_string();
+                    let chosen = slash_candidates[self.slash_menu_selected.min(slash_candidates.len() - 1)].name;
                     self.composer.clear();
                     self.reset_slash_menu();
-                    self.execute_input(&chosen);
+                    self.execute_input(chosen);
                 } else if self.composer.buffer[..self.composer.cursor].ends_with('\\') {
                     self.composer.backspace();
                     self.composer.insert_char('\n');
@@ -5576,6 +5483,7 @@ fn launch_route(
 pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch: TuiLaunchOptions) -> Result<u8, String> {
     let saved_locale = store.get_kv("tui_locale").ok().flatten().and_then(|v| v.as_str().map(ToOwned::to_owned));
     let locale = TuiLocale::from_env_or_override(launch.lang.as_deref(), saved_locale.as_deref());
+    crate::continuity::finish_interrupted_turns(&store);
     let git_root = detect_git_root(workspace);
     let (session_id, first_turn, resumed_session) = if let Some(sid) = launch.session_id.clone() {
         let sess = store.get_session(&sid).map_err(|e| e.to_string())?;
@@ -5743,7 +5651,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         active_turn_session_id, first_turn, pin_new_model: model.is_some(), cancel,
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, authorized_queue_head: None, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
-        transcript: Vec::new(), entry_render_cache: Vec::new(), light_terminal: false, live_markdown: LiveMarkdown::default(), user_starts: Vec::new(), last_turn: None, exit_armed: None, stream_shown: 0, stream_carry: 0.0, stream_tick: Instant::now(), stream_arrived: Instant::now(), streaming_text: String::new(), streaming_reasoning: String::new(),
+        transcript: Vec::new(), entry_render_cache: Vec::new(), light_terminal: false, live_markdown: LiveMarkdown::default(), user_starts: Vec::new(), last_turn: None, exit_armed: None, edit_armed: None, history_loaded: false, user_shell: None, focused: true, stream_shown: 0, stream_carry: 0.0, stream_tick: Instant::now(), stream_arrived: Instant::now(), streaming_text: String::new(), streaming_reasoning: String::new(),
         scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_experts_count: initial_experts_count, cached_bg_jobs_count: 0, last_frame_rows: Vec::new(), last_frame_size: (0, 0),
         last_cursor_pos: None,
         pending_subagent_wakeup: false, composer: ComposerState::default(),
@@ -5888,6 +5796,7 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
         let any_active = app.running
             || app.has_running_subagents()
             || app.compacting.load(Ordering::Relaxed)
+            || app.user_shell.is_some()
             || matches!(app.active_modal, Some(ActiveModal::SideQuestion(ref m)) if m.asking);
         if any_active && last_tick.elapsed() >= Duration::from_millis(100) {
             app.spinner_idx = app.spinner_idx.wrapping_add(1);
@@ -5934,7 +5843,8 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
                     },
                     Ok(Event::Paste(text)) => { app.handle_paste(&text); dirty = true; immediate_redraw = true; }
                     Ok(Event::Resize(_, _)) => { dirty = true; immediate_redraw = true; }
-                    Ok(_) => {}
+                    Ok(Event::FocusGained) => app.focused = true,
+                    Ok(Event::FocusLost) => app.focused = false,
                     Err(_) => { app.should_exit = true; break; }
                 }
                 drained += 1;
@@ -6600,6 +6510,12 @@ fn reconstruct_session_transcript(
         {
             push_entry(&mut entries, TranscriptKind::Error, "ERR", clip_restore_body(err));
         }
+        if let Some(reason) = tail_events.iter().rev()
+            .find(|ev| matches!(ev.kind.as_str(), "chat_user" | "user_message" | "turn_completed" | "chat_assistant"))
+            .and_then(|ev| ev.payload["stop_reason"].as_str())
+        {
+            push_entry(&mut entries, TranscriptKind::System, "", incomplete_turn_notice(reason, Some(locale.code())).into());
+        }
     } else {
         // Reuse the same turn merging, stable call order and cancellation
         // metadata as Web and native history. A rewind can intentionally
@@ -6698,7 +6614,8 @@ pub(crate) fn session_message_count(store: &Store, sid: &str) -> usize {
 }
 
 pub(crate) fn pick_best_resume_session(store: &Store, workspace: &Path, git_root: Option<&Path>) -> Option<Session> {
-    let list = store.list_root_sessions(200).ok()?;
+    let mut list = store.list_root_sessions(200).ok()?;
+    list.retain(|s| !crate::web_api::session_is_archived(store, s));
     let ws_canon = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let root_canon = git_root.map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.to_path_buf()));
     let canon_ws = |s: &Session| -> Option<PathBuf> {
@@ -6816,26 +6733,6 @@ fn print_context_usage_footer(route: &ModelRouteConfig, latest_usage: &TokenUsag
         .and_then(|o| o.flush());
 }
 
-fn format_redacted_tui_config(
-    cfg: &AppliedConfig, route: &ModelRouteConfig, profile: PermissionProfile, workspace: &Path, db_path: &Path,
-) -> String {
-    let connections: Vec<Value> = cfg.llm.connections.iter().map(|c| json!({
-        "id": c.id, "endpoint": c.endpoint, "protocol": c.protocol,
-        "has_api_key": connection_has_api_key(c),
-        "models": c.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()
-    })).collect();
-    serde_json::to_string_pretty(&json!({
-        "workspace": workspace.display().to_string(), "db_path": db_path.display().to_string(),
-        "permission_profile": profile.as_canonical_str(),
-        "active_route": {
-            "connection_id": route.connection_id, "model": route.model, "protocol": route.protocol.as_str(),
-            "endpoint": route.endpoint, "context_window": route.context_window,
-            "reasoning_effort": route.reasoning_effort, "has_api_key": !route.api_key.is_empty()
-        },
-        "network_policy": cfg.network_policy, "max_iterations": cfg.max_iterations, "connections": connections
-    })).unwrap_or_else(|_| "{}".into())
-}
-
 fn compact_outcome_notice(res: Result<Value, String>, locale: TuiLocale) -> (bool, String) {
     match res {
         Ok(val) if val["compacted"] == false => (false, locale.pick([
@@ -6874,6 +6771,21 @@ pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'stat
             "ステップ数の上限に達したため、タスクは未完了です。", "단계 한도에 도달해 작업이 완료되지 않았습니다.",
             "Das Schrittlimit wurde vor Abschluss erreicht.", "Se alcanzó el límite de pasos antes de terminar.",
             "La limite d’étapes a été atteinte avant la fin.", "Достигнут предел шагов. Задача не завершена.",
+        ]),
+        "empty_reply" => locale.pick([
+            "The model returned an empty reply. Try again or choose another model.", "模型返回了空回复。请重试，或换一个模型。",
+            "模型傳回了空回覆。請重試，或換一個模型。", "モデルの返答が空でした。再試行するか、別のモデルを選んでください。",
+            "모델이 빈 응답을 반환했습니다. 다시 시도하거나 다른 모델을 선택하세요.",
+            "Das Modell hat eine leere Antwort geliefert. Versuche es erneut oder wähle ein anderes Modell.",
+            "El modelo devolvió una respuesta vacía. Vuelve a intentarlo o elige otro modelo.",
+            "Le modèle a renvoyé une réponse vide. Réessayez ou choisissez un autre modèle.",
+            "Модель вернула пустой ответ. Повторите попытку или выберите другую модель.",
+        ]),
+        "interrupted" => locale.pick([
+            "Nola closed before this reply was finished.", "Nola 在回复完成前关闭了。", "Nola 在回覆完成前關閉了。",
+            "返答が終わる前に Nola が終了しました。", "답변이 끝나기 전에 Nola가 종료되었습니다.",
+            "Nola wurde beendet, bevor diese Antwort fertig war.", "Nola se cerró antes de terminar esta respuesta.",
+            "Nola s’est fermé avant la fin de cette réponse.", "Nola закрылась до завершения этого ответа.",
         ]),
         "no_progress" => locale.pick([
             "Repeated tool calls made no progress. The task stopped.", "工具重复调用后仍无进展，任务已停止。", "工具重複呼叫後仍無進展，任務已停止。",

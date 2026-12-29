@@ -50,7 +50,12 @@ pub(crate) fn parse_mcp_record(
     ] {
         merged.remove(key);
     }
-    parse_mcp_fields(merged, id, name).map_err(|e| ("invalid_argument", e))
+    let row = parse_mcp_fields(merged, id, name).map_err(|e| ("invalid_argument", e))?;
+    let given = |field: &Option<String>| field.as_deref().is_some_and(|text| !text.trim().is_empty());
+    if !given(&row.config.command) && !given(&row.config.url) {
+        return Err(("invalid_argument", "an MCP server needs a command or an address".into()));
+    }
+    Ok(row)
 }
 
 pub(crate) fn mcp_snapshot(row: &McpRecord) -> Value {

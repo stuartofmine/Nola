@@ -494,7 +494,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                         tool_calls.push(ModelToolCall {
                             call_id,
                             name,
-                            arguments: parse_tool_arguments(raw_args)?,
+                            arguments: parse_tool_arguments(raw_args),
                         });
                     }
                 }

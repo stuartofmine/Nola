@@ -335,7 +335,7 @@
     <string name="settings_generating">生成中...</string>
     <string name="settings_client_uuid_copied">客户端 UUID 已复制</string>
     <string name="notifications_title">通知中心</string>
-    <string name="scheduled_title">自动化与计划</string>
+    <string name="scheduled_title">自动化中心</string>
     <string name="scheduled_channel_desc">本地定时动作的执行结果</string>
     <string name="scheduled_notification_completed">定时动作已完成</string>
     <string name="scheduled_notification_failed">定时动作失败</string>
@@ -797,8 +797,6 @@
     <string name="chat_task_return_parent">返回父会话</string>
 
     <!-- Current prototype: Today, expert presentation and external message actions. -->
-    <string name="expert_color_action">颜色</string>
-    <string name="expert_color_title">配置 %1$s · 气泡颜色</string>
     <string name="expert_color_red">红</string>
     <string name="expert_color_orange">橙</string>
     <string name="expert_color_yellow">黄</string>
@@ -807,7 +805,6 @@
     <string name="expert_color_blue">蓝</string>
     <string name="expert_color_purple">紫</string>
     <string name="expert_color_pink">粉</string>
-    <string name="expert_color_save_failed">无法保存颜色，当前选择已保留。</string>
     <string name="chat_copy_manually">请选择并复制文本</string>
     <string name="chat_edit_resend">编辑重发</string>
     <string name="chat_edit_text">消息</string>

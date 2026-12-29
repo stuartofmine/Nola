@@ -212,27 +212,46 @@ pub(super) fn handle_run_subcommand(
         return execute_agent_turn(store, suite, db_path, workspace, home, opts, &prompt, Some(overrides));
     }
 
-    let prompt = if let Some(p) = &opts.prompt {
-        p.clone()
-    } else if !rest.is_empty() {
-        rest.join(" ")
-    } else if !io::stdin().is_terminal() {
-        const MAX_STDIN_PROMPT_BYTES: u64 = 4 * 1024 * 1024;
-        let mut buf = String::new();
-        io::stdin()
-            .take(MAX_STDIN_PROMPT_BYTES + 1)
-            .read_to_string(&mut buf)
-            .map_err(|e| format!("failed to read stdin: {e}"))?;
-        if buf.len() as u64 > MAX_STDIN_PROMPT_BYTES {
-            return Err(format!("stdin prompt exceeds {} MiB limit", MAX_STDIN_PROMPT_BYTES / (1024 * 1024)));
-        }
-        if buf.trim().is_empty() { return Err("no prompt provided for `nola run`".into()); }
-        buf
+    // `-` names the standard input, on its own or next to an instruction.
+    let words: Vec<&str> = rest.iter().map(String::as_str).filter(|word| *word != "-").collect();
+    let wait = words.len() < rest.len();
+    let typed = opts.prompt.clone().unwrap_or_else(|| words.join(" "));
+    let prompt = if typed.trim().is_empty() {
+        if io::stdin().is_terminal() { return Err("no prompt provided for `nola run`".into()); }
+        let input = read_piped_input()?;
+        if input.trim().is_empty() { return Err("no prompt provided for `nola run`".into()); }
+        input
     } else {
-        return Err("no prompt provided for `nola run`".into());
+        let input = if wait || piped_input_is_ready() { read_piped_input()? } else { String::new() };
+        if input.trim().is_empty() { typed } else { format!("{typed}\n\n<stdin>\n{}\n</stdin>", input.trim_end()) }
     };
     execute_agent_turn(store, suite, db_path, workspace, home, opts, &prompt, None)
 }
+
+fn read_piped_input() -> Result<String, String> {
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+    let mut raw = Vec::new();
+    io::stdin().take(MAX_BYTES + 1).read_to_end(&mut raw).map_err(|e| format!("failed to read stdin: {e}"))?;
+    if raw.len() as u64 > MAX_BYTES { return Err(format!("stdin exceeds {} MiB limit", MAX_BYTES / (1024 * 1024))); }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// Whether text was piped in next to an instruction, as in `git diff | nola run "explain"`.
+///
+/// Programs often start Nola with a pipe that they never write to or close, so
+/// this waits only briefly. `-` waits for as long as it takes.
+#[cfg(unix)]
+fn piped_input_is_ready() -> bool {
+    use std::os::{fd::AsRawFd, unix::fs::FileTypeExt};
+    let fd = io::stdin().as_raw_fd();
+    let piped = fs::metadata("/dev/stdin").is_ok_and(|m| m.is_file() || m.file_type().is_fifo());
+    let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: `poll` is one valid descriptor entry for the duration of the call.
+    piped && unsafe { libc::poll(&mut poll, 1, 1_000) } > 0
+}
+
+#[cfg(not(unix))]
+fn piped_input_is_ready() -> bool { false }
 
 pub(super) fn resolve_effective_network_allowed(
     opts: &CliOptions, cfg: &AppliedConfig, sec_policy: &crate::security_policy::SecurityPolicySnapshot,
@@ -385,9 +404,11 @@ pub(super) fn execute_agent_turn(
     let mut http_caller = crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
         .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
         .with_fallbacks(fallbacks.clone());
-    if !opts.json_mode && !opts.host_request_stdin && io::stderr().is_terminal() {
+    if !opts.json_mode && !opts.host_request_stdin {
         let retry_locale = crate::tui::tool_locale(opts.lang.as_deref());
-        http_caller = http_caller.with_retry_notice(move |notice| eprintln!("\x1b[2m↻ {}\x1b[0m", notice.display_message(retry_locale)));
+        http_caller = http_caller.with_retry_notice(move |notice| {
+            eprintln!("{}", crate::tui::reply_printer::for_stderr(&format!("\x1b[2m↻ {}\x1b[0m", notice.display_message(retry_locale))));
+        });
     }
     let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
     let has_plan_mode_component = overrides.as_ref().is_some_and(|ov| ov.context_components.iter().any(|c| {
@@ -399,6 +420,7 @@ pub(super) fn execute_agent_turn(
     if effective_plan_mode {
         policy = policy.with_plan_mode(true);
     }
+    policy.read_only = opts.read_only;
 
     let active_toolsets = crate::runtime_state::load_conversation_control_state(store, &effective_session_id).active_toolset_ids;
     let mut registry = if opts.no_tools {
@@ -618,7 +640,7 @@ pub(super) fn execute_agent_turn(
         || opts.profile.as_deref().is_some_and(|name| PermissionProfile::parse(name).is_none())
     );
     let mut printer = crate::tui::reply_printer::ReplyPrinter::new();
-    let formatted = printer.is_formatted();
+    let shown = printer.shows_reply();
     let mut rows = (!json_mode).then(|| crate::tui::reply_printer::ToolRows::new(crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None), workspace)).flatten();
     let res = engine.run_with_model_selection(&ctx, &effective_prompt, input.media, run_cfg, None, pin_new_model, |ev| {
         if json_mode {
@@ -664,20 +686,28 @@ pub(super) fn execute_agent_turn(
     });
     printer.finish();
     drop(rows);
-    let res = res.map_err(|e| e.user_friendly_message())?;
+    let res = res.map_err(|e| {
+        let message = e.user_friendly_message();
+        let _ = store.append_event(&effective_session_id, "turn_failed", json!({
+            "type": "turn_failed", "session_id": effective_session_id, "error": message,
+        }), nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE);
+        message
+    })?;
 
     ctx.pty.close_all();
     ctx.shell.close_for_conversation(&ctx.session_id);
     if let Some(ref out_path) = opts.output_file { write_turn_output_file(out_path, &res.final_text)?; }
-    if res.cancelled {
-        if !json_mode && !formatted && !res.final_text.is_empty() && !res.final_text.ends_with('\n') { println!(); }
-        return Ok(130);
+    if !json_mode && !res.final_text.is_empty() {
+        let text = if shown { "" } else { &res.final_text };
+        let end = if res.final_text.ends_with('\n') || printer.is_formatted() { "" } else { "\n" };
+        let mut out = io::stdout().lock();
+        let _ = write!(out, "{text}{end}").and_then(|()| out.flush());
     }
+    if res.cancelled { return Ok(130); }
     if let Some(reason) = res.stop_reason.as_deref() {
         eprintln!("{}", crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));
         return Ok(1);
     }
-    if !json_mode && !formatted && !res.final_text.ends_with('\n') { println!(); }
     Ok(0)
 }
 

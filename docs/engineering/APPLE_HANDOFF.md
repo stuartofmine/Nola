@@ -10,6 +10,8 @@
 - `shared/apple/Presentation/AppleGeneratedExternalAgents.swift`、`AppleGeneratedConceptIcons.swift`（生成的文件，确认已加入各 target）
 - `apps/macos/Features/Chat/MacWorkspaceModel.swift`、`apps/macos/Services/MacCanonicalConversationRepository.swift`
 - `apps/macos/Services/MacAssistantPreferences.swift`、`apps/macos/App/NolaMacApp.swift`、`apps/macos/UI/MacModelCenterView.swift`
+- `shared/apple/Presentation/AppleIdentityColor.swift`、`AppleBotIdentity.swift`、`AppleAgentRoomsView.swift`，`shared/apple/Protocol/AppleAgentRoom.swift`、`AppleAgentRoomService.swift`（颜色改由 Core 提供）
+- `apps/ios/UI/DataSourcesView.swift`、`ScheduledActionsView.swift`、`SettingsView.swift`、`Chat/IOSAgentRoomsView.swift`（标题栏和选色）
 - `apps/ios/UI/ChatConversationsSheet.swift`、`apps/ios/UI/IOSWorkspaceReadFacts.swift`、`apps/ios/LLM/WebAgentProvider.swift`、`apps/ios/Services/ConversationStore.swift`
 
 合并时，iOS 的参数页、会话参数读取、工作台布局和 Mac 的上下文摘要都保留了 `cab949bd` 的写法，只换上了语义颜色、共用图标和圆角变量。
@@ -51,9 +53,58 @@ Codex、Claude Code 等 10 种智能体的名称、别名和颜色只写在 `cra
 
 错误、警告、成功不再用系统的 `.red`、`.orange`、`.green`：iOS 用 `DesignTokens.dangerColor` 等，Mac 用 `MacDesignColor.danger` 等，两端共用的文件用 `Color("NolaDanger")` 等。iOS 的圆角改用 `DesignTokens.radius_*`，原来零散的 7、9、11、13、14 归到了最近一级。请浏览一遍 iOS 工作台、Bot、模型和通知页，确认嵌套卡片的圆角合适。
 
+### Bot 和专家的颜色
+
+颜色由 Core 保存并给出，共 8 种，定义在 `crates/nola-types/src/identity_color.rs`。没选过颜色的 Bot 或专家，由 Core 按 ID 固定分配一种，所以各端看到的一样。
+
+- Core 只给颜色名，字段都叫 `color`：Bot、专家、专家模板和会话成员都有。用 `AppleIdentityColor(core:)` 取色值，不要在端上另算。色值写在 `shared/design-tokens/tokens.json` 的 `identityColor`，由 `scripts/generate_design_tokens.py` 生成 `AppleIdentityColor.swift`。
+- 修改颜色时把 `color` 传给 Core。原来存在本机的专家颜色不再读取，也不迁移，用户需要重新选一次。
+- 选色控件只有一个：`AppleAgentRoomsView.swift` 里的 `AppleIdentityColorPicker`，Mac 和 iPhone 的 Bot、专家编辑页都用它。
+- `AppleExpertAppearance.swift` 改名为 `AppleBotIdentity.swift`，删除了 `IOSExpertPresentation.swift`。
+
+### iPhone 的标题栏
+
+“新建”统一放在导航栏右侧，页面里不再重复放按钮。没有内容时，自动化页只在页面中间显示带文字的按钮。
+
+- 自动化：`ScheduledActionsView.swift`，标识 `scheduled.create`。
+- 数据源：`DataSourcesView.swift`，标识 `data.center.add`，在刷新按钮旁边。
+- 页面名称和 Mac 一致：“自动化中心”和“专家”。
+
 ### 列表顺序
 
 Bot、专家、数据源、自动化、消息渠道、技能和插件由 Core 按创建先后排列，新的在前。编辑或开关一项不会移动它。端上不要再按更新时间排序。
+
+### 新的会话命令
+
+`/review`、`/init`、`/fork`、`/rename`、`/archive` 由 Core 执行，菜单在生成的 `CoreComposerCatalog.swift` 里。`/fork` 返回动作 `open_conversation`，`argument` 是新会话的 ID：
+
+- Mac 在 `MacConversationCanvas.swift` 里打开副本，iOS 在 `ChatView.swift` 里发送 `.nolaOpenChatTab`。
+- 在远程电脑的会话里运行时，两端只显示结果文字，不自动打开副本。
+
+### 命令合并
+
+命令只在 `crates/nola-types/src/commands.rs` 定义一次，`CoreComposerCatalog.swift` 由它生成，不要手改。重复的命令已合并，旧名字输入后仍然有效，但枚举里没有了：
+
+| 删除的枚举值 | 改用 |
+| --- | --- |
+| `.command` | `.help` |
+| `.clear` | `.new` |
+| `.config` | `.status` |
+| `.allow` | `.permissions` |
+| `.agent` | `.experts` |
+| `.goals` | `.goal` |
+| `.jobs` | `.tasks` |
+| `.history` | 已删除 |
+
+- 是否由 Core 执行、回复期间能否使用、参数提示都来自生成的 `metadata`，不再手写。
+- 菜单里选中命令：参数写成 `<…>` 的先填入输入框，其余直接执行，Tab 总是填入。
+- Mac 上 `/help` 打开命令菜单，iPhone 上显示文字列表。iPhone 的命令菜单仍然关闭。
+- 输入框里已有文字时点 `/` 按钮，菜单只列能带参数的命令，选中后把命令放到文字前面，原文不丢。
+- 命令的图标在 `ExpertMention.swift` 的 `symbol(for:)`。增加命令后这里会编译报错，补上图标即可。
+
+### 提前结束的回复
+
+Core 新增两种 `stop_reason`：`empty_reply`（模型没有返回内容）和 `interrupted`（Nola 在回复完成前退出）。Apple 端目前显示通用的“未完成”。Web 的文案在 `apps/web/frontend/src/lib/locales/chatPage.ts`，需要时可以照搬。
 
 ## 在界面上核对
 
@@ -64,7 +115,11 @@ macOS：
 1. 右键会话可以归档和取消归档。Web 上置顶、归档后，Mac 侧栏跟着变。
 2. 会话在 Mac 上打开时，用 Web 改它的模型、智能体和权限。Mac 显示新值，之后在 Mac 上再改设置、发消息都不报错。
 3. 设置页打开时，用 Web 改外部智能体的默认模型，Mac 跟着变。
-4. 在技能、Bot 和专家列表里开关或编辑一项，这一行留在原位。
+4. 输入 `/fork`，副本自动打开。`/rename` 和 `/archive` 之后侧栏立即更新。
+5. 在技能、Bot 和专家列表里开关或编辑一项，这一行留在原位。
+6. 输入 `/allow`，菜单显示 `/permissions`；按 Enter 打开权限面板。输入 `/help` 后菜单打开，继续打字可以筛选。
+7. 先写一段文字，再点 `/` 按钮选 `/rename`，输入框变成“/rename 加原来的文字”。
+8. 在 Mac 上改一个 Bot 和一个专家的颜色，Web 上的头像和回复颜色跟着变。反过来也一样。
 
 iOS：
 
@@ -72,3 +127,7 @@ iOS：
 2. 自动归档的会话可以取消归档，而且不会马上又回到归档区。
 3. 在“权限与数据”把默认权限改成谨慎，新会话的输入框旁边显示谨慎。
 4. 标签栏、设置首页、工作台和会话工具的图标大小、粗细一致。
+5. 输入 `/fork`，副本自动打开。`/rename` 和 `/archive` 之后会话列表立即更新。
+6. 输入 `/help` 并发送，显示命令列表。输入 `/permissions cautious` 并发送，输入框旁边的权限变成谨慎。
+7. 自动化和数据源页：右上角有“新建”，点开正常。自动化为空时，右上角没有按钮，中间的按钮可用。
+8. 专家编辑页选色后保存，列表、聊天里的专家回复和 Mac 上都是新颜色。

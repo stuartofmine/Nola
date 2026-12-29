@@ -614,16 +614,17 @@ struct MacConversationCanvas: View {
         guard dismissedCommand != draft, ComposerCommand.query(draft) != nil else { return false }
         return !ComposerCommand.candidates(draft).isEmpty && (focused || draft.first == "/")
     }
+    /// The text in the composer, without a command in front of it.
+    private var writtenText: String {
+        (ComposerCommand.parse(model.draft)?.argument ?? model.draft).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     private var visibleCommandCandidates: [ComposerCommand] {
         let queryDraft = (showsCommandHelp && ComposerCommand.query(model.draft) == nil) ? "/" : model.draft
-        let all = ComposerCommand.candidates(queryDraft,
+        let candidates = ComposerCommand.candidates(queryDraft,
             running: model.selectedComposerState.isVisiblyRunning,
             hasConversation: !model.selectedComposerState.conversationID.isEmpty)
-        let trimmed = queryDraft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if trimmed == "/" {
-            return all.filter { $0 != .command }
-        }
-        return all
+        // Text that is already there becomes the argument, so nothing gets lost.
+        return writtenText.isEmpty ? candidates : candidates.filter(\.acceptsArgument)
     }
     private var commandsVisible: Bool {
         // Show immediately when toggled via the `/` button or whenever the active draft
@@ -634,21 +635,27 @@ struct MacConversationCanvas: View {
 
     private func completeCommand(_ id: String, executeIfNoArg: Bool = true) {
         showsCommandHelp = false
-        let convID = model.selectedComposerState.conversationID
-        if executeIfNoArg, let cmd = ComposerCommand(rawValue: id) {
+        let convID = model.selectedComposerState.conversationID, written = writtenText
+        if executeIfNoArg, written.isEmpty, let cmd = ComposerCommand(rawValue: id) {
             if cmd == .btw {
                 commandError = nil
                 model.presentSideQuestion(owner: convID, prompt: "")
                 return
             }
-            if !cmd.acceptsArgument {
+            if !cmd.needsArgument {
                 model.setDraft("/" + id, conversationID: convID); _ = executeCommand(); return
             }
         }
-        let completed = "/" + id + " "
-        model.setDraft(completed, conversationID: convID)
-        caretRequest = .init(location: completed.utf16.count, before: nil)
-        selectionRange = NSRange(location: completed.utf16.count, length: 0)
+        let command = "/" + id + " ", draft = model.draft as NSString
+        let start = written.isEmpty ? draft.length : draft.range(of: written, options: .backwards).location
+        writeCommand(command + written, mentions: AppleDraftMention.replacing(model.draftMentions(convID),
+            range: NSRange(location: 0, length: min(start, draft.length)), with: command))
+    }
+
+    private func writeCommand(_ text: String, mentions: [AppleDraftMention] = []) {
+        model.setDraft(text, conversationID: model.selectedComposerState.conversationID, mentions: mentions)
+        caretRequest = .init(location: text.utf16.count, before: nil)
+        selectionRange = NSRange(location: text.utf16.count, length: 0)
         localComposerFocusRequest &+= 1; composerFocused.wrappedValue = true
     }
 
@@ -679,7 +686,7 @@ struct MacConversationCanvas: View {
         guard let command = parsed.command else { commandError = ComposerCommand.invalidMessage; return true }
         let convID = model.selectedComposerState.conversationID
         let running = model.selectedComposerState.isVisiblyRunning
-        if let error = command.validationError(running: running, hasConversation: !convID.isEmpty) {
+        if let error = command.validationError(running: running, hasConversation: !convID.isEmpty, argument: parsed.argument) {
             commandError = error
             return true
         }
@@ -687,6 +694,11 @@ struct MacConversationCanvas: View {
             showsCommandHelp = false
             commandError = nil
             model.presentSideQuestion(owner: convID, prompt: parsed.argument)
+            return true
+        }
+        if command == .help {
+            commandError = nil
+            writeCommand("/")
             return true
         }
         if command == .now {
@@ -729,7 +741,7 @@ struct MacConversationCanvas: View {
                     if command == .guide && running && result.kind != "message" { throw ComposerCommand.GuidanceUnavailable() }
                     let unchanged = model.draftRevision(for: convID) == revision && model.draft.utf8.elementsEqual(original.utf8)
                     if result.stateChanged == true {
-                        if command == .allow { _ = model.reloadComposerPermissionConfiguration(conversationID: convID) }
+                        if command == .permissions { _ = model.reloadComposerPermissionConfiguration(conversationID: convID) }
                         else if command == .compact { _ = model.refreshCanonicalContextUsage(conversationID: convID) }
                         else { model.reloadPersistentData() }
                     }
@@ -746,6 +758,11 @@ struct MacConversationCanvas: View {
                             }
                             slashCommandOutput = nil
                         })
+                    } else if result.action == "open_conversation", let copy = result.argument, !copy.isEmpty {
+                        model.setDraft("", conversationID: convID)
+                        // A copy on another host stays there until its list syncs.
+                        if case .local = target { model.openPromotedSideConversation(id: copy) }
+                        else if let out = result.output { slashCommandOutput = (result.title ?? "/\(command.rawValue)", out) }
                     } else if result.kind == "prompt" || result.action == "steer_now" {
                         if result.action == "steer_now", running, model.selectedComposerRunID == runID {
                             _ = model.stopComposerRun(conversationID: convID)

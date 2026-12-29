@@ -687,9 +687,9 @@
     .hook-matcher,.hook-cmd{font-family:var(--font-code,monospace);font-size:var(--text-caption);word-break:break-all}
     .danger-link{border:0;border-radius:6px;background:transparent;color:var(--danger-button-text, var(--danger));font-size:var(--text-detail);padding:4px 8px;cursor:pointer;transition:background-color var(--motion-fast) ease}
     .danger-link:hover:not(:disabled){background:var(--danger-hover-bg, var(--danger-bg))}
-    .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-top:12px;display:grid;gap:10px}
+    .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-block:12px;display:grid;gap:10px}
     .hook-add-form label:not(.preference-switch-row){display:grid;gap:6px}
-    .hook-add-form label.preference-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding-block:4px}
+    .hook-add-form label.preference-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding:4px 0}
     .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
     .about-card,.about-me-card{padding:16px 18px !important}
     .about-dl{margin:0;display:grid;grid-template-columns:minmax(min-content,auto) minmax(0,1fr);gap:12px 16px;align-items:center}

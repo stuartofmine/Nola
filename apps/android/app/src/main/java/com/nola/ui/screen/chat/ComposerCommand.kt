@@ -3,13 +3,21 @@ package com.nola.ui.screen.chat
 
 import java.util.Locale
 
-internal fun ComposerCommand.runsInCore(argument: String): Boolean = when (this) {
-    ComposerCommand.model, ComposerCommand.plan -> argument.isNotEmpty()
-    ComposerCommand.command, ComposerCommand.search, ComposerCommand.permissions,
-    ComposerCommand.goal, ComposerCommand.experts, ComposerCommand.resources, ComposerCommand.stop,
-    ComposerCommand.now, ComposerCommand.btw -> false
-    else -> true
+/** The same rule as `Extent::covers` in Core. */
+internal fun ComposerCommandExtent.covers(argument: String): Boolean = when (this) {
+    ComposerCommandExtent.never -> false
+    ComposerCommandExtent.alone -> argument.isEmpty() || argument == "list"
+    ComposerCommandExtent.always -> true
 }
+
+internal fun ComposerCommand.runsInCore(argument: String): Boolean = !opensScreen.covers(argument)
+
+internal val ComposerCommand.acceptsArgument: Boolean get() = usage.isNotEmpty()
+
+/** A menu writes these into the composer. The others run as soon as they are chosen. */
+internal val ComposerCommand.needsArgument: Boolean get() = usage.firstOrNull()?.startsWith('<') == true
+
+internal fun ComposerCommand.startsWith(typed: String): Boolean = name.startsWith(typed) || aliases.any { it.startsWith(typed) }
 
 internal fun ComposerCommand.Companion.localeIndex(locale: Locale): Int {
     val language = when {
@@ -20,9 +28,9 @@ internal fun ComposerCommand.Companion.localeIndex(locale: Locale): Int {
     return locales.indexOf(language).coerceAtLeast(0)
 }
 
-internal fun ComposerCommand.validationError(running: Boolean, hasConversation: Boolean, localeIndex: Int): String? =
+internal fun ComposerCommand.validationError(running: Boolean, hasConversation: Boolean, localeIndex: Int, argument: String = ""): String? =
     when {
-        running && !allowMidRun -> ComposerCommand.busyCopy[localeIndex]
+        running && !duringReply.covers(argument) -> ComposerCommand.busyCopy[localeIndex]
         !hasConversation && requiresConversation -> ComposerCommand.selectConversationCopy[localeIndex]
         else -> null
     }
@@ -36,7 +44,7 @@ internal fun ComposerCommand.Companion.parse(text: String): Pair<ComposerCommand
     val end = text.indexOfFirst(Char::isWhitespace).let { if (it < 0) text.length else it }
     val token = text.substring(1, end).lowercase()
     if ('/' in token) return null
-    val command = if (token == "commands") ComposerCommand.command else ComposerCommand.entries.find { it.name == token }
+    val command = ComposerCommand.entries.find { it.name == token || token in it.aliases }
     val argument = text.substring(end).trim()
     return Pair(command?.takeIf { it.acceptsArgument || argument.isEmpty() }, argument)
 }

@@ -2,7 +2,6 @@
 package com.nola.ui.screen.chat
 
 import com.nola.ui.components.*
-import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,7 +12,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -22,10 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -67,7 +62,7 @@ internal interface ExpertManagementDataSource {
     suspend fun reasoningEfforts(model: ModelInfo): List<String>
     suspend fun createAgent(
         conversationId: String?, storeEpoch: String?, name: String, defaults: JsonObject,
-        snapshot: AgentDirectory, description: String, agentId: String,
+        snapshot: AgentDirectory, description: String, agentId: String, color: String,
     ): AgentDirectory
     suspend fun updateAgent(
         conversationId: String?, storeEpoch: String?, original: PersistentAgent, name: String,
@@ -92,8 +87,8 @@ internal fun ExpertManagementPanel(viewModel: ChatViewModel, localDirectory: Boo
             override suspend fun readableExpertTemplates() = viewModel.readableExpertTemplates(localDirectory)
             override suspend fun expertDefaultReasoningEfforts() = viewModel.expertDefaultReasoningEfforts()
             override suspend fun reasoningEfforts(model: ModelInfo) = withContext(Dispatchers.IO) { viewModel.reasoningEfforts(model) }
-            override suspend fun createAgent(conversationId: String?, storeEpoch: String?, name: String, defaults: JsonObject, snapshot: AgentDirectory, description: String, agentId: String) =
-                withContext(Dispatchers.IO) { repo(conversationId, storeEpoch).createAgent(name, defaults, snapshot, description, agentId) }
+            override suspend fun createAgent(conversationId: String?, storeEpoch: String?, name: String, defaults: JsonObject, snapshot: AgentDirectory, description: String, agentId: String, color: String) =
+                withContext(Dispatchers.IO) { repo(conversationId, storeEpoch).createAgent(name, defaults, snapshot, description, agentId, color) }
             override suspend fun updateAgent(conversationId: String?, storeEpoch: String?, original: PersistentAgent, name: String, description: String, snapshot: AgentDirectory) =
                 withContext(Dispatchers.IO) { repo(conversationId, storeEpoch).updateAgent(original, name, description, snapshot) }
             override fun refreshConversationExperts(restoreSelection: Boolean) { if (!localDirectory) viewModel.refreshConversationExperts(restoreSelection) }
@@ -152,8 +147,7 @@ internal fun ExpertManagementPanel(
     var templateID by rememberSaveable { mutableStateOf<String?>(null) }
     var originalTemplateSelection by rememberSaveable { mutableStateOf<String?>(null) }
     var templateSelectionTouched by rememberSaveable { mutableStateOf(false) }
-    var colorID by rememberSaveable { mutableStateOf<String?>(null) }
-    var draftColorKey by rememberSaveable { mutableStateOf(ExpertBubbleColor.Blue.key) }
+    var draftColor by rememberSaveable { mutableStateOf(NolaIdentityColor.Blue) }
     var systemPrompt by rememberSaveable { mutableStateOf("") }
     var originalSystemPrompt by rememberSaveable { mutableStateOf("") }
     var selectedSets by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -169,7 +163,6 @@ internal fun ExpertManagementPanel(
     var originalSubagentCallable by rememberSaveable { mutableStateOf(true) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var actionsID by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
     val models = (if (editorScope?.remote == true) editorScope!!.models else state.availableModels + listOfNotNull(state.currentModel))
         .filter { it.source == ModelInfo.ModelSource.Local || (it.source == ModelInfo.ModelSource.Cloud && !it.profileId.isNullOrBlank()) }
         .distinctBy { it.source to it.selectionId }
@@ -189,7 +182,7 @@ internal fun ExpertManagementPanel(
     var showDiscardConfirm by remember { mutableStateOf(false) }
     fun editorSnapshot(): String = listOf(
         name, description, effort, inheritModel.toString(), modelID.orEmpty(), templateID.orEmpty(),
-        draftColorKey, systemPrompt, selectedSets.joinToString(","), selectedTools.joinToString(","),
+        draftColor.key, systemPrompt, selectedSets.joinToString(","), selectedTools.joinToString(","),
         subagentCallable.toString(), executorJSON.orEmpty(), resetModelParameters.orEmpty(),
     ).joinToString("\u0000")
     fun editAgent(agent: PersistentAgent) {
@@ -209,8 +202,7 @@ internal fun ExpertManagementPanel(
         selectedTools = loadedTools; originalSelectedTools = loadedTools
         val loadedSubagent = agent.defaults["subagentCallable"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.booleanOrNull ?: true
         subagentCallable = loadedSubagent; originalSubagentCallable = loadedSubagent
-        draftColorKey = context.getSharedPreferences("nola.expert-presentation", Context.MODE_PRIVATE)
-            .getString("agent.${agent.id}.bubble-color", null) ?: ExpertBubbleColor.Blue.key
+        draftColor = NolaIdentityColor.fromCore(agent.color)
         templateID = originalTemplateSelection; templateSelectionTouched = false; editing = true
         baselineSnapshot = editorSnapshot()
     }
@@ -256,15 +248,14 @@ internal fun ExpertManagementPanel(
         )
     }
     BackHandler { if (!busy) back() }
-    directory?.agents?.firstOrNull { it.id == colorID }?.let { ExpertBubbleColorEditor(it.id, it.name, onDismiss = { colorID = null }) }
-    fun beginCreate(role: ExpertRoleTemplate? = null, suggestedColor: ExpertBubbleColor = ExpertBubbleColor.Blue) {
+    fun beginCreate(role: ExpertRoleTemplate? = null) {
         editingID = null; executorJSON = null; newAgentID = UUID.randomUUID().toString()
         name = role?.let { expertRoleText(it.name, language) }.orEmpty()
         description = role?.let { expertRoleText(it.description, language) }.orEmpty()
         effort = "automatic"; inheritModel = true; modelID = null; originalModelSelection = null
         resetModelParameters = null; modelSelectionTouched = false
         templateID = role?.id; originalTemplateSelection = null; templateSelectionTouched = role != null
-        draftColorKey = suggestedColor.key
+        draftColor = NolaIdentityColor.fromCore(role?.color)
         systemPrompt = role?.prompt.orEmpty(); originalSystemPrompt = ""; selectedSets = emptyList()
         selectedTools = role?.toolPack?.tools.orEmpty(); originalSelectedTools = emptyList()
         subagentCallable = true; originalSubagentCallable = true; editorOwnerKey = sourceKey; editing = true
@@ -273,7 +264,7 @@ internal fun ExpertManagementPanel(
 
     Column(Modifier.fillMaxWidth().then(if (!isFullScreen) Modifier.navigationBarsPadding() else Modifier).imePadding()) {
         NolaTopAppBar(
-            stringResource(R.string.expert_manage),
+            stringResource(R.string.chat_experts),
             subtitle = stringResource(if (editorScope?.remote == true) R.string.expert_manage_source_host else R.string.expert_manage_source_local),
             onBack = { if (!busy) back() },
         ) {
@@ -293,9 +284,7 @@ internal fun ExpertManagementPanel(
                 TextButton({ perform { loadCatalog() } }, enabled = !busy) { Text(stringResource(R.string.common_refresh)) }
             }
             Box(Modifier.fillMaxWidth().height(4.dp)) { if (busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            val darkAppearance = MaterialTheme.colorScheme.background.luminance() < 0.5f
             if (editing) {
-                val draftColor = ExpertBubbleColor.fromKey(draftColorKey)
                 val previewTitle = name.trim().ifEmpty { stringResource(R.string.room_create_agent) }
                 val previewRoleLabel = templateID?.let { id ->
                     roles.firstOrNull { it.id == id }?.let { expertRoleText(it.name, language) } ?: templateCatalog?.templates?.firstOrNull { it.id == id }?.name
@@ -304,15 +293,11 @@ internal fun ExpertManagementPanel(
                 Surface(shape = RoundedCornerShape(NolaRadius.panel), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.md)).background(draftColor.background(darkAppearance))
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.md)).background(draftColor.bubble(NolaColors.isDark))
                                 .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.md)).padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                Modifier.size(44.dp).clip(RoundedCornerShape(NolaRadius.md)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
-                                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.md)),
-                                contentAlignment = Alignment.Center,
-                            ) { Text(previewTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "E", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface) }
+                            NolaExpertAvatar(previewTitle, draftColor.key, 44.dp)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(previewTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -322,10 +307,7 @@ internal fun ExpertManagementPanel(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        NolaAccentPicker(
-                            draftColor.key, !busy, "expert.editor.color",
-                            label = { stringResource(ExpertBubbleColor.fromKey(it).label) },
-                        ) { draftColorKey = it }
+                        NolaIdentityColorPicker(draftColor, !busy, "expert.editor.color") { draftColor = it }
                     }
                 }
                 NolaTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("expert.editor.name"), enabled = !busy,
@@ -471,19 +453,15 @@ internal fun ExpertManagementPanel(
                 }
                 if (unaddedRoles.isNotEmpty() && catalogReady && directory != null) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(end = 8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
-                        itemsIndexed(unaddedRoles, key = { _, r -> r.id }, contentType = { _, _ -> "starter_role_card" }) { idx, role ->
-                            val tint = ExpertBubbleColor.entries[idx % ExpertBubbleColor.entries.size]
+                        items(unaddedRoles, key = { it.id }, contentType = { "starter_role_card" }) { role ->
                             val roleTitle = expertRoleText(role.name, language)
                             Surface(
                                 shape = RoundedCornerShape(NolaRadius.panel), color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.width(224.dp).clickable(enabled = !busy) { beginCreate(role, tint) }.testTag("expert.starter.${role.id}"),
+                                modifier = Modifier.width(224.dp).clickable(enabled = !busy) { beginCreate(role) }.testTag("expert.starter.${role.id}"),
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Box(Modifier.size(28.dp).clip(RoundedCornerShape(NolaRadius.sm)).background(tint.background(darkAppearance))
-                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.sm)), contentAlignment = Alignment.Center) {
-                                            Text(roleTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "R", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                        }
+                                        NolaExpertAvatar(roleTitle, role.color, 28.dp)
                                         Text(roleTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         Icon(NolaIcons.Plus, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                                     }
@@ -509,16 +487,12 @@ internal fun ExpertManagementPanel(
                         modifier = (if (isFullScreen) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp)).fillMaxWidth().testTag("expert.directory.list"),
                     ) {
                         itemsIndexed(filteredAgents, key = { _, agent -> agent.id }, contentType = { _, _ -> "expert_row" }) { position, agent ->
-                            val bubbleColor = rememberExpertBubbleColor(agent.id)
                             val roleId = agent.defaults["selectedPromptTemplateID"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
                             val roleLabel = roleId?.let { id -> roles.firstOrNull { it.id == id }?.let { expertRoleText(it.name, language) } ?: templateCatalog?.templates?.firstOrNull { it.id == id }?.name }
                             Column(Modifier.nolaGroupItem(position == 0, position == filteredAgents.lastIndex).testTag("expert.row.${agent.id}").clickable(enabled = !busy && catalogReady) { editAgent(agent) }) {
                                 if (position > 0) NolaGroupDivider(inset = 68.dp)
                                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(NolaRadius.md)).background(bubbleColor.background(darkAppearance))
-                                        .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.md)), contentAlignment = Alignment.Center) {
-                                        Text(agent.shownName(language).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                    }
+                                    NolaExpertAvatar(agent.shownName(language), agent.color, 40.dp)
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(agent.shownName(language), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -532,7 +506,6 @@ internal fun ExpertManagementPanel(
                                             Icon(NolaIcons.More, stringResource(R.string.expert_actions, agent.shownName(language)))
                                         }
                                         DropdownMenu(actionsID == agent.id, { actionsID = null }) {
-                                            DropdownMenuItem({ Text(stringResource(R.string.expert_color_action)) }, { actionsID = null; colorID = agent.id }, enabled = !busy)
                                             val archived = agent.availability == "archived"
                                             val conflictMsg = stringResource(R.string.expert_conflict_refresh)
                                             DropdownMenuItem(
@@ -602,10 +575,10 @@ internal fun ExpertManagementPanel(
                             )
                             val defaults = if (editorScope?.remote != false) merged else JsonObject(merged + ("toolsetIds" to JsonArray(selectedSets.map(::JsonPrimitive))))
                             val agentID = original?.id ?: newAgentID ?: UUID.randomUUID().toString().also { newAgentID = it }
-                            val attempted = PersistentAgent(agentID, name.trim(), original?.revision ?: 0L, original?.availability ?: "active", defaults, description.trim())
+                            val attempted = PersistentAgent(agentID, name.trim(), original?.revision ?: 0L, original?.availability ?: "active", defaults, description.trim(), color = draftColor.key)
                             directory = try {
-                                val next = if (original == null) dataSource.createAgent(state.conversationId, editorScope?.storeEpoch, attempted.name, defaults, snap, attempted.description, agentID)
-                                else dataSource.updateAgent(state.conversationId, editorScope?.storeEpoch, original.copy(defaults = defaults), attempted.name, attempted.description, snap)
+                                val next = if (original == null) dataSource.createAgent(state.conversationId, editorScope?.storeEpoch, attempted.name, defaults, snap, attempted.description, agentID, draftColor.key)
+                                else dataSource.updateAgent(state.conversationId, editorScope?.storeEpoch, original.copy(defaults = defaults, color = draftColor.key), attempted.name, attempted.description, snap)
                                 check(next.agents.any { confirmsExpertDefinition(it, attempted) }) { saveFailedMessage }
                                 next
                             } catch (c: CancellationException) { throw c } catch (f: Exception) {
@@ -613,7 +586,6 @@ internal fun ExpertManagementPanel(
                                 if (recovered?.agents?.any { confirmsExpertDefinition(it, attempted) } != true) throw f
                                 recovered
                             }
-                            saveExpertBubbleColor(context, agentID, ExpertBubbleColor.fromKey(draftColorKey))
                             dataSource.refreshConversationExperts(false); editing = false; editingID = null
                         }
                     },

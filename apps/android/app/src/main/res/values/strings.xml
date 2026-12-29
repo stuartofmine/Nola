@@ -808,8 +808,6 @@
     <string name="chat_task_return_parent">Return to parent conversation</string>
 
     <!-- Current prototype: Today, expert presentation and external message actions. -->
-    <string name="expert_color_action">Color</string>
-    <string name="expert_color_title">Configure %1$s · Bubble color</string>
     <string name="expert_color_red">Red</string>
     <string name="expert_color_orange">Orange</string>
     <string name="expert_color_yellow">Yellow</string>
@@ -818,7 +816,6 @@
     <string name="expert_color_blue">Blue</string>
     <string name="expert_color_purple">Purple</string>
     <string name="expert_color_pink">Pink</string>
-    <string name="expert_color_save_failed">Could not save the color. Your selection is still here.</string>
     <string name="chat_copy_manually">Select and copy the text</string>
     <string name="chat_edit_resend">Edit and resend</string>
     <string name="chat_edit_text">Message</string>

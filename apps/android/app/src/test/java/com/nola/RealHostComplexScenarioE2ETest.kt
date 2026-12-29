@@ -74,7 +74,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
-import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -245,7 +244,7 @@ class RealHostComplexScenarioE2ETest {
             assertTrue(first.conversations.single().id != second.conversations.single().id)
             val page = api.transcriptPage(config, owner, 0, null, "zh-Hans")
             check(page.text.contains(owner) && page.next == null)
-            val control = api.executeSlashCommand(config.hostBaseUrl, config.token, owner, "/allow cautious", "zh-Hans", "")
+            val control = api.executeSlashCommand(config.hostBaseUrl, config.token, owner, "/permissions cautious", "zh-Hans", "")
             assertTrue(control.ok)
             assertEquals(AndroidAgentPermissionMode.Cautious, api.conversationPermissionMode(config.hostBaseUrl, config.token, owner, ""))
             val queue = api.mutateQueue(config.hostBaseUrl, config.token, owner,

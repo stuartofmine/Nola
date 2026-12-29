@@ -133,12 +133,7 @@ pub struct ModelEntry {
     pub capabilities: Option<ModelCapabilities>,
 }
 
-pub fn default_home_dir() -> PathBuf {
-    ["NOLA_HOME", "HOME", "USERPROFILE"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
-}
+pub use nola_types::default_home_dir;
 
 pub fn default_db_path() -> PathBuf {
     std::env::var("NOLA_DB_PATH")

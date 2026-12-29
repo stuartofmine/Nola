@@ -6,6 +6,7 @@
 
 <script lang="ts">
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import { onMount } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { onCoreChange } from '../lib/changes';
@@ -123,7 +124,7 @@
     </div>
     {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
     <label><input type="checkbox" role="switch" checked={status.enabled} onchange={change} disabled={busy || (!status.enabled && (!status.supported || status.permission === 'denied'))} />{t($locale, 'settings.notifications.enable')}</label>
-    <div class="actions"><button type="button" disabled={busy || prefsLoading || prefsSaving} onclick={() => { refresh(); void loadPrefs(); }}>{t($locale, 'models.reload')}</button><button type="button" disabled={busy || status.permission !== 'granted'} onclick={test}>{t($locale, 'settings.notifications.test')}</button></div>
+    <div class="actions"><button type="button" disabled={busy || status.permission !== 'granted'} onclick={test}>{t($locale, 'settings.notifications.test')}</button><RefreshButton loading={prefsLoading} disabled={busy || prefsSaving} refresh={() => { refresh(); void loadPrefs(); }} /></div>
     {#if tested}<p role="status">{t($locale, 'settings.notifications.testSent')}</p>{/if}
 
     {#if prefs}

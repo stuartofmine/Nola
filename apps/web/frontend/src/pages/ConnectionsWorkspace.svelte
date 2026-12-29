@@ -1031,15 +1031,14 @@
     }
     nav {
         display: flex;
-        padding: 10px max(24px, calc((100% - var(--page-width)) / 2 + 24px));
+        padding: 16px max(24px, calc((100% - var(--page-width)) / 2 + 24px)) 8px;
         position: sticky;
         top: 0;
         z-index: 2;
         background: color-mix(in srgb, var(--canvas) 94%, transparent);
         backdrop-filter: blur(12px);
-        border-bottom: 1px solid var(--hairline);
     }
-    .body { max-width: var(--page-width); padding: 20px 24px; margin: 0 auto; }
+    .body { max-width: var(--page-width); padding: 12px 24px 20px; margin: 0 auto; }
     .stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
     .stack > button, .stack > .badge, .stack > a { align-self: flex-start; }
     .body { gap: 18px; }
@@ -1255,7 +1254,7 @@
         code.digits { font-size: 1.35rem; }
     }
     @media (max-width: 760px) {
-        .standalone nav { padding: 0 var(--mobile-gutter, 16px); border-bottom: 0; }
+        .standalone nav { padding: 0 var(--mobile-gutter, 16px); }
         .standalone nav .segments {
             width: 100%; background: transparent; padding: 0; border: 0; gap: 0;
             border-radius: 0; border-bottom: 1px solid var(--hairline);

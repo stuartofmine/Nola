@@ -939,7 +939,7 @@
 "scheduled.actions.ai_only.empty.title" = "아직 자동화가 없습니다";
 "scheduled.actions.badge.paused" = "일시 정지됨";
 "scheduled.actions.frequency.once" = "한 번";
-"scheduled.actions.redesigned.title" = "자동화 및 예약";
+"scheduled.actions.redesigned.title" = "자동화";
 "settings.data.export_complete" = "내보내기 준비가 완료되었습니다.";
 "url_sources.form.local_file_note" = "파일과 폴더는 대화의 참고 자료나 로컬 예약 작업을 위해 이 기기에서만 읽습니다.";
 "url_sources.form.pick_file" = "로컬 파일 선택";
@@ -1906,19 +1906,8 @@
 "activity.conversation" = "대화";
 "chat.checklist.checked" = "완료됨";
 "chat.checklist.unchecked" = "확인하지 않음";
-"settings.navigation.summary" = "일상은 그대로, 방해는 더 적게";
 "settings.navigation.appearance" = "화면 모양";
-"settings.navigation.appearance.detail" = "테마 및 시스템 동작 효과";
 "settings.navigation.notifications" = "알림";
-"settings.navigation.notifications.detail" = "미리 알림과 응답이 필요한 항목";
-"settings.navigation.agent" = "에이전트 및 연결";
-"settings.navigation.agent.detail" = "스킬 및 MCP 관리";
-"settings.navigation.memory" = "데이터 및 메모리";
-"settings.navigation.memory.detail" = "장기 메모리 및 근거";
-"settings.navigation.privacy" = "개인정보 보호 및 데이터";
-"settings.navigation.privacy.detail" = "기기 저장소, 내보내기 및 삭제";
-"settings.navigation.plans" = "계획";
-"settings.navigation.plans.detail" = "루틴 및 예정된 작업";
 "settings.appearance.theme" = "테마";
 "Task conversation · Read only" = "작업 대화 · 읽기 전용";
 "Load earlier messages" = "이전 메시지 불러오기";
@@ -1989,7 +1978,6 @@
 "chat.context.cannot_fit.recovery" = "모델의 컨텍스트 창이 너무 작습니다. 더 큰 컨텍스트 창을 지원하는 모델을 선택한 뒤 다시 시도하세요. 대화는 유지됩니다.";
 "onboarding.guide.action.later" = "나중에";
 "settings.navigation.general" = "일반";
-"settings.navigation.general.detail" = "화면 모양, 알림 및 업데이트";
 "model.web_host.invalid_setup" = "컴퓨터의 Nola에서 페어링 링크나 연결 설정을 복사해 여기에 붙여넣으세요.";
 "model.web_host.paste_short" = "붙여넣기";
 "model.web_host.paste_setup" = "링크 또는 설정 붙여넣기";

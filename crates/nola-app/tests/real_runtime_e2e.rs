@@ -1771,9 +1771,8 @@ fn real_cli_tui_resume_prefers_non_empty_session_over_empty_shell_e2e() {
 /// Real-scenario E2E verifying the streamlined CLI entry point:
 /// - Direct prompts via positional args (`nola hweb`, `nola "hello"`), `--prompt`, or piped stdin
 ///   MUST be rejected (never silently firing an LLM call or creating a session).
-/// - Removed top-level shortcut subcommands (`mcp`, `skills`, `goal`, `room`, `wiki`, `resume`)
-///   MUST be rejected as unknown commands.
-/// - `nola --help` MUST stay minimal and must NOT advertise `[prompt]` or removed shortcuts.
+/// - `skills`, `goal` and `wiki` belong to the terminal interface and MUST be rejected here.
+/// - `nola --help` lists each command once, without `[prompt]`, those three or other names.
 #[test]
 fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -1789,16 +1788,14 @@ fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
         .expect("run nola --help");
     assert!(help_out.status.success());
     let help_text = String::from_utf8_lossy(&help_out.stdout);
-    // Match command names, so the supported MCP server and room manager
-    // cannot be confused with the removed "mcp" and "room list" shortcuts.
     let commands: Vec<_> = help_text.lines()
         .filter_map(|line| line.strip_prefix("  ")?.split_whitespace().next())
         .collect();
-    for required in ["web", "config", "mcp-serve", "room"] {
+    for required in ["web", "config", "mcp", "mcp-serve", "room"] {
         assert!(commands.contains(&required), "missing command {required}: {help_text}");
     }
     assert!(!help_text.contains("[prompt]") && !help_text.contains("nola room list"));
-    for forbidden in ["mcp", "skills", "goal", "wiki", "resume"] {
+    for forbidden in ["skills", "goal", "wiki", "resume", "ask", "history"] {
         assert!(
             !commands.contains(&forbidden),
             "streamlined nola --help must not advertise '{forbidden}'; got:\n{help_text}"
@@ -1810,12 +1807,9 @@ fn real_cli_rejects_direct_prompts_and_removed_shortcut_commands_e2e() {
         vec!["hweb"],
         vec!["你好"],
         vec!["--prompt", "hello"],
-        vec!["mcp", "list"],
         vec!["skills", "list"],
         vec!["goal", "list"],
-        vec!["room", "list"],
         vec!["wiki"],
-        vec!["resume"],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_nola"))
             .args(&args)
@@ -5615,7 +5609,11 @@ fn real_core_slash_commands_e2e() {
     assert!(cmds.len() >= 25, "expected full CLI-style slash command catalog, got {}", cmds.len());
     assert!(cmds.iter().any(|c| c["name"] == "/status"));
     assert!(cmds.iter().any(|c| c["name"] == "/thinking"));
-    assert!(cmds.iter().any(|c| c["name"] == "/allow"));
+    // One entry for each command. Its other names come along with it.
+    let permissions = cmds.iter().find(|c| c["name"] == "/permissions").expect("/permissions");
+    assert_eq!(permissions["aliases"], json!(["/allow"]));
+    assert_eq!(permissions["arguments"], json!(["workspace_auto", "cautious", "allow_all"]));
+    assert!(!cmds.iter().any(|c| c["name"] == "/allow" || c["name"] == "/clear" || c["name"] == "/undo"));
     assert!(cmds.iter().any(|c| c["name"] == "/plan"));
 
     let conv_id = "conv-slash-e2e";
@@ -5649,6 +5647,7 @@ fn real_core_slash_commands_e2e() {
     .expect("/allow cautious");
     assert_eq!(allow["ok"], true);
     assert_eq!(allow["state_changed"], true);
+    assert_eq!(allow["command"], "/permissions");
 
     let plan_on = nola_app::daemon::dispatch_command(
         &store,
@@ -7008,14 +7007,23 @@ fn real_composer_capabilities_and_draft_receipts_e2e() {
     }
     for (command, expected) in [
         ("/rooms", "Workshop"), ("/goals", "Polish release"), ("/experts", "Writer"),
-        ("/history 2", "Event 5"), ("/status", "推理强度"), ("/help", "[补充说明]"),
+        ("/config", "推理强度"), ("/status", "推理强度"), ("/help", "[补充说明]"), ("/commands", "/permissions"),
         ("/tools skill_load", "skill_load"), ("/compact", "没有需要压缩"),
     ] {
         let message = output(owner, command);
         assert!(message.contains(expected), "{command}: {message}");
         assert!(!message.contains('`') && message.len() <= 17 * 1024);
     }
-    assert!(!output(owner, "/history 2").contains("Event 3"));
+    // A memory saved here is found here. A sensitive one stays out of the chat.
+    nola_modules::save_memory_v2(&store, nola_types::MemoryItem {
+        id: "pin".into(), namespace: "default".into(), title: "Door pin".into(), content: "INTERNAL_SETTING".into(),
+        tags: Vec::new(), created_at_ms: 1, updated_at_ms: 1,
+    }, nola_modules::MemoryMetadata { sensitivity: nola_modules::MemorySensitivity::Sensitive, ..Default::default() }).unwrap();
+    assert!(output(owner, "/memory save 发布流程 | 先回归再推送").contains("发布流程"));
+    assert!(output(owner, "/memory 回归").contains("先回归再推送"));
+    assert_eq!(execute(owner, "/memory save")["ok"], false);
+    assert!(output(owner, "/checkpoints before-release").contains("before-release"));
+    assert!(output(owner, "/checkpoint").contains("before-release"));
     assert!(!output(owner, "/experts").contains("Disabled"));
     assert_eq!(execute(owner, "/goal")["action"], "open_goal");
     assert_eq!(execute(owner, "/compact")["state_changed"], false);
@@ -7035,7 +7043,7 @@ fn real_composer_capabilities_and_draft_receipts_e2e() {
     assert!(res.bytes().unwrap().is_empty());
     assert!(output(owner, "/agent @Writer").contains("@Writer"));
     assert!(output(owner, "/agent").contains("@Writer"));
-    for invalid in ["/agent Twin", "/agent old", "/agent nobody", "/thinking wrong", "/history 51", "/allow typo"] {
+    for invalid in ["/agent Twin", "/agent old", "/agent nobody", "/thinking wrong", "/history", "/allow typo", "/plan approve"] {
         assert_eq!(execute(owner, invalid)["ok"], false, "{invalid}");
     }
     let current = reload();

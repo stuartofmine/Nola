@@ -337,7 +337,7 @@
     <string name="settings_generating">產生中...</string>
     <string name="settings_client_uuid_copied">已複製用戶端 UUID</string>
     <string name="notifications_title">通知中心</string>
-    <string name="scheduled_title">自動化與排程</string>
+    <string name="scheduled_title">自動化中心</string>
     <string name="scheduled_channel_desc">本機排程動作的執行結果</string>
     <string name="scheduled_notification_completed">排程動作已完成</string>
     <string name="scheduled_notification_failed">排程動作失敗</string>
@@ -791,8 +791,6 @@
     <string name="goal_operation_retry">檢查並重試原始請求</string>
     <string name="scheduled_result_delegated">已委派</string>
     <string name="chat_task_return_parent">返回父對話</string>
-    <string name="expert_color_action">顏色</string>
-    <string name="expert_color_title">設定 %1$s · 氣泡顏色</string>
     <string name="expert_color_red">紅色</string>
     <string name="expert_color_orange">橘色</string>
     <string name="expert_color_yellow">黃色</string>
@@ -801,7 +799,6 @@
     <string name="expert_color_blue">藍色</string>
     <string name="expert_color_purple">紫色</string>
     <string name="expert_color_pink">粉紅色</string>
-    <string name="expert_color_save_failed">無法儲存顏色，目前的選擇已保留。</string>
     <string name="chat_copy_manually">請選取並複製文字</string>
     <string name="chat_edit_resend">編輯並重新傳送</string>
     <string name="chat_edit_text">訊息</string>

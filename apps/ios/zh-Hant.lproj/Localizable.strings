@@ -939,7 +939,7 @@
 "scheduled.actions.ai_only.empty.title" = "暫無自動化";
 "scheduled.actions.badge.paused" = "已暫停";
 "scheduled.actions.frequency.once" = "一次";
-"scheduled.actions.redesigned.title" = "自動化與計劃";
+"scheduled.actions.redesigned.title" = "自動化中心";
 "settings.data.export_complete" = "導出文件已準備完成。";
 "url_sources.form.local_file_note" = "文件和文件夾只會在這台設備上讀取，用於聊天上下文或本地定時動作。";
 "url_sources.form.pick_file" = "選擇本地文件";
@@ -1906,19 +1906,8 @@
 "activity.conversation" = "對話";
 "chat.checklist.checked" = "已勾選";
 "chat.checklist.unchecked" = "未勾選";
-"settings.navigation.summary" = "你的習慣，而不是更多打擾。";
 "settings.navigation.appearance" = "外觀";
-"settings.navigation.appearance.detail" = "主題與系統動態效果";
 "settings.navigation.notifications" = "通知";
-"settings.navigation.notifications.detail" = "提醒與需要回應的事項";
-"settings.navigation.agent" = "Agent 與連接";
-"settings.navigation.agent.detail" = "管理 Skills 與 MCP";
-"settings.navigation.memory" = "數據與記憶";
-"settings.navigation.memory.detail" = "長期記憶與依據";
-"settings.navigation.privacy" = "隱私與數據";
-"settings.navigation.privacy.detail" = "本地存儲、導出與刪除";
-"settings.navigation.plans" = "計劃";
-"settings.navigation.plans.detail" = "例行安排與待執行動作";
 "settings.appearance.theme" = "主題";
 "Task conversation · Read only" = "任務對話 · 只讀";
 "Load earlier messages" = "載入更早的訊息";
@@ -1989,7 +1978,6 @@
 "chat.context.cannot_fit.recovery" = "當前模型的上下文窗口不足。請在模型菜單中選擇上下文窗口更大的模型後重試。原會話內容已保留。";
 "onboarding.guide.action.later" = "暫時略過";
 "settings.navigation.general" = "通用";
-"settings.navigation.general.detail" = "外觀、通知與軟件更新";
 "model.web_host.invalid_setup" = "請從電腦上的 Nola 複製配對連結或連線設定，再貼到這裡。";
 "model.web_host.paste_short" = "貼上";
 "model.web_host.paste_setup" = "貼上連結或設定";

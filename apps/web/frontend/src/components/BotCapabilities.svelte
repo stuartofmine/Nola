@@ -151,7 +151,7 @@
         background: var(--canvas);
         margin: 2px 0 10px;
     }
-    .modes button { flex: 1; min-width: 0; min-height: 32px; padding: 4px; border-radius: 8px; font-size: var(--text-detail); overflow-wrap: anywhere; }
+    .modes button { flex: 1; min-width: 0; min-height: 32px; padding: 4px; border-radius: var(--button-radius); font-size: var(--text-button); overflow-wrap: anywhere; }
     .modes button[aria-pressed=true], .modes button[aria-pressed=true]:hover:not(:disabled) {
         background: var(--glass-pill-bg);
         font-weight: 600;

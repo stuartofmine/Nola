@@ -826,10 +826,7 @@
     <string name="expert_actions">Aktionen für %1$s</string>
     <string name="expert_archive">Archivieren</string>
     <string name="expert_archived">Archiviert</string>
-    <string name="expert_color_action">Farbe</string>
     <string name="expert_color_preview">Vorschau dieser Expertenantwort.</string>
-    <string name="expert_color_save_failed">Die Farbe konnte nicht gespeichert werden. Ihre Auswahl bleibt erhalten.</string>
-    <string name="expert_color_title">%1$s konfigurieren · Blasenfarbe</string>
     <string name="expert_host_awaiting_confirmation">Bestätigung ausstehend. Die ursprüngliche Anfrage und der Entwurf bleiben erhalten.</string>
     <string name="expert_host_check_original">Ursprüngliche Anfrage prüfen</string>
     <string name="expert_host_reopen_confirmation">Bestätigung ausstehend. Prüfen Sie die ursprüngliche Anfrage, um die lokale Verbindung wiederherzustellen.</string>

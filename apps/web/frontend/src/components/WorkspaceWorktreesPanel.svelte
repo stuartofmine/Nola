@@ -5,6 +5,7 @@
     import { locale, t } from '../lib/i18n';
     import { workspaceErrorKey } from '../lib/workspaceReview';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import {
         createV2WorkspaceWorktree,
         integrateV2WorkspaceWorktree,
@@ -152,7 +153,7 @@
     <div class="wt-head">
         {#if !compact}<h3>{t($locale, 'chatInspector.worktrees')}</h3>{/if}
         <div class="wt-actions">
-            <button type="button" class="wt-btn" onclick={() => void load()} disabled={loading || busy}>{t($locale, 'rooms.refresh')}</button>
+            <RefreshButton {loading} disabled={busy} refresh={() => void load()} />
             {#if current}
                 <button type="button" class="wt-btn" aria-expanded={expanded} disabled={editingDisabled}
                     onclick={() => expanded = !expanded}>{t($locale, expanded ? 'shell.cancel' : 'chatInspector.worktreeCreate')}</button>

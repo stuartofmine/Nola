@@ -16,15 +16,14 @@ struct IOSAgentRoomsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var agents: [IOSPersistentAgent]
     @State private var editing: IOSPersistentAgent?
     @State private var isShowingEditor = false
     @State private var searchQuery = ""
     @State private var agentName = ""
     @State private var agentDescription = ""
-    @State private var draftBubbleColor: AppleExpertBubbleColor = .blue
-    @State private var initialBubbleColor: AppleExpertBubbleColor = .blue
+    @State private var draftBubbleColor: AppleIdentityColor = .blue
+    @State private var initialBubbleColor: AppleIdentityColor = .blue
     @State private var error: String?
     @State private var editorError: String?
     @State private var models: [ModelInfo]
@@ -113,7 +112,7 @@ struct IOSAgentRoomsView: View {
         }
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .scrollDismissesKeyboard(.immediately)
-        .navigationTitle("experts.manage")
+        .navigationTitle("chat.experts.title")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -142,17 +141,12 @@ struct IOSAgentRoomsView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(Array(filteredRoles.enumerated()), id: \.element.id) { index, role in
+                    ForEach(filteredRoles) { role in
                         let roleName = role.localizedName(locale: locale)
-                        let tint = AppleExpertBubbleColor.allCases[index % AppleExpertBubbleColor.allCases.count]
-                        Button { openEditor(fromRole: role, suggestedColor: tint) } label: {
+                        Button { openEditor(fromRole: role) } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
-                                    Text(String(roleName.prefix(1)))
-                                        .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                        .frame(width: 30, height: 30)
-                                        .background(tint.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_control, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                                    AppleExpertAvatar(name: roleName, size: 30, tint: role.identityColor)
                                     Text(roleName).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
                                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 0)
@@ -222,7 +216,6 @@ struct IOSAgentRoomsView: View {
     }
 
     private func expertDirectoryCard(_ agent: IOSPersistentAgent) -> some View {
-        let bubble = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
         let draft = try? AppleExpertConfigurationDraft(defaults: agent.defaults)
         let roleName = draft.flatMap { cfg in roles.first { $0.id.caseInsensitiveCompare(cfg.templateID) == .orderedSame }?.localizedName(locale: locale) }
         let modelName = draft.flatMap { cfg -> String? in
@@ -231,10 +224,7 @@ struct IOSAgentRoomsView: View {
         }
         return Button { openEditor(for: agent) } label: {
             HStack(alignment: .center, spacing: 12) {
-                Text(String(agent.displayName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased())
-                    .font(.headline.weight(.semibold)).foregroundStyle(.primary).frame(width: 42, height: 42)
-                    .background(bubble.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
+                AppleExpertAvatar(name: agent.displayName, size: 42, tint: agent.identityColor)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -433,13 +423,13 @@ struct IOSAgentRoomsView: View {
         perform { editorError = nil; try installEditor(agent); isShowingEditor = true }
     }
 
-    private func openEditor(fromRole role: AppleExpertRoleTemplate, suggestedColor: AppleExpertBubbleColor) {
+    private func openEditor(fromRole role: AppleExpertRoleTemplate) {
         perform {
             editorError = nil
             try installEditor(nil)
             AppleExpertDraftHelpers.applyRole(role, locale: locale, configuration: &configuration, name: &agentName, description: &agentDescription, forceMetadata: true)
             configuration.subagentCallable = true
-            draftBubbleColor = suggestedColor; initialBubbleColor = suggestedColor
+            draftBubbleColor = role.identityColor; initialBubbleColor = role.identityColor
             isShowingEditor = true
         }
     }
@@ -536,7 +526,7 @@ struct IOSAgentRoomsView: View {
         let next = try agent.map { try AppleExpertConfigurationDraft(defaults: $0.defaults) } ?? AppleExpertConfigurationDraft()
         editing = agent; configuration = next; removedModelOverrides = []
         agentName = agent?.name ?? ""; agentDescription = agent?.description ?? ""
-        let color = agent.map { AppleExpertAppearance.selected(appearanceData, agentID: $0.id) } ?? .blue
+        let color = agent?.identityColor ?? .blue
         draftBubbleColor = color; initialBubbleColor = color
         refreshReasoningEfforts()
     }
@@ -566,22 +556,19 @@ struct IOSAgentRoomsView: View {
             )
             let trimmedName = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedDescription = agentDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            let service = self.service, editingSnapshot = self.editing, targetID = editingSnapshot?.id ?? UUID().uuidString.lowercased()
+            let service = self.service, editingSnapshot = self.editing, targetID = editingSnapshot?.id ?? UUID().uuidString.lowercased(), color = draftBubbleColor
             isSaving = true
             Task { @MainActor in
                 defer { isSaving = false }
                 do {
                     let updated: [IOSPersistentAgent] = try await Task.detached(priority: .userInitiated) {
                         if let editingSnapshot {
-                            return try service.updateAgent(editingSnapshot, name: trimmedName, description: trimmedDescription, availability: editingSnapshot.availability, directory: service.directory(), defaults: nextDefaults).agents
+                            return try service.updateAgent(editingSnapshot, name: trimmedName, description: trimmedDescription, color: color, availability: editingSnapshot.availability, directory: service.directory(), defaults: nextDefaults).agents
                         }
-                        return try service.createAgent(id: targetID, name: trimmedName, description: trimmedDescription, defaults: nextDefaults, directory: service.directory()).agents
+                        return try service.createAgent(id: targetID, name: trimmedName, description: trimmedDescription, color: color, defaults: nextDefaults, directory: service.directory()).agents
                     }.value
                     agents = updated; IOSAgentRoomsCache.agents = updated
                     let savedAgent = updated.first { $0.id == targetID }
-                    if let savedAgent, let nextAppearance = AppleExpertAppearance.saving(draftBubbleColor, agentID: savedAgent.id, in: appearanceData) {
-                        appearanceData = nextAppearance
-                    }
                     try installEditor(savedAgent)
                     editorError = nil; isShowingEditor = false
                 } catch { self.editorError = error.localizedDescription }
@@ -645,7 +632,6 @@ struct IOSAgentRoomTimeline: View {
     var pending: [IOSRoomSubmissionWorkspace.Pending] = []
     var onRetry: (IOSRoomSubmissionWorkspace.Pending) -> Void = { _ in }
     var onCancelPending: (String) -> Void = { _ in }
-    @ObservedObject private var expertColors = IOSExpertColorPreferences.shared
     @ScaledMetric(relativeTo: .caption) private var expertIdentityWidth: CGFloat = 38
     @ScaledMetric(relativeTo: .caption) private var compactExpertIdentityWidth: CGFloat = 34
     @State private var timelineWidth: CGFloat = 390
@@ -838,14 +824,14 @@ struct IOSAgentRoomTimeline: View {
             } else {
                 HStack(alignment: .top, spacing: identityGap) {
                     if row.message.role != .user {
-                        AppleExpertIdentityColumn(name: row.participant.displayName, avatarSize: 30, columnWidth: identityWidth, showsSender: startsSenderGroup(item), nameIdentifier: "room.expert.name." + row.projected.messageID)
+                        AppleExpertIdentityColumn(name: row.participant.displayName, color: .init(core: row.participant.color), avatarSize: 30, columnWidth: identityWidth, showsSender: startsSenderGroup(item), nameIdentifier: "room.expert.name." + row.projected.messageID)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         if row.message.role == .user && startsSenderGroup(item) {
                             Text(String(format: String(localized: "room.sent_to"), row.participant.displayName))
                                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
                         }
-                        let fill = expertColors.color(for: row.participant.agentID).fill(colorScheme)
+                        let fill = AppleIdentityColor(core: row.participant.color).fill(colorScheme)
                         if allowsLiveExecution, let owner = UUID(uuidString: row.participant.contextConversationID),
                            let execution = container.chatManager.executionForConversation(owner) {
                             IOSAgentRoomLiveMessage(
@@ -1020,7 +1006,7 @@ struct IOSHostExpertEditor: View {
                 .listRowBackground(DesignTokens.cardBackgroundColor).listRowSeparatorTint(DesignTokens.borderColor)
             }
             .nolaGroupedSurface().disabled(busy)
-            .navigationTitle("experts.manage").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("chat.experts.title").navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(busy || dirty)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L10n.cancel) { dismiss() }.disabled(busy) }

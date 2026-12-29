@@ -976,7 +976,7 @@
 "scheduled.actions.ai_only.empty.title" = "自動化はまだありません";
 "scheduled.actions.badge.paused" = "一時停止";
 "scheduled.actions.frequency.once" = "1 回";
-"scheduled.actions.redesigned.title" = "自動化とスケジュール";
+"scheduled.actions.redesigned.title" = "オートメーション";
 "settings.data.export_complete" = "エクスポートの準備が完了しました。";
 "url_sources.form.local_file_note" = "ファイルとフォルダは、チャットコンテキストまたはローカル予定アクションのためにこのデバイス上でのみ読み取られます。";
 "url_sources.form.pick_file" = "ローカルファイルを選択";
@@ -2000,19 +2000,8 @@
 "chat.checklist.checked" = "チェック済み";
 "chat.checklist.unchecked" = "未チェック";
 
-"settings.navigation.summary" = "自分らしく、割り込みを少なく。";
 "settings.navigation.appearance" = "外観";
-"settings.navigation.appearance.detail" = "テーマとシステムの動き";
 "settings.navigation.notifications" = "通知";
-"settings.navigation.notifications.detail" = "リマインダーと要対応の項目";
-"settings.navigation.agent" = "エージェントと接続";
-"settings.navigation.agent.detail" = "Skills と MCP を管理";
-"settings.navigation.memory" = "データと記憶";
-"settings.navigation.memory.detail" = "長期記憶とその根拠";
-"settings.navigation.privacy" = "プライバシーとデータ";
-"settings.navigation.privacy.detail" = "ローカル保存・書き出し・削除";
-"settings.navigation.plans" = "予定";
-"settings.navigation.plans.detail" = "定期処理と今後のアクション";
 "settings.appearance.theme" = "テーマ";
 "Delegated" = "委任済み";
 "Model request failed" = "モデルリクエストに失敗しました";
@@ -2173,7 +2162,6 @@
 "onboarding.guide.action.later" = "今はスキップ";
 
 "settings.navigation.general" = "一般";
-"settings.navigation.general.detail" = "外観、通知、ソフトウェアアップデート";
 
 // Generated UI recovery and presentation
 "a2ui.revalidate" = "再検証";

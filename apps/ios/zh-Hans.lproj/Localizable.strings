@@ -1071,7 +1071,7 @@
 "scheduled.actions.ai_only.empty.title" = "暂无自动化";
 "scheduled.actions.badge.paused" = "已暂停";
 "scheduled.actions.frequency.once" = "一次";
-"scheduled.actions.redesigned.title" = "自动化与计划";
+"scheduled.actions.redesigned.title" = "自动化中心";
 "settings.data.export_complete" = "导出文件已准备完成。";
 "url_sources.form.local_file_note" = "文件和文件夹只会在这台设备上读取，用于聊天上下文或本地定时动作。";
 "url_sources.form.pick_file" = "选择本地文件";
@@ -2208,19 +2208,8 @@
 "chat.checklist.checked" = "已勾选";
 "chat.checklist.unchecked" = "未勾选";
 
-"settings.navigation.summary" = "你的习惯，而不是更多打扰。";
 "settings.navigation.appearance" = "外观";
-"settings.navigation.appearance.detail" = "主题与系统动态效果";
 "settings.navigation.notifications" = "通知";
-"settings.navigation.notifications.detail" = "提醒与需要回应的事项";
-"settings.navigation.agent" = "Agent 与连接";
-"settings.navigation.agent.detail" = "管理 Skills 与 MCP";
-"settings.navigation.memory" = "数据与记忆";
-"settings.navigation.memory.detail" = "长期记忆与依据";
-"settings.navigation.privacy" = "隐私与数据";
-"settings.navigation.privacy.detail" = "本地存储、导出与删除";
-"settings.navigation.plans" = "计划";
-"settings.navigation.plans.detail" = "例行安排与待执行动作";
 "settings.appearance.theme" = "主题";
 "Task conversation · Read only" = "任务对话 · 只读";
 "Load earlier messages" = "加载更早消息";
@@ -2309,7 +2298,6 @@
 "onboarding.guide.action.later" = "暂时跳过";
 
 "settings.navigation.general" = "通用";
-"settings.navigation.general.detail" = "外观、通知与软件更新";
 
 "model.web_host.invalid_setup" = "请从电脑上的 Nola 复制配对链接或连接配置，再粘贴到这里。";
 

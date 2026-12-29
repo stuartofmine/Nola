@@ -292,11 +292,11 @@ export interface V2Expert {
     color?: string; enabled?: boolean; executionBackend?: string; defaultWorkspaceMode?: 'inherit' | 'worktree'; defaultVerifyCmd?: string;
 }
 export interface V2AgentRoom { id: string; name: string; workspaceRoot?: string; participantExpertIds: string[]; sessionId?: string; createdAtMs?: number; updatedAtMs?: number; }
-export interface V2RoleTemplate { id: string; name: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
+export interface V2RoleTemplate { id: string; name: string; color?: string; description?: string; role?: string; systemPrompt?: string; suggestedTools?: string[]; }
 export interface V2ExecutionBackendOption { id: string; displayName: string; kind: 'builtin' | 'external_cli'; installed: boolean; }
 export interface V2AgentRoomsDirectory { hostId: string; rooms: V2AgentRoom[]; experts: V2Expert[]; roleTemplates: V2RoleTemplate[]; executionBackends?: V2ExecutionBackendOption[]; }
 export interface V2ExpertReply {
-    error?: string; expertId?: string; expertName: string; role?: string; content: string; status?: string; color?: string;
+    error?: string; expertId?: string; expertName: string; role?: string; content: string; status?: string;
     backendId?: string; backendName?: string; modelId?: string; replyAttribution?: ReplyAttribution; createdAtMs?: number;
 }
 export interface V2Artifact {
@@ -397,7 +397,7 @@ export interface V2Message {
     replyProgress?: V2ReplyProgress;
     outcome?: V2TurnOutcome; id: string; renderKey?: string; seq?: number; runId?: string; role: 'user' | 'assistant' | 'system';
     content: string; reasoning?: string; toolCalls?: V2ToolCall[]; uiSurfaces?: UiSnapshot[]; attachments?: V2Attachment[];
-    expertId?: string; expertName?: string; expertColor?: string; executionBackend?: string; modelId?: string;
+    expertId?: string; expertName?: string; executionBackend?: string; modelId?: string;
     replyAttribution?: ReplyAttribution; reply_attribution?: ReplyAttribution; expertReplies?: V2ExpertReply[];
     expertMentions?: Pick<V2Expert, 'id' | 'name'>[]; createdAtMs?: number; startedAtMs?: number; finishedAtMs?: number;
     stage?: string; stepCount?: number; stageTimeline?: V2StageTimelineEntry[]; streaming?: boolean;
@@ -679,7 +679,6 @@ function parseExpertReply(row: Obj, live = false): V2ExpertReply {
         content: String(row.content ?? row.text ?? row.reply ?? ''),
         error: pickStr(row, 'error'),
         status: pickStr(row, 'status') ?? (live ? 'completed' : undefined),
-        color: pickStr(row, 'color'),
         backendId: pickStr(row, 'backendId', 'backend_id', 'executionBackend', 'execution_backend'),
         backendName: pickStr(row, 'backendName', 'backend_name'),
         modelId: pickStr(row, 'modelId', 'model_id', 'model'),
@@ -717,7 +716,7 @@ export async function loadV2MessagesWithUsage(
             attachments: attachments.length ? attachments : undefined,
             expertMentions: Array.isArray(m.expertMentions) ? m.expertMentions.filter((x): x is { id: string; name: string } => typeof x?.id === 'string' && typeof x?.name === 'string') : undefined,
             expertId: pickStr(m, 'expertId', 'expert_id'), expertName: pickStr(m, 'expertName', 'expert_name'),
-            expertColor: pickStr(m, 'expertColor', 'expert_color'), executionBackend: pickStr(m, 'executionBackend', 'execution_backend'),
+            executionBackend: pickStr(m, 'executionBackend', 'execution_backend'),
             modelId: pickStr(m, 'modelId', 'model_id', 'model'), replyAttribution: parseReplyAttribution(m.reply_attribution ?? m.replyAttribution),
             expertReplies: expertReplies.length ? expertReplies : undefined, createdAtMs: pickNum(m, 'createdAtMs', 'created_at_ms'),
             startedAtMs: readOptionalMs(m.startedAtMs ?? m.started_at_ms), finishedAtMs: readOptionalMs(m.finishedAtMs ?? m.finished_at_ms),
@@ -1219,7 +1218,7 @@ function parseAgentDirectory(res: Obj): V2AgentRoomsDirectory {
         if (!id) return null;
         const tp = pickObj(t, 'tool_pack');
         return {
-            id, name: String(t.name ?? t.title ?? id), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
+            id, name: String(t.name ?? t.title ?? id), color: pickStr(t, 'color'), description: pickStr(t, 'description'), role: pickStr(t, 'role'),
             systemPrompt: pickStr(t, 'system_prompt', 'prompt'),
             suggestedTools: strList(pickArr(t, 'suggested_tools', 'suggestedTools') ?? (tp ? pickArr(tp, 'tools') : undefined)),
         };

@@ -54,17 +54,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private fun botAccentColor(key: String?): Color {
-    val normalized = when (val value = key?.lowercase()) {
-        "indigo" -> "purple"
-        "emerald" -> "green"
-        "amber" -> "orange"
-        "rose" -> "pink"
-        else -> value
-    }
-    return nolaAccentColors[normalized] ?: nolaAccentColors.getValue("teal")
-}
-
 private object BotAvatarCache : LruCache<String, Bitmap>(4 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap) = key.length * 2 + value.allocationByteCount
 
@@ -112,7 +101,7 @@ fun NolaBotAvatarBadge(
         if (trimmed.isEmpty()) "B" else trimmed.substring(0, trimmed.offsetByCodePoints(0, 1)).uppercase()
     }
     Box(
-        modifier = modifier.size(size).clip(CircleShape).background(botAccentColor(avatarColor)),
+        modifier = modifier.size(size).clip(CircleShape).background(NolaIdentityColor.fromCore(avatarColor).solid),
         contentAlignment = Alignment.Center,
     ) {
         val badge = bitmap

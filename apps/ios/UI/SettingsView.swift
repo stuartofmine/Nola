@@ -54,12 +54,11 @@ struct SettingsView: View {
         var titleKey: String {
             switch self {
             case .bots: "Bots"
-            case .agents: "experts.manage"
+            case .agents: "chat.experts.title"
             case .agent: "personal.capabilities.title"
             default: "settings.navigation." + rawValue
             }
         }
-        var detailKey: String { titleKey + ".detail" }
         var concept: NolaConcept {
             switch self {
             case .general: .settings
@@ -1192,13 +1191,12 @@ struct IOSBotSettingsEditorSheet: View {
 
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
 
     private typealias DocTab = AppleBotWorkspaceDocs.Document
 
     @State private var name = ""
     @State private var description = ""
-    @State private var color: AppleExpertBubbleColor = .teal
+    @State private var color: AppleIdentityColor = .blue
     @State private var avatarImage: String?
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var pendingCropImage: UIImage?
@@ -1400,29 +1398,6 @@ struct IOSBotSettingsEditorSheet: View {
         .animation(.easeInOut(duration: 0.18), value: pendingCropImage != nil)
     }
 
-    private var colorButtons: some View {
-        ForEach(AppleExpertBubbleColor.allCases) { swatch in
-            let selected = color == swatch
-            Button { color = swatch } label: {
-                Circle()
-                    .fill(swatch.accent(colorScheme))
-                    .frame(width: 28, height: 28)
-                    .overlay {
-                        if selected {
-                            Image(systemName: "checkmark")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(NSLocalizedString(swatch.localizationKey, comment: "Bot color"))
-            .accessibilityAddTraits(selected ? .isSelected : [])
-        }
-    }
-
     private func fieldLabel(_ label: String) -> some View {
         Text(label)
             .font(.subheadline.weight(.medium))
@@ -1489,13 +1464,8 @@ struct IOSBotSettingsEditorSheet: View {
         }
 
         Section(botCopy("accentColor")) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) { colorButtons }.fixedSize(horizontal: true, vertical: false)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
-                    colorButtons
-                }
-            }
-            .frame(maxWidth: .infinity)
+            AppleIdentityColorPicker(selection: $color, identifier: "bots.color.")
+                .frame(maxWidth: .infinity)
             .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
         }
 
@@ -1598,7 +1568,7 @@ struct IOSBotSettingsEditorSheet: View {
         enabled = bot.enabled ?? true
         name = bot.name
         description = bot.description
-        color = bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
+        color = .init(core: bot.avatar_color)
         avatarImage = bot.avatar_image
         modelOverride = bot.model_override ?? ""
         savedModelMissing = bot.model_missing == true

@@ -29,6 +29,14 @@
         if (cachedSurfaceComponent) return Promise.resolve(cachedSurfaceComponent);
         return (surfaceComponentPromise ??= import('../../vendor/a2ui-svelte/render/Surface.svelte').then(m => (cachedSurfaceComponent = m.default)));
     }
+
+    /** Why a reply ends early. Core names the reason. */
+    const stopReasonText: Record<string, string> = {
+        max_steps: 'chatPage.stepLimit',
+        no_progress: 'chatPage.noProgress',
+        empty_reply: 'chatPage.emptyReply',
+        interrupted: 'chatPage.interrupted',
+    };
 </script>
 
 <script lang="ts">
@@ -43,7 +51,8 @@
     import { attachmentItemKey } from '../../lib/interactionQueue';
     import { extractMessageSources } from '../../lib/messageSources';
     import { resolveReplyAttribution } from '../../lib/replyAttribution';
-    import { botAccentColor, botAvatarInitial } from '../../lib/expertBubbleColors';
+    import { avatarInitial } from '../../lib/avatarInitial';
+    import { identityAccent, identitySolid } from '../../lib/identityColors';
     import type { V2Attachment, V2LiveTurnSnapshot, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
     import ChatExpertReplies from './ChatExpertReplies.svelte';
@@ -52,21 +61,21 @@
     let {
         msg, msgIndex = 0, isLast, streaming, liveTurn = null, sending, copied, activeError = '', confirmingEdit, reasoningChoice, searchHighlighted = false,
         botIdentity = null, interactionLabel = '',
-        resolveAccent, oncopy, onquote, onrequestEdit, onconfirmEdit, oncancelEdit, onregenerate, onopenAttachment, ontoggleReasoning, onsurfaceInteraction, onsurfaceRefresh,
+        expertColor, oncopy, onquote, onrequestEdit, onconfirmEdit, oncancelEdit, onregenerate, onopenAttachment, ontoggleReasoning, onsurfaceInteraction, onsurfaceRefresh,
     }: {
         msg: V2Message; msgIndex?: number; isLast: boolean; streaming: boolean; liveTurn?: V2LiveTurnSnapshot | null; sending: boolean; copied: boolean; activeError?: string; confirmingEdit: boolean; reasoningChoice?: boolean; searchHighlighted?: boolean;
         botIdentity?: { id: string; name: string; avatarColor?: string | null; avatarImage?: string | null } | null;
         interactionLabel?: string;
-        resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => { accent: string; light: string; dark: string };
+        expertColor: (expertId?: string, expertName?: string) => string | undefined;
         oncopy: (msg: V2Message, visibleText: string) => void; onquote?: (msg: V2Message, visibleText: string) => void; onrequestEdit: (index: number) => void; onconfirmEdit: (msg: V2Message, text: string) => void; oncancelEdit: () => void; onregenerate: (index: number) => void; onopenAttachment: (att: V2Attachment) => void; ontoggleReasoning: (msgId: string, open: boolean, trigger: HTMLElement) => void;
         onsurfaceInteraction: (input: UiInteraction, requestId: string, submittedAtMs: number) => Promise<UiSubmissionOutcome>; onsurfaceRefresh: () => Promise<void>;
     } = $props();
 
-    const resolvedBotColor = $derived(botIdentity ? botAccentColor(botIdentity.avatarColor) : '');
-    const resolvedBotInitial = $derived(botIdentity ? botAvatarInitial(botIdentity.name) : '');
+    const resolvedBotColor = $derived(botIdentity ? identitySolid(botIdentity.avatarColor) : '');
+    const resolvedBotInitial = $derived(botIdentity ? avatarInitial(botIdentity.name) : '');
     const attribution = $derived(msg.role === 'assistant' ? resolveReplyAttribution(msg) : null);
     const isAttributed = $derived(Boolean(attribution && (attribution.kind === 'expert' || attribution.kind === 'expert_via_external')));
-    const msgExpertPalette = $derived(isAttributed && attribution ? resolveAccent(attribution.expert_id ?? msg.expertId, attribution.expert_name ?? msg.expertName ?? undefined, msg.expertColor) : null);
+    const expertAccent = $derived(isAttributed && attribution ? identityAccent(expertColor(attribution.expert_id ?? msg.expertId, attribution.expert_name ?? msg.expertName ?? undefined)) : undefined);
     const messageAriaLabel = $derived(msg.role === 'user' ? t($locale, 'chatInspector.you') : isAttributed ? `@${attribution?.expert_name ?? msg.expertName ?? 'Expert'}` : attribution?.kind === 'external_agent' ? attribution.backend_name ?? t($locale, 'chatInspector.attributionExternalAgent') : (botIdentity?.name || 'Nola'));
     const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
 
@@ -245,7 +254,7 @@
     class:user={msg.role === 'user'} class:editing={confirmingEdit} class:assistant={msg.role === 'assistant'}
     class:attributed={isAttributed} class:attributed-expert={attribution?.kind === 'expert'} class:attributed-external={attribution?.kind === 'external_agent'} class:attributed-hybrid={attribution?.kind === 'expert_via_external'}
     class:search-highlighted={searchHighlighted}
-    style:--expert-accent={msgExpertPalette?.accent} style:--expert-light={msgExpertPalette?.light} style:--expert-dark={msgExpertPalette?.dark}
+    style:--expert-accent={expertAccent}
     data-role={msg.role} data-attribution={attribution?.kind ?? 'none'} data-message-id={msg.id} aria-label={messageAriaLabel}
 >
     {#if msg.role === 'user'}
@@ -359,7 +368,7 @@
         {/if}
 
         {#if msg.uiSurfaces?.length && SurfaceComponentRef}<div class="ui-surfaces">{#each msg.uiSurfaces as snap (uiIdentityKey(snap.identity))}<SurfaceComponentRef snapshot={snap} streaming={isStreamingMessage} oninteraction={onsurfaceInteraction} onrefresh={onsurfaceRefresh} />{/each}</div>{/if}
-        {#if msg.expertReplies?.length}<ChatExpertReplies replies={msg.expertReplies} {resolveAccent} />{/if}
+        {#if msg.expertReplies?.length}<ChatExpertReplies replies={msg.expertReplies} {expertColor} />{/if}
         {#if showBody && !(confirmingEdit && msg.role === 'user')}
             <div class="message-body" class:first-reply={revealFirstReply}>
                 {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{answerText}</code></pre>{:else}<Markdown prose source={answerText} initialText={answerText} streaming={isStreamingMessage} entering={revealFirstReply} />{/if}{/if}
@@ -385,7 +394,7 @@
         </section>
     {/if}
     {#if msg.outcome && !(cancelled && hasProcess && !msg.outcome.error)}
-        <p class="turn-outcome" data-status={msg.outcome.status}>{msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'max_steps' ? t($locale, 'chatPage.stepLimit') : msg.outcome.status === 'incomplete' && msg.outcome.stopReason === 'no_progress' ? t($locale, 'chatPage.noProgress') : t($locale, `activity.status.${msg.outcome.status}`)}{#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}</p>
+        <p class="turn-outcome" data-status={msg.outcome.status}>{t($locale, (msg.outcome.status === 'incomplete' && stopReasonText[msg.outcome.stopReason ?? '']) || `activity.status.${msg.outcome.status}`)}{#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}</p>
     {/if}
     <div class="message-actions" hidden={!!interactionLabel} class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'} class:is-hidden={msg.role !== 'user' && isStreamingMessage} aria-hidden={msg.role !== 'user' && isStreamingMessage ? 'true' : undefined} inert={msg.role !== 'user' && isStreamingMessage}>
         {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}<time>{formatMessageTime(msg.createdAtMs, $locale)}</time>{/if}
@@ -418,15 +427,15 @@
     .assistant-image-caption { font-size: var(--text-caption); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .assistant-image-caption a { color: inherit; text-decoration: none; } .assistant-image-caption a:hover { text-decoration: underline; color: var(--content); }
     .message.assistant { width: 100%; padding: 6px 2px; border: none; border-radius: 0; background: transparent; }
     .message.assistant.attributed { position: relative; padding: 8px 4px 8px 16px; }
-    .message.assistant.attributed::before { content: ''; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px; border-radius: 999px; background: var(--attr-expert-accent); }
-    .message.assistant.attributed-hybrid::before { background: linear-gradient(180deg, var(--attr-expert-accent) 0%, var(--attr-external-accent) 100%); }
+    .message.assistant.attributed::before { content: ''; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px; border-radius: 999px; background: var(--expert-accent); }
+    .message.assistant.attributed-hybrid::before { background: linear-gradient(180deg, var(--expert-accent) 0%, var(--attr-external-accent) 100%); }
     .attribution-header { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
     .attribution-glass-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: var(--text-caption); line-height: 1.25; box-shadow: inset 0 1px 0 var(--glass-specular-top); }
-    .attribution-glass-pill.expert-pill { color: var(--attr-expert-accent); background: var(--attr-expert-bg); border: 1px solid var(--attr-expert-border); }
+    .attribution-glass-pill.expert-pill { color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 11%, transparent); border: 1px solid color-mix(in srgb, var(--expert-accent) 24%, transparent); }
     .attribution-glass-pill.external-pill { color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); }
     .attribution-icon { width: 13px; height: 13px; flex: none; } .attribution-name { color: var(--content); font-weight: 650; font-size: var(--text-detail); letter-spacing: -0.01em; } .external-pill .attribution-name { color: var(--attr-external-accent); }
     .attribution-kind-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; letter-spacing: 0.04em; }
-    .attribution-kind-tag.expert-tag { color: var(--attr-expert-accent); background: color-mix(in srgb, var(--attr-expert-accent) 13%, transparent); }
+    .attribution-kind-tag.expert-tag { color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 13%, transparent); }
     .attribution-via-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .attribution-model { font-size: var(--text-caption); font-weight: 500; color: var(--muted); }
     .attribution-model-mono { font-family: var(--font-code); font-size: var(--text-micro); font-weight: 500; color: var(--muted); padding: 2px 7px; border-radius: 999px; background: var(--composer-pill-bg); border: 1px solid var(--hairline); }
@@ -518,9 +527,9 @@
         }
     }
     @media (forced-colors: active) { .live .process-ink { color: ButtonText; } }
-    .process-target { flex: 0 1 auto; max-width: 52%; font-size: var(--text-tool); font-weight: 400; }
+    .process-target { flex: 0 1 auto; max-width: 52%; font-size: var(--text-detail); font-weight: 400; }
     .process-target.command { font-family: var(--font-code, monospace); }
-    .process-meta { flex: none; white-space: nowrap; font-size: var(--text-tool); font-variant-numeric: tabular-nums; }
+    .process-meta { flex: none; white-space: nowrap; font-size: var(--text-detail); font-variant-numeric: tabular-nums; }
     .disclosure-chevron { color: var(--muted); flex: none; }
     .open .disclosure-chevron { transform: rotate(180deg); }
     .process-history { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; }

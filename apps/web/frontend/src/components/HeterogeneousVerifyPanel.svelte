@@ -7,6 +7,7 @@
     import { parseVerifyAssignment } from '../lib/v2Chat';
     import VerifyAssignmentDetails from './VerifyAssignmentDetails.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { api, apiResponse, apiErrorFromPayload, ApiError, errorMessage } from '../lib/api';
     import { isRelayTransportActive } from '../lib/relayTransport';
@@ -946,9 +947,7 @@
                     {t($locale, !showPair ? 'verifyRuntime.pairWorker' : available && !viewingReceipt ? 'verifyRuntime.toDispatch' : 'verifyRuntime.closePair')}
                 </button>
             {/if}
-            <button type="button" class="v-btn v-btn-ghost" disabled={loading} onclick={() => void refresh()}>
-                {t($locale, 'verifyRuntime.refresh')}
-            </button>
+            <RefreshButton {loading} label={t($locale, 'verifyRuntime.refresh')} refresh={() => void refresh()} />
         </div>
     </header>
 
@@ -1951,7 +1950,7 @@
         .job-card { padding: 13px; border-radius: 12px; }
         .screenshot-thumb { max-width: 100%; width: 100%; }
         .screenshot-thumb img { height: 152px; }
-        .v-btn-sm { height: 36px; padding: 0 12px; font-size: var(--text-detail); border-radius: 9px; }
+        .v-btn-sm { height: 36px; padding: 0 12px; font-size: var(--text-button); border-radius: var(--button-radius); }
 
         .approval-bar { flex-direction: column; align-items: stretch; gap: 10px; padding-top: 12px; }
         .feedback-input { width: 100%; min-width: 0; }

@@ -46,54 +46,47 @@ import com.nola.ui.theme.nolaSurface
 // Design Tokens — matching iOS DesignSystem.swift
 val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
 
-internal val nolaAccentColors = linkedMapOf(
-    "red" to Color(0xFFC63746), "orange" to Color(0xFFC05011), "yellow" to Color(0xFF997009),
-    "green" to Color(0xFF178255), "teal" to Color(0xFF0F8080), "blue" to Color(0xFF2563EB),
-    "purple" to Color(0xFF7144C6), "pink" to Color(0xFFBD357D),
-)
-
 /** Keep all tap targets intact and rows balanced as the editor changes width. */
 @Composable
-internal fun NolaAccentPicker(
-    selected: String,
+internal fun NolaIdentityColorPicker(
+    selected: NolaIdentityColor,
     enabled: Boolean,
     tag: String,
-    label: @Composable (String) -> String,
-    onSelect: (String) -> Unit,
+    onSelect: (NolaIdentityColor) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val touch = 48.dp
-        val count = nolaAccentColors.size
+        val count = NolaIdentityColor.entries.size
         val capacity = (maxWidth / touch).toInt().coerceIn(1, count)
         val columns = (capacity downTo 1).first { count % it == 0 }
-        val rows = remember(columns) { nolaAccentColors.entries.chunked(columns) }
+        val rows = remember(columns) { NolaIdentityColor.entries.chunked(columns) }
         Column(Modifier.fillMaxWidth().selectableGroup()) {
             for (row in rows) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    for ((id, color) in row) key(id) {
-                        val name = label(id)
-                        val active = selected == id
+                    for (color in row) key(color) {
+                        val name = stringResource(color.label)
+                        val active = selected == color
                         val interaction = remember { MutableInteractionSource() }
                         val progress by animateFloatAsState(
                             if (active) 1f else 0f, nolaTween(NolaMotion.controlState), label = "accent selection",
                         )
                         Box(
-                            Modifier.size(touch).testTag("$tag.$id").clip(CircleShape)
+                            Modifier.size(touch).testTag("$tag.${color.key}").clip(CircleShape)
                                 .semantics { contentDescription = name }
                                 .selectable(
                                     selected = active, enabled = enabled, role = Role.RadioButton,
                                     interactionSource = interaction, indication = null,
-                                ) { if (!active) onSelect(id) },
+                                ) { if (!active) onSelect(color) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 Modifier.size(38.dp).nolaTactilePress(interaction)
                                     .border(2.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = progress), CircleShape)
-                                    .padding(4.dp).background(color, CircleShape),
+                                    .padding(4.dp).background(color.solid, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    NolaIcons.Check, null, tint = if (color.luminance() > 0.3f) Color.Black else Color.White,
+                                    NolaIcons.Check, null, tint = Color.White,
                                     modifier = Modifier.size(18.dp).graphicsLayer {
                                         alpha = progress
                                         scaleX = 0.8f + 0.2f * progress
@@ -249,43 +242,31 @@ fun nolaDisclosureEnter(reasoning: Boolean = false): EnterTransition =
 fun nolaDisclosureExit(reasoning: Boolean = false): ExitTransition =
     fadeOut(disclosureTween(reasoning)) + shrinkVertically(disclosureTween(reasoning), shrinkTowards = Alignment.Top)
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The one header of a page opened from another page: back, title, then what the page can do. "+" is always last. */
 @Composable
 fun NolaTopAppBar(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
-    titleStyle: TextStyle? = null,
-    windowInsets: WindowInsets = WindowInsets(0),
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    TopAppBar(
-        modifier = modifier,
-        windowInsets = windowInsets,
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            titleContentColor = MaterialTheme.colorScheme.onBackground,
-            navigationIconContentColor = MaterialTheme.colorScheme.primary,
-            actionIconContentColor = MaterialTheme.colorScheme.primary,
-        ),
-        title = {
-            Column {
-                Text(title, style = titleStyle ?: MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        },
-        navigationIcon = {
-            if (onBack != null) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(painterResource(R.drawable.nola_back), stringResource(R.string.common_back), modifier = Modifier.size(20.dp))
-                }
-            }
-        },
-        actions = actions,
-    )
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .padding(start = if (onBack == null) nolaPageGutter() else 4.dp, end = nolaPageGutter() - 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onBack != null) IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            Icon(painterResource(R.drawable.nola_back), stringResource(R.string.common_back), Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        actions()
+    }
 }
 
 /** "Just now", then the platform's relative time. */
@@ -307,22 +288,6 @@ internal fun NolaRootPageTitle(title: String, modifier: Modifier = Modifier, act
             style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onBackground,
         )
-        actions()
-    }
-}
-
-/** The one header of a page opened from another page: back, title, actions. */
-@Composable
-internal fun NolaSubpageTitle(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(
-        modifier.widthIn(max = 720.dp).fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = nolaPageGutter() - 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-            Icon(painterResource(R.drawable.nola_back), stringResource(R.string.common_back), Modifier.size(20.dp))
-        }
-        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         actions()
     }
 }

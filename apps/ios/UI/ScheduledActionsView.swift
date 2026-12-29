@@ -73,7 +73,7 @@ struct ScheduledActionsView: View {
         let visibleScheduledActions = filteredActions(scheduledActions)
         return NolaPage {
             if !embedded {
-                NolaPageHeader(title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title"))
+                NolaPageHeader(title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automations", comment: "Scheduled actions redesigned page title"))
             }
 
             if let deleteError {
@@ -92,8 +92,7 @@ struct ScheduledActionsView: View {
                 let nextEntry = scheduledActions.first { $0.source.enabled && $0.nextRun != nil }
                 ScheduledActionsHeroCard(
                     enabledCount: enabledCount, totalCount: scheduledActions.count,
-                    nextActionName: nextEntry?.source.name, nextRun: nextEntry?.nextRun,
-                    onCreate: createAutomation
+                    nextActionName: nextEntry?.source.name, nextRun: nextEntry?.nextRun
                 )
             }
 
@@ -170,9 +169,19 @@ struct ScheduledActionsView: View {
                 }
             }
         }
-        .navigationTitle(embedded ? NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title") : "")
+        .navigationTitle(embedded ? NSLocalizedString("scheduled.actions.redesigned.title", value: "Automations", comment: "Scheduled actions redesigned page title") : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            // An empty page has the labelled button instead.
+            if !scheduledActions.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: createAutomation) { Image(systemName: "plus") }
+                        .accessibilityLabel(Text("scheduled.timeline.create"))
+                        .accessibilityIdentifier("scheduled.create")
+                }
+            }
+        }
         .refreshable {
             refreshNonce += 1
             await loadLatestRuns()
@@ -282,7 +291,6 @@ private struct ScheduledActionsHeroCard: View {
     let totalCount: Int
     let nextActionName: String?
     let nextRun: Date?
-    let onCreate: () -> Void
 
     var body: some View {
         NolaCard {
@@ -292,14 +300,6 @@ private struct ScheduledActionsHeroCard: View {
                     HStack(alignment: .center) { heroIcon; Spacer(minLength: 8); enabledBadge }
                     heroCopy
                 }
-            }
-            HStack {
-                Spacer()
-                Button(action: onCreate) {
-                    Label(NSLocalizedString("scheduled.timeline.create", comment: "Create automation"), systemImage: "plus")
-                        .font(.callout.weight(.semibold))
-                }
-                .buttonStyle(NolaSecondaryButtonStyle()).controlSize(.regular).frame(minHeight: 44)
             }
         }
     }

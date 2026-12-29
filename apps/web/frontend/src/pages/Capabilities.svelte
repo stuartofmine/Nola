@@ -9,7 +9,7 @@
     import { navigateTabs, slideTabs } from '../lib/slideTabs';
     import McpLaunchEditor from '../components/McpLaunchEditor.svelte';
     import PluginOrigin from '../components/PluginOrigin.svelte';
-    import { onMount, tick, untrack } from 'svelte';
+    import { onMount, tick, untrack, type Snippet } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { relayTransportRevision } from '../lib/relayTransport';
     import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, capabilitySections, restoredSkill, stdioMcp, CapabilityValidationError, type Capability, type CapabilityMode } from '../lib/capabilities';
@@ -28,6 +28,7 @@
     import SearchField from '../components/SearchField.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import PageAction from '../components/PageAction.svelte';
 
     const api = workspacePageApi(unscopedApi), pageElements = workspaceElements(), ownDialog = workspaceDialog(), pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
@@ -46,6 +47,10 @@
         toolsets: requestedTab === 'toolsets', experts: requestedTab === 'experts', plugins: requestedTab === 'plugins',
     })));
     const plugins = $derived(activeTab === 'plugins'), experts = $derived(activeTab === 'experts'), toolsetsTab = $derived(activeTab === 'toolsets');
+    /** The other tabs lend their actions to the title row on a phone and the tab row elsewhere. */
+    const placed = $state<{ experts?: Snippet; plugins?: Snippet }>({});
+    let viewportWidth = $state(window.innerWidth);
+    const narrow = $derived(viewportWidth <= 760);
     const isCapabilityListTab = $derived(activeTab === 'skills' || activeTab === 'mcp');
 
     let confirmation = $state<ConfirmationHandle>(null!);
@@ -326,25 +331,24 @@
     const beforeUnload = workspaceBeforeUnload(() => Boolean(dirty || (busy && original)));
 </script>
 
-<svelte:window onbeforeunload={beforeUnload} />
+<svelte:window bind:innerWidth={viewportWidth} onbeforeunload={beforeUnload} />
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : toolsetsTab ? 'customTools.tabTitle' : 'shell.quickNav.expertsSkills')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#snippet addAction()}
-    <button type="button" class="primary" data-testid="capability-add" disabled={busy || !settings} onclick={() => edit()}>
-        {t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}
-    </button>
+    <PageAction primary labelled={!hasEntries} label={t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}
+        data-testid="capability-add" disabled={busy || !settings} onclick={() => edit()} />
 {/snippet}
 {#snippet listActions()}
-    <div class="actions">
-        {#if !hasEntries}{@render addAction()}{/if}
-        {#if mode === 'skills'}
-            <button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>
-        {:else}
-            <button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>
-        {/if}
-        {#if hasEntries}{@render addAction()}{/if}
-    </div>
+    {#if !hasEntries}{@render addAction()}{/if}
+    {#if mode === 'skills'}
+        <PageAction icon="download" labelled={!hasEntries} label={t($locale, 'capability.githubInstallButton')} disabled={busy || !settings} onclick={openGithubInstall} />
+    {:else}
+        <PageAction icon="host" labelled={!hasEntries} label={t($locale, 'capability.addLocalMcp')} disabled={busy || !settings} onclick={addLocalMcp} />
+    {/if}
+    {#if hasEntries}{@render addAction()}{/if}
 {/snippet}
+<!-- An empty list keeps its actions in the middle of the page. -->
+{#snippet tabActions()}{#if isCapabilityListTab}{#if hasEntries}{@render listActions()}{/if}{:else}{@render (activeTab === 'experts' ? placed.experts : activeTab === 'plugins' ? placed.plugins : undefined)?.()}{/if}{/snippet}
 {#snippet scopeInfo()}
     {@const separateApprovals = (settings?.execution_backends ?? []).filter(b => !b.capabilities.supports_permission_bridge)}
     <details class="scope-disclosure">
@@ -362,6 +366,7 @@
 {#if !hostedInWorkspace}
 <header class="page-header">
     <div><h1>{t($locale, 'shell.quickNav.expertsSkills')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
+    {#if narrow}<div class="page-actions">{@render tabActions()}</div>{/if}
 </header>
 {/if}
 <div class="content management-content" class:hosted-in-workspace={hostedInWorkspace}>
@@ -378,13 +383,13 @@
                 </button>{' '}
             {/each}
         </div>
-        {#if isCapabilityListTab && hasEntries}{@render listActions()}{/if}
+        {#if hostedInWorkspace || !narrow}<div class="page-actions">{@render tabActions()}</div>{/if}
     </div>
     <div class="capability-panel" role="tabpanel" id="capability-panel-plugins" aria-labelledby="capability-plugins" hidden={!plugins}>
-        {#if visitedTabs.plugins}<HarnessPlugins />{/if}
+        {#if visitedTabs.plugins}<HarnessPlugins place={actions => { placed.plugins = actions; }} />{/if}
     </div>
     <div class="capability-panel" role="tabpanel" id="capability-panel-experts" aria-labelledby="capability-experts" hidden={!experts}>
-        {#if visitedTabs.experts}<ExpertRoomManager standalone />{/if}
+        {#if visitedTabs.experts}<ExpertRoomManager standalone place={actions => { placed.experts = actions; }} />{/if}
     </div>
     <div class="capability-panel" role="tabpanel" id="capability-panel-toolsets" aria-labelledby="capability-toolsets" hidden={!toolsetsTab}>
         {#if visitedTabs.toolsets}<CustomToolsAndToolsets />{/if}
@@ -447,7 +452,7 @@
                             </span>
                             <h2>{t($locale, mode === 'mcp' ? 'capability.noMcp' : 'capability.noSkills')}</h2>
                             {#if mode === 'mcp'}<p>{t($locale, 'capability.mcpHelp')}</p>{/if}
-                            {@render listActions()}
+                            <div class="actions">{@render listActions()}</div>
                         </div>
                     {/if}
                 {/each}
@@ -594,17 +599,24 @@
 </dialog>
 {/if}
 <style>
+    /* Tabs offer up to two actions. A constant space beside the title keeps
+       the tabs in one place when a title wraps on a small phone. */
+    @media (max-width: 760px) {
+        .page-header > .page-actions { display: flex; min-width: 96px; min-height: 44px; }
+        .page-header:has(+ .content > .capability-panel:not([hidden]) > :global(.mgr-standalone.showing-detail)),
+        .content:has(> .capability-panel:not([hidden]) > :global(.mgr-standalone.showing-detail)) > .capabilities-toolbar { display: none; }
+        .content:has(> .capability-panel:not([hidden]) > :global(.mgr-standalone.showing-detail)) { padding-top: calc(4px + env(safe-area-inset-top, 0px)); }
+    }
     .retained-settings:empty, .capability-panel[hidden], .capability-list-panel[hidden] { display: none; }
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
-    .capabilities-toolbar .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: var(--text-detail); }
-    .capabilities-toolbar .actions button.primary:not(:disabled), .capability-panel :global(button.primary:not(:disabled)) { background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
+    .capability-panel :global(button.primary:not(:disabled)) { background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     @media (hover: hover) {
-        .capabilities-toolbar .actions button.primary:not(:disabled):hover, .capability-panel :global(button.primary:not(:disabled):hover) { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
+        .capability-panel :global(button.primary:not(:disabled):hover) { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
         .gallery .capability:has(.capability-open:hover:not(:disabled)) {
             background: color-mix(in srgb, var(--content) 4%, var(--surface));
         }
     }
-    .capabilities-toolbar .actions button.primary:not(:disabled):active, .capability-panel :global(button.primary:not(:disabled):active) { background: var(--btn-primary-pressed-fill); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
+    .capability-panel :global(button.primary:not(:disabled):active) { background: var(--btn-primary-pressed-fill); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
     .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     .capability-filters > label { flex: 0 1 176px; min-width: 0; } .capability-filters > :global(.search-field) { flex: 1 1 220px; width: auto; }
     .capability-filters select { border-radius: 8px; min-height: 34px; border: 1px solid var(--input-border); transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease; }
@@ -683,7 +695,6 @@
         }
         .tools-compact { display: inline; }
         .tools-full { display: none; }
-        .capabilities-toolbar > .actions { width: 100%; justify-content: start; }
     }
     #capability-panel, .capability-panel { min-width: 0; } .capability-list-panel { display: contents; }
     .capability-open {
@@ -749,7 +760,7 @@
     .capability-badge-icon { flex: none; opacity: 0.78; }
     .capability-row { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
     @media (pointer: coarse), (max-width: 760px) {
-        .capabilities-toolbar > .tabs button, .capabilities-toolbar .actions button,
+        .capabilities-toolbar > .tabs button,
         .capability-filters select, .capability-switch { min-height: 44px; }
         .capability-editor { --control-hit-size: 44px; }
         .editor-fields textarea, .editor-fields input:not([type="checkbox"]) { font-size: 1rem; }
@@ -759,6 +770,15 @@
         .page-header p { display: none; }
         .capability-empty { gap: 10px; padding-block: clamp(12px, 35dvh - 230px, 68px); }
         .capability-filters > label { flex: 1 1 90px; } .capability-filters > :global(.search-field) { flex: 2 1 130px; }
+        /* One grouped list with the switch at the end of each row. */
+        .gallery { gap: 0; overflow: hidden; border-radius: var(--panel-radius); background: var(--surface); }
+        .gallery .capability, .gallery .capability:hover { border-radius: 0; background: transparent; transform: none; box-shadow: none; }
+        .gallery .capability + .capability { border-top: 1px solid var(--row-divider); }
+        .capability-row { grid-template: auto / minmax(0, 1fr) auto; }
+        .capability-open { gap: 2px; border-radius: 0; padding: 12px 8px 12px 14px; }
+        .capability-open > :not(.capability-title-row) { padding-inline-start: 46px; }
+        .capability-footer { align-self: center; margin-inline: 0 14px; padding: 0; border: 0; }
+        .capability-footer .capability-badge { display: none; }
         .github-result-item { flex-wrap: wrap; }
         .github-result-info { flex: 1 1 min(192px, 100%); }
     }

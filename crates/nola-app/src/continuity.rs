@@ -16,7 +16,7 @@ mod transcript;
 mod turn;
 pub(crate) use side::{promote_side_question, side_question};
 pub(crate) use transcript::{export_text, register_history_tool};
-pub(crate) use turn::TurnPermit;
+pub(crate) use turn::{finish_interrupted_turns, TurnPermit};
 
 pub(crate) type Error = (&'static str, String);
 use nola_store::conversation_access::HANDOFF_PREFIX as PREFIX;

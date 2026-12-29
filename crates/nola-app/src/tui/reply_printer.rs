@@ -2,9 +2,9 @@
 //! Prints a reply below the shell prompt while it arrives.
 //!
 //! A terminal gets formatted text. The block that is still being written is
-//! drawn again in place and finished blocks scroll away as usual. Pipes and
-//! files get the text of the model as it is. The steps between the texts are
-//! rows on the error stream.
+//! drawn again in place and finished blocks scroll away as usual. The steps
+//! between the texts are rows on the error stream. A pipe or file gets the
+//! finished reply from the caller, so it never holds text of a failed attempt.
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -34,15 +34,17 @@ pub(super) fn clear_line() {
 }
 
 /// A styled line as the terminal behind the error stream can show it.
-pub(super) fn for_stderr(line: &str) -> String {
+pub(crate) fn for_stderr(line: &str) -> String {
     if plain_terminal() || !io::stderr().is_terminal() {
         regex::Regex::new("\x1b\\[[0-9;]*m").expect("valid pattern").replace_all(line, "").into_owned()
     } else if theme::has_light_background() { theme::for_light_background(line).into_owned() } else { line.to_owned() }
 }
 
 pub(crate) struct ReplyPrinter {
-    /// Columns and rows of the terminal. `None` prints the text as it is.
+    /// Columns and rows of a terminal that shows formatted text.
     size: Option<(usize, usize)>,
+    /// A terminal without colors shows the text of the model as it is.
+    plain: bool,
     light: bool,
     text: String,
     live: LiveMarkdown,
@@ -55,21 +57,25 @@ pub(crate) struct ReplyPrinter {
 
 impl ReplyPrinter {
     pub(crate) fn new() -> Self {
-        let size = (io::stdout().is_terminal() && !plain_terminal()).then(terminal_size);
+        let (terminal, plain) = (io::stdout().is_terminal(), plain_terminal());
+        let size = (terminal && !plain).then(terminal_size);
         Self {
-            size, light: size.is_some() && theme::has_light_background(), text: String::new(), live: LiveMarkdown::default(),
+            size, plain: terminal && plain, light: size.is_some() && theme::has_light_background(), text: String::new(), live: LiveMarkdown::default(),
             printed: 0, open: 0, drawn: Instant::now(),
         }
     }
 
     pub(crate) fn is_formatted(&self) -> bool { self.size.is_some() }
 
+    /// The reply is shown while it arrives. A pipe or file needs the finished text.
+    pub(crate) fn shows_reply(&self) -> bool { self.plain || self.size.is_some() }
+
     pub(crate) fn push(&mut self, delta: &str) {
-        if self.size.is_none() {
+        if self.plain {
             let mut out = io::stdout().lock();
             let _ = out.write_all(delta.as_bytes()).and_then(|()| out.flush());
-            return;
         }
+        if self.size.is_none() { return; }
         self.text.push_str(delta);
         if self.drawn.elapsed() >= FRAME { self.draw(true); }
     }

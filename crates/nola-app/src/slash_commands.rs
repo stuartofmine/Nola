@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Authoritative Core slash-command catalog and executor shared across Web/Windows,
-//! macOS, iOS, Android, and Daemon/FFI transports.
-//!
-//! Client menus are generated from this table and the localized descriptions.
+//! Runs the slash commands of `nola_types::commands` for every client and for
+//! the terminal. A command that only a terminal has lives in `tui.rs`.
 
 mod copy;
 
 use crate::json_args::JsonValueExt;
 use crate::runtime_state::{normalize_reasoning_effort, patch_control_ack, read_control};
-use crate::tui::i18n::{slash_command_description, TuiLocale};
+use crate::tui::i18n::TuiLocale;
 use nola_engine::{compact_session_now, load_session_plan};
+use nola_modules::command_lists::{self as lists, Lists};
 use nola_modules::ModulesSuite;
 use nola_store::Store;
+use nola_types::commands::{find_slash_command, slash_commands, Group, SlashCommand, APP, TERMINAL};
 use nola_types::PermissionProfile;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -19,103 +19,32 @@ use serde_json::{json, Value};
 #[derive(Debug, Clone, Serialize)]
 pub struct SlashCommandSpec {
     pub name: &'static str,
-    pub usage: &'static str,
-    pub description: String,
+    /// Other names that work when typed.
+    pub aliases: &'static [&'static str],
+    pub usage: String,
+    pub description: &'static str,
     pub accepts_argument: bool,
     pub allow_mid_run: bool,
+    pub requires_conversation: bool,
     pub category: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub arguments: Vec<&'static str>,
 }
 
-struct CommandDef {
-    name: &'static str,
-    usage: &'static str,
-    accepts_argument: bool,
-    allow_mid_run: bool,
-    category: &'static str,
-    arguments: &'static [&'static str],
+/// How a command is written in one place, with its arguments.
+pub(crate) fn written(command: &SlashCommand, place: u8, loc: TuiLocale) -> String {
+    format!("{} {}", command.name, loc.pick(command.arguments(place))).trim_end().to_owned()
 }
 
-const REQUIRES_CONVERSATION: &[&str] = &["/compact", "/thinking", "/allow", "/btw", "/history", "/checkpoints", "/tasks", "/jobs"];
-
-const COMPOSER_COMMANDS: &[CommandDef] = &[
-    CommandDef { name: "/help", usage: "/help", accepts_argument: false, allow_mid_run: true, category: "session", arguments: &[] },
-    CommandDef { name: "/status", usage: "/status", accepts_argument: false, allow_mid_run: true, category: "session", arguments: &[] },
-    CommandDef { name: "/new", usage: "/new", accepts_argument: false, allow_mid_run: false, category: "session", arguments: &[] },
-    CommandDef { name: "/clear", usage: "/clear", accepts_argument: false, allow_mid_run: false, category: "session", arguments: &[] },
-    CommandDef { name: "/compact", usage: "/compact", accepts_argument: false, allow_mid_run: false, category: "session", arguments: &[] },
-    CommandDef { name: "/continue", usage: "/continue [note]", accepts_argument: true, allow_mid_run: false, category: "session", arguments: &[] },
-    CommandDef { name: "/btw", usage: "/btw <question>", accepts_argument: true, allow_mid_run: true, category: "session", arguments: &[] },
-    CommandDef { name: "/history", usage: "/history [1–50]", accepts_argument: true, allow_mid_run: true, category: "session", arguments: &[] },
-    CommandDef { name: "/config", usage: "/config", accepts_argument: false, allow_mid_run: true, category: "session", arguments: &[] },
-    CommandDef { name: "/search", usage: "/search [query]", accepts_argument: true, allow_mid_run: true, category: "session", arguments: &[] },
-    CommandDef { name: "/model", usage: "/model [id] [effort]", accepts_argument: true, allow_mid_run: true, category: "control", arguments: &[] },
-    CommandDef { name: "/thinking", usage: "/thinking [auto|none|minimal|low|medium|high|xhigh|max|ultra]", accepts_argument: true, allow_mid_run: true, category: "control", arguments: &["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
-    CommandDef { name: "/allow", usage: "/allow [workspace_auto|cautious|allow_all]", accepts_argument: true, allow_mid_run: false, category: "control", arguments: &["workspace_auto", "cautious", "allow_all"] },
-    CommandDef { name: "/permissions", usage: "/permissions", accepts_argument: false, allow_mid_run: true, category: "control", arguments: &[] },
-    CommandDef { name: "/plan", usage: "/plan [on|off|show|approve]", accepts_argument: true, allow_mid_run: true, category: "control", arguments: &["on", "off", "show", "approve"] },
-    CommandDef { name: "/stop", usage: "/stop", accepts_argument: false, allow_mid_run: true, category: "runtime", arguments: &[] },
-    CommandDef { name: "/now", usage: "/now [message]", accepts_argument: true, allow_mid_run: true, category: "runtime", arguments: &[] },
-    CommandDef { name: "/guide", usage: "/guide <instruction>", accepts_argument: true, allow_mid_run: true, category: "runtime", arguments: &[] },
-    CommandDef { name: "/tasks", usage: "/tasks", accepts_argument: false, allow_mid_run: true, category: "runtime", arguments: &[] },
-    CommandDef { name: "/jobs", usage: "/jobs", accepts_argument: false, allow_mid_run: true, category: "runtime", arguments: &[] },
-    CommandDef { name: "/experts", usage: "/experts", accepts_argument: false, allow_mid_run: true, category: "agents", arguments: &[] },
-    CommandDef { name: "/agent", usage: "/agent [name|clear]", accepts_argument: true, allow_mid_run: false, category: "agents", arguments: &["clear"] },
-    CommandDef { name: "/rooms", usage: "/rooms", accepts_argument: false, allow_mid_run: true, category: "agents", arguments: &[] },
-    CommandDef { name: "/goal", usage: "/goal [objective]", accepts_argument: true, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/goals", usage: "/goals", accepts_argument: false, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/resources", usage: "/resources", accepts_argument: false, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/sources", usage: "/sources", accepts_argument: false, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/mcp", usage: "/mcp", accepts_argument: false, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/memory", usage: "/memory [query]", accepts_argument: true, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/skills", usage: "/skills", accepts_argument: false, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/tools", usage: "/tools [query]", accepts_argument: true, allow_mid_run: true, category: "modules", arguments: &[] },
-    CommandDef { name: "/diff", usage: "/diff [--staged]", accepts_argument: true, allow_mid_run: true, category: "workspace", arguments: &["--staged"] },
-    CommandDef { name: "/checkpoints", usage: "/checkpoints", accepts_argument: false, allow_mid_run: true, category: "workspace", arguments: &[] },
-];
-
-// Commands shared with the TUI sometimes perform different actions in a
-// graphical composer. /command itself opens the local command palette.
-const COMPOSER_DESCRIPTIONS: &[(&str, [&str; 9])] = &[
-    ("/status", copy::DESC_STATUS),
-    ("/clear", copy::DESC_CLEAR),
-    ("/config", copy::DESC_CONFIG),
-    ("/thinking", copy::DESC_THINKING),
-    ("/stop", copy::DESC_STOP),
-    ("/guide", copy::DESC_GUIDE),
-    ("/tasks", copy::DESC_TASKS),
-    ("/sources", copy::DESC_SOURCES),
-    ("/mcp", copy::DESC_MCP),
-    ("/memory", copy::DESC_MEMORY),
-    ("/command", copy::DESC_COMMAND),
-    ("/jobs", copy::DESC_TASKS),
-];
-
-const COMPOSER_USAGES: &[(&str, [&str; 9])] = &[
-    ("/btw", copy::USAGE_BTW),
-    ("/continue", copy::USAGE_CONTINUE),
-    ("/search", copy::USAGE_SEARCH),
-    ("/memory", copy::USAGE_MEMORY),
-    ("/tools", copy::USAGE_TOOLS),
-    ("/model", copy::USAGE_MODEL),
-    ("/thinking", copy::USAGE_THINKING),
-    ("/allow", copy::USAGE_ALLOW),
-    ("/now", copy::USAGE_NOW),
-    ("/guide", copy::USAGE_GUIDE),
-    ("/goal", copy::USAGE_GOAL),
-    ("/agent", copy::USAGE_AGENT),
-];
-
-fn composer_usage(def: &CommandDef, loc: TuiLocale) -> &'static str {
-    COMPOSER_USAGES.iter().find(|row| row.0 == def.name)
-        .map(|row| loc.pick(row.1)).unwrap_or(def.usage)
-}
-
-fn composer_description(name: &str, loc: TuiLocale) -> &'static str {
-    COMPOSER_DESCRIPTIONS.iter().find(|row| row.0 == name)
-        .map(|row| loc.pick(row.1))
-        .unwrap_or_else(|| slash_command_description(name, loc))
+/// Every command of one place under its heading.
+pub(crate) fn help_text(place: u8, loc: TuiLocale, running: bool) -> String {
+    let mut out = String::new();
+    for group in Group::ALL {
+        let rows = slash_commands(place).filter(|c| c.group == group && (!running || c.during_reply.covers("")))
+            .map(|c| format!("  {} — {}\n", written(c, place, loc), loc.pick(c.text))).collect::<String>();
+        if !rows.is_empty() { out.push_str(&format!("\n{}\n{rows}", loc.pick(group.title()))); }
+    }
+    out.trim_end().to_owned()
 }
 
 fn resolve_locale(locale: Option<&str>) -> TuiLocale {
@@ -127,17 +56,18 @@ fn resolve_locale(locale: Option<&str>) -> TuiLocale {
 
 pub fn list_slash_commands(locale: Option<&str>, running: bool) -> Value {
     let loc = resolve_locale(locale);
-    let commands: Vec<SlashCommandSpec> = COMPOSER_COMMANDS
-        .iter()
-        .filter(|def| !running || def.allow_mid_run)
-        .map(|def| SlashCommandSpec {
-            name: def.name,
-            usage: composer_usage(def, loc),
-            description: composer_description(def.name, loc).to_string(),
-            accepts_argument: def.accepts_argument,
-            allow_mid_run: def.allow_mid_run,
-            category: def.category,
-            arguments: def.arguments.to_vec(),
+    let commands: Vec<SlashCommandSpec> = slash_commands(APP)
+        .filter(|command| !running || command.during_reply.covers(""))
+        .map(|command| SlashCommandSpec {
+            name: command.name,
+            aliases: command.aliases,
+            usage: written(command, APP, loc),
+            description: loc.pick(command.text),
+            accepts_argument: command.takes_arguments(APP),
+            allow_mid_run: command.during_reply.covers(""),
+            requires_conversation: command.needs_chat,
+            category: command.group.id(),
+            arguments: command.choices(APP),
         })
         .collect();
     json!({
@@ -216,74 +146,72 @@ fn parse_slash_input(input: &str) -> Option<(String, String)> {
     Some((raw_cmd, arg))
 }
 
-const MAX_RECEIPT_BYTES: usize = 16 * 1024;
-
-fn single_line(value: &str, limit: usize) -> String {
-    let mut chars = value.trim().chars();
-    let mut out = String::new();
-    for c in chars.by_ref().take(limit) {
-        out.push(if c.is_control() { ' ' } else { c });
-    }
-    if chars.next().is_some() { out.push('…'); }
-    out
-}
-
-fn display_list(
-    loc: TuiLocale, rows: impl IntoIterator<Item = String>, count: usize, empty: &str,
-) -> String {
-    let mut output = String::new();
-    for (index, row) in rows.into_iter().enumerate() {
-        if index >= count || output.len() + row.len() + 4 > MAX_RECEIPT_BYTES {
-            output.push('\n');
-            output.push_str(loc.pick(copy::TRUNCATED));
-            break;
-        }
-        if index != 0 { output.push('\n'); }
-        output.push_str(&row);
-    }
-    if output.is_empty() { empty.to_owned() } else { output }
-}
-
-fn status_label(loc: TuiLocale, value: &str) -> &str {
-    use nola_engine::TaskStatus;
-    match value {
-        "completed" | "succeeded" | "done" | "sealed" => loc.task_status_label(&TaskStatus::Completed),
-        "running" | "active" => loc.task_status_label(&TaskStatus::Running),
-        "stopped" | "canceled" | "cancelled" => loc.task_status_label(&TaskStatus::Stopped),
-        "interrupted" => loc.task_status_label(&TaskStatus::Interrupted),
-        "failed" => loc.pick(copy::FAILED),
-        "cancelling" => loc.pick(copy::CANCELLING),
-        "queued" | "pending" => loc.pick(copy::PENDING),
-        "needs_user" | "waiting" | "waiting_interaction" => loc.pick(copy::WAITING),
-        "paused" => loc.pick(copy::PAUSED),
-        "scheduled" => loc.pick(copy::SCHEDULED),
-        "timed_out" => loc.pick(copy::TIMED_OUT),
-        "draft" => loc.pick(copy::DRAFT),
-        "approved" => loc.pick(copy::APPROVED),
-        _ => value,
-    }
-}
-
 fn phase_label(loc: TuiLocale, phase: nola_engine::ConversationPhase) -> &'static str {
     use nola_engine::ConversationPhase;
     loc.pick(match phase {
         ConversationPhase::Idle => copy::IDLE,
         ConversationPhase::Running => copy::RUNNING,
-        ConversationPhase::WaitingInteraction => copy::WAITING,
-        ConversationPhase::Cancelling => copy::CANCELLING,
-        ConversationPhase::Failed => copy::FAILED,
+        ConversationPhase::WaitingInteraction => lists::WAITING,
+        ConversationPhase::Cancelling => lists::CANCELLING,
+        ConversationPhase::Failed => lists::FAILED,
     })
 }
 
-fn inventory_row(id: &str, name: &str, detail: &str) -> String {
-    let mut row = format!("• {}", single_line(name, 96));
-    if !id.is_empty() && id != name {
-        row.push_str(&format!("  ({})", single_line(id, 100)));
+/// A terminal scrolls, so it shows longer lists than a chat bubble.
+pub(crate) fn list_style(place: u8, loc: TuiLocale) -> Lists {
+    Lists { language: loc as usize, rows: if place == TERMINAL { 200 } else { 30 }, detail: 160 }
+}
+
+pub(crate) fn busy_text(loc: TuiLocale) -> &'static str { loc.pick(copy::BUSY) }
+
+fn labeled(loc: TuiLocale, key: [&str; 9], value: &str) -> String { format!("{}  {value}", loc.pick(key)) }
+
+/// How to write a command, and its fixed words.
+pub(crate) fn usage_text(command: &SlashCommand, place: u8, loc: TuiLocale) -> String {
+    let choices = command.choices(place);
+    let mut text = labeled(loc, copy::USAGE, &written(command, place, loc));
+    // The usage of the others already lists every word.
+    if !choices.iter().all(|word| command.arguments(place)[0].contains(word)) {
+        text.push('\n');
+        text.push_str(&labeled(loc, copy::OPTIONS, &choices.join(" · ")));
     }
-    if !detail.is_empty() {
-        row.push_str(&format!(" — {}", single_line(detail, 160)));
+    text
+}
+
+/// The value of a setting now, and those it can take.
+pub(crate) fn setting_text(command: &SlashCommand, place: u8, loc: TuiLocale, value: &str) -> String {
+    let key = if command.name == "/thinking" { copy::REASONING } else { copy::PERMISSION };
+    format!("{}\n{}", labeled(loc, key, value), labeled(loc, copy::OPTIONS, &command.choices(place).join(" · ")))
+}
+
+/// The saved plan of a conversation with its status and its steps.
+pub(crate) fn plan_text(store: &Store, conversation: &str, loc: TuiLocale) -> String {
+    let plan = load_session_plan(store, conversation);
+    let Some(body) = plan.str_non_empty(&["content", "plan"]) else { return loc.pick(copy::NO_PLAN).to_owned() };
+    let status = lists::status(plan.str_or(&["status"], "draft"), loc as usize);
+    let mut text = format!("{}\n\n{}", labeled(loc, copy::STATUS, status), body.trim_end());
+    let steps = nola_engine::planning::session_todo_items(&nola_engine::load_session_todos(store, conversation));
+    if !steps.is_empty() { text.push('\n'); }
+    for step in steps {
+        let done = matches!(step.status.as_str(), "completed" | "done");
+        text.push_str(&format!("\n{} {}", if done { "✓" } else { "○" }, step.title));
     }
-    row
+    text
+}
+
+/// Approves the saved plan, or says why that is not possible.
+pub(crate) fn approve_plan(store: &Store, conversation: &str, loc: TuiLocale) -> Result<Value, String> {
+    if load_session_plan(store, conversation).str_non_empty(&["content", "plan"]).is_none() {
+        return Err(loc.pick(copy::NO_PLAN).to_owned());
+    }
+    crate::runtime_state::change_plan(store, conversation, nola_engine::planning::PlanChange::Approve).map_err(|(_, message)| message)
+}
+
+pub(crate) fn plan_approved_prompt(loc: TuiLocale) -> &'static str { loc.pick(copy::PLAN_APPROVED) }
+
+/// `list`, `search words` or only the words: what a memory command looks for.
+fn memory_words(arg: &str) -> &str {
+    if arg.eq_ignore_ascii_case("list") { "" } else { arg.strip_prefix("search ").unwrap_or(arg).trim() }
 }
 
 pub(crate) fn guide_run(
@@ -309,7 +237,40 @@ pub(crate) fn guide_host_turn(store: &Store, conversation_id: &str, request: &Va
     }
 }
 
-fn checked_effort(input: &str) -> Option<Option<String>> {
+/// The `AGENTS.md` files in use, named from the workspace where possible.
+pub(crate) fn project_instruction_line(loc: TuiLocale, workspace: &std::path::Path, separator: &str) -> Option<String> {
+    let base = nola_tools::canonicalize_clean(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let names = nola_engine::project_instructions::find(workspace).iter()
+        .map(|file| file.path.strip_prefix(&base).unwrap_or(&file.path).display().to_string())
+        .collect::<Vec<_>>().join(", ");
+    (!names.is_empty()).then(|| format!("{}{separator}{names}", loc.pick(copy::PROJECT_RULES)))
+}
+
+pub(crate) enum ReviewScope<'a> { Uncommitted, Base(&'a str), Commit(&'a str) }
+
+/// The request that starts a review, for conversations and `nola review`.
+pub(crate) fn review_prompt(loc: TuiLocale, scope: ReviewScope<'_>, focus: &str) -> String {
+    let scope = match scope {
+        ReviewScope::Uncommitted => loc.pick(copy::REVIEW_UNCOMMITTED).to_owned(),
+        ReviewScope::Base(name) => loc.pick(copy::REVIEW_BASE).replace("{0}", name),
+        ReviewScope::Commit(id) => loc.pick(copy::REVIEW_COMMIT).replace("{0}", id),
+    };
+    let prompt = loc.pick(copy::REVIEW).replace("{0}", &scope);
+    if focus.is_empty() { prompt } else { format!("{prompt}\n\n{}\n{focus}", loc.pick(copy::REVIEW_FOCUS)) }
+}
+
+/// `base main`, `commit 1a2b3c` and any text after them, or only the text.
+fn typed_review_prompt(loc: TuiLocale, arg: &str) -> String {
+    let (word, rest) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+    let (name, focus) = rest.trim().split_once(char::is_whitespace).unwrap_or((rest.trim(), ""));
+    match word {
+        "base" if !name.is_empty() => review_prompt(loc, ReviewScope::Base(name), focus.trim()),
+        "commit" if !name.is_empty() => review_prompt(loc, ReviewScope::Commit(name), focus.trim()),
+        _ => review_prompt(loc, ReviewScope::Uncommitted, arg),
+    }
+}
+
+pub(crate) fn checked_effort(input: &str) -> Option<Option<String>> {
     match input.to_ascii_lowercase().as_str() {
         "off" => Some(Some("none".to_owned())),
         "auto" | "automatic" | "default" => Some(None),
@@ -324,91 +285,93 @@ pub fn execute_slash_command(
     input: &str,
     locale: Option<&str>,
 ) -> Result<Value, (&'static str, String)> {
+    execute_in(APP, store, suite, conversation_id, input, locale)
+}
+
+pub(crate) fn execute_in(
+    place: u8,
+    store: &Store,
+    suite: &ModulesSuite,
+    conversation_id: Option<&str>,
+    input: &str,
+    locale: Option<&str>,
+) -> Result<Value, (&'static str, String)> {
     let loc = resolve_locale(locale);
     let trimmed = input.trim();
     if let Some(escaped) = trimmed.strip_prefix("//") {
         return Ok(ok_prompt("//", format!("/{escaped}"), false));
     }
 
-    let Some((cmd, arg)) = parse_slash_input(trimmed) else {
+    let Some((typed, arg)) = parse_slash_input(trimmed) else {
         return Ok(err_result("", loc.pick(copy::INVALID)));
     };
+    let Some(def) = find_slash_command(&typed, place) else {
+        return Ok(err_result(&typed, loc.pick(copy::INVALID)));
+    };
+    let cmd = def.name;
 
     let canonical = conversation_id.map(str::trim).filter(|s| !s.is_empty())
         .map(|id| crate::runtime_state::resolve_canonical_session_id(store, id));
     let conv_id = canonical.as_deref();
     let rt = crate::shared_conversation_runtime();
-    let Some(def) = COMPOSER_COMMANDS.iter().find(|def| def.name == cmd) else {
-        return Ok(err_result(&cmd, loc.pick(copy::INVALID)));
-    };
     let storage = |_: nola_store::StoreError| ("storage_error", loc.pick(copy::READ_ERROR).to_owned());
     let workspace = || match conv_id {
         Some(cid) => crate::turn_context::session_workspace(store, cid, &suite.workspace_root),
         None => crate::turn_context::checked_workspace(&suite.workspace_root),
     };
-    let no_workspace = || err_result(&cmd, loc.pick(copy::NO_WORKSPACE));
-    let no_conversation = || err_result(&cmd, loc.pick(copy::SELECT_CONVERSATION));
+    let no_workspace = || err_result(cmd, loc.pick(copy::NO_WORKSPACE));
+    let no_conversation = || err_result(cmd, loc.pick(copy::SELECT_CONVERSATION));
     let limits = || nola_store::conversation_access::bot_capabilities(store, conv_id.unwrap_or_default()).map_err(storage);
     let control = |cid: &str| store.with_read_snapshot(|view| read_control(view, cid)).map_err(storage);
-    let field = |key: [&str; 9], value: &str| format!("{}  {}", loc.pick(key), value);
-    let toggle = |on| loc.pick(if on { copy::ON } else { copy::OFF });
+    let field = |key: [&str; 9], value: &str| labeled(loc, key, value);
+    let toggle = |on| loc.pick(if on { lists::ON } else { lists::OFF });
     let message = |mut text: String, changed: bool| {
-        if text.len() > MAX_RECEIPT_BYTES {
-            let mut end = MAX_RECEIPT_BYTES;
+        if text.len() > lists::MAX_BYTES {
+            let mut end = lists::MAX_BYTES;
             while !text.is_char_boundary(end) { end -= 1; }
             text.truncate(end);
             text.push('\n');
-            text.push_str(loc.pick(copy::TRUNCATED));
+            text.push_str(loc.pick(lists::TRUNCATED));
         }
-        ok_message(&cmd, cmd.as_str(), text, changed)
+        ok_message(cmd, cmd, text, changed)
     };
-    let options = || field(copy::OPTIONS, &def.arguments.join(" · "));
-    let usage = || {
-        let mut text = field(copy::USAGE, composer_usage(def, loc));
-        if !def.arguments.is_empty() {
-            text.push('\n');
-            text.push_str(&options());
-        }
-        err_result(&cmd, text)
-    };
-    if !def.accepts_argument && !arg.is_empty() { return Ok(usage()); }
-    if conv_id.is_none() && REQUIRES_CONVERSATION.contains(&def.name) {
-        return Ok(err_result(&cmd, loc.pick(copy::SELECT_CONVERSATION)));
+    let list = list_style(place, loc);
+    let usage = || err_result(cmd, usage_text(def, place, loc));
+    if !def.takes_arguments(place) && !arg.is_empty() { return Ok(usage()); }
+    // A terminal has a folder before its chat is stored.
+    let has_folder = place == TERMINAL && def.group == Group::Project;
+    if conv_id.is_none() && def.needs_chat && !has_folder {
+        return Ok(err_result(cmd, loc.pick(copy::SELECT_CONVERSATION)));
     }
     let active_run = conv_id.and_then(|cid| rt.active_run_id(cid));
-    if !def.allow_mid_run {
+    if !def.during_reply.covers(&arg) {
         if let Some(cid) = conv_id {
             if active_run.is_some() || rt.is_conversation_active(cid) || crate::daemon::foreground_run(store, cid)?.is_some() {
-                return Ok(err_result(&cmd, loc.pick(copy::BUSY)));
+                return Ok(err_result(cmd, loc.pick(copy::BUSY)));
             }
         }
     }
 
-    match cmd.as_str() {
+    match cmd {
         "/help" => {
-            let mut lines = Vec::with_capacity(COMPOSER_COMMANDS.len() + 2);
-            lines.push(loc.pick([
-                "Available slash commands (use //text to send a literal /text):",
-                "可用斜杠指令（输入 //文本 可发送字面量 /文本）：",
-                "可用斜線指令（輸入 //文字 可傳送字面量 /文字）：",
-                "利用可能なスラッシュコマンド（//テキストで /テキスト をそのまま送信）：",
-                "사용 가능한 슬래시 명령어 (//텍스트 입력 시 /텍스트 그대로 전송):",
-                "Verfügbare Slash-Befehle (//Text sendet buchstäblich /Text):",
-                "Comandos disponibles (usa //texto para enviar /texto literal):",
-                "Commandes disponibles (utilisez //texte pour envoyer /texte) :",
-                "Доступные команды (введите //текст для отправки /текст):",
-            ]).to_string());
-            for def in COMPOSER_COMMANDS.iter().filter(|def| active_run.is_none() || def.allow_mid_run) {
-                let desc = composer_description(def.name, loc);
-                lines.push(format!("• {} — {desc}", composer_usage(def, loc)));
-            }
-            Ok(ok_message(&cmd, "/help", lines.join("\n"), false))
+            let head = loc.pick([
+                "Use //text to send a message that starts with a slash.",
+                "要发送以斜杠开头的文字，请输入 //文字。",
+                "要傳送以斜線開頭的文字，請輸入 //文字。",
+                "スラッシュで始まる文を送るには //テキスト と入力します。",
+                "슬래시로 시작하는 글을 보내려면 //텍스트 를 입력하세요.",
+                "Mit //Text sendest du Text, der mit einem Schrägstrich beginnt.",
+                "Usa //texto para enviar texto que empieza con una barra.",
+                "Utilisez //texte pour envoyer un texte commençant par une barre oblique.",
+                "Чтобы отправить текст с косой чертой в начале, введите //текст.",
+            ]);
+            Ok(ok_message(cmd, "/help", format!("{}\n\n{head}", help_text(place, loc, active_run.is_some())), false))
         }
 
-        "/new" | "/clear" => Ok(ok_action(&cmd, "new_conversation", None, None, None, false)),
+        "/new" => Ok(ok_action(cmd, "new_conversation", None, None, None, false)),
 
         "/search" => Ok(ok_action(
-            &cmd,
+            cmd,
             "open_search",
             (!arg.is_empty()).then_some(arg.as_str()),
             None,
@@ -416,9 +379,7 @@ pub fn execute_slash_command(
             false,
         )),
 
-        "/resources" => Ok(ok_action(&cmd, "open_resources", None, None, None, false)),
-
-        "/permissions" => Ok(ok_action(&cmd, "open_permissions", None, None, None, false)),
+        "/resources" => Ok(ok_action(cmd, "open_resources", None, None, None, false)),
 
         "/stop" => {
             if let Some(cid) = conv_id {
@@ -448,9 +409,9 @@ pub fn execute_slash_command(
                         "В этом диалоге нет активного выполнения.",
                     ])
                 };
-                Ok(ok_action(&cmd, "stop", None, None, Some(msg.to_string()), false))
+                Ok(ok_action(cmd, "stop", None, None, Some(msg.to_string()), false))
             } else {
-                Ok(ok_action(&cmd, "stop", None, None, None, false))
+                Ok(ok_action(cmd, "stop", None, None, None, false))
             }
         }
 
@@ -461,7 +422,7 @@ pub fn execute_slash_command(
             if let (Some(cid), Some(id)) = (conv_id, active_run.as_deref()) {
                 rt.request_cancel_run(cid, id);
             }
-            Ok(ok_action(&cmd, "steer_now", None, Some(arg.as_str()), None, false))
+            Ok(ok_action(cmd, "steer_now", None, Some(arg.as_str()), None, false))
         }
 
         "/guide" => {
@@ -471,10 +432,10 @@ pub fn execute_slash_command(
                     return Ok(guide_run(store, cid, id, &arg, loc));
                 }
                 if rt.is_conversation_active(cid) || crate::daemon::foreground_run(store, cid)?.is_some() {
-                    return Ok(err_result(&cmd, loc.pick(copy::GUIDE_CLOSED)));
+                    return Ok(err_result(cmd, loc.pick(copy::GUIDE_CLOSED)));
                 }
             }
-            Ok(ok_prompt(&cmd, arg, false))
+            Ok(ok_prompt(cmd, arg, false))
         }
 
         "/continue" => {
@@ -483,10 +444,33 @@ pub fn execute_slash_command(
             } else {
                 format!("{}\n\n{arg}", loc.pick(copy::CONTINUE_WITH))
             };
-            Ok(ok_prompt(&cmd, prompt, false))
+            Ok(ok_prompt(cmd, prompt, false))
         }
 
-        "/status" | "/config" => {
+        "/review" | "/init" => {
+            if workspace().is_err() { return Ok(no_workspace()); }
+            Ok(ok_prompt(cmd, if cmd == "/init" { loc.pick(copy::INIT).to_owned() } else { typed_review_prompt(loc, &arg) }, false))
+        }
+
+        "/fork" => {
+            let Some(cid) = conv_id else { return Ok(no_conversation()) };
+            let copy = crate::daemon::fork_conversation(store, cid, None, &arg)?;
+            let output = loc.pick(copy::FORKED).replace("{0}", &copy.title);
+            Ok(ok_action(cmd, "open_conversation", Some(&copy.id), None, Some(output), false))
+        }
+
+        "/rename" => {
+            if arg.is_empty() { return Ok(usage()); }
+            let saved = crate::daemon::dispatch_command(store, suite, "rename_conversation", &json!({"conversation_id": conv_id, "title": arg}))?;
+            Ok(message(loc.pick(copy::RENAMED).replace("{0}", saved.str_or(&["title"], &arg)), true))
+        }
+
+        "/archive" => {
+            crate::daemon::dispatch_command(store, suite, "patch_conversation_configuration", &json!({"conversation_id": conv_id, "isArchived": true}))?;
+            Ok(message(loc.pick(copy::ARCHIVED).to_owned(), true))
+        }
+
+        "/status" => {
             use nola_engine::ConversationPhase;
             let mut lines = Vec::with_capacity(8);
             if let Some(cid) = conv_id {
@@ -514,7 +498,10 @@ pub fn execute_slash_command(
                 lines.push(field(copy::CONVERSATION, loc.pick(copy::NEW)));
             }
             match workspace() {
-                Ok(path) => lines.push(field(copy::WORKSPACE, &path.to_string_lossy())),
+                Ok(path) => {
+                    lines.push(field(copy::WORKSPACE, &path.to_string_lossy()));
+                    lines.extend(project_instruction_line(loc, &path, "  "));
+                }
                 Err(_) => lines.push(loc.pick(copy::NO_WORKSPACE).into()),
             }
             Ok(message(lines.join("\n"), false))
@@ -524,7 +511,7 @@ pub fn execute_slash_command(
             let Some(cid) = conv_id else { return Ok(no_conversation()) };
             let result = match compact_session_now(store, None, None, cid) {
                 Ok(value) => value,
-                Err(_) => return Ok(err_result(&cmd, loc.pick(copy::COMPACT_FAILED))),
+                Err(_) => return Ok(err_result(cmd, loc.pick(copy::COMPACT_FAILED))),
             };
             if result["compacted"] != true {
                 return Ok(message(loc.pick(copy::NOT_COMPACTED).to_owned(), false));
@@ -533,53 +520,50 @@ pub fn execute_slash_command(
             Ok(message(summary.to_owned(), true))
         }
 
-        "/thinking" | "/allow" => {
+        "/thinking" => {
             let Some(cid) = conv_id else { return Ok(no_conversation()) };
-            let effort = cmd == "/thinking";
-            let label = if effort { copy::REASONING } else { copy::PERMISSION };
             if arg.is_empty() {
                 let ctrl = control(cid)?;
-                let value = if effort { ctrl.reasoning_effort.as_deref().unwrap_or("auto") } else { &ctrl.permission_profile };
-                return Ok(message(format!("{}\n{}", field(label, value), options()), false));
+                let value = ctrl.reasoning_effort.as_deref().unwrap_or("auto");
+                return Ok(message(setting_text(def, place, loc, value), false));
             }
-            let value = if effort {
-                let Some(normalized) = checked_effort(&arg) else { return Ok(usage()) };
-                patch_control_ack(store, &rt, cid, &json!({"reasoning_effort": normalized}))?;
-                normalized.unwrap_or_else(|| "auto".into())
-            } else {
-                let Ok(profile) = PermissionProfile::parse_strict(&arg) else { return Ok(usage()) };
-                patch_control_ack(store, &rt, cid, &json!({"permission_profile": profile.as_str()}))?;
-                profile.as_str().to_owned()
-            };
-            Ok(message(field(label, &value), true))
+            let Some(effort) = checked_effort(&arg) else { return Ok(usage()) };
+            patch_control_ack(store, &rt, cid, &json!({"reasoning_effort": effort}))?;
+            Ok(message(field(copy::REASONING, effort.as_deref().unwrap_or("auto")), true))
+        }
+
+        "/permissions" => {
+            if arg.is_empty() {
+                let output = match conv_id {
+                    Some(cid) => Some(setting_text(def, place, loc, &control(cid)?.permission_profile)),
+                    None => None,
+                };
+                return Ok(ok_action(cmd, "open_permissions", None, None, output, false));
+            }
+            let Some(cid) = conv_id else { return Ok(no_conversation()) };
+            let Ok(profile) = PermissionProfile::parse_strict(&arg) else { return Ok(usage()) };
+            patch_control_ack(store, &rt, cid, &json!({"permission_profile": profile.as_str()}))?;
+            Ok(message(field(copy::PERMISSION, profile.as_str()), true))
         }
 
         "/plan" => {
             let Some(cid) = conv_id else {
-                return Ok(ok_action(&cmd, "toggle_plan", (!arg.is_empty()).then_some(arg.as_str()), None, None, false));
+                return Ok(ok_action(cmd, "toggle_plan", (!arg.is_empty()).then_some(arg.as_str()), None, None, false));
             };
             let next = match arg.to_ascii_lowercase().as_str() {
                 "" => !control(cid)?.plan_mode,
                 "on" | "true" | "enable" => true,
                 "off" | "false" | "disable" => false,
-                "show" => {
-                    let plan = load_session_plan(store, cid);
-                    let text = match plan.str_non_empty(&["content", "plan"]) {
-                        Some(body) => {
-                            let status = status_label(loc, plan.str_or(&["status"], "draft"));
-                            format!("{}\n\n{body}", field(copy::STATUS, status))
-                        }
-                        None => loc.pick(copy::NO_PLAN).to_owned(),
-                    };
-                    return Ok(message(text, false));
-                }
+                "show" => return Ok(message(plan_text(store, cid, loc), false)),
                 "approve" => {
-                    patch_control_ack(store, &rt, cid, &json!({ "plan_mode": false }))?;
-                    return Ok(ok_prompt(&cmd, loc.pick(copy::PLAN_APPROVED), true));
+                    if let Err(message) = approve_plan(store, cid, loc) { return Ok(err_result(cmd, message)); }
+                    // The running reply sees the decision. Otherwise the work starts now.
+                    return Ok(if active_run.is_some() { message(field(copy::PLAN, loc.pick(lists::APPROVED)), true) }
+                        else { ok_prompt(cmd, plan_approved_prompt(loc), true) });
                 }
                 _ => {
                     patch_control_ack(store, &rt, cid, &json!({ "plan_mode": true }))?;
-                    return Ok(ok_prompt(&cmd, arg, true));
+                    return Ok(ok_prompt(cmd, arg, true));
                 }
             };
             patch_control_ack(store, &rt, cid, &json!({ "plan_mode": next }))?;
@@ -588,10 +572,10 @@ pub fn execute_slash_command(
 
         "/model" => {
             if arg.is_empty() {
-                return Ok(ok_action(&cmd, "open_model_picker", None, None, None, false));
+                return Ok(ok_action(cmd, "open_model_picker", None, None, None, false));
             }
             let Some(cid) = conv_id else {
-                return Ok(ok_action(&cmd, "open_model_picker", Some(arg.as_str()), None, None, false));
+                return Ok(ok_action(cmd, "open_model_picker", Some(arg.as_str()), None, None, false));
             };
             let mut parts = arg.split_whitespace();
             let model_id = parts.next().unwrap_or("").trim();
@@ -618,37 +602,31 @@ pub fn execute_slash_command(
         }
 
         "/experts" => {
-            let experts = suite.list_records::<Value>("expert_peer").map_err(storage)?;
-            let rows = experts.iter()
-                .filter(|e| nola_engine::subagents::is_callable_expert_record(e))
-                .map(|e| inventory_row(
-                    e.str_or(&["id"], ""), e.str_or(&["name", "id"], ""),
-                    e.str_or(&["description", "role"], ""),
-                ));
-            let output = display_list(loc, rows, 30, loc.pick(copy::NO_EXPERTS));
-            Ok(ok_action(&cmd, "open_experts", None, None, Some(output), false))
-        }
-
-        "/agent" => {
-            let Some(cid) = conv_id else {
-                return Ok(ok_action(&cmd, "open_experts", (!arg.is_empty()).then_some(arg.as_str()), None, None, false));
-            };
             if arg.is_empty() {
-                let ctrl = control(cid)?;
-                let names = ctrl.draft_experts.iter()
-                    .filter_map(|v| v.str_non_empty(&["name", "id", "agent_id"]).or_else(|| v.as_str()))
-                    .map(|s| format!("@{}", single_line(s, 96))).collect::<Vec<_>>().join(", ");
-                let value = if names.is_empty() { loc.pick(copy::NO_SELECTION) } else { &names };
-                return Ok(message(field(copy::EXPERTS, value), false));
+                let chosen = match conv_id {
+                    Some(cid) => control(cid)?.draft_experts.iter()
+                        .filter_map(|v| v.str_non_empty(&["name", "id", "agent_id"]).or_else(|| v.as_str()))
+                        .map(|name| format!("@{}", lists::single_line(name, 96))).collect::<Vec<_>>().join(", "),
+                    None => String::new(),
+                };
+                let experts = suite.list_records::<Value>("expert_peer").map_err(storage)?;
+                let rows = experts.iter().filter(|e| nola_engine::subagents::is_callable_expert_record(e))
+                    .map(|e| list.row(e.str_or(&["id"], ""), e.str_or(&["name", "id"], ""), e.str_or(&["description", "role"], "")));
+                let chosen = if chosen.is_empty() { loc.pick(copy::NO_SELECTION) } else { &chosen };
+                let output = format!("{}\n\n{}", field(copy::EXPERTS, chosen), list.show(rows, copy::NO_EXPERTS));
+                return Ok(ok_action(cmd, "open_experts", None, None, Some(output), false));
             }
+            let Some(cid) = conv_id else {
+                return Ok(ok_action(cmd, "open_experts", Some(&arg), None, None, false));
+            };
             if arg.eq_ignore_ascii_case("clear") || arg.eq_ignore_ascii_case("none") {
                 patch_control_ack(store, &rt, cid, &json!({ "draft_experts": [] }))?;
                 return Ok(message(field(copy::EXPERTS, loc.pick(copy::NO_SELECTION)), true));
             }
             let (expert, raw) = match nola_engine::subagents::find_callable_expert(store, &arg) {
                 Ok(Some(found)) => found,
-                Ok(None) => return Ok(err_result(&cmd, loc.pick(copy::NO_EXPERT))),
-                Err(_) => return Ok(err_result(&cmd, loc.pick(copy::AMBIGUOUS_EXPERT))),
+                Ok(None) => return Ok(err_result(cmd, loc.pick(copy::NO_EXPERT))),
+                Err(_) => return Ok(err_result(cmd, loc.pick(copy::AMBIGUOUS_EXPERT))),
             };
             let mut draft = json!({"id": expert.id, "name": expert.name, "role": expert.role});
             if let Some(revision) = raw["revision"].as_u64() { draft["revision"] = json!(revision); }
@@ -656,24 +634,23 @@ pub fn execute_slash_command(
             Ok(message(field(copy::EXPERTS, &format!("@{}", expert.name)), true))
         }
 
-        "/tasks" | "/jobs" => {
+        "/tasks" => {
             let Some(cid) = conv_id else { return Ok(no_conversation()) };
             let tasks = crate::runtime_state::try_load_conversation_background_tasks(store, cid).map_err(storage)?;
-            let rows = tasks.iter().map(|t| inventory_row(&t.id, &t.title, status_label(loc, &t.status)));
-            Ok(message(display_list(loc, rows, 20, loc.pick(copy::NO_TASKS)), false))
+            let rows = tasks.iter().map(|t| list.row(&t.id, &t.title, lists::status(&t.status, loc as usize)));
+            Ok(message(list.show(rows, copy::NO_TASKS), false))
         }
 
-        "/goal" => Ok(ok_action(&cmd, "open_goal", (!arg.is_empty()).then_some(arg.as_str()), None, None, false)),
+        "/goal" => {
+            let output = list.goals(suite).map_err(storage)?;
+            Ok(ok_action(cmd, "open_goal", (!arg.is_empty()).then_some(arg.as_str()), None, Some(output), false))
+        }
 
-        "/goals" | "/rooms" => {
-            let goals = cmd == "/goals";
-            let records = suite.list_records::<Value>(if goals { "goal" } else { "agent_room" }).map_err(storage)?;
-            let rows = records.iter().filter(|v| v["deleted_at_ms"].is_null()).map(|v| {
-                let status = if goals { status_label(loc, v.str_or(&["status"], "")) } else { "" };
-                inventory_row(v.str_or(&["id"], ""), v.str_or(&["title", "name", "objective", "id"], ""), status)
-            });
-            let empty = if goals { copy::NO_GOALS } else { copy::NO_ROOMS };
-            Ok(message(display_list(loc, rows, 20, loc.pick(empty)), false))
+        "/rooms" => {
+            let rooms = suite.list_records::<Value>("agent_room").map_err(storage)?;
+            let rows = rooms.iter().filter(|v| v["deleted_at_ms"].is_null())
+                .map(|v| list.row(v.str_or(&["id"], ""), v.str_or(&["title", "name", "id"], ""), ""));
+            Ok(message(list.show(rows, copy::NO_ROOMS), false))
         }
 
         "/sources" => {
@@ -684,46 +661,46 @@ pub fn execute_slash_command(
                     Some("blocked") => toggle(false),
                     _ => loc.pick(copy::MANUAL),
                 };
-                inventory_row(v.str_or(&["id"], ""), v.str_or(&["name", "id"], ""), state)
+                list.row(v.str_or(&["id"], ""), v.str_or(&["name", "id"], ""), state)
             });
-            Ok(message(display_list(loc, rows, 30, loc.pick(copy::NO_SOURCES)), false))
+            Ok(message(list.show(rows, copy::NO_SOURCES), false))
         }
 
         "/mcp" => {
             let Ok(path) = workspace() else { return Ok(no_workspace()) };
-            let limits = limits()?;
-            let servers = nola_modules::local_models_plugins::effective_mcp_servers(store, &path).map_err(storage)?;
-            let rows = servers.iter().filter(|s| limits.allows_mcp(&s.id))
-                .map(|s| inventory_row(&s.id, &s.name, toggle(s.enabled)));
-            Ok(message(display_list(loc, rows, 30, loc.pick(copy::NO_MCP)), false))
+            Ok(message(list.mcp(store, &path, &limits()?).map_err(storage)?, false))
         }
 
         "/memory" => {
-            let filter = nola_modules::MemorySearchFilter { exclude_sensitive: true, ..Default::default() };
-            let items = nola_modules::search_memory_v2(store, &arg, &filter, 15).map_err(storage)?;
-            let rows = items.iter().map(|m| inventory_row("", &m.item.id, &m.item.content));
-            Ok(message(display_list(loc, rows, 15, loc.pick(copy::NO_MEMORY)), false))
+            let (word, typed) = arg.split_once(char::is_whitespace).unwrap_or((&arg, ""));
+            if word != "save" {
+                return Ok(message(list.memory(store, memory_words(&arg)).map_err(storage)?, false));
+            }
+            // `title | text`. Without a bar, the text also gives the title.
+            let typed = typed.trim();
+            let (title, content) = typed.split_once('|').map_or_else(
+                || (lists::single_line(typed, 48), typed), |(title, content)| (title.trim().to_owned(), content.trim()),
+            );
+            if title.is_empty() || content.is_empty() { return Ok(usage()); }
+            let Ok(path) = workspace() else { return Ok(no_workspace()) };
+            let draft = json!({
+                "title": title, "content": content, "kind": "fact", "source": "user",
+                "scope": nola_modules::MemoryScope::Workspace(path.display().to_string()).as_string(),
+                "provenance": {"session_id": conv_id},
+            });
+            let (saved, _) = crate::memory_control::edit(store, "create", &draft, &Value::Null, None)?;
+            Ok(message(loc.pick(copy::SAVED_MEMORY).replace("{0}", &saved.title), true))
         }
 
         "/skills" => {
             let Ok(path) = workspace() else { return Ok(no_workspace()) };
-            let limits = limits()?;
-            let skills = nola_modules::skills::try_discover_skills(store, &path, suite.user_home.as_deref(), false)
-                .map_err(storage)?;
-            let rows = skills.iter().filter(|s| s["id"].as_str().is_some_and(|id| limits.allows_skill(id)))
-                .map(|s| {
-                    let detail = if s["enabled"] == false { toggle(false) } else { s.str_or(&["description"], "") };
-                    inventory_row(s.str_or(&["id"], ""), s.str_or(&["name", "id"], ""), detail)
-                });
-            Ok(message(display_list(loc, rows, 30, loc.pick(copy::NO_SKILLS)), false))
+            Ok(message(list.skills(store, &path, suite.user_home.as_deref(), &limits()?).map_err(storage)?, false))
         }
 
         "/tools" => {
             let Ok(path) = workspace() else { return Ok(no_workspace()) };
             let scoped = std::sync::Arc::new(ModulesSuite::new(store.clone(), path, suite.user_home.clone()));
-            let specs = scoped.tool_registry().search_specs(&arg);
-            let rows = specs.iter().map(|s| inventory_row("", &s.schema.name, s.schema.description.lines().next().unwrap_or("")));
-            Ok(message(display_list(loc, rows, 30, loc.pick(copy::NO_TOOLS)), false))
+            Ok(message(list.tools(&scoped.tool_registry().search_specs(&arg)), false))
         }
 
         "/btw" => {
@@ -736,18 +713,6 @@ pub fn execute_slash_command(
             Ok(response)
         }
 
-        "/history" => {
-            let Some(cid) = conv_id else { return Ok(no_conversation()) };
-            let limit = if arg.is_empty() { 12 }
-                else if let Ok(n @ 1..=50) = arg.parse::<usize>() { n }
-                else { return Ok(usage()) };
-            let events = store.recent_event_previews(cid, limit).map_err(storage)?;
-            let rows = events.iter().map(|(seq, kind, text)| {
-                format!("#{seq}  {}  {}", single_line(kind, 64), single_line(text, 80))
-            });
-            Ok(message(display_list(loc, rows, limit, loc.pick(copy::NO_HISTORY)), false))
-        }
-
         "/diff" => {
             if !matches!(arg.as_str(), "" | "--staged" | "--cached") { return Ok(usage()); }
             let Ok(path) = workspace() else { return Ok(no_workspace()) };
@@ -756,24 +721,29 @@ pub fn execute_slash_command(
                     if text.is_empty() { text.push_str(loc.pick(copy::CLEAN)); }
                     if truncated {
                         text.push('\n');
-                        text.push_str(loc.pick(copy::TRUNCATED));
+                        text.push_str(loc.pick(lists::TRUNCATED));
                     }
                     Ok(message(text, false))
                 }
-                Err(_) => Ok(err_result(&cmd, loc.pick(copy::GIT_ERROR))),
+                Err(_) => Ok(err_result(cmd, loc.pick(if crate::web_api::workspace_is_git_repository(&path) { copy::GIT_ERROR } else { copy::NOT_GIT }))),
             }
         }
 
         "/checkpoints" => {
             let Ok(path) = workspace() else { return Ok(no_workspace()) };
+            if !arg.is_empty() && arg != "list" {
+                let (id, files) = nola_tools::CheckpointManager::default().create(&path, &arg)
+                    .map_err(|error| ("checkpoint_not_saved", error))?;
+                return Ok(message(loc.pick(copy::SAVED_CHECKPOINT).replace("{0}", &id).replace("{1}", &files.to_string()), false));
+            }
             let items = crate::web_api::list_workspace_checkpoints(suite, &path)
                 .map_err(|_| ("storage_error", loc.pick(copy::READ_ERROR).to_owned()))?;
-            let rows = items.iter().rev().map(|c| inventory_row(
+            let rows = items.iter().rev().map(|c| list.row(
                 c.str_or(&["id"], ""), c.str_non_empty(&["label", "title"]).unwrap_or(loc.pick(copy::CHECKPOINT)), "",
             ));
-            Ok(message(display_list(loc, rows, 15, loc.pick(copy::NO_CHECKPOINTS)), false))
+            Ok(message(list.show(rows, copy::NO_CHECKPOINTS), false))
         }
 
-        _ => Ok(err_result(&cmd, loc.pick(copy::INVALID))),
+        _ => Ok(err_result(cmd, loc.pick(copy::INVALID))),
     }
 }

@@ -67,6 +67,9 @@ pub(crate) fn directory_records(store: &Store, suite: &ModulesSuite, web: bool) 
     let mut experts: Vec<Value> = suite.list_records("expert_peer").storage_err()?;
     crate::model_control::routing::mark_expert_models(store, &mut experts, web);
     localize_builtin_experts(&mut experts);
+    for expert in &mut experts {
+        expert["color"] = json!(nola_types::identity_color::identity_color(expert["color"].as_str(), expert.str_or(&["id"], "")));
+    }
     Ok((suite.list_records("agent_room").storage_err()?, experts))
 }
 
@@ -77,7 +80,7 @@ pub(crate) fn canonical_agent_directory_payload(store: &Store, suite: &ModulesSu
         "id": exp.str_or(&["id"], ""), "name": exp.str_or(&["name"], "Expert"),
         "revision": exp.i64_any(&["revision"]).unwrap_or(1), "availability": exp.str_or(&["availability"], "active"),
         "defaults": exp.get("defaults").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
-        "description": exp.str_or(&["description"], ""), "localized": exp["localized"],
+        "description": exp.str_or(&["description"], ""), "color": exp["color"], "localized": exp["localized"],
     })).collect();
     Ok(json!({
         "revision": dir_rev, "agents": agents, "rooms": rooms, "entries": rooms,
@@ -96,6 +99,7 @@ fn role_template(
 ) -> Value {
     json!({
         "id": id, "role_id": role_id, "name": loc(name), "description": loc(description), "prompt": prompt,
+        "color": nola_types::identity_color::identity_color(None, id),
         "tool_pack": {"id": pack_id, "tools": tools},
         "skills": [{"id": skill_id, "name": loc(skill_name), "instructions": skill_instructions}]
     })
@@ -356,12 +360,19 @@ fn peer_preview(suite: &ModulesSuite, input: &Value) -> Result<(String, Value), 
 }
 
 fn canonical_room_snapshot(store: &Store, room: &AgentRoom) -> Value {
+    let mut participants = load_room_participants(store, room);
+    for participant in &mut participants {
+        let agent = participant.str_or(&["agent_id"], "");
+        let chosen = store.get_module_record::<Value>("expert_peer", agent).ok().flatten();
+        let color = nola_types::identity_color::identity_color(chosen.as_ref().and_then(|e| e["color"].as_str()), agent);
+        participant["color"] = json!(color);
+    }
     json!({
         "revision": room_revision(store, &room.id),
         "room": {
             "id": room.id, "title": room.name, "name": room.name, "session_id": room.session_id,
             "workspace_root": room.workspace_root, "participant_expert_ids": room.participant_expert_ids,
-            "participants": load_room_participants(store, room),
+            "participants": participants,
             "created_at_ms": room.created_at_ms, "updated_at_ms": room.updated_at_ms
         }
     })
@@ -533,10 +544,7 @@ pub(crate) fn dispatch_agent_room_command(store: &Store, suite: &ModulesSuite, a
         }
         "list_role_templates" | "role_templates" => Ok(canonical_role_template_catalog()),
         "list_experts" => {
-            ensure_default_experts_seeded(store).storage_err()?;
-            let mut experts = suite.list_records::<Value>("expert_peer").storage_err()?;
-            crate::model_control::routing::mark_expert_models(store, &mut experts, false);
-            localize_builtin_experts(&mut experts);
+            let (_, experts) = directory_records(store, suite, false)?;
             Ok(json!({"experts": experts, "role_templates": built_in_role_templates()}))
         }
         "get" | "get_room" => {

@@ -7,6 +7,7 @@
     import { locale, t } from '../lib/i18n';
     import { hostDiagnostics, hostDiagnosticReport, type HostDiagnostics } from '../lib/hostDiagnostics';
     import { resultTime } from '../lib/results';
+    import RefreshButton from './RefreshButton.svelte';
     let snapshot = $state<HostDiagnostics>();
     let loading = $state(false), failed = $state(false), logsError = $state(false);
     let copyNotice = $state('');
@@ -62,7 +63,7 @@
                 {:else}<span class="dot" aria-hidden="true"></span>{t($locale, 'diagnostics.reachable')}{/if}
             </p>
         {/if}
-        <button type="button" disabled={loading} onclick={refresh}>{t($locale, 'models.reload')}</button>
+        <RefreshButton {loading} {refresh} />
     </header>
     <p>{t($locale, 'diagnostics.scope')}</p>
     {#if snapshot}

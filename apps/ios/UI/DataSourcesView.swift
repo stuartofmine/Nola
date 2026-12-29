@@ -228,6 +228,7 @@ struct DataSourcesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var showsAddSource = false
     @State private var isRefreshingSources = false
     @State private var refreshSourcesError: String? = nil
     @State private var showRefreshSourcesError = false
@@ -284,7 +285,7 @@ struct DataSourcesView: View {
 
                 DataSourcesCardSection(title: NSLocalizedString("data_sources.readable_sources.title", value: "Readable sources", comment: "Readable sources section title")) {
                     if let fetcher = container.urlFetcher {
-                        InlineURLSourcesList(fetcher: fetcher).environmentObject(container)
+                        InlineURLSourcesList(fetcher: fetcher, showingAdd: $showsAddSource).environmentObject(container)
                     } else {
                         NolaInlineEmptyState(
                             icon: "tray.full",
@@ -328,6 +329,13 @@ struct DataSourcesView: View {
                 .disabled(isRefreshingSources)
                 .accessibilityLabel(L10n.homeRefresh)
                 .accessibilityIdentifier("data.center.refresh")
+            }
+            if container.urlFetcher != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showsAddSource = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel(NSLocalizedString("data_sources.inline.empty.action", value: "Add source", comment: "Data source add action"))
+                        .accessibilityIdentifier("data.center.add")
+                }
             }
         }
         .onAppear { reloadPolicies() }
@@ -627,8 +635,8 @@ private struct DataSourceAccessGuide: View {
 private struct InlineURLSourcesList: View {
     @EnvironmentObject var container: ServiceContainer
     @ObservedObject var fetcher: URLFetcherService
+    @Binding var showingAdd: Bool
     @State private var editingSource: URLDataSource? = nil
-    @State private var showingAdd = false
     @State private var saveConfirmation: String? = nil
     @State private var sourcePendingDeletion: URLDataSource? = nil
     @State private var deleteErrorMessage: String? = nil
@@ -703,18 +711,6 @@ private struct InlineURLSourcesList: View {
 
                         if idx != sources.count - 1 { NolaDivider(leading: 12) }
                     }
-
-                    NolaDivider(leading: 12)
-
-                    Button { showingAdd = true } label: {
-                        Label(NSLocalizedString("data_sources.inline.empty.action", value: "Add source", comment: "Inline data source add action"), systemImage: "plus.circle.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(DesignTokens.primaryColor)
-                    .accessibilityIdentifier("data.center.add")
                 }
             }
         }

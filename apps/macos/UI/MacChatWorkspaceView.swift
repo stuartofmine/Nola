@@ -1187,7 +1187,7 @@ struct MacChatWorkspaceView: View {
     private var inspectorParticipants: [MacInspectorParticipant] {
         guard let association = roomWorkspace.conversationAssociation,
               association.conversationID == model.selectedConversationID else { return [] }
-        return association.room.room.participants.map { MacInspectorParticipant(id: $0.id, name: $0.displayName) }
+        return association.room.room.participants.map { MacInspectorParticipant(id: $0.id, name: $0.displayName, color: .init(core: $0.color)) }
     }
 
     @ViewBuilder
@@ -1451,7 +1451,6 @@ struct MacChatWorkspaceView: View {
                         onCommand: { command, argument in
                             let trimmedArgument = argument.trimmingCharacters(in: .whitespacesAndNewlines)
                             switch command {
-                            case .command: showsCommandPalette = true
                             case .experts: showsAgentRooms = true
                             case .resources:
                                 inspectorNavigation.selectedTab = .artifacts

@@ -27,7 +27,6 @@ struct AppleChatExpertPicker: View {
     #endif
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var query = ""
 
     private var visibleAgents: [AppleAgentRoomService.Agent] {
@@ -165,7 +164,7 @@ struct AppleChatExpertPicker: View {
 
     private func agentRow(_ agent: AppleAgentRoomService.Agent) -> some View {
         let isSelected = selection.contains(agent.id)
-        let tint = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
+        let tint = agent.identityColor
         return Button {
             #if os(macOS)
             if let selected { selected(agent); return }

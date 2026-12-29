@@ -13,26 +13,18 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -56,7 +48,6 @@ import com.nola.ui.screen.models.subagentRoutingUsesHost
 import com.nola.ui.screen.models.buildSubagentRoutingModelOptions
 import com.nola.ui.screen.notifications.NotificationCenterScreen
 import com.nola.ui.theme.NolaConcepts
-import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
 import com.nola.util.DiagnosticLevel
 import com.nola.util.DiagnosticLog
@@ -271,7 +262,19 @@ internal fun SettingsContent(
         transitionSpec = { fadeIn(tween(NolaMotion.controlState)) togetherWith fadeOut(tween(NolaMotion.fast)) },
         label = "settings-detail-section",
     ) { activeDetail ->
-        SettingsPage(activeDetail, settingsScrollOffsets, onBack = { detailSection = null }, fillViewport = activeDetail == "about") {
+        var botEditorVisible by rememberSaveable { mutableStateOf(false) }
+        var editingBotId by rememberSaveable { mutableStateOf<String?>(null) }
+        val botCopy = rememberBotEditorStrings()
+        val canActOnBots = state.startingBotKey == null
+        val createBot = { editingBotId = null; botEditorVisible = true }
+        SettingsPage(
+            activeDetail, settingsScrollOffsets, onBack = { detailSection = null }, fillViewport = activeDetail == "about",
+            actions = {
+                if (activeDetail == "bots" && state.bots.isNotEmpty()) NolaIconButton(botCopy("newBot"), createBot, Modifier.testTag("bots.new"), canActOnBots) {
+                    Icon(NolaIcons.Plus, botCopy("newBot"), Modifier.size(20.dp))
+                }
+            },
+        ) {
             if (state.loadFailed) {
                 NolaCard(plain = true) {
                     Text(stringResource(R.string.settings_load_failed), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
@@ -302,10 +305,6 @@ internal fun SettingsContent(
             }
 
             if (activeDetail == "bots") {
-                val botCopy = rememberBotEditorStrings()
-                val canAct = state.startingBotKey == null
-                var botEditorVisible by rememberSaveable { mutableStateOf(false) }
-                var editingBotId by rememberSaveable { mutableStateOf<String?>(null) }
                 LaunchedEffect(Unit) { onLoadBots() }
                 if (botEditorVisible) {
                     AndroidBotSettingsSheet(
@@ -326,13 +325,8 @@ internal fun SettingsContent(
                         }
                     }
                 } else if (state.bots.isEmpty()) {
-                    NolaCard(plain = true) {
-                        Text(botCopy("empty"), style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            botCopy("emptyMobile"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    NolaEmptyState(NolaConcepts.Bots, botCopy("empty"), botCopy("emptyMobile")) {
+                        NolaActionButton(createBot, Modifier.heightIn(min = 44.dp).testTag("bots.new"), enabled = canActOnBots) { Text(botCopy("newBot")) }
                     }
                 } else {
                     if (state.botsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -341,7 +335,7 @@ internal fun SettingsContent(
                             key(record.key) {
                                 if (index > 0) NolaGroupDivider(inset = 64.dp)
                                 BotRow(
-                                    record, botCopy, enabled = canAct,
+                                    record, botCopy, enabled = canActOnBots,
                                     busy = state.startingBotKey == record.key,
                                     // A Bot that lives on the computer is edited there.
                                     onEdit = if (record.hostId != null) null else {
@@ -351,17 +345,6 @@ internal fun SettingsContent(
                                 )
                             }
                         }
-                    }
-                }
-                NolaGroup {
-                    Row(
-                        Modifier.fillMaxWidth().testTag("bots.new")
-                            .clickable(canAct, role = Role.Button) { editingBotId = null; botEditorVisible = true }
-                            .heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
-                    ) {
-                        Icon(NolaIcons.Plus, null, Modifier.size(18.dp))
-                        Text(botCopy("newBot"), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 return@SettingsPage
@@ -639,6 +622,7 @@ private fun BotRow(
 @Composable
 private fun SettingsPage(
     section: String?, scrollOffsets: MutableMap<String, Int>, onBack: () -> Unit, fillViewport: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -655,7 +639,7 @@ private fun SettingsPage(
                 }
                 stringResource(title)
             }
-            NolaSubpageTitle(titleText, onBack)
+            NolaTopAppBar(titleText, Modifier.widthIn(max = 720.dp), onBack = onBack, actions = actions)
         }
         NolaPage(scrollKey = section ?: "root", topPadding = 0.dp, savedScrollOffsets = scrollOffsets, fillViewport = fillViewport, content = content)
     }

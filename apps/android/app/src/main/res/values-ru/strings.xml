@@ -275,7 +275,7 @@
     <string name="settings_generating">Генерация...</string>
     <string name="settings_client_uuid_copied">UUID клиента скопирован</string>
     <string name="notifications_title">Центр уведомлений</string>
-    <string name="scheduled_title">Автоматизации</string>
+    <string name="scheduled_title">Автоматизация</string>
     <string name="scheduled_channel_desc">Результаты локальных запланированных действий</string>
     <string name="scheduled_notification_completed">Запланированное действие выполнено</string>
     <string name="scheduled_notification_failed">Запланированное действие завершилось ошибкой</string>
@@ -826,10 +826,7 @@
     <string name="expert_actions">Действия для %1$s</string>
     <string name="expert_archive">Архивировать</string>
     <string name="expert_archived">В архиве</string>
-    <string name="expert_color_action">Цвет</string>
     <string name="expert_color_preview">Предпросмотр ответа этого эксперта.</string>
-    <string name="expert_color_save_failed">Не удалось сохранить цвет. Ваш выбор сохранён на экране.</string>
-    <string name="expert_color_title">Настроить %1$s · Цвет сообщения</string>
     <string name="expert_host_awaiting_confirmation">Ожидание подтверждения. Исходный запрос и черновик сохранены.</string>
     <string name="expert_host_check_original">Проверить исходный запрос</string>
     <string name="expert_host_reopen_confirmation">Ожидание подтверждения. Проверьте исходный запрос, чтобы восстановить локальное подключение.</string>

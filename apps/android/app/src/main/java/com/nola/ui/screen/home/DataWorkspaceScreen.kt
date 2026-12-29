@@ -7,7 +7,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,9 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,12 +46,8 @@ import com.nola.ui.screen.intelligence.IntelligenceScreen
 import com.nola.ui.screen.intelligence.IntelligenceSection
 import com.nola.ui.screen.scheduled.ScheduledActionsScreen
 import com.nola.ui.theme.NolaConcepts
-import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
-import com.nola.ui.theme.nolaSurface
-import java.text.DateFormat
 import java.text.NumberFormat
-import java.util.Date
 
 internal fun dataWorkspacePageTitle(page: Int): Int = when (page) {
     1 -> R.string.workspace_memory
@@ -76,7 +69,8 @@ internal fun DataWorkspaceScreen(
 ) {
     var page by rememberSaveable(initialPage) { mutableIntStateOf(initialPage) }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("data.workspace")) {
-        if (onBack != null && page != 2 && page != 4) NolaTopAppBar(stringResource(dataWorkspacePageTitle(page)), onBack = onBack)
+        // Automations, knowledge and data sources have actions of their own in the title bar.
+        if (onBack != null && page in listOf(1, 3)) NolaTopAppBar(stringResource(dataWorkspacePageTitle(page)), onBack = onBack)
         if (showSwitcher) WorkspaceSwitcher(
             selected = page, onSelected = { page = it },
             modifier = Modifier.widthIn(max = 840.dp).fillMaxWidth().align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 10.dp),
@@ -97,7 +91,7 @@ internal fun DataWorkspaceScreen(
                 3 -> if (activityViewModel != null) ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle, viewModel = activityViewModel)
                 else ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle)
                 4 -> ConversationKnowledgeScreen(onOpenConversation = onOpenConversation, onBack = onBack)
-                else -> DataSourcesScreen(showHeaderTitle = showHeaderTitle)
+                else -> DataSourcesScreen(onBack)
             }
         }
     }
@@ -434,13 +428,13 @@ internal fun WorkspaceSegment(title: String, testTag: String, selected: Boolean,
 }
 
 @Composable
-internal fun DataSourcesScreen(showHeaderTitle: Boolean = true, viewModel: DataSourcesViewModel = hiltViewModel()) {
+internal fun DataSourcesScreen(onBack: (() -> Unit)?, viewModel: DataSourcesViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val permissionLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { viewModel.refresh() }
     OnCoreChange("data_sources") { viewModel.reload() }
     DataSourcesContent(
-        state = state, showHeaderTitle = showHeaderTitle, onRefresh = viewModel::refresh,
+        state = state, onBack = onBack, onRefresh = viewModel::refresh,
         onRequestHealthPermission = {
             runCatching { permissionLauncher.launch(AndroidHealthDataSource.readPermissions) }
                 .onFailure { viewModel.reportOperationError(context.getString(R.string.data_health_unavailable)) }
@@ -460,7 +454,7 @@ internal fun DataSourcesContent(
     onSetEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onIndex: (String, (Boolean) -> Unit) -> Unit = { _, completion -> completion(false) },
     onClearError: () -> Unit = {},
-    showHeaderTitle: Boolean = true,
+    onBack: (() -> Unit)? = null,
 ) {
     var editingSourceId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
@@ -470,27 +464,24 @@ internal fun DataSourcesContent(
     val healthState = remember(state.health, state.isRefreshing) { healthVisualState(state) }
     val addSource = { onClearError(); editingSourceId = null; showEditor = true }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        NolaTopAppBar(stringResource(R.string.data_sources_screen_title), Modifier.widthIn(max = 840.dp), onBack = onBack) {
+            NolaIconButton(stringResource(R.string.data_sources_action_refresh), onRefresh, enabled = !state.isRefreshing) {
+                if (state.isRefreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(NolaIcons.Refresh, stringResource(R.string.data_sources_action_refresh), Modifier.size(20.dp))
+            }
+            NolaIconButton(stringResource(R.string.data_sources_action_add), addSource, Modifier.testTag("data.sources.add")) {
+                Icon(NolaIcons.Plus, stringResource(R.string.data_sources_action_add), Modifier.size(20.dp))
+            }
+        }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().widthIn(max = 840.dp).testTag("data.sources"),
             contentPadding = PaddingValues(start = nolaPageGutter(), end = nolaPageGutter(), top = 6.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(NolaSpacing.xl),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (showHeaderTitle) Text(stringResource(R.string.data_sources_screen_title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.data_sources_screen_subtitle), Modifier.weight(1f).padding(start = NolaSpacing.xs),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        NolaIconButton(stringResource(R.string.data_sources_action_refresh), onRefresh, enabled = !state.isRefreshing) {
-                            if (state.isRefreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Icon(NolaIcons.Refresh, null, Modifier.size(20.dp))
-                        }
-                        NolaIconButton(stringResource(R.string.data_sources_action_add), addSource, Modifier.testTag("data.sources.add")) {
-                            Icon(NolaIcons.Plus, null, Modifier.size(20.dp))
-                        }
-                    }
-                }
+                Text(stringResource(R.string.data_sources_screen_subtitle), Modifier.padding(start = NolaSpacing.xs),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!state.hasLoaded) {
                 item(key = "source_loading") {

@@ -20,6 +20,7 @@ pub mod loop_runner;
 pub mod middleware;
 pub mod planning;
 pub mod policy;
+pub mod project_instructions;
 pub mod runtime;
 pub mod subagents;
 pub mod toolsets;

@@ -2,11 +2,11 @@ package com.nola.ui.screen.notifications
 
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import com.nola.data.local.OnCoreChange
 import com.nola.ui.components.*
 import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,7 +41,7 @@ fun NotificationCenterScreen(
     val loc = rememberNotifLocaleStrings()
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), horizontalAlignment = Alignment.CenterHorizontally) {
-        NolaSubpageTitle(stringResource(R.string.notifications_title), onBack) {
+        NolaTopAppBar(stringResource(R.string.notifications_title), Modifier.widthIn(max = 720.dp), onBack = onBack) {
             if (uiState.isLoading) CircularProgressIndicator(Modifier.padding(end = NolaSpacing.md).size(18.dp), strokeWidth = 2.dp)
         }
         NolaPage(topPadding = 0.dp) {

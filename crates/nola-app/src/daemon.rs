@@ -515,6 +515,7 @@ pub fn run_daemon(store: Store, suite: Arc<ModulesSuite>, db_path: &Path, args: 
 
         let _lock = ServiceLock::acquire(db_path, &socket_path).map_err(|e| format!("failed to acquire single-writer lock: {e}"))?;
         let _ = reconcile_orphaned_runs_on_startup(&store);
+        crate::continuity::finish_interrupted_turns(&store);
         if socket_path.exists() { let _ = std::fs::remove_file(&socket_path); }
         let listener = UnixListener::bind(&socket_path).map_err(|e| format!("failed to bind UDS {}: {e}", socket_path.display()))?;
         listener.set_nonblocking(true).map_err(|e| format!("failed to set UDS nonblocking: {e}"))?;
@@ -1068,6 +1069,28 @@ fn queue_target(args: &Value) -> Result<Option<&str>, (&'static str, String)> {
         Some(Value::String(run_id)) => Ok(Some(run_id)),
         _ => Err(("invalid_params", "invalid expected_run_id".to_owned())),
     }
+}
+
+/// Copies a conversation up to `through`. Without a title the copy is numbered,
+/// so that two copies of one conversation stay apart in every language.
+pub(crate) fn fork_conversation(
+    store: &Store, id: &str, through: Option<HistoryBoundary<'_>>, title: &str,
+) -> Result<Session, (&'static str, String)> {
+    let parent = store.get_session(id).storage_err()?.ok_or(("not_found", format!("conversation '{id}' not found")))?;
+    let title = if title.trim().is_empty() {
+        let name = parent.title.trim_end();
+        let base = name.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")).filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(name, |(base, _)| base);
+        let taken: std::collections::HashSet<String> = store.list_root_sessions(500).storage_err()?.into_iter().map(|s| s.title).collect();
+        (2..).map(|n| format!("{base} ({n})")).find(|t| !taken.contains(t)).unwrap_or_else(|| base.to_owned())
+    } else { title.trim().to_owned() };
+    let ts = now_ms();
+    let copy = Session {
+        id: new_id(), title, workspace_root: parent.workspace_root,
+        model_connection: parent.model_connection, model_id: parent.model_id, created_at_ms: ts, updated_at_ms: ts,
+    };
+    store.branch_session(id, &copy, through)
+        .map_err(|e| (if e.is_missing_row() { "not_found" } else { "storage_error" }, e.to_string()))?;
+    Ok(copy)
 }
 
 fn parse_json_or_val(v: &Value) -> Option<Value> {
@@ -3052,14 +3075,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 Ok(None) => args.i64_any(&["branch_seq", "message_seq", "boundary_seq"]).map(HistoryBoundary::Sequence),
                 Err(code) => return Err(("invalid_argument", code.to_string())),
             };
-            let parent = store.get_session(id).storage_err()?.ok_or(("not_found", format!("conversation '{id}' not found")))?;
-            let ts = now_ms();
-            let sess = Session {
-                id: new_id(), title: format!("{} (copy)", parent.title), workspace_root: parent.workspace_root,
-                model_connection: parent.model_connection, model_id: parent.model_id, created_at_ms: ts, updated_at_ms: ts,
-            };
-            store.branch_session(id, &sess, through)
-                .map_err(|e| (if e.is_missing_row() { "not_found" } else { "storage_error" }, e.to_string()))?;
+            let sess = fork_conversation(store, id, through, args.str_or(&["title"], ""))?;
             Ok(json!({"conversation": crate::web_api::session_to_conversation_json(store, &sess)}))
         },
         "workspace_review" => {

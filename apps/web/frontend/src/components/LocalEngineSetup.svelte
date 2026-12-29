@@ -597,9 +597,9 @@
     p.error { color: var(--danger); }
     .runtime-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
     .variant-field { display: inline-flex; align-items: center; flex: 1 1 220px; max-width: 360px; }
-    .variant-field select { width: 100%; min-height: 34px; font-size: .8125rem; }
+    .variant-field select { width: 100%; min-height: 34px; font-size: var(--text-button); }
     .setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-    .setup-actions button, .setup-actions a { display: inline-flex; align-items: center; min-height: 34px; font-size: .8125rem; }
+    .setup-actions button, .setup-actions a { display: inline-flex; align-items: center; min-height: 34px; font-size: var(--text-button); }
     .primary-action { font-weight: 550; }
     .danger-action { border-color: var(--danger); color: var(--danger-button-text, var(--danger)); }
     .danger-action:hover:not(:disabled) { background: var(--danger-hover-bg); }

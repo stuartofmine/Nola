@@ -206,6 +206,10 @@ impl StoreSnapshot<'_> {
         self.0.get_kv(key)
     }
 
+    pub fn unanswered_chat_message(&self, scope: &str) -> Result<Option<(Value, Option<Value>)>, StoreError> {
+        self.0.unanswered_chat_message(scope)
+    }
+
     /// Use the store's timestamp for precedence, never a client-provided clock.
     pub fn get_kv_with_timestamp(&self, key: &str) -> Result<Option<(Value, i64)>, StoreError> {
         let row = query_one_opt(
@@ -1066,6 +1070,26 @@ impl StoreTx<'_> {
     }
 
     /// Only recover into the original, still unanswered transcript tail.
+    /// The last message of a chat when nothing answers it, with the model state
+    /// that was saved after it.
+    pub fn unanswered_chat_message(&self, scope: &str) -> Result<Option<(Value, Option<Value>)>, StoreError> {
+        let message = query_one_opt(
+            self.tx,
+            "SELECT payload_json, created_at_ms FROM events WHERE scope = ?1
+             AND seq = (SELECT MAX(seq) FROM events WHERE scope = ?1 AND kind = 'chat_user')
+             AND NOT EXISTS (SELECT 1 FROM events later WHERE later.scope = ?1 AND later.seq > events.seq
+                 AND later.kind IN ('user_message','assistant_message','chat_assistant','turn_completed','turn_failed',
+                     'run_error','messaging_inbound','messaging_outbound'))",
+            [scope], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        let Some((payload, at)) = message else { return Ok(None) };
+        let state = query_json_opt(
+            self.tx, "SELECT value_json FROM kv WHERE key = ?1 AND updated_at_ms >= ?2",
+            params![format!("session_state:{scope}"), at],
+        )?;
+        Ok(Some((serde_json::from_str(&payload)?, state)))
+    }
+
     pub fn is_unanswered_message(&self, scope: &str, seq: i64, id: &str) -> Result<bool, StoreError> {
         let message = query_json_opt(
             self.tx,
@@ -1912,25 +1936,6 @@ impl Store {
                 params![scope_id, like_pat, lim],
             ),
         ))
-    }
-
-    /// Recent event summaries in transcript order. Read one bounded slice in a
-    /// single WAL snapshot, even if retention has moved the earliest sequence.
-    /// Keep large attachment, tool result and stream payloads out of the projection.
-    pub fn recent_event_previews(&self, scope: &str, limit: usize) -> Result<Vec<(i64, String, String)>, StoreError> {
-        self.with_read_conn(|conn| {
-            let mut rows = query_vec(conn,
-                "SELECT seq, kind, CASE
-                    WHEN json_type(payload_json, '$.text') = 'text' THEN substr(json_extract(payload_json, '$.text'), 1, 81)
-                    WHEN json_type(payload_json, '$.content') = 'text' THEN substr(json_extract(payload_json, '$.content'), 1, 81)
-                    ELSE '' END
-                 FROM events WHERE scope = ?1 ORDER BY seq DESC LIMIT ?2",
-                params![scope, limit.min(50) as i64],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-            rows.reverse();
-            Ok(rows)
-        })
     }
 
     /// Read an ordered slice of transcript events starting at `from_seq` (inclusive).

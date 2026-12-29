@@ -12,9 +12,11 @@
 
 pub mod budget;
 pub mod changes;
+pub mod commands;
 pub mod conversation_access;
 pub mod error;
 pub mod external_agents;
+pub mod identity_color;
 pub mod markdown;
 pub mod reveal;
 pub mod memory;
@@ -47,6 +49,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 static LAST_NOW_MS: AtomicI64 = AtomicI64::new(0);
+
+/// The folder that holds `.nola`.
+pub fn default_home_dir() -> std::path::PathBuf {
+    ["NOLA_HOME", "HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+        .map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from)
+}
 
 /// Stable SHA-256 hex helper shared across crates.
 pub fn sha256_hex(bytes: &[u8]) -> String {

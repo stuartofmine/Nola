@@ -3,7 +3,9 @@
     import { onDestroy, onMount, tick } from 'svelte';
     import { api as webApi, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { botAvatarInitial, expertAccentPalette, expertBubbleColor, expertBubbleColors } from '../lib/expertBubbleColors';
+    import { avatarInitial } from '../lib/avatarInitial';
+    import { identitySolid } from '../lib/identityColors';
+    import IdentityColorPicker from './IdentityColorPicker.svelte';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
@@ -12,6 +14,7 @@
     import { slideTabs } from '../lib/slideTabs';
     import SearchField from './SearchField.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
+    import PageAction from './PageAction.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import BotCapabilities, { type Capabilities } from './BotCapabilities.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -165,8 +168,6 @@
             return true;
         });
     });
-    const accentFor = (bot: Pick<BotRecord, 'id' | 'name' | 'avatar_color'>) =>
-        expertAccentPalette[expertBubbleColor('local', bot.id || bot.name || 'bot', bot.avatar_color ?? undefined)];
 
     const activeKey = $derived(activeTab === 'soul.md' ? 'soul_md' : activeTab === 'agents.md' ? 'agents_md' : activeTab === 'memory.md' ? 'memory_md' : null);
     const latest = $derived(activeKey ? conflicts[activeKey] : undefined);
@@ -205,7 +206,7 @@
         }
         formName = bot.name;
         formDescription = bot.description ?? '';
-        formColor = bot.avatar_color || expertBubbleColor('local', bot.id || bot.name);
+        formColor = bot.avatar_color ?? 'blue';
         formAvatarImage = bot.avatar_image ?? '';
         formWorkspace = bot.workspace_path ?? '';
         formBackend = bot.execution_backend ?? '';
@@ -240,7 +241,7 @@
         const bot = selectedBot;
         if (!bot && !creating) return false;
         return formName !== (bot?.name ?? '') || formDescription !== (bot?.description ?? '')
-            || formColor !== (bot ? bot.avatar_color || expertBubbleColor('local', bot.id || bot.name) : 'blue')
+            || formColor !== (bot?.avatar_color ?? 'blue')
             || formAvatarImage !== (bot?.avatar_image ?? '') || formWorkspace !== (bot?.workspace_path ?? '')
             || formBackend !== (bot?.execution_backend ?? '') || formModel !== (bot?.model_override ?? '')
             || formReasoningEffort !== (bot?.reasoning_effort ?? '')
@@ -688,19 +689,11 @@
                 </p>
             {/if}
         </div>
-        <div class="bot-header-actions">
+        <div class="page-actions">
             {#if firstBot && loading}
                 <span class="bot-muted" role="status">{t($locale, 'botEditor.loading')}</span>
             {:else if !creating}
-                <button type="button" class="primary compact-btn" onclick={startCreate} disabled={saving || loading}>
-                    <PrototypeIcon name="plus" size={15} />
-                    {t($locale, 'botEditor.newBot')}
-                </button>
-            {/if}
-            {#if error}
-                <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>
-                    {t($locale, 'rooms.refresh')}
-                </button>
+                <PageAction primary labelled={firstBot} label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving || loading} />
             {/if}
         </div>
     </header>
@@ -709,7 +702,11 @@
         <button type="button" class="mobile-back bot-back" disabled={saving} onclick={backToList}><PrototypeIcon name="back" size={18} />{t($locale, 'botEditor.title')}</button>
     {/if}
     {#if notice}<p class="bot-notice" role="status">{notice}</p>{/if}
-    {#if error}<p class="bot-error" role="alert">{error}</p>{/if}
+    {#if error}
+        <div class="bot-error" role="alert"><p>{error}</p>
+            <button type="button" class="compact-btn" onclick={() => void loadBots()} disabled={loading || saving || selecting}>{t($locale, 'rooms.refresh')}</button>
+        </div>
+    {/if}
 
     <div class="bot-layout" hidden={firstBot} class:single={!bots.length}>
         <aside class="bot-sidebar" hidden={!bots.length}>
@@ -750,17 +747,16 @@
             {:else}
                 <ul class="bot-list">
                     {#each visibleBots as bot (bot.id)}
-                        {@const accent = accentFor(bot)}
                         <li>
                             <button
                                 type="button"
                                 class="bot-item"
                                 aria-current={!creating && selectedBot?.id === bot.id}
-                                style:--bot-accent={accent}
+                                style:--bot-accent={identitySolid(bot.avatar_color)}
                                 disabled={loading || saving} onclick={() => void selectBot(bot.id)}
                             >
                                 <span class="bot-avatar" aria-hidden="true">
-                                    {#if bot.avatar_image}<img class="bot-avatar-img" src={bot.avatar_image} alt="" />{:else}{botAvatarInitial(bot.name)}{/if}
+                                    {#if bot.avatar_image}<img class="bot-avatar-img" src={bot.avatar_image} alt="" />{:else}{avatarInitial(bot.name)}{/if}
                                 </span>
                                 <span class="bot-item-copy">
                                     <span class="bot-item-title-row">
@@ -788,8 +784,7 @@
 
         <section class="bot-detail" aria-busy={selecting} inert={selecting || loading || Boolean(cropSrc)}>
             {#if creating || selectedBot}
-                {@const detailAccent = expertAccentPalette[expertBubbleColor('local', selectedBot?.id || formName || 'bot', formColor)]}
-                <div class="bot-detail-head" style:--bot-accent={detailAccent}>
+                <div class="bot-detail-head" style:--bot-accent={identitySolid(formColor)}>
                     <span class="bot-avatar lg" aria-hidden="true">
                         {#if formAvatarImage}<img class="bot-avatar-img" src={formAvatarImage} alt="" />{:else}{(formName.trim() || 'B').slice(0, 1).toUpperCase()}{/if}
                     </span>
@@ -865,19 +860,7 @@
                                     </button>
                                 {/if}
                             </div>
-                            <div class="bot-swatches">
-                                {#each expertBubbleColors as color (color)}
-                                    <button
-                                        type="button"
-                                        class="bot-swatch"
-                                        class:selected={formColor === color}
-                                        style:--swatch={expertAccentPalette[color]}
-                                        aria-label={t($locale, 'botEditor.color.' + color)} disabled={saving}
-                                        aria-pressed={formColor === color}
-                                        onclick={() => (formColor = color)}
-                                    ></button>
-                                {/each}
-                            </div>
+                            <IdentityColorPicker bind:value={formColor} disabled={saving} />
                         </div>
                         <label class="bot-mobile-toggle-card">
                             <input type="checkbox" role="switch" bind:checked={formMobileAccessible} disabled={saving} />
@@ -1137,8 +1120,6 @@
     .bot-title-group h2 { margin: 0; font-size: var(--text-title); letter-spacing: -0.02em; }
     .bot-subtitle { margin: 3px 0 0; font-size: var(--text-detail); color: var(--muted); }
     .bot-count-badge { font-size: var(--text-detail); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .bot-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .bot-header-actions .primary { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
     .bot-header.first-bot {
         align-self: center;
         width: min(100%, 520px);
@@ -1149,7 +1130,7 @@
     }
     .first-bot .bot-title-group { justify-items: center; gap: 8px; }
     .first-bot .bot-subtitle { margin: 0; text-wrap: pretty; color: var(--content); font-size: 1rem; }
-    .first-bot .bot-header-actions { justify-content: center; }
+    .first-bot .page-actions { justify-content: center; }
     .bot-start-icon {
         display: grid;
         place-items: center;
@@ -1167,6 +1148,8 @@
     .bot-advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 14px 14px; }
     .bot-enabled-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; padding-inline: 0; font-size: var(--text-panel); color: var(--content); cursor: pointer; min-height: var(--control-hit-size); }
     .bot-notice, .bot-error { margin: 0; padding: 10px 14px; border-radius: 12px; font-size: var(--text-detail); }
+    div.bot-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+    .bot-error > p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
     .bot-notice { background: var(--group-bg); color: var(--content); }
     .bot-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
     .bot-layout { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -1226,21 +1209,6 @@
         resize: vertical;
     }
     .bot-field select { padding-inline-end: 32px; }
-    .bot-swatches { display: flex; flex-wrap: wrap; gap: 2px; }
-    .bot-swatches .bot-swatch {
-        display: grid; place-items: center; place-content: center; padding: 0; border: 0;
-        border-radius: 50%; width: 38px; height: 38px; min-height: 0; min-width: 0;
-        background: transparent; box-shadow: none;
-    }
-    .bot-swatch::before {
-        content: ''; grid-area: 1 / 1; width: 26px; height: 26px; border-radius: 50%; background: var(--swatch);
-    }
-    .bot-swatch:hover::before { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--muted); }
-    .bot-swatch.selected::before { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--content); }
-    .bot-swatch.selected::after {
-        content: ''; grid-area: 1 / 1; width: 5px; height: 10px; transform: translateY(-1px) rotate(45deg);
-        border: solid #fff; border-width: 0 2px 2px 0; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .4));
-    }
     .bot-form-actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-top: 6px; }
     .bot-doc-editor { display: flex; flex-direction: column; gap: 10px; }
     .bot-doc-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1280,7 +1248,7 @@
     .bot-mobile-toggle-copy strong { font-size: var(--text-panel); font-weight: 550; color: var(--content); }
     .bot-field small, .bot-mobile-toggle-copy small { font-size: var(--text-panel); color: var(--content); line-height: 1.5; text-wrap: pretty; }
     .bot-muted { margin: 0; font-size: var(--text-detail); color: var(--muted); line-height: 1.5; }
-    .compact-btn { min-height: 32px; padding: 5px 12px; font-size: var(--text-detail); border-radius: 8px; }
+    .compact-btn { min-height: 32px; padding: 5px 12px; font-size: var(--text-button); border-radius: var(--button-radius); }
     .bot-crop-modal { width: min(340px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 0; border-radius: 18px; margin: auto; color: inherit; background: var(--surface); }
     .bot-crop-modal::backdrop { background: rgba(0, 0, 0, 0.55); }
     .bot-crop-dialog { width: min(100%, 340px); border-radius: 18px; border: 1px solid var(--glass-rim); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35); }
@@ -1301,7 +1269,12 @@
     .bot-detail[aria-busy="true"] { cursor: progress; }
     @container bots (max-width: 760px) {
         .bot-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-        .showing-detail .bot-sidebar, .showing-detail .bot-header, .bot-mgr:not(.showing-detail) .bot-detail { display: none; }
+        .showing-detail .bot-sidebar, .bot-mgr:not(.showing-detail) .bot-detail { display: none; }
+        .bot-header:not(.first-bot) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
+        .bot-header:not(.first-bot) > .bot-title-group { display: contents; }
+        .bot-header:not(.first-bot) > .page-actions { grid-area: 1 / 2; margin-block: -5px; }
+        .bot-header:not(.first-bot) .bot-subtitle { grid-column: 1 / -1; }
+        .showing-detail .bot-header.bot-header { display: none; }
         .bot-list { gap: 0; overflow: hidden; border-radius: var(--panel-radius); background: var(--group-bg); }
         .bot-list li + li { border-top: 1px solid var(--row-divider); }
         .bot-list .bot-item, .bot-list .bot-item[aria-current='true'] { border-radius: 0; background: transparent; }
@@ -1315,16 +1288,13 @@
         .bot-detail-title { min-width: min(135px, 100%); }
         .bot-tabs { width: 100%; }
         .bot-tab { flex: 1 0 auto; padding-inline: 6px; }
-        .bot-doc-actions button, .bot-form-actions button, .bot-header-actions button, .bot-tab, .compact-btn, .bot-filter-pill { min-height: 44px; }
+        .bot-doc-actions button, .bot-form-actions button, .bot-tab, .compact-btn, .bot-filter-pill { min-height: 44px; }
         .bot-field :is(input, select, textarea), .bot-md-area { font-size: max(16px, 1rem); }
-        .bot-swatches { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); max-width: 390px; }
-        .bot-swatches .bot-swatch { width: 44px; height: 44px; justify-self: center; }
         .bot-form-row { grid-template-columns: minmax(0, 1fr); }
     }
     @media (max-width: 760px) { .bot-mgr { padding: 4px var(--mobile-gutter, 16px) 24px; } .bot-mgr.showing-detail { padding-top: calc(4px + env(safe-area-inset-top, 0px)); } .bot-subtitle { font-size: var(--text-section); line-height: 1.5; } }
     @container bots (max-width: 400px) {
         .bot-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .bot-tab { min-width: 0; overflow-wrap: anywhere; }
-        .bot-swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     }
 </style>

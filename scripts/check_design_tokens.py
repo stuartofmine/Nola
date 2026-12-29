@@ -780,7 +780,7 @@ def check_typography_alignment(root: Path, tokens: dict, errors: list[str]) -> N
             pingfang_pos = sans_val.find("PingFang SC")
             if inter_pos < 0 or pingfang_pos < 0 or inter_pos > pingfang_pos:
                 errors.append("apps/web/frontend/src/theme.css: 'Nola Inter' must precede 'PingFang SC' in --font-sans-default")
-        for var_name in ("--text-micro", "--text-caption", "--text-tool", "--text-panel", "--text-prose"):
+        for var_name in ("--text-micro", "--text-caption", "--text-button", "--text-panel", "--text-prose"):
             if var_name not in css:
                 errors.append(f"apps/web/frontend/src/theme.css: missing canonical typography token {var_name}")
         if "text-autospace" not in css:

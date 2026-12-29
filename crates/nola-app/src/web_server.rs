@@ -646,6 +646,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     if reconciled_runs > 0 || reconciled_tasks > 0 {
         eprintln!("[nola-web] INFO reconciled {reconciled_runs} orphaned run(s) and {reconciled_tasks} task(s) on startup");
     }
+    crate::continuity::finish_interrupted_turns(&store);
     let reconciled_orphans = reconcile_orphaned_paired_workers(&store);
     if reconciled_orphans > 0 {
         eprintln!("[nola-web] INFO reconciled {reconciled_orphans} orphaned paired run(s) from previous host process");

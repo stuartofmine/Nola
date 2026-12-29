@@ -994,7 +994,7 @@
 "scheduled.actions.ai_only.empty.title" = "Aucune automatisation pour l’instant";
 "scheduled.actions.badge.paused" = "En pause";
 "scheduled.actions.frequency.once" = "Une fois";
-"scheduled.actions.redesigned.title" = "Automatisation et planification";
+"scheduled.actions.redesigned.title" = "Automatisations";
 "settings.data.export_complete" = "L’exportation a été préparée avec succès.";
 "url_sources.form.local_file_note" = "Les fichiers et dossiers sont lus uniquement sur cet appareil pour le contexte du chat ou les actions planifiées locales.";
 "url_sources.form.pick_file" = "Sélectionner un fichier local";
@@ -2031,19 +2031,8 @@
 "chat.checklist.checked" = "Coché";
 "chat.checklist.unchecked" = "Non coché";
 
-"settings.navigation.summary" = "Vos habitudes, moins d’interruptions.";
 "settings.navigation.appearance" = "Apparence";
-"settings.navigation.appearance.detail" = "Thème et animations système";
 "settings.navigation.notifications" = "Notifications";
-"settings.navigation.notifications.detail" = "Rappels et réponses attendues";
-"settings.navigation.agent" = "Agent et connexions";
-"settings.navigation.agent.detail" = "Gérer les Skills et MCP";
-"settings.navigation.memory" = "Données et mémoire";
-"settings.navigation.memory.detail" = "Mémoire durable et ses sources";
-"settings.navigation.privacy" = "Confidentialité et données";
-"settings.navigation.privacy.detail" = "Stockage local, exportation et suppression";
-"settings.navigation.plans" = "Plans";
-"settings.navigation.plans.detail" = "Routines et actions à venir";
 "settings.appearance.theme" = "Thème";
 "Delegated" = "Délégué";
 "Model request failed" = "Échec de la requête au modèle";
@@ -2204,7 +2193,6 @@
 "onboarding.guide.action.later" = "Ignorer pour le moment";
 
 "settings.navigation.general" = "Général";
-"settings.navigation.general.detail" = "Apparence, notifications et mises à jour";
 
 // Generated UI recovery and presentation
 "a2ui.revalidate" = "Valider à nouveau";

@@ -791,11 +791,15 @@ async function assertRightSidebarInlinePreview(page, extraPages, label) {
 // ---------------------------------------------------------------------------
 
 async function verifyToolDetails(page, snap) {
-    await page.locator('select:has(option[value="allow_all"])').selectOption('allow_all');
+    await page.locator('.permission-control').click();
+    await page.locator('.access-mode select.toolbar-select').selectOption('allow_all');
+    await page.keyboard.press('Escape');
     await sendChatMessage(page, '[GEO_TOOLS_AND_RICH_MD] 读取 notes.txt 并运行诊断命令，然后输出中文结构化报告。');
     await waitForStreamComplete(page);
-    const history = page.locator('.tool-history').last();
-    await history.locator('> summary').click();
+    const turn = page.locator('article.message.assistant').last();
+    const toggle = processToggle(turn);
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    const history = turn.locator('.process-disclosure').last();
     const success = history.locator('.tool-card[data-tool-name="read_file"][data-status="completed"]');
     const failure = history.locator('.tool-card[data-tool-name="bash"][data-status="failed"]');
     for (const card of [success, failure]) {
@@ -803,11 +807,11 @@ async function verifyToolDetails(page, snap) {
         await card.locator('.tool-summary').waitFor({ state: 'visible' });
         assert.ok(await card.locator('.interactive-args').isHidden());
     }
-    await failure.getByText('工具输入', { exact: true }).click();
-    assert.match(await failure.locator('.interactive-args').innerText(), /exit 128/);
+    await failure.locator('[data-pane="command"]').click();
+    assert.match(await failure.locator('.tool-command').innerText(), /exit 128/);
     assert.ok(await failure.locator('.tool-summary').isHidden());
     assert.ok(await success.locator('.tool-summary').isVisible());
-    await failure.getByText('输出预览', { exact: true }).click();
+    await failure.locator('[data-pane="out"]').click();
     for (const [width, height] of [[1280, 900], [390, 844]]) {
         await page.setViewportSize({ width, height });
         for (const colorScheme of ['light', 'dark']) {

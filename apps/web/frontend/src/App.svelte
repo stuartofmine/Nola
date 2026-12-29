@@ -37,6 +37,7 @@
         unreadNotificationCount,
         type CoreNotificationItem,
     } from './lib/notifications';
+    import { destinationAt } from './lib/workspaceDestinations';
     import { extractAvailableUpdate, updateBannerDismissKey, type SoftwareUpdateBannerInfo } from './lib/softwareUpdateBanner';
     const drafts = createWorkspaceDrafts();
     setContext(workspaceDraftsContext, drafts);
@@ -70,6 +71,15 @@
         if (inSettings) return '/settings';
         return '/conversations';
     }
+    /** The page a phone returns to, named like its tab or its title. */
+    let cameFrom = $state<string | undefined>(history.state?.nolaFrom);
+    const backLabel = $derived.by(() => {
+        const at = cameFrom ?? defaultParent().split('?')[0];
+        return connectionPath(at) ? 'shell.mobileConnections'
+            : at === '/activity' || at === '/data-sources' ? 'shell.mobileWorkspace'
+            : at === '/chat' || at === '/conversations' ? 'shell.mobileConversations'
+            : destinationAt(at)?.labelKey ?? 'shell.back';
+    });
     let computerHref = $state('/connections');
     let modelsHref = $state('/models?tab=api');
     let lastWasModels = $state(false);
@@ -184,6 +194,7 @@
             (path === '/data-sources' && target.pathname === '/activity' && !loadingDetail)
         );
         path = target.pathname; currentSearch = target.search; loadingDetail = isMobileDetail(target); routeVersion++;
+        cameFrom = history.state?.nolaFrom;
         const fromChat = history.state?.nolaChatOrigin;
         returnToChat = connectionRoot && Number.isSafeInteger(fromChat) && fromChat >= 0 &&
             fromChat < history.state.nolaWorkspaceIndex ? fromChat : undefined;
@@ -377,7 +388,7 @@
                 // was opened from its composer. Normal tab visits are roots.
                 const origin = viewportWidth <= 760 && connectionPath(target.pathname)
                     ? path === '/chat' ? index : returnToChat : undefined;
-                history.pushState({nolaWorkspaceIndex: ++index, nolaChatOrigin: origin}, '', target);
+                history.pushState({nolaWorkspaceIndex: ++index, nolaChatOrigin: origin, nolaFrom: path}, '', target);
                 show(target);
             }).finally(() => {
                 if (token === navigationToken) navigationInFlight = false;
@@ -519,11 +530,11 @@
 {:else}
 <div class="management-shell">
     {#if !primaryRoot || viewportWidth > 760}<header class="management-navigation">
-        <button type="button" aria-label={t($locale, 'shell.back')} onclick={() => {
+        <button type="button" aria-label={viewportWidth <= 760 && backLabel !== 'shell.back' ? `${t($locale, 'shell.back')}: ${t($locale, backLabel)}` : t($locale, 'shell.back')} onclick={() => {
             if (path === '/data-sources' && new URL(window.location.href).searchParams.has('tab')) window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: '/data-sources', cancelable: true}));
             else if ((history.state?.nolaWorkspaceIndex ?? 0) > 0) history.back();
             else window.dispatchEvent(new CustomEvent(workspaceNavigationEvent, {detail: defaultParent(), cancelable: true}));
-        }}><PrototypeIcon name="back" size={18} />{#if viewportWidth <= 760}{t($locale, 'shell.back')}{/if}</button>
+        }}><PrototypeIcon name="back" size={18} />{#if viewportWidth <= 760}{t($locale, backLabel)}{/if}</button>
         {#if path === '/connections'}
             <strong class="management-title">{t($locale, 'settings.connections.tabTitle')}</strong>
         {/if}
@@ -807,8 +818,8 @@
     .management-navigation button { min-width: 44px; justify-content: center; border: 0; background: transparent; }
     @media (max-width: 760px) {
         .management-navigation > button { flex-shrink: 0; gap: 4px; margin-inline-start: -6px; padding-inline: 0 12px; color: var(--content); font-size: var(--text-body); font-weight: 500; }
-        /* The open Bot has its own way back to the list. */
-        .management-shell:has(:global(.bot-mgr.showing-detail)) > .management-navigation { display: none; }
+        /* An open Bot or expert has its own way back to the list. */
+        .management-shell:has(:global(.bot-mgr.showing-detail), :global(.capability-panel:not([hidden]) .mgr-standalone.showing-detail)) > .management-navigation { display: none; }
         .management-navigation { padding: calc(4px + env(safe-area-inset-top, 0px)) calc(var(--mobile-gutter, 16px) - 10px) 0 var(--mobile-gutter, 16px); border-bottom: 0; }
         .management-navigation > button:active { background: var(--control-active-bg); }
     }

@@ -343,12 +343,14 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             let mut search_query: Option<String> = None;
             let mut workspace_filter: Option<PathBuf> = None;
             let mut local_json = json_mode;
+            let mut archived_only = false;
             let mut i = 0;
             while i < tail.len() {
                 let raw = tail[i].as_str();
                 let (flag, inline_val) = if let Some((f, v)) = raw.split_once('=') { (f, Some(v.to_string())) } else { (raw, None) };
                 match flag {
                     "--json" => local_json = true,
+                    "--archived" => archived_only = true,
                     "--all" | "-a" => limit = 200,
                     "--limit" | "-n" => {
                         let val = if let Some(v) = inline_val {
@@ -408,6 +410,8 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                         || s.model_id.as_deref().unwrap_or("").to_ascii_lowercase().contains(q)
                 });
             }
+            // A program gets every chat with its state. A person gets the list of the apps.
+            if archived_only || !local_json { sessions.retain(|s| crate::web_api::session_is_archived(store, s) == archived_only); }
             let total_matched = sessions.len();
             let locale = TuiLocale::detect();
             sessions.truncate(limit);
@@ -422,6 +426,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                             "title": s.title,
                             "model_id": s.model_id,
                             "workspace_root": s.workspace_root,
+                            "archived": crate::web_api::session_is_archived(store, s),
                             "updated_at": crate::web_api::ms_to_rfc3339(s.updated_at_ms),
                             "created_at": crate::web_api::ms_to_rfc3339(s.created_at_ms),
                             "message_count": messages
@@ -545,6 +550,11 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 }));
             Ok(0)
         }
+        Some(action @ ("archive" | "unarchive" | "rename" | "fork")) => {
+            let raw_id = args.get(1).ok_or_else(|| format!("usage: nola sessions {action} <id>"))?;
+            let session = resolve_session_id_prefix(store, raw_id)?;
+            project_cmd::change_session(store, suite, action, &session.id, &args[2..].join(" "))
+        }
         Some("delete") => {
             let raw_id = args.get(1).ok_or("usage: nola sessions delete <id>")?;
             let session = resolve_session_id_prefix(store, raw_id)?;
@@ -565,7 +575,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             Ok(0)
         }
         Some(other) => Err(format!(
-            "unknown sessions subcommand '{other}' (expected list|show|part|sources|delete|backup)"
+            "unknown sessions subcommand '{other}' (expected list|show|part|sources|rename|fork|archive|unarchive|delete|backup)"
         )),
     }
 }

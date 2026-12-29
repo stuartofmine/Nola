@@ -19,6 +19,17 @@ nonisolated struct CoreSlashCommandResult: Decodable, Sendable {
     }
 }
 
+nonisolated extension ComposerCommandExtent {
+    /// The same rule as `Extent::covers` in Core.
+    func covers(_ argument: String) -> Bool {
+        switch self {
+        case .never: return false
+        case .alone: return argument.isEmpty || argument == "list"
+        case .always: return true
+        }
+    }
+}
+
 nonisolated extension ComposerCommand {
     private static let localeIndex: Int = {
         let preference = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
@@ -26,7 +37,10 @@ nonisolated extension ComposerCommand {
         return locales.firstIndex(of: language ?? "en") ?? 0
     }()
 
-    var acceptsArgument: Bool { metadata.acceptsArgument }
+    var usage: String? { metadata.usage.isEmpty ? nil : metadata.usage[Self.localeIndex] }
+    var acceptsArgument: Bool { !metadata.usage.isEmpty }
+    /// A menu writes these into the composer. The others run as soon as they are chosen.
+    var needsArgument: Bool { metadata.usage.first?.hasPrefix("<") == true }
     var title: String { metadata.descriptions[Self.localeIndex] }
 
     static var invalidMessage: String { invalidCopy[localeIndex] }
@@ -34,19 +48,15 @@ nonisolated extension ComposerCommand {
     struct GuidanceUnavailable: LocalizedError {
         var errorDescription: String? { ComposerCommand.guideClosedCopy[ComposerCommand.localeIndex] }
     }
-    func validationError(running: Bool, hasConversation: Bool) -> String? {
-        if running && !metadata.allowMidRun { return Self.busyCopy[Self.localeIndex] }
+    func validationError(running: Bool, hasConversation: Bool, argument: String = "") -> String? {
+        if running && !metadata.duringReply.covers(argument) { return Self.busyCopy[Self.localeIndex] }
         if !hasConversation && metadata.requiresConversation { return Self.selectConversationCopy[Self.localeIndex] }
         return nil
     }
 
-    func runsInCore(argument: String) -> Bool {
-        switch self {
-        case .model, .plan: return !argument.isEmpty
-        case .command, .search, .permissions, .goal, .experts, .resources, .stop: return false
-        default: return true
-        }
-    }
+    func runsInCore(argument: String) -> Bool { !metadata.opensScreen.covers(argument) }
+
+    private func answers(to name: String) -> Bool { rawValue == name || metadata.aliases.contains(name) }
 
     static func query(_ text: String) -> String? {
         guard text.first == "/", !text.dropFirst().contains(where: { $0.isWhitespace || $0 == "/" }) else { return nil }
@@ -57,11 +67,14 @@ nonisolated extension ComposerCommand {
         guard let query = query(text) else { return [] }
         let available = allCases.filter { $0.validationError(running: running, hasConversation: hasConversation) == nil }
         if query.isEmpty { return available }
-        let key = query == "commands" ? "command" : query
-        let exact = available.filter { $0.rawValue == key }
-        let prefixes = available.filter { $0.rawValue != key && $0.rawValue.hasPrefix(key) }
-        let matches = available.filter { !$0.rawValue.hasPrefix(key) && $0.title.localizedCaseInsensitiveContains(query) }
-        return exact + prefixes + matches
+        func rank(_ command: Self) -> Int {
+            if command.answers(to: query) { return 0 }
+            if command.rawValue.hasPrefix(query) { return 1 }
+            if command.metadata.aliases.contains(where: { $0.hasPrefix(query) }) { return 2 }
+            return command.title.localizedCaseInsensitiveContains(query) ? 3 : 4
+        }
+        let ranked = available.map { (rank: rank($0), command: $0) }
+        return (0...3).flatMap { rank in ranked.filter { $0.rank == rank }.map(\.command) }
     }
 
     static func parse(_ text: String) -> (command: Self?, argument: String)? {
@@ -70,7 +83,7 @@ nonisolated extension ComposerCommand {
         let name = tail.prefix { !$0.isWhitespace }
         guard !name.contains("/") else { return nil }
         let token = name.lowercased()
-        let command = token == "commands" ? Self.command : Self(rawValue: token)
+        let command = allCases.first { $0.answers(to: token) }
         let argument = tail[name.endIndex...].trimmingCharacters(in: .whitespacesAndNewlines)
         return (command?.acceptsArgument == true || argument.isEmpty ? command : nil, argument)
     }

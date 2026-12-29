@@ -16,6 +16,8 @@
     import type { Channel, WorkerSettings, WorkerDraft, ChannelDraft, PairingCodeRecord, MessagingChannelConversation, MessagingChannelMessage } from '../lib/messagingSettings';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import Markdown from './Markdown.svelte';
+    import PageAction from './PageAction.svelte';
+    import RefreshButton from './RefreshButton.svelte';
 
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
     let settings = $state<WorkerSettings>(), draft = $state<WorkerDraft>();
@@ -718,8 +720,8 @@
     <header class="im-header">
         <p class="muted">{t($locale, 'messaging.hint')}</p>
         <div class="im-header-actions">
-            <button type="button" disabled={busy || (channelsLoading && !channelsLoaded) || workerLoading} onclick={loadChannels}>{t($locale, 'models.reload')}</button>
-            <button type="button" class="primary" disabled={busy || workerLoading} onclick={() => open()}>{t($locale, 'messaging.add')}</button>
+            <RefreshButton loading={channelsLoading} disabled={busy || workerLoading} refresh={loadChannels} />
+            <PageAction primary labelled disabled={busy || workerLoading} onclick={() => open()} label={t($locale, 'messaging.add')} />
         </div>
     </header>
 
@@ -795,7 +797,7 @@
         <form onsubmit={saveWorker} aria-busy={workerLoading || saving} class="im-worker-form" oninput={() => { workerError = ''; workerNotice = ''; }}>
             <div class="im-worker-head">
                 <span class="muted">{t($locale, 'messaging.workerHint')}</span>
-                <button type="button" disabled={busy || workerLoading || !!editing} onclick={reloadWorker}>{t($locale, 'models.reload')}</button>
+                <RefreshButton loading={workerLoading} disabled={busy || !!editing} refresh={reloadWorker} />
             </div>
             {#if workerLoading && !settings}<p role="status">{t($locale, 'remote.loading')}</p>{/if}
             {#if draft && settings}
@@ -1158,9 +1160,7 @@
                         <span class="im-history-count muted">
                             {historyConversations.length > 0 ? `${historyConversations.length}` : ''}
                         </span>
-                        <button type="button" disabled={historyLoading} onclick={() => baseline && void loadChannelHistory(baseline.connection_id)}>
-                            {t($locale, 'messaging.historyRefresh')}
-                        </button>
+                        <RefreshButton loading={historyLoading} label={t($locale, 'messaging.historyRefresh')} refresh={() => { if (baseline) void loadChannelHistory(baseline.connection_id); }} />
                     </div>
 
                     {#if historyError}<p class="error" role="alert">{t($locale, historyError)}</p>{/if}
@@ -1420,7 +1420,7 @@
     .im-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
     .im-header p, .im-card-title, .im-dialog-title h2, .im-wizard-head-row h2, .im-wizard-section-head h3, .im-prep-banner-left h3, .im-done-hero h3, p { margin: 0; }
     .im-header p { flex: 1 1 260px; align-self: center; font-size: var(--text-panel); line-height: 1.5; }
-    .im-header-actions { display: flex; align-items: center; gap: 10px; }
+    .im-header-actions { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; }
     .im-eyebrow { font-size: var(--text-detail); font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
     .im-quick-block, .im-channel-list { display: grid; gap: 12px; }
     .im-quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }

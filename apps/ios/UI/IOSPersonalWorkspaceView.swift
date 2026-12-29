@@ -17,6 +17,7 @@ enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sources: NSLocalizedString("data_sources.title", value: "Data Sources", comment: "Information destination")
         case .memory: NSLocalizedString("information.memory", value: "Long-term memory", comment: "Information destination")
+        case .plans: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automations", comment: "Information destination")
         case .records: NSLocalizedString("information.activity", value: "Activity", comment: "Information destination")
         default: title
         }
@@ -1541,7 +1542,7 @@ struct IOSConversationActivityView: View {
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("workspace.plans"))
+            .accessibilityLabel(Text(verbatim: IOSWorkspaceDestination.plans.informationTitle))
             .accessibilityIdentifier("activity.plans")
 
             Button { Task { await reloadAll(force: true) } } label: {

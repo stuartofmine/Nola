@@ -518,13 +518,14 @@ fn apply_live_workspace_switch(
 fn maybe_handle_workspace_switch(
     tool_name: &str, result: &ToolExecutionResult, run_ctx: &mut ToolContext, live_workspace: &RwLock<PathBuf>,
     active_policy: &mut EffectivePolicy, middleware: &ToolExecutionMiddleware, store: &Store,
-    session_id: &str, pending_reminders: &mut Vec<RuntimeReminder>,
+    session_id: &str, pending_reminders: &mut Vec<RuntimeReminder>, blocks: &mut Vec<FrozenSystemBlock>,
 ) {
     if tool_name != "set_workspace" || result.is_error { return; }
     let val = result.payload.to_model_value();
     if val.get("switched").and_then(Value::as_bool) == Some(false) { return; }
     if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
         if apply_live_workspace_switch(run_ctx, live_workspace, active_policy, middleware, store, session_id, new_ws) {
+            crate::project_instructions::refresh(blocks, &run_ctx.workspace_root);
             pending_reminders.push(RuntimeReminder {
                 tag: "workspace_switched".into(),
                 text: format!("Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."),
@@ -539,6 +540,9 @@ fn execute_admitted_tool(
 ) -> MiddlewareOutcome {
     if cancel.load(Ordering::Acquire) {
         return err_outcome("cancelled", "execution cancelled");
+    }
+    if let Some(reason) = nola_llm::unreadable_arguments_error(&call.arguments) {
+        return err_outcome("invalid_arguments", &reason);
     }
     middleware.execute(registry, ctx, &call.name, call.arguments.clone())
 }
@@ -741,6 +745,10 @@ impl AgentEngine {
         mut cfg: AgentRunConfig, run_id: Option<&str>, pin_new_model: bool, on_event: impl FnMut(AgentEvent),
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = cfg.session_id.get_or_insert_with(new_id).clone();
+        // One place for conversations, subagents, goals, automations and rooms.
+        if self.registry.get("read_file").is_some() {
+            crate::project_instructions::refresh(&mut cfg.frozen_system_blocks, &ctx.workspace_root);
+        }
         cfg.frozen_system_blocks.retain(|b| b.id != "host_calendar");
         cfg.frozen_system_blocks.push(FrozenSystemBlock {
             id: "host_calendar".into(),
@@ -961,6 +969,7 @@ impl AgentEngine {
         let (mut accumulated_text_segments, mut prior_step_trailing_newlines): (Vec<String>, Option<usize>) = (Vec::new(), None);
         let (mut steps, mut consecutive_output_limits, mut consecutive_empty_responses, mut consecutive_malformed_tool_calls) = (0usize, 0, 0, 0);
         let (mut cancelled, mut stop_reason): (bool, Option<String>) = (false, None);
+        let mut ran_tools = false;
         let execution_deadline_ms: Option<i64> = std::env::var("NOLA_EXECUTION_DEADLINE_UNIX_MS").ok().and_then(|s| s.trim().parse().ok()).filter(|&v| v > 0);
         let (mut deadline_warn_180_sent, mut deadline_warn_60_sent) = (false, false);
 
@@ -1422,12 +1431,14 @@ impl AgentEngine {
                     continue;
                 }
                 if let Some(schema) = &cfg.json_schema { validate_json_output(&resp.content, schema)?; }
+                if accumulated_text_segments.is_empty() && !ran_tools { stop_reason = Some("empty_reply".into()); }
                 final_text = if cfg.json_schema.is_some() { resp.content } else { join_assistant_segments(&accumulated_text_segments) };
                 save_state!();
                 break;
             }
             consecutive_empty_responses = 0;
             consecutive_malformed_tool_calls = 0;
+            ran_tools = true;
 
             let mixed_skill_batch = resp.tool_calls.iter().any(|tc| tc.name == "skill_load") && resp.tool_calls.iter().any(|tc| tc.name != "skill_load");
             let all_read_only = !mixed_skill_batch && resp.tool_calls.len() > 1 && resp.tool_calls.iter().all(|tc| match tc.name.as_str() {
@@ -1445,6 +1456,17 @@ impl AgentEngine {
                 None => &resp.tool_calls,
             };
             let width = if all_read_only { MAX_PARALLEL_READ_TOOLS } else { 1 };
+            // Nola can be killed while a command runs. The next turn must know
+            // that the command was started, so its record is stored before it runs.
+            if calls.iter().any(|tc| self.registry.get(&tc.name).is_none_or(|h| !h.spec().read_only)) {
+                let completed = history.len();
+                history.extend(resp.tool_calls.iter().map(|tc| HistoryMessage::Tool {
+                    call_id: tc.call_id.clone(), tool_name: tc.name.clone(), is_error: true, media: Vec::new(),
+                    payload: err_outcome("interrupted", "Nola stopped before a result was recorded. The tool may have run in part or in full. Check the current state before running it again.").result.payload,
+                }));
+                save_state!();
+                history.truncate(completed);
+            }
             let mut guard_batch = Vec::with_capacity(calls.len());
             for chunk in calls.chunks(width) {
                 if cfg.cancel.load(Ordering::Acquire) {
@@ -1522,7 +1544,7 @@ impl AgentEngine {
                             });
                         }
                     }
-                    maybe_handle_workspace_switch(&tc.name, &out.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders);
+                    maybe_handle_workspace_switch(&tc.name, &out.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders, &mut cfg.frozen_system_blocks);
 
                     pending_reminders.extend(out.reminders);
                     all_effects.extend(out.result.effects.clone());
@@ -2061,9 +2083,9 @@ fn push_or_merge_assistant_history(
     history.push(HistoryMessage::Assistant { content, reasoning, tool_calls, continuation });
 }
 
-fn join_assistant_segments(segments: &[String]) -> String {
+pub fn join_assistant_segments<T: AsRef<str>>(segments: &[T]) -> String {
     let mut out = String::new();
-    for seg in segments.iter().filter(|s| !s.trim().is_empty()) {
+    for seg in segments.iter().map(AsRef::as_ref).filter(|s| !s.trim().is_empty()) {
         if !out.is_empty() {
             let trailing = out.chars().rev().take_while(|&c| c == '\n').count();
             let leading = seg.chars().take_while(|&c| c == '\n').count();

@@ -714,10 +714,10 @@ async function run() {
         // Stage 7: /data-sources?tab=memory — Create & revise memory fact + create local Data Source
         // ------------------------------------------------------------------
         await page.goto(`${baseUrl}/data-sources?tab=memory`, { waitUntil: 'networkidle' });
-        const createMemBtn = page.locator('.memory-center .memory-actions button.primary');
+        const createMemBtn = page.locator('[data-testid=memory-create]');
         await createMemBtn.waitFor({ state: 'visible' });
         await page.waitForFunction(() => {
-            const btn = document.querySelector('.memory-center .memory-actions button.primary');
+            const btn = document.querySelector('[data-testid=memory-create]');
             return btn && !btn.hasAttribute('disabled');
         });
         await createMemBtn.click();
@@ -863,26 +863,23 @@ async function run() {
             const toggle = page.getByTestId('inspector-toggle');
             if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
             await page.locator('#inspector-tab-tasks').click();
-            return page.locator('#inspector-panel-tasks .inspector-section').filter({
-                has: page.getByRole('heading', {name: '目标', exact: true}),
-            });
+            return page.locator('#inspector-panel-tasks').getByTestId('inspector-goal');
         }
         const goalArea = await openTasks(chatUrlAfterTurn1);
-        await goalArea.locator('button.link-mini').click();
-        await goalArea.locator('form input').fill('Verify durable workspace records');
-        await goalArea.locator('form textarea').fill('Review the saved records on the next audit.');
-        await goalArea.locator('form button[type="submit"]').click();
-        const goalCard = goalArea.locator('.goal-active-card');
-        await goalCard.getByText('Verify durable workspace records').waitFor();
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).click();
-        await goalCard.getByRole('button', {name: '继续', exact: true}).waitFor();
+        await goalArea.getByTestId('goal-edit').click();
+        await goalArea.getByTestId('goal-title').fill('Verify durable workspace records');
+        await goalArea.getByTestId('goal-objective').fill('Review the saved records on the next audit.');
+        await goalArea.getByTestId('goal-confirm').click();
+        await goalArea.getByText('Verify durable workspace records').waitFor();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).click();
+        await goalArea.getByRole('button', {name: '继续', exact: true}).waitFor();
         await openTasks(chatUrlAfterTurn1);
-        assert.equal(await goalCard.getAttribute('data-status'), 'paused');
+        assert.equal(await goalArea.getAttribute('data-status'), 'paused');
         await recordShot(page, 'web-08c-goal-paused.png');
-        await goalCard.getByRole('button', {name: '继续', exact: true}).click();
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await goalArea.getByRole('button', {name: '继续', exact: true}).click();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).waitFor();
         await openTasks(chatUrlAfterTurn1);
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).waitFor();
         await page.locator('[data-conversation-nav].new-conversation').click();
         await modelSelect.selectOption(targetOptionValue);
         await composer.fill('请查询我的长期记忆并告诉我 Lantern Studio audit marker 的精确值。');
@@ -898,10 +895,10 @@ async function run() {
         await recalled.locator('.message-body').scrollIntoViewIfNeeded();
         await recordShot(page, 'web-08d-memory-recalled.png');
         const emptyGoalArea = await openTasks(memoryUrl);
-        await emptyGoalArea.locator('.inspector-muted').waitFor();
-        assert.equal(await emptyGoalArea.locator('.goal-active-card').count(), 0);
+        await emptyGoalArea.getByText('当前会话未设置目标。', {exact: true}).waitFor();
+        assert.equal(await emptyGoalArea.getAttribute('data-status'), 'idle');
         await openTasks(chatUrlAfterTurn1);
-        await goalCard.getByRole('button', {name: '暂停', exact: true}).waitFor();
+        await goalArea.getByRole('button', {name: '暂停', exact: true}).waitFor();
         stages.goal = {ok: true, pauseSurvivedReload: true, resumedAfterReload: true, scopedToConversation: true};
         stages.memory.recalledFromNewConversation = true;
         stages.memory.searchToolCalled = memoryToolCalled;

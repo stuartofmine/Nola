@@ -164,13 +164,28 @@ fun IntelligenceScreen(
         IntelligenceSection.MEMORY -> R.string.intelligence_memories_title
         IntelligenceSection.EXTENSIONS -> R.string.settings_capabilities
     })
-    val progress: @Composable RowScope.() -> Unit = {
-        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            if (state.isSaving || state.isLoadingProfile) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+    val addSkill = {
+        val id = UUID.randomUUID().toString()
+        savedSkillEditorOpen = true; savedSkillEditorIndex = null; savedSkillEditorResourceId = id
+        skillEditor = SkillEditor(null, UploadedContent(name = "", content = newSkillTemplate, kind = "markdown", resourceId = id))
+    }
+    val addMcpServer = { savedMcpServerId = null; savedMcpRevision = null; savedMcpEditorOpen = true }
+    val actions: @Composable RowScope.() -> Unit = {
+        if (state.isSaving || state.isLoadingProfile) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        }
+        // An empty list offers the same action in the middle of the page.
+        if (section == IntelligenceSection.EXTENSIONS && state.hasLoadedProfile && state.profileLoadError == null) when (activeCapabilitySection) {
+            CapabilitySection.SKILLS -> if (state.skillAccess.any { it.canReadMetadata }) AddSkillMenu(!state.isSaving, addSkill) { showGitHubSkillSheet = true }
+            CapabilitySection.MCP -> if (state.mcpAccess.any { it.canReadMetadata }) {
+                val label = stringResource(R.string.chat_add_mcp_endpoint)
+                NolaIconButton(label, addMcpServer, Modifier.testTag("intelligence.capabilities.add"), !state.isSaving) { Icon(NolaIcons.Plus, label, Modifier.size(20.dp)) }
+            }
+            else -> Unit
         }
     }
-    if (onBack != null) NolaSubpageTitle(if (showHeaderTitle) pageTitle else "", onBack, Modifier.widthIn(max = 1_020.dp), progress)
-    else if (showHeaderTitle) NolaRootPageTitle(pageTitle, Modifier.widthIn(max = 1_020.dp).padding(horizontal = 20.dp), progress)
+    if (onBack != null) NolaTopAppBar(pageTitle, Modifier.widthIn(max = 1_020.dp), onBack = onBack, actions = actions)
+    else if (showHeaderTitle) NolaRootPageTitle(pageTitle, Modifier.widthIn(max = 1_020.dp).padding(horizontal = 20.dp), actions)
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         val columns = when {
             maxWidth >= 880.dp -> 3
@@ -248,11 +263,7 @@ fun IntelligenceScreen(
                         identity = { it.resourceId },
                         name = { it.shownName(language) }, enabled = { it.enabled },
                         detail = { it.shownDescription(language).ifBlank { skillGalleryPreview(it.content) } },
-                        onAdd = {
-                            val id = UUID.randomUUID().toString()
-                            savedSkillEditorOpen = true; savedSkillEditorIndex = null; savedSkillEditorResourceId = id
-                            skillEditor = SkillEditor(null, UploadedContent(name = "", content = newSkillTemplate, kind = "markdown", resourceId = id))
-                        },
+                        onAdd = addSkill,
                         onInstallFromGitHub = { showGitHubSkillSheet = true },
                         onEdit = { idx, skill ->
                             val editable = state.skillAccess.getOrNull(idx)?.canEditContent == true
@@ -274,7 +285,7 @@ fun IntelligenceScreen(
                         kind = CapabilitySection.MCP, columns = columns, entries = profile.mcpServers, access = state.mcpAccess,
                         query = mcpQuery, onQuery = { mcpQuery = it }, busy = state.isSaving,
                         identity = { it.serverId }, name = { it.name }, enabled = { it.enabled }, detail = { it.url },
-                        onAdd = { savedMcpServerId = null; savedMcpRevision = null; savedMcpEditorOpen = true },
+                        onAdd = addMcpServer,
                         onEdit = { _, s -> savedMcpServerId = s.serverId; savedMcpRevision = s.canonicalRevision; savedMcpEditorOpen = true },
                         onToggle = viewModel::setMcpEnabled,
                         onDelete = { idx, s -> pendingDeletion = CapabilityDeletion.Mcp(idx, s.name, s) },
@@ -508,41 +519,11 @@ private fun <T> LazyListScope.managedCapabilityLibrary(
     }
     item(key = "$kind.actions") {
         val focus = LocalFocusManager.current
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            NolaListSearch(
-                query, stringResource(R.string.intelligence_capability_search), onQuery,
-                onSearch = { focus.clearFocus() }, onClear = { onQuery("") },
-                modifier = Modifier.weight(1f).testTag("intelligence.capabilities.search"),
-            )
-            if (onInstallFromGitHub == null) {
-                IconButton(onClick = onAdd, enabled = !busy, modifier = Modifier.testTag("intelligence.capabilities.add")) {
-                    Icon(NolaIcons.Plus, stringResource(addLabel))
-                }
-            } else {
-                var expanded by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(
-                        onClick = { focus.clearFocus(); expanded = true }, enabled = !busy,
-                        modifier = Modifier.testTag("intelligence.skills.actions"),
-                    ) {
-                        Icon(NolaIcons.Plus, stringResource(R.string.intelligence_more))
-                    }
-                    DropdownMenu(expanded, { expanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(addLabel)) }, onClick = { expanded = false; onAdd() },
-                            leadingIcon = { Icon(NolaIcons.Plus, null) },
-                            modifier = Modifier.testTag("intelligence.capabilities.add"),
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.skill_github_install_button)) },
-                            onClick = { expanded = false; onInstallFromGitHub() },
-                            leadingIcon = { Icon(painterResource(R.drawable.nola_link), null) },
-                            modifier = Modifier.testTag("intelligence.skills.github.open"),
-                        )
-                    }
-                }
-            }
-        }
+        NolaListSearch(
+            query, stringResource(R.string.intelligence_capability_search), onQuery,
+            onSearch = { focus.clearFocus() }, onClear = { onQuery("") },
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp).testTag("intelligence.capabilities.search"),
+        )
     }
     val term = query.trim()
     val matches = if (term.isEmpty()) visible else visible.filter {
@@ -578,6 +559,28 @@ private fun <T> LazyListScope.managedCapabilityLibrary(
                 )
             }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun AddSkillMenu(enabled: Boolean, onAdd: () -> Unit, onInstallFromGitHub: () -> Unit) {
+    val focus = LocalFocusManager.current
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        val label = stringResource(R.string.chat_new_skill)
+        NolaIconButton(label, { focus.clearFocus(); expanded = true }, Modifier.testTag("intelligence.skills.actions"), enabled) {
+            Icon(NolaIcons.Plus, label, Modifier.size(20.dp))
+        }
+        DropdownMenu(expanded, { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(label) }, onClick = { expanded = false; onAdd() },
+                leadingIcon = { Icon(NolaIcons.Plus, null) }, modifier = Modifier.testTag("intelligence.capabilities.add"),
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.skill_github_install_button)) }, onClick = { expanded = false; onInstallFromGitHub() },
+                leadingIcon = { Icon(painterResource(R.drawable.nola_link), null) }, modifier = Modifier.testTag("intelligence.skills.github.open"),
+            )
         }
     }
 }

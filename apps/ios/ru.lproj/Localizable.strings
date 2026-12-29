@@ -977,7 +977,7 @@
 "scheduled.actions.ai_only.empty.title" = "Автоматизаций пока нет";
 "scheduled.actions.badge.paused" = "Приостановлено";
 "scheduled.actions.frequency.once" = "Один раз";
-"scheduled.actions.redesigned.title" = "Автоматизация и расписание";
+"scheduled.actions.redesigned.title" = "Автоматизация";
 "settings.data.export_complete" = "Экспорт успешно подготовлен.";
 "url_sources.form.local_file_note" = "Файлы и папки читаются только на этом устройстве для контекста чата или локальных запланированных действий.";
 "url_sources.form.pick_file" = "Выбрать локальный файл";
@@ -2014,19 +2014,8 @@
 "chat.checklist.checked" = "Отмечено";
 "chat.checklist.unchecked" = "Не отмечено";
 
-"settings.navigation.summary" = "Ваши привычки — меньше отвлечений.";
 "settings.navigation.appearance" = "Оформление";
-"settings.navigation.appearance.detail" = "Тема и системная анимация";
 "settings.navigation.notifications" = "Уведомления";
-"settings.navigation.notifications.detail" = "Напоминания и ожидающие ответа действия";
-"settings.navigation.agent" = "Агент и подключения";
-"settings.navigation.agent.detail" = "Управление Skills и MCP";
-"settings.navigation.memory" = "Данные и память";
-"settings.navigation.memory.detail" = "Долговременная память и её источники";
-"settings.navigation.privacy" = "Конфиденциальность и данные";
-"settings.navigation.privacy.detail" = "Локальное хранение, экспорт и удаление";
-"settings.navigation.plans" = "Планы";
-"settings.navigation.plans.detail" = "Регулярные и предстоящие действия";
 "settings.appearance.theme" = "Тема";
 "Delegated" = "Делегировано";
 "Model request failed" = "Ошибка запроса к модели";
@@ -2187,7 +2176,6 @@
 "onboarding.guide.action.later" = "Пока пропустить";
 
 "settings.navigation.general" = "Общие";
-"settings.navigation.general.detail" = "Оформление, уведомления и обновления";
 
 // Generated UI recovery and presentation
 "a2ui.revalidate" = "Проверить снова";

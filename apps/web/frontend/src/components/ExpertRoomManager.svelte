@@ -5,25 +5,29 @@
 
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
-    import { onDestroy, onMount } from 'svelte';
+    import { onDestroy, onMount, type Snippet } from 'svelte';
     import { api, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, localizedReasoningEffort, localizedToolName, t } from '../lib/i18n';
-    import { expertAccentPalette, expertBubbleColor } from '../lib/expertBubbleColors';
+    import { identityAccent } from '../lib/identityColors';
+    import IdentityColorPicker from './IdentityColorPicker.svelte';
     import { randomId } from '../lib/randomId';
     import { deleteV2Expert, expertDisplay, fetchV2AgentRoomsDirectory, listV2ModelChoices, upsertV2Expert, type V2AgentRoom } from '../lib/v2Chat';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import SearchField from './SearchField.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import PageAction from './PageAction.svelte';
 
-    let { open = false, standalone = false, conversationId: _conversationId = null, attachedRoomId: _attachedRoomId = null, onclose, onupdated, onattachRoom: _onattachRoom }: {
+    let { open = false, standalone = false, conversationId: _conversationId = null, attachedRoomId: _attachedRoomId = null, onclose, onupdated, onattachRoom: _onattachRoom, place }: {
+        /** The page draws the action beside its title or tabs instead. */
+        place?: (actions: Snippet) => void;
         open?: boolean; standalone?: boolean; conversationId?: string | null; attachedRoomId?: string | null; onclose?: () => void; onupdated?: (experts: V2Expert[], rooms: V2AgentRoom[]) => void; onattachRoom?: (room: V2AgentRoom | null) => void;
     } = $props();
 
     const STANDARD_TOOL_SUITE = ['web_search', 'web_fetch', 'read_file', 'edit_file', 'write_file', 'grep', 'codebase_search', 'git', 'bash', 'memory_search', 'skill_load'];
-    type ExpertForm = { effort: string; setIds: string[]; name: string; role: string; description: string; model: string; executionBackend: string; workspaceMode: '' | 'inherit' | 'worktree'; verifyCmd: string; prompt: string; tools: string[]; subagentCallable: boolean };
-    const defaultForm = (): ExpertForm => ({ effort: '', setIds: [], name: '', role: 'specialist', description: '', model: '', executionBackend: '', workspaceMode: '', verifyCmd: '', prompt: '', tools: [], subagentCallable: true });
+    type ExpertForm = { effort: string; setIds: string[]; name: string; color: string; role: string; description: string; model: string; executionBackend: string; workspaceMode: '' | 'inherit' | 'worktree'; verifyCmd: string; prompt: string; tools: string[]; subagentCallable: boolean };
+    const defaultForm = (): ExpertForm => ({ effort: '', setIds: [], name: '', color: 'blue', role: 'specialist', description: '', model: '', executionBackend: '', workspaceMode: '', verifyCmd: '', prompt: '', tools: [], subagentCallable: true });
 
     let dialog = $state<HTMLDialogElement>(), confirmation = $state<ConfirmationHandle>();
     let experts = $state<V2Expert[]>([]);
@@ -38,7 +42,6 @@
 
     const effortOptions = $derived((form.model ? models.find(m => m.id === form.model) : models.find(m => m.selected))?.efforts ?? []);
     const formatExecutionBackend = (backend?: string) => !backend ? '' : (executionBackends.find(b => b.id === backend)?.displayName ?? backend);
-    const accentFor = (seed: string, explicitColor?: string) => expertAccentPalette[expertBubbleColor('local', seed || 'expert', explicitColor)];
     const expertAdvancedSummary = $derived.by(() => {
         const parts: string[] = [];
         if (form.executionBackend && form.executionBackend !== 'nola') parts.push(formatExecutionBackend(form.executionBackend));
@@ -111,6 +114,7 @@
         }
     }
     onCoreChange(['agents', 'models', 'capabilities'], () => loadDirectory(true), () => loading || saving || editorOpen);
+    async function cancelEdit() { if (await confirmDiscardForm()) resetExpertForm(); }
     function resetExpertForm() { editorOpen = false; expertSaveError = ''; editingExpertId = null; editingExpert = undefined; form = defaultForm(); formBaseline = expertFormSnapshot(); }
     async function editExpert(exp: V2Expert) {
         if (editingExpertId !== exp.id && !(await confirmDiscardForm())) return;
@@ -118,7 +122,7 @@
         form = {
             setIds: Array.isArray(exp.defaults?.toolsetIds) ? exp.defaults.toolsetIds.map(String) : [],
             effort: typeof exp.defaults?.expertReasoningEffort === 'string' ? exp.defaults.expertReasoningEffort : '',
-            name: exp.name, role: exp.role || 'specialist', description: exp.description || '', model: exp.modelOverride || '',
+            name: exp.name, color: exp.color ?? 'blue', role: exp.role || 'specialist', description: exp.description || '', model: exp.modelOverride || '',
             executionBackend: exp.executionBackend || '', workspaceMode: exp.defaultWorkspaceMode || '', verifyCmd: exp.defaultVerifyCmd || '',
             prompt: exp.systemPrompt || '', tools: [...(exp.allowedTools ?? [])], subagentCallable: exp.subagentCallable !== false,
         };
@@ -134,6 +138,7 @@
         const tpl = roleTemplates.find(i => i.id === templateId);
         if (!tpl) return;
         form.name = roleText(tpl, 'name');
+        if (tpl.color) form.color = tpl.color;
         if (tpl.role) form.role = tpl.role;
         if (tpl.description) form.description = roleText(tpl, 'desc');
         if (tpl.systemPrompt) form.prompt = tpl.systemPrompt;
@@ -160,7 +165,7 @@
                 modelOverride: cleanBackend && cleanBackend !== 'nola' ? null : (form.model.trim() || null),
                 executionBackend: cleanBackend || null,
                 defaultWorkspaceMode: form.workspaceMode || null, defaultVerifyCmd: form.verifyCmd.trim() || null,
-                allowedTools: form.tools, subagentCallable: form.subagentCallable, ...(editingExpert?.color ? { color: editingExpert.color } : {}),
+                allowedTools: form.tools, subagentCallable: form.subagentCallable, color: form.color,
             });
             if (disposed) return;
             experts = dir.experts; onupdated?.(dir.experts, dir.rooms);
@@ -186,11 +191,15 @@
         finally { if (!disposed) saving = false; }
     }
     $effect(() => { if (!standalone) { if (open && dialog && !dialog.open) { dialog.showModal(); void loadDirectory(); } else if (!open && dialog?.open) { cancelDirectoryRead(); dialog.close(); } } });
-    onMount(() => { if (standalone) void loadDirectory(); });
+    onMount(() => { place?.(createAction); if (standalone) void loadDirectory(); });
     onDestroy(() => { disposed = true; cancelDirectoryRead(); if (dialog?.open) dialog.close(); });
 </script>
 
+{#snippet createAction()}
+    {#if !editorOpen}<PageAction primary label={t($locale, 'customTools.newExpert')} onclick={() => { resetExpertForm(); editorOpen = true; }} />{/if}
+{/snippet}
 {#snippet managerContent()}
+    {#if standalone && editorOpen}<button type="button" class="mobile-back mgr-back" disabled={saving} onclick={cancelEdit}><PrototypeIcon name="back" size={18} />{t($locale, 'rooms.experts')}</button>{/if}
     <header class="mgr-header">
         <div class="mgr-title-group">
             <div>
@@ -206,15 +215,16 @@
             </div>
         </div>
         <div class="mgr-header-actions">
-            {#if !editorOpen}
-                <button type="button" class="primary compact-btn" onclick={() => { resetExpertForm(); editorOpen = true; }}>{t($locale, 'customTools.newExpert')}</button>
-                {#if error}<button type="button" class="compact-btn" onclick={() => void loadDirectory()} disabled={loading || saving}>{t($locale, 'rooms.refresh')}</button>{/if}
-            {/if}
+            {#if !place}{@render createAction()}{/if}
             {#if !standalone && onclose}<button type="button" class="icon-close-btn" aria-label={t($locale, 'rooms.close')} onclick={() => void requestClose()}><PrototypeIcon name="close" size={16} /></button>{/if}
         </div>
     </header>
     {#if notice}<p class="mgr-notice" role="status">{notice}</p>{/if}
-    {#if error}<p class="mgr-error" role="alert">{error}</p>{/if}
+    {#if error}
+        <div class="mgr-error" role="alert"><p>{error}</p>
+            {#if !editorOpen}<button type="button" class="compact-btn" onclick={() => void loadDirectory()} disabled={loading || saving}>{t($locale, 'rooms.refresh')}</button>{/if}
+        </div>
+    {/if}
     <div class="mgr-grid" class:editing={editorOpen}>
         {#if !editorOpen}
         <section class="mgr-list-col" aria-busy={loading}>
@@ -227,8 +237,7 @@
                     </summary>
                     <div class="starter-rail" aria-label={t($locale, 'rooms.experts')}>
                         {#each roleTemplates as tpl (tpl.id)}
-                            {@const tplAccent = accentFor(tpl.id)}
-                            <button type="button" class="starter-card" style:--expert-accent={tplAccent} onclick={() => void applyStarterTemplate(tpl.id)}>
+                            <button type="button" class="starter-card" style:--expert-accent={identityAccent(tpl.color)} onclick={() => void applyStarterTemplate(tpl.id)}>
                                 <span class="starter-avatar tinted" aria-hidden="true">{roleText(tpl, 'name').slice(0, 1).toUpperCase()}</span>
                                 <span class="starter-copy">
                                     <strong>{roleText(tpl, 'name')}</strong>
@@ -263,8 +272,7 @@
                         {@const secondary = display.name !== exp.name ? '@' + exp.name : exp.role === 'specialist' ? '' : exp.role}
                         {@const modelName = models.find(m => m.id === exp.modelOverride)?.displayName ?? exp.modelOverride}
                         {@const metadata = [secondary, modelName].filter(Boolean)}
-                        {@const expAccent = accentFor(exp.id || exp.name, exp.color)}
-                        <li class="entity-card" class:selected={editingExpertId === exp.id} style:--expert-accent={expAccent}>
+                        <li class="entity-card" class:selected={editingExpertId === exp.id} style:--expert-accent={identityAccent(exp.color)}>
                             <div class="entity-head">
                                 <span class="starter-avatar tinted lg" aria-hidden="true">{(Array.from(display.name.trim())[0] || 'E').toUpperCase()}</span>
                                 <div class="entity-copy">
@@ -286,9 +294,9 @@
                             </div>
                             <div class="entity-actions">
                                 {#if exp.enabled !== false && standalone}
-                                    <a class="primary compact-btn" href={`/chat?expert=${encodeURIComponent(exp.id)}`}>{t($locale, 'botEditor.startChat')}</a>
+                                    <PageAction icon="chat" href={`/chat?expert=${encodeURIComponent(exp.id)}`} label={t($locale, 'botEditor.startChat')} />
                                 {/if}
-                                <button type="button" class="compact-btn" onclick={() => void editExpert(exp)}>{t($locale, 'chatInspector.edit')}</button>
+                                <PageAction icon="edit" label={t($locale, 'chatInspector.edit')} onclick={() => void editExpert(exp)} />
                             </div>
                         </li>
                     {/each}
@@ -296,8 +304,7 @@
             {/if}
         </section>
         {:else}
-        {@const formAccent = accentFor(editingExpertId || form.name || 'new', editingExpert?.color)}
-        <form class="mgr-form-col" style:--expert-accent={formAccent} onsubmit={e => { e.preventDefault(); void saveExpert(); }}>
+        <form class="mgr-form-col" style:--expert-accent={identityAccent(form.color)} onsubmit={e => { e.preventDefault(); void saveExpert(); }}>
             <div class="form-preview-banner">
                 <span class="starter-avatar tinted lg" aria-hidden="true">{(form.name.trim() || 'E').slice(0, 1).toUpperCase()}</span>
                 <div class="form-preview-copy">
@@ -309,6 +316,7 @@
                     </div>
                     <small class="mgr-muted">{form.description.trim() || t($locale, 'customTools.responsibility')}</small>
                 </div>
+                <IdentityColorPicker bind:value={form.color} disabled={saving} />
             </div>
             <label class="field"><span>{t($locale, 'customTools.name')}</span><input type="text" bind:value={form.name} required maxlength="80" disabled={saving} /></label>
             <label class="field"><span>{t($locale, 'customTools.responsibility')}</span><input type="text" bind:value={form.description} maxlength="240" disabled={saving} /></label>
@@ -366,7 +374,7 @@
                 {#if formDirty && !saving}
                     <span class="dirty-indicator"><span class="dirty-dot" aria-hidden="true"></span>{t($locale, 'rooms.expertUnsaved')}</span>
                 {/if}
-                <button type="button" class="compact-btn" onclick={async () => { if (await confirmDiscardForm()) resetExpertForm(); }} disabled={saving}>{t($locale, 'shell.cancel')}</button>
+                <button type="button" class="compact-btn" onclick={cancelEdit} disabled={saving}>{t($locale, 'shell.cancel')}</button>
                 <button type="submit" class="primary compact-btn" disabled={saving || !formDirty || !form.name.trim()}>{saving ? t($locale, 'rooms.saving') : t($locale, 'rooms.saveAgent')}</button>
             </div>
         </form>
@@ -376,7 +384,7 @@
 
 <ConfirmationDialog bind:this={confirmation} />
 {#if standalone}
-    <div class="mgr-standalone">{@render managerContent()}</div>
+    <div class="mgr-standalone" class:showing-detail={editorOpen}>{@render managerContent()}</div>
 {:else}
     <dialog bind:this={dialog} use:dialogBackdropDismiss={() => { if (!saving) void requestClose(); }} class="expert-room-dialog" aria-label={t($locale, 'rooms.manageExperts')} oncancel={e => { e.preventDefault(); if (!saving) void requestClose(); }}>{@render managerContent()}</dialog>
 {/if}
@@ -441,28 +449,25 @@
     .section-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .mgr-search-box { flex: 1 1 12rem; min-width: 0; max-width: 22rem; }
     .mgr-empty-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 36px 18px; border-radius: var(--panel-radius); background: var(--surface); text-align: center; }
-    .form-preview-banner { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--expert-accent, var(--primary)) 28%, var(--glass-rim)); border-radius: 14px; background: color-mix(in srgb, var(--expert-accent, var(--primary)) 7%, var(--canvas)); }
+    .form-preview-banner { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--expert-accent) 28%, var(--glass-rim)); border-radius: 14px; background: color-mix(in srgb, var(--expert-accent) 7%, var(--canvas)); }
+    .mgr-back { display: none; }
     .form-preview-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
     .form-preview-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--text-panel); }
     .dirty-indicator { display: inline-flex; align-items: center; gap: 5px; margin-inline-end: auto; font-size: var(--text-caption); color: var(--muted); }
     .dirty-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--warning); }
     .member-chip, .attached-pill { padding: 2px 8px; border-radius: 999px; font-size: var(--text-micro); font-variant-numeric: tabular-nums; } .member-chip { border: 1px solid var(--chip-accent, var(--border)); }
     .attached-pill { background: var(--accent-subtle); color: var(--content); font-weight: 600; }
-    .compact-btn { min-height: 32px; min-width: 0; padding: 4px 12px; font-size: var(--text-detail); border-radius: 8px; }
+    .compact-btn { min-height: 32px; min-width: 0; padding: 4px 12px; font-size: var(--text-button); border-radius: var(--button-radius); }
+    div.mgr-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+    .mgr-error > p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
     .mgr-notice, .mgr-error { margin: 0; padding: 10px 12px; border-radius: 14px; font-size: var(--text-caption); }
-    .entity-actions a.compact-btn {
-        display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
-        color: var(--content); background: var(--canvas); font-weight: 550; text-align: center;
-        transition: background var(--motion-fast) ease;
-    }
-    .entity-actions a.compact-btn:hover { background: var(--composer-pill-hover-bg); }
     .mgr-notice { border: 1px solid var(--glass-rim); background: var(--canvas); } .mgr-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
     .starter-rail { max-width: 100%; scroll-snap-type: x proximity; display: flex; flex-shrink: 0; gap: 8px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 10px; }
     .starter-card { flex: 0 0 min(210px, 84%); scroll-snap-align: start; display: flex; align-items: flex-start; gap: 10px; text-align: start; padding: 12px 14px; border-radius: var(--panel-radius); border: 0; background: var(--group-bg); box-shadow: none; color: var(--content); }
     .starter-card:hover:not(:disabled) { background: color-mix(in srgb, var(--content) 5%, var(--group-bg)); }
     .starter-avatar { width: 28px; height: 28px; flex-shrink: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: var(--text-caption); font-weight: 650; background: var(--accent-subtle); color: var(--content); }
     .starter-avatar.lg { width: 36px; height: 36px; border-radius: 11px; font-size: var(--text-panel); }
-    .starter-avatar.tinted { background: color-mix(in srgb, var(--expert-accent, var(--primary)) 14%, transparent); color: var(--expert-accent, var(--content)); border: 1px solid color-mix(in srgb, var(--expert-accent, var(--primary)) 28%, transparent); }
+    .starter-avatar.tinted { background: color-mix(in srgb, var(--expert-accent) 14%, transparent); color: var(--expert-accent); border: 1px solid color-mix(in srgb, var(--expert-accent) 28%, transparent); }
     .starter-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; } .starter-copy strong { font-size: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .starter-copy small { font-size: var(--text-panel); color: var(--content); font-weight: 400; line-height: 1.5; text-wrap: pretty; overflow-wrap: anywhere; }
     .tool-suite-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; } .link-btn { background: none; border: none; padding: 0; font-size: var(--text-micro); color: var(--accent); cursor: pointer; }
@@ -481,5 +486,18 @@
     @container (max-width: 680px) { .mgr-grid { grid-template-columns: minmax(0, 1fr); overflow: visible; } .field { font-size: var(--text-panel); } }
     @media (min-width: 761px) { .starter-rail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr)); overflow: visible; } .starter-card { min-width: 0; } }
     @media (pointer: coarse), (max-width: 760px) { .compact-btn, .tool-chip { min-height: 44px; } .icon-close-btn { width: 44px; height: 44px; } }
+    /* A phone shows the whole list, so an expert takes one short card. */
+    @media (max-width: 760px) {
+        .entity-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 4px; padding: 12px 8px 12px 14px; }
+        .entity-card > :not(.entity-head, .entity-actions) { grid-column: 1 / -1; padding-inline-end: 6px; }
+        .member-chips:empty { display: none; }
+        .entity-actions { grid-area: 1 / 2; flex-wrap: nowrap; gap: 0; margin: 0; padding: 0; border: 0; }
+        .entity-actions > :global(.page-action) { border-color: transparent; background: transparent; box-shadow: none; }
+    }
+    @media (max-width: 760px) {
+        .mgr-back { display: inline-flex; align-self: flex-start; }
+        .form-preview-banner { flex-wrap: wrap; }
+        .form-preview-banner > :global(.identity-colors) { flex: 1 0 100%; max-width: none; }
+    }
     @media (max-width: 760px) { .mgr-standalone .mgr-subtitle { font-size: var(--text-section); } .mgr-header { border-bottom: none; padding-bottom: 2px; } .mgr-form-col { padding: 14px; } .field :is(input, textarea, select) { font-size: max(16px, 1rem); min-width: 0; } .mgr-standalone .form-actions { bottom: var(--mobile-navigation-clearance, env(safe-area-inset-bottom, 0px)); } }
 </style>

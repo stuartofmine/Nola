@@ -28,13 +28,16 @@
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import SearchField from '../components/SearchField.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import { conceptIcons } from '../lib/conceptIcons';
+    import PageAction from '../components/PageAction.svelte';
 
-    let { embedded = false }: { embedded?: boolean } = $props();
     const api = workspacePageApi(unscopedApi), acceptsWorkspaceUnload = workspaceUnloadScope(), pageLocation = workspacePageLocation(), ownDialog = workspaceDialog();
     const hostedInWorkspace = Boolean(pageLocation.key), workspaceHintId = $props.id(), filters = ['all', 'enabled', 'disabled', 'pending'] as const;
 
     let confirmation: ConfirmationHandle;
     let actions = $state<Automation[]>(cachedActions), capabilities = $state(cachedCapabilities), loaded = $state(cachedLoaded);
+    /** A desktop tab has no title row, so the filters start the action row. */
+    const tabsBesideActions = $derived(hostedInWorkspace && actions.length > 0);
     let busy = $state(false), refreshing = $state(false), error = $state(''), loadFailed = $state(false), notice = $state('');
     let runConversationHref = $state<string>(), query = $state(''), filter = $state<(typeof filters)[number]>('all');
     let draft = $state(newAutomationDraft()), capabilitiesCustomized = $state(false), hostDefaultWorkspace = $state('');
@@ -344,22 +347,33 @@
     </fieldset>
 {/snippet}
 
+{#snippet filterTabs()}
+    <div class="mac-filter-tabs" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
+        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} class:active={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
+    </div>
+{/snippet}
+{#snippet pageActions()}
+    <PageAction icon={conceptIcons.computers} href="/workspace-review?verify=1" data-testid="automations-open-device-tasks" label={t($locale, 'settings.connections.openDeviceTasks')} />
+    {#if actions.length > 0}<PageAction primary label={t($locale, 'automation.create')} data-testid="automation-create" disabled={busy || creating} onclick={() => openEditor()} />{/if}
+{/snippet}
 <ConfirmationDialog bind:this={confirmation} />
-<svelte:head>{#if !embedded && pageLocation.active()}<title>{t($locale, 'shell.nav.automation')} — Nola</title>{/if}</svelte:head>
+<svelte:head>{#if pageLocation.active()}<title>{t($locale, 'shell.nav.automation')} — Nola</title>{/if}</svelte:head>
 <svelte:window onfocus={resumeSourceSelection} onbeforeunload={e => { if (acceptsWorkspaceUnload(e) && (busy || (creating && hasDraftEdits()))) e.preventDefault(); }} />
 <svelte:document onvisibilitychange={resumeSourceSelection} />
 <section>
-    {#if !hostedInWorkspace && !embedded}
+    {#if !hostedInWorkspace}
         <header class="page-header">
             <div><h1>{t($locale, 'shell.nav.automation')}</h1><p class="muted">{t($locale, 'automation.subtitle')}</p></div>
-            <div class="actions"><a class="button" href="/workspace-review?verify=1" data-testid="automations-open-device-tasks">{t($locale, 'settings.connections.openDeviceTasks')}</a>{#if loadFailed}<button type="button" disabled={busy || refreshing} onclick={refresh}>{t($locale, 'automation.refresh')}</button>{/if}{#if actions.length > 0 || !loaded}<button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>{/if}</div>
+            <div class="page-actions">{@render pageActions()}</div>
         </header>
     {:else if actions.length > 0 || loadFailed}
-        <header class="page-header embedded-header" class:in-panel={embedded}><div class="actions"><a class="button" href="/workspace-review?verify=1" data-testid="automations-open-device-tasks">{t($locale, 'settings.connections.openDeviceTasks')}</a>{#if loadFailed}<button type="button" disabled={busy || refreshing} onclick={refresh}>{t($locale, 'automation.refresh')}</button>{/if}{#if actions.length > 0}<button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>{/if}</div></header>
+        <header class="page-header embedded-header">{#if tabsBesideActions}{@render filterTabs()}{/if}
+            <div class="page-actions">{@render pageActions()}</div>
+        </header>
     {/if}
-    <div class="content management-content automation-content" class:embedded-content={embedded} class:hosted-empty={(hostedInWorkspace || embedded) && loaded && !loadFailed && actions.length === 0}>
-    {#if loaded}<aside role="status">{t($locale, capabilities.scheduledDispatch ? 'automation.scheduledAvailable' : capabilities.manualRun ? 'automation.hostScheduleHint' : 'automation.executionUnavailable')}</aside>{/if}
-    {#if loadFailed}<p role="alert" class="error">{t($locale, 'automation.loadFailed')}</p>{/if}
+    <div class="content management-content automation-content" class:hosted-empty={hostedInWorkspace && loaded && !loadFailed && actions.length === 0}>
+    {#if loaded && !capabilities.scheduledDispatch}<aside role="status">{t($locale, capabilities.manualRun ? 'automation.hostScheduleHint' : 'automation.executionUnavailable')}</aside>{/if}
+    {#if loadFailed}<div role="alert" class="load-failed"><p class="error">{t($locale, 'automation.loadFailed')}</p><button type="button" disabled={busy || refreshing} onclick={refresh}>{t($locale, 'automation.refresh')}</button></div>{/if}
     {#if error && !creating}<p role="alert" class="error">{t($locale, error)}</p>{/if}
     {#if notice}<p role="status">{t($locale, notice)}</p>{/if}
     {#if runConversationHref}<a class="button" href={runConversationHref}>{t($locale, 'modelTest.openConversation')}</a>{/if}
@@ -469,10 +483,8 @@
     </dialog>
     {#if actions.length > 0}
     <div class="filters mac-filter-bar">
-        <div class="mac-search"><SearchField bind:input={searchInput} bind:value={query} label={t($locale, 'automation.search')} placeholder={t($locale, 'automation.searchPlaceholder')} /></div>
-        <div class="mac-filter-tabs" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
-            {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} class:active={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
-        </div>
+        <div class="mac-search" class:wide={tabsBesideActions}><SearchField bind:input={searchInput} bind:value={query} label={t($locale, 'automation.search')} placeholder={t($locale, 'automation.searchPlaceholder')} /></div>
+        {#if !tabsBesideActions}{@render filterTabs()}{/if}
     </div>
     {/if}
     {#if !loaded && refreshing}<p role="status">{t($locale, 'automation.loading')}</p>{:else if loaded && !loadFailed && !visible.length}
@@ -554,13 +566,13 @@
     .capability-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .skill-picker { border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--panel); padding-inline: 12px; } .skill-picker summary { padding-block: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
     .skill-options { display: grid; gap: 4px; padding-bottom: 8px; } .skill-picker .skill-option { min-height: 40px; cursor: pointer; }
-    .page-header .actions button, .embedded-header .actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: var(--text-detail); }
-    .embedded-header { max-width: var(--page-width); padding-block: 0 12px; justify-content: flex-end; } .embedded-header.in-panel { padding-inline: 0; max-width: none; } .embedded-content { padding: 0; max-width: none; }
-    .automation-content:not(.embedded-content) { max-width: var(--page-width); }
+    .embedded-header > .page-actions { margin-inline-start: auto; }
+    .embedded-header { max-width: var(--page-width); padding-block: 0 12px; }
     .automation-content > aside { display: flex; align-items: center; gap: 9px; padding: 9px 14px; border: 1px solid var(--hairline); border-radius: 10px; background: color-mix(in srgb, var(--content) 3.5%, var(--surface)); color: var(--muted); font-size: var(--text-detail); line-height: 1.5; }
     .automation-content > aside::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--info); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 16%, transparent); }
     .hosted-empty { padding-top: 16px; } .hosted-empty .mac-empty-card { background: transparent; border: 0; padding-block: clamp(56px, 16vh, 148px); gap: 14px; }
-    .task-prompt { margin: 0; }
+    .task-prompt { margin: 0; font-size: var(--text-section); }
+    .load-failed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; } .load-failed p { margin: 0; }
     .execution-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: var(--text-detail); }
     .execution-context > div { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; } .execution-context dt { color: var(--muted); } .execution-context dd { margin: 0; overflow-wrap: anywhere; }
     .action-identity { flex: 1; min-width: 0; } .action-identity :is(h2, p) { margin: 0; overflow-wrap: anywhere; } .action-identity p { font-size: var(--text-detail); font-variant-numeric: tabular-nums; }
@@ -569,7 +581,7 @@
     .heading > input { flex: none; margin: 0; }
     .buttons > a { display: inline-flex; align-items: center; min-height: var(--control-hit-size); padding: 8px; text-decoration: underline; text-underline-offset: 3px; }
     .filters { padding-block: 4px 12px; } .mac-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .mac-search { flex: 1 1 260px; max-width: 360px; }
+    .mac-search { flex: 1 1 260px; max-width: 360px; } .mac-search.wide { max-width: none; }
     .mac-filter-tabs { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); }
     .mac-filter-tabs button { min-height: var(--control-hit-size); padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: none; }
     .mac-filter-tabs button:not(.active):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
@@ -577,8 +589,8 @@
     .mac-empty-card { display: grid; justify-items: center; gap: 14px; padding: 52px 24px; border-radius: 16px; border: 1px solid var(--hairline); background: var(--surface); text-align: center; }
     .mac-empty-icon { border-radius: 50%; }
     .mac-empty-title { margin: 0; font-size: var(--text-section); font-weight: 550; color: var(--content); max-width: 42ch; text-wrap: balance; }
-    .mac-empty-card button { border-radius: var(--field-radius); min-height: var(--control-hit-size); padding-inline: 16px; font-size: var(--text-detail); }
-    .mac-empty-card button.primary { margin-top: 4px; min-height: var(--control-hit-size); padding-inline: 18px; border-radius: 8px; background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
+    .mac-empty-card button { border-radius: var(--button-radius); min-height: var(--control-hit-size); padding-inline: 16px; font-size: var(--text-button); }
+    .mac-empty-card button.primary { margin-top: 4px; min-height: var(--control-hit-size); padding-inline: 18px; border-radius: var(--button-radius); background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     @media (hover: hover) {
         .mac-empty-card button.primary:not(:disabled):hover { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
     }
@@ -593,14 +605,13 @@
     .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 18px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .task-icon { display: grid; place-items: center; width: 32px; height: 32px; background: var(--surface-subtle); color: var(--muted); border-radius: 10px; }
     .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
-    .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: 8px; color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-detail); }
-    .automation-row .buttons > button.primary { border-radius: 8px; } .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
+    .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: var(--button-radius); color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-button); }
+    .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     @media (max-width: 760px) {
         .mac-filter-tabs { width: 100%; box-sizing: border-box; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
         .mac-filter-tabs button { flex: 1 0 auto; }
         .mac-search { max-width: none; }
-        .page-header .actions button, .embedded-header .actions button { min-height: 44px; }
     }
     /* The status moves under the title, so the schedule keeps the full line. */
-    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex-basis: 100%; } }
+    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex-basis: 100%; margin-inline-start: 44px; } }
 </style>

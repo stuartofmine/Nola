@@ -1,9 +1,10 @@
 <script lang="ts">
-    import { onMount, tick } from 'svelte';
+    import { onMount, tick, type Snippet } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { memoryKinds, memoryView, memoryDeleteUrl, memoryDeletionConfirmed, type MemoryRecord, type CoreProfileItem } from '../lib/memoryCenter';
     import { workspacePageApi, workspacePageLocation, workspaceUnloadScope } from '../lib/workspacePageLocation';
+    import PageAction from './PageAction.svelte';
     import RefreshButton from './RefreshButton.svelte';
     import InformationEmpty from './InformationEmpty.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -14,12 +15,14 @@
     const pageLocation = workspacePageLocation(), api = workspacePageApi(unscopedApi), acceptsWorkspaceUnload = workspaceUnloadScope();
     const pageSize = 50;
     let confirmation: ConfirmationDialog;
-    let refreshButton = $state<HTMLButtonElement>(), editorOpener: HTMLElement | undefined;
+    let createButton = $state<HTMLElement>(), editorOpener: HTMLElement | undefined;
     let editing = $state(false), editRecord = $state<MemoryRecord>();
     let removing = $state(false), deletionFailed = $state(false), promoting = $state(false), promotionFailed = $state(false);
-    let { records, coreProfileItems, loading, loaded, readFailed, load, ondeleted, showHeading }: {
+    let { records, coreProfileItems, loading, loaded, readFailed, load, ondeleted, showHeading, place }: {
         records: MemoryRecord[]; coreProfileItems: CoreProfileItem[]; loading: boolean; loaded: boolean; readFailed: boolean;
         showHeading: boolean;
+        /** The page draws these beside its title or tabs. */
+        place: (actions: Snippet) => void;
         load: () => Promise<void>; ondeleted: (id: string) => void;
     } = $props();
     let query = $state(''), selectedKind = $state(''), shown = $state(pageSize);
@@ -34,7 +37,7 @@
     }
     async function closeEditor() {
         editing = false; await tick();
-        if (!disposed && pageLocation.active()) (editorOpener?.isConnected ? editorOpener : refreshButton)?.focus();
+        if (!disposed && pageLocation.active()) (editorOpener?.isConnected ? editorOpener : createButton)?.focus();
     }
     async function runConsolidate() {
         if (actionLocked) return;
@@ -74,11 +77,11 @@
         } finally {
             if (!disposed) {
                 removing = false; await tick();
-                if (pageLocation.active()) (opener.isConnected ? opener : refreshButton)?.focus();
+                if (pageLocation.active()) (opener.isConnected ? opener : createButton)?.focus();
             }
         }
     }
-    onMount(() => { void load(); return () => { disposed = true; }; });
+    onMount(() => { place(actions); void load(); return () => { disposed = true; }; });
     const formatMemoryScope = (scope: string) => {
         if (['global', 'workspace', 'conversation', 'turn'].includes(scope)) return t($locale, `memoryCenter.scope.${scope}`);
         for (const prefix of ['workspace', 'conversation', 'turn'] as const) {
@@ -113,19 +116,23 @@
 <svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && (removing || promoting)) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
 {#if editing}<MemoryEditor record={editRecord} onclose={closeEditor} onrefresh={load} />{/if}
+{#snippet refreshAction()}<RefreshButton disabled={removing || promoting || consolidating} {loading} refresh={load} />{/snippet}
+{#snippet actions()}
+    {#if records.length || consolidating}
+        <PageAction icon="sparkle" label={t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')} disabled={actionLocked || !loaded} onclick={() => void runConsolidate()} />
+    {/if}
+    <PageAction primary label={t($locale, 'memoryCenter.create')} data-testid="memory-create" disabled={actionLocked || !loaded}
+        bind:element={createButton} onclick={() => { if (createButton) edit(undefined, createButton); }} />
+{/snippet}
 <section class="memory-center card" aria-busy={loading || promoting}>
-    <header class="memory-header">
-        {#if showHeading}
-            <div class="memory-heading"><h2>{t($locale, 'memoryCenter.title')}</h2><p>{t($locale, 'memoryCenter.hint')}</p></div>
-        {/if}
-        <div class="memory-actions">
-            {#if records.length || consolidating}
-                <button type="button" disabled={actionLocked || !loaded} onclick={() => void runConsolidate()}>{t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')}</button>
+    {#if showHeading || !records.length}
+        <header class="memory-header">
+            {#if showHeading}
+                <div class="memory-heading"><h2>{t($locale, 'memoryCenter.title')}</h2><p>{t($locale, 'memoryCenter.hint')}</p></div>
             {/if}
-            <button type="button" class="primary" disabled={actionLocked || !loaded} onclick={event => edit(undefined, event.currentTarget)}>{t($locale, 'memoryCenter.create')}</button>
-            <RefreshButton bind:element={refreshButton} disabled={removing || promoting || consolidating} {loading} refresh={load} />
-        </div>
-    </header>
+            {#if !records.length}{@render refreshAction()}{/if}
+        </header>
+    {/if}
     {#if consolidateNotice}<p role="status" class="consolidate-notice">{consolidateNotice}</p>{/if}
     {#if loaded && coreProfileItems.length}
         <section class="core-profile-card">
@@ -141,6 +148,7 @@
                 <option value="">{t($locale, 'memoryCenter.allKinds')}</option>
                 {#each memoryKinds as kind}{#if kind === selectedKind || records.some(r => r.kind === kind)}<option value={kind}>{t($locale, `memoryCenter.kind.${kind}`)}</option>{/if}{/each}
             </select>
+            {@render refreshAction()}
         </div>
     {/if}
     {#if loading && !loaded}<p role="status">{t($locale, 'memoryCenter.loading')}</p>{/if}
@@ -175,16 +183,15 @@
     .memory-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
     .memory-heading { display: grid; gap: 4px; flex: 1 1 240px; min-width: 0; } .memory-heading h2 { margin: 0; font-size: 1.0625rem; }
     .memory-heading p { font-size: .9375rem; line-height: 1.5; text-wrap: pretty; }
-    .memory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
-    .memory-actions :global(button) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     section, article { display: grid; min-width: 0; }
     section { gap: 12px; }
     article { gap: 2px; }
     .memory-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
     .memory-row .memory-content { flex: 1; min-width: 0; padding-top: 4px; }
     .memory-facts { font-size: var(--text-detail); }
-    .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
-    @media (max-width: 560px) { .memory-center .memory-filters { grid-template-columns: minmax(0, 1fr); } .memory-actions :global(button) { flex: 1 1 auto; } }
+    .memory-header > :global(.refresh-button) { margin-inline-start: auto; }
+    .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)) auto; align-items: center; gap: 12px; }
+    @media (max-width: 560px) { .memory-center .memory-filters { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 4px; } .memory-filters > :global(.search-field) { grid-column: 1 / -1; } }
     select { width: 100%; min-width: 0; box-sizing: border-box; } section { overflow-wrap: anywhere; }
     article { border-top: 1px solid var(--row-divider); padding-top: 10px; overflow-wrap: anywhere; }
     .memory-content { white-space: pre-wrap; user-select: text; line-height: 1.6; max-width: 65ch; } p { margin: 0; }

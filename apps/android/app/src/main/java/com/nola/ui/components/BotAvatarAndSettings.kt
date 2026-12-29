@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -192,8 +191,8 @@ private fun BotIdentityFields(fields: BotFields, enabled: Boolean, edit: (BotFie
             }
         }
     }
-    NolaAccentPicker(fields.color, enabled, "bot.color", label = { botCopy("color.$it") }) {
-        edit(fields.copy(color = it))
+    NolaIdentityColorPicker(NolaIdentityColor.fromCore(fields.color), enabled, "bot.color") {
+        edit(fields.copy(color = it.key))
     }
     NolaTextField(
         fields.name, { edit(fields.copy(name = it)) }, label = { Text(botCopy("botName")) },

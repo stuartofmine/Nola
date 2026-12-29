@@ -29,6 +29,7 @@
         type SecurityPolicySnapshot,
     } from '../lib/securityPolicy';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import RefreshButton from './RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
     type SubTab = 'data_boundary' | 'tool_permissions' | 'saved_rules';
@@ -291,9 +292,7 @@
     <header class="security-header card">
         <div class="security-header-row">
             <p>{t($locale, 'securityPolicy.subtitle')}</p>
-            <button type="button" disabled={busy} onclick={load}>
-                {t($locale, 'securityPolicy.reload')}
-            </button>
+            <RefreshButton disabled={busy} label={t($locale, 'securityPolicy.reload')} refresh={load} />
         </div>
 
         <div class="tabs subtab-bar" use:slideTabs={activeSubTab} role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
@@ -669,7 +668,7 @@
     .pref-row select { width: min(260px, 100%); min-height: 40px; }
     .privacy-hint { font-size: .94em; text-wrap: pretty; }
     .pref-row + .privacy-hint { margin-top: -6px; }
-    .toggle-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; cursor: pointer; }
+    .toggle-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding-inline: 0; cursor: pointer; }
     .toggle-row input { width: auto; flex-shrink: 0; }
     .policy-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
     .policy-list-row {

@@ -45,6 +45,7 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
+    import PageAction from './PageAction.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
@@ -399,13 +400,9 @@
                 <h2>{t($locale, 'customTools.toolsetsHeading')}</h2>
                 <p class="ct-sub">{t($locale, 'customTools.toolsetsSubtitle')}</p>
             </div>
-            <div class="ct-head-actions">
-                <button type="button" class="ct-btn" onclick={() => (showImportForm = !showImportForm)}>
-                    {t($locale, 'customTools.importJson')}
-                </button>
-                <button type="button" class="ct-btn primary" onclick={() => openToolset()} disabled={busy || showToolsetForm}>
-                    {t($locale, 'customTools.newToolset')}
-                </button>
+            <div class="page-actions">
+                <PageAction icon="download" label={t($locale, 'customTools.importJson')} onclick={() => (showImportForm = !showImportForm)} />
+                <PageAction primary label={t($locale, 'customTools.newToolset')} onclick={() => openToolset()} disabled={busy || showToolsetForm} />
             </div>
         </div>
 
@@ -530,9 +527,7 @@
                 <h2>{t($locale, 'customTools.customToolsHeading')}</h2>
                 <p class="ct-sub">{t($locale, 'customTools.customToolsSubtitle')}</p>
             </div>
-            <button type="button" class="ct-btn primary" disabled={busy} onclick={() => setToolForm(!showToolForm)}>
-                {t($locale, 'customTools.newCustomTool')}
-            </button>
+            <div class="page-actions"><PageAction primary label={t($locale, 'customTools.newCustomTool')} disabled={busy} onclick={() => setToolForm(!showToolForm)} /></div>
         </div>
 
         {#if showToolForm}
@@ -660,10 +655,10 @@
 <style>
     .ct-root { display: flex; flex-direction: column; gap: 24px; }
     .ct-section { display: flex; flex-direction: column; gap: 14px; }
-    .ct-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .ct-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .ct-head > div:first-child { min-width: 0; overflow-wrap: anywhere; }
     .ct-head h2 { margin: 0; font-size: 1rem; font-weight: 600; color: var(--content); }
     .ct-sub { margin: 4px 0 0; font-size: var(--text-detail); color: var(--muted); }
-    .ct-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .ct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; }
     .ct-card { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--panel-radius); background: var(--surface); }
     .ct-card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
@@ -676,7 +671,7 @@
     .ct-desc { margin: 0; font-size: var(--text-panel); color: var(--muted); line-height: 1.5; }
     .ct-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--text-caption); color: var(--muted); }
     .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--row-divider); }
-    .ct-card-actions .ct-btn.small { border-radius: 9px; padding: 4px 9px; min-height: 32px; font-size: var(--text-caption); }
+    .ct-card-actions .ct-btn.small { padding: 4px 12px; min-height: 32px; font-size: var(--text-button); }
     .ct-card-actions .ct-btn.small:not(.danger) { background: var(--control-bg); }
     .ct-card-actions .ct-btn.small:not(.danger):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .ct-form { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: var(--panel-radius); background: var(--surface); }
@@ -694,7 +689,7 @@
     .ct-chip.selected { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-chip.selected:hover:not(:disabled), .ct-chip.selected:active:not(:disabled) { border-color: var(--primary-hover-border); background: var(--primary-hover-bg); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-    .ct-btn { padding: 6px 14px; border-radius: var(--radius-control); border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: var(--text-detail); cursor: pointer; }
+    .ct-btn { padding: 6px 14px; border-radius: var(--button-radius); border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: var(--text-detail); cursor: pointer; }
     .ct-btn.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     .ct-btn.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-btn.primary:disabled { color: var(--content-muted, var(--muted)); background: var(--control-bg); border-color: var(--border); box-shadow: none; cursor: not-allowed; }

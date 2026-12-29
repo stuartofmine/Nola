@@ -160,14 +160,14 @@ fun ScheduledActionsScreen(
         topBar = {
             NolaTopAppBar(stringResource(R.string.scheduled_title), onBack = onBack) {
                 if (state.actions.isNotEmpty()) {
-                    IconButton(modifier = Modifier.testTag("scheduled.create"), onClick = beginCreation) {
-                        Icon(NolaIcons.Plus, stringResource(R.string.scheduled_action_editor_new), Modifier.size(20.dp))
-                    }
                     val label = stringResource(R.string.scheduled_create_in_chat)
                     if (LocalConfiguration.current.screenWidthDp < 600) {
                         NolaIconButton(label, onCreateInChat) { Icon(painterResource(R.drawable.nola_chat), label, Modifier.size(20.dp)) }
                     } else {
                         TextButton(onCreateInChat) { Icon(NolaIcons.Sparkle, null); Spacer(Modifier.width(6.dp)); Text(label) }
+                    }
+                    IconButton(modifier = Modifier.testTag("scheduled.create"), onClick = beginCreation) {
+                        Icon(NolaIcons.Plus, stringResource(R.string.scheduled_action_editor_new), Modifier.size(20.dp))
                     }
                 }
             }
@@ -625,8 +625,7 @@ private fun ScheduledActionEditorSheet(
         Dialog(onDismissRequest = closeSources, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.safeDrawingPadding()) {
-                    NolaTopAppBar(stringResource(R.string.information_sources_and_connections), onBack = closeSources)
-                    DataSourcesScreen(showHeaderTitle = false)
+                    DataSourcesScreen(onBack = closeSources)
                 }
             }
         }

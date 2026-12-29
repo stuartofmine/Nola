@@ -2462,6 +2462,9 @@ pub struct EffectivePolicy {
     pub rules: Vec<PermissionRule>,
     #[serde(default)]
     pub plan_mode: bool,
+    /// The task only reads, as in a review. No approval can lift this.
+    #[serde(default)]
+    pub read_only: bool,
     /// Tool patterns from `SecurityPolicy.tool_policy.domain_policies` set to `Ask`
     /// (for non-network domains). Evaluated AFTER read-only / reversible-internal
     /// exemptions so mutating actions require approval without spamming read-only tools.
@@ -2477,6 +2480,7 @@ impl Default for EffectivePolicy {
             network_allowed: true,
             rules: Vec::new(),
             plan_mode: false,
+            read_only: false,
             domain_ask_patterns: Vec::new(),
         }
     }
@@ -2564,6 +2568,7 @@ impl EffectivePolicy {
                 network_allowed,
                 rules,
                 plan_mode: false,
+                read_only: false,
                 domain_ask_patterns: Vec::new(),
             },
             warnings,
@@ -2734,6 +2739,9 @@ impl EffectivePolicy {
             || is_dry_run_preview || is_readonly_safe_shell || is_safe_subagent_delegation || is_builtin_safe_tool;
         let external_send = is_external_send(spec, args);
 
+        if self.read_only && (!is_plan_mode_allowed || external_send) {
+            return decide(PermissionAction::Deny, format!("this task is read-only, so '{tool_name}' is blocked. Report what you found instead"));
+        }
         if self.plan_mode && (!is_plan_mode_allowed || external_send) {
             return decide(PermissionAction::Deny, format!("Plan Mode is active: mutating/execution tool '{tool_name}' is blocked until the plan is approved (approve_agent_plan) or Plan Mode is disabled"));
         }

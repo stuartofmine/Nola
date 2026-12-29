@@ -23,13 +23,84 @@
 
 ## 对话操作
 
-输入 `/help` 查看常用操作，`/help all` 列出全部命令，`/help edit` 查看单个命令的用法。输入命令前缀后，用 ↑、↓ 浏览带说明的候选。Tab 将选中项填入输入栏，Enter 执行，Esc 收起并保留原文。进入 `/allow` 后，用方向键或数字选择权限模式，按 Enter 应用，Esc 取消。
+输入 `/help` 打开全部命令的列表，可以输入文字筛选。直接输入命令前缀时，用 ↑、↓ 浏览带说明的候选。Tab 将选中项填入输入栏，Enter 执行，Esc 收起并保留原文。进入 `/permissions` 后，用方向键或数字选择权限模式，按 Enter 应用，Esc 取消。
 
 输入 `@` 后用 ↑、↓ 选专家或工作区文件。第一次按 Enter 将选中的名字或路径插入草稿，可以接着打字，再按 Enter 发送。Esc 收起候选并保留文字。浏览历史输入后，按 ↓ 回到末尾可找回原草稿和光标位置。
 
 长文本粘贴到输入栏后会折叠为带字数的标记。等长的粘贴按编号区分，按方向键可以跨过整段，退格可以删除整段。发送时按草稿中的位置还原正文。
 
-`/edit` 打开最近一条用户消息，`/edit <消息序号>` 打开指定消息。按 Enter 后在同一会话替换该条消息及后续回复。按 Esc 或输入 `/cancel-edit` 会取消编辑并保留原历史。编辑期间若其他客户端发了新消息，终端会提示重新打开。
+`/edit` 打开最近一条用户消息，`/edit <消息序号>` 打开指定消息。按 Enter 后在同一会话替换该条消息及后续回复。按 Esc 会取消编辑并保留原历史。编辑期间若其他客户端发了新消息，终端会提示重新打开。
+
+输入 `!` 加命令可以直接在当前工作区运行它，例如 `!git status`。命令使用你自己的权限，不经过模型和沙箱。输出会附在下一条消息里，按 Esc 可以停止命令，停止后的输出不会附上。要发送以 `!` 开头的文字，请输入 `!!`。
+
+按 Ctrl+R 搜索以前发过的消息，Enter 把选中的一条放进输入栏。输入栏为空时，连按两次 Esc 编辑上一条消息。终端窗口不在前台时，任务结束、等待批准或等待回答会发出系统通知；不支持通知的终端改为响铃。设置 `NOLA_NOTIFICATIONS=off` 可以关闭。
+
+### 命令
+
+终端、图形客户端和消息渠道共用一张[命令表](../../../crates/nola-types/src/commands.rs)，名字、说明和参数只在那里定义。每件事只有一个命令，以前的名字继续可用，但不再出现在菜单里：
+
+| 命令 | 也可以输入 |
+| --- | --- |
+| `/new` | `/clear` |
+| `/resume` | `/sessions`、`/use` |
+| `/status` | `/config` |
+| `/permissions` | `/allow` |
+| `/experts` | `/agent` |
+| `/goal` | `/goals` |
+| `/tasks` | `/jobs` |
+| `/checkpoints` | `/checkpoint` |
+| `/rooms` | `/room` |
+| `/lang` | `/language` |
+| `/help` | `/commands`、`/command`、`/cmd` |
+| `/exit` | `/quit` |
+
+单独输入命令会显示当前状态或打开选择列表，后面加内容才会修改。例如 `/permissions` 打开权限模式列表，`/permissions cautious` 直接切换。必须带内容的命令（如 `/rename <标题>`）选中后先填入输入栏，其他命令选中后按 Enter 直接执行。
+
+以下命令在终端和图形客户端里作用相同：
+
+| 命令 | 作用 |
+| --- | --- |
+| `/review` | 审查未提交的改动。`/review base main` 审查当前分支，`/review commit <id>` 审查一次提交，也可以直接写要重点看的内容 |
+| `/init` | 阅读项目并写出 `AGENTS.md` |
+| `/fork [标题]` | 复制当前会话并打开副本 |
+| `/rename <标题>` | 修改会话标题 |
+| `/archive` | 归档当前会话 |
+| `/memory [关键词]` | 查看或搜索记忆，`/memory save <内容>` 保存一条 |
+| `/checkpoints [名称]` | 查看检查点，带名称时保存一个新的 |
+| `/plan [任务]` | 先写计划再动手。`/plan show` 查看，`/plan approve` 批准并开始执行，`/plan off` 关闭 |
+| `/goal [目标]` | 设定目标并持续完成。单独输入时列出已有目标 |
+
+**回复中途被打断。** Nola 每隔几秒保存一次正在生成的回复。程序意外退出后重新打开，已经收到的部分仍在会话里，末尾会说明 Nola 在回复完成前关闭了。
+
+## 项目说明文件
+
+Nola 每次运行都会读取项目里的 `AGENTS.md`，修改后从下一条消息开始生效。
+
+- 从 Git 仓库根目录到当前工作区，每层目录读取一个文件。同一目录依次查找 `AGENTS.override.md`、`AGENTS.md`、`CLAUDE.md`，用第一个有内容的。不在 Git 仓库里时只读取工作区目录。
+- 个人规则写在用户目录的 `.nola/AGENTS.md`，对所有项目生效。
+- 距离工作区近的文件优先于远的，你在对话里说的话优先于所有文件。这些文件不能改变权限。
+- 一个项目的所有文件合计最多读取 32 KB，个人规则另有 32 KB。超出部分不会发送，模型会看到提示并可以自行读取原文件。
+- 指向仓库外的链接不会读取。
+
+子代理、目标、自动化和群聊使用同样的规则。`/status` 列出当前生效的文件，`nola run --no-tools` 不读取它们。
+
+## 脚本和终端命令
+
+```shell
+nola review                          # 审查未提交的改动
+nola review --base main "重点看并发"   # 审查当前分支
+git diff | nola run "解释这些改动"      # 管道内容附在提示后面
+nola run - < prompt.txt              # 从标准输入读取整条提示
+nola sessions fork <id> "另一种做法"
+nola mcp add docs --url https://example.com/mcp
+nola mcp add files --env ROOT=/data -- npx some-mcp-server
+nola doctor                          # 检查数据库、模型、连接、沙箱和 MCP
+nola completion bash                 # 也支持 zsh 和 fish
+```
+
+`nola review` 默认只读：能读文件、运行只读的 Git 命令，不能修改文件。使用 `--permission-profile` 指定权限后以指定的为准。`nola run` 在任务未完成时返回非零退出码。
+
+模型运行的命令没有终端，标准输入为空。需要回答问题的程序会立即失败，不会停下来等键盘输入。
 
 提供宿主机服务与连接远端 Web 桥是两条独立命令路径。可用 `nola web --connect-host --help` 查看受信助手、Host 身份和令牌输入要求。 [连接宿主机的操作与边界](../../design/shared/HOST_CONNECTION_WORKFLOW.md)。
 
@@ -38,6 +109,8 @@
 - [CLI 入口实现](../../../crates/nola-app/src/cli.rs)、[模型配置](../../architecture/模块/08-模型配置与调用/README.md)。
 - [执行与恢复](../../architecture/模块/05-执行与恢复/README.md)、[权限与平台](../../architecture/模块/07-权限与平台/README.md)。
 - 构建使用 `cargo build --locked -p nola-app --bin nola`；实际命令与交互按键以 `nola --help` 和终端帮助为准（支持 `--model` / `-m`、`--permission-profile`、`-y` / `--yes`、`nola skills`、`nola mcp`、`nola memory`、`nola update`、`nola version`、`nola tui` 与 `nola web`）。
+
+命令行子命令同样接受常见的别名，例如 `nola models`、`nola history`、`nola settings`、`nola bots`。`nola help <命令>` 会列出它的别名。
 
 使用 `nola model --help`、`nola session --help` 或 `nola plugin --help` 可查看对应命令的用法。`nola version --json` 输出版本和构建号。`nola session delete <id> --json` 返回的 `deleted` 表示本次是否实际删除了会话，重复删除返回 `false`。
 
