@@ -277,7 +277,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     let suite = Arc::new(ModulesSuite::new(store.clone(), workspace.clone(), home.clone()));
 
     let command = opts.positional.first().map(String::as_str);
-    if !command.is_some_and(|name| help::exists(name)) || matches!(command, Some("run" | "review" | "tui" | "mcp-serve")) {
+    if !command.is_some_and(|name| help::exists(name)) || matches!(command, Some("run" | "review" | "tui" | "mcp-serve" | "agent" | "room" | "orch")) {
         crate::orchestrator::keeper::this_program_ends_early();
     }
     if let Some(cmd) = command {

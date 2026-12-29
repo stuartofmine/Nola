@@ -291,7 +291,7 @@ pub(super) fn handle_agent_cmd(
             crate::orchestrator::recover_interrupted_runs(store);
             let orch = ExternalAgentOrchestrator::global();
             let run_id = orch.send_followup(store, work_id, &prompt)?.run_id;
-            // The agent works under this program, so stay until it is done.
+            // Show its progress. Ctrl+C ends only this view, the agent goes on.
             let mut shown = String::new();
             let items = loop {
                 let (_, items, running) = orch.await_run(store, &run_id, 1, None)?;

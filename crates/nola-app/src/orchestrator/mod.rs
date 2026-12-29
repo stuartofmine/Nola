@@ -376,6 +376,22 @@ fn update_item(store: &Store, id: &str, change: impl FnOnce(&mut WorkItem) -> Re
     }).map_err(plain)
 }
 
+/// What a program says that ends while the work of its conversation goes on.
+pub(crate) fn still_working(store: &Store, conversation: &str, locale: TuiLocale) -> Option<String> {
+    let scope = RunScope { conversation: Some(conversation), workspace: None };
+    let open: usize = ExternalAgentOrchestrator::global().list_runs(store, scope, locale).iter()
+        .filter(|entry| entry["run"]["status"] == "running")
+        .map(|entry| entry["work_items"].as_array().map_or(0, |items| items.iter().filter(|item| {
+            matches!(item["status"].as_str(), Some("queued" | "waiting_quota" | "running" | "verifying"))
+        }).count())).sum();
+    (open > 0).then(|| locale.pick([
+        "Tasks that go on in the background: {}. See them with: nola orch", "{} 个任务在后台继续运行，用 nola orch 查看。", "{} 個任務在背景繼續執行，用 nola orch 檢視。",
+        "{} 件のタスクがバックグラウンドで続いています。確認: nola orch", "작업 {}개가 백그라운드에서 계속됩니다. 확인: nola orch",
+        "Aufgaben, die im Hintergrund weiterlaufen: {}. Anzeigen mit: nola orch", "Tareas que siguen en segundo plano: {}. Consúltalas con: nola orch",
+        "Tâches qui continuent en arrière-plan : {}. Pour les voir : nola orch", "Задач продолжает работу в фоне: {}. Посмотреть: nola orch",
+    ]).replace("{}", &open.to_string()))
+}
+
 /// The process that looks after this run was killed. It must not look like it is still working.
 fn is_abandoned(store: &Store, run: &OrchestrationRun) -> bool {
     run.status == OrchestrationRunStatus::Running

@@ -329,7 +329,7 @@ fn actions(item: &WorkItem, locale: TuiLocale) -> Vec<Value> {
 
 fn item_view(item: &WorkItem, items: &[WorkItem], locale: TuiLocale) -> Value {
     let (tone, label) = status(item.status, locale);
-    let files = (item.state.files_changed > 0).then(|| locale.pick([
+    let files = (item.state.files_changed > 0 && item.status != WorkItemStatus::Discarded).then(|| locale.pick([
         "{} files", "{} 个文件", "{} 個檔案", "{} ファイル", "파일 {}개", "{} Dateien", "{} archivos", "{} fichiers", "Файлов: {}",
     ]).replace("{}", &item.state.files_changed.to_string()));
     let agent = item.expert_name.clone().unwrap_or_else(|| if item.backend == "nola" { "Nola".into() }

@@ -82,6 +82,9 @@ pub fn register_orchestration_tools(registry: &mut ToolRegistry, store: Store) {
     registry.register(Arc::new(MergeOrDiscardWorkTool { store }));
 }
 
+/// A title for a summary, which clients translate by its pattern.
+fn one_line(title: &str) -> String { title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect() }
+
 struct DispatchExternalWorkTool {
     store: Store,
 }
@@ -243,7 +246,7 @@ impl ToolHandler for DispatchExternalWorkTool {
                     warnings.push("This conversation asks before every change, and nobody can be asked while a worker runs: the workers can read, but their edits and commands are refused. For tasks that change files, tell the user to choose another permission mode for this conversation first.");
                 }
                 if !warnings.is_empty() { report["warning"] = json!(warnings.join(" ")); }
-                ToolExecutionResult::ok_structured(report, "Dispatched external-agent orchestration run")
+                ToolExecutionResult::ok_structured(report, format!("Tasks started: {}", items.len()))
             }
             Err(e) => ToolExecutionResult::err_structured("orchestration_dispatch_failed", &e, None),
         }
@@ -293,7 +296,8 @@ impl ToolHandler for AwaitExternalWorkTool {
             Ok((run, items, timed_out)) => {
                 let mut report = run_report(&run, &items);
                 report["timed_out"] = json!(timed_out);
-                ToolExecutionResult::ok_structured(report, "Retrieved orchestration run status")
+                let ended = items.iter().filter(|item| item.status.is_terminal_for_run()).count();
+                ToolExecutionResult::ok_structured(report, format!("Tasks finished: {ended} of {}", items.len()))
             }
             Err(e) => ToolExecutionResult::err_structured("orchestration_await_failed", &e, None),
         }
@@ -338,7 +342,7 @@ impl ToolHandler for SendExternalFollowupTool {
         match ExternalAgentOrchestrator::global().send_followup(&self.store, work_id, prompt) {
             Ok(item) => ToolExecutionResult::ok_structured(
                 json!({ "run_id": item.run_id, "work_item": item_report(&item) }),
-                "Queued the follow-up",
+                format!("Continued: {}", one_line(&item.title)),
             ),
             Err(e) => ToolExecutionResult::err_structured("orchestration_followup_failed", &e, None),
         }
@@ -377,10 +381,10 @@ impl ToolHandler for InspectWorkDiffTool {
             return ToolExecutionResult::err_structured("forbidden", &e, None);
         }
         match ExternalAgentOrchestrator::global().inspect_work_diff(&self.store, work_id) {
-            Ok(report) => ToolExecutionResult::ok_structured(
-                serde_json::to_value(&report).unwrap_or(Value::Null),
-                "Inspected external-agent worktree diff",
-            ),
+            Ok(report) => {
+                let files = report.diff_patch.lines().filter(|line| line.starts_with("diff --git ")).count();
+                ToolExecutionResult::ok_structured(serde_json::to_value(&report).unwrap_or(Value::Null), format!("Files changed: {files}"))
+            }
             Err(e) => ToolExecutionResult::err_structured("orchestration_diff_failed", &e, None),
         }
     }
@@ -426,7 +430,7 @@ impl ToolHandler for MergeOrDiscardWorkTool {
         match res {
             Ok(item) => ToolExecutionResult::ok_structured(
                 json!({ "work_item": item_report(&item) }),
-                "Updated external-agent worktree branch",
+                format!("{}: {}", if action == "discard" { "Discarded" } else { "Merged" }, one_line(&item.title)),
             ),
             Err(e) => ToolExecutionResult::err_structured("orchestration_merge_failed", &e, None),
         }

@@ -69,6 +69,7 @@ use crate::config::{
 };
 
 pub(crate) mod i18n;
+mod dispatch;
 mod markdown;
 pub(crate) mod reply_printer;
 mod theme;
@@ -1026,10 +1027,12 @@ enum WorkerMsg {
     ShellFinished { command: String, output: String, ok: bool },
     AssistantEntry { title: String, body: String },
     SubagentUpdate(SubagentTaskSnapshot),
+    /// An action on dispatched work has ended.
+    DispatchChanged { is_error: bool, text: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PickerKind { Model, Thinking, Permission, Expert, Session, Language, Command, History }
+enum PickerKind { Model, Thinking, Permission, Expert, Session, Language, Command, History, Task, TaskAction, TaskConfirm }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PickerItem {
@@ -1358,6 +1361,7 @@ struct TuiApp {
     last_viewport_height: usize,
     cached_experts_count: usize,
     cached_bg_jobs_count: usize,
+    dispatched: dispatch::Dispatched,
     last_frame_rows: Vec<String>,
     last_frame_size: (usize, usize),
     last_cursor_pos: Option<(u16, u16)>,
@@ -1643,7 +1647,7 @@ impl TuiApp {
         self.cached_todos = next_todos;
         self.cached_bg_jobs_count = next_bg;
         self.last_runtime_sync = Instant::now();
-        changed
+        self.refresh_dispatched() || changed
     }
 
     fn upsert_subagent_snapshot(&mut self, snap: SubagentTaskSnapshot) {
@@ -1703,7 +1707,7 @@ impl TuiApp {
     }
 
     fn has_running_subagents(&self) -> bool { self.cached_subagents.iter().any(|s| s.status == TaskStatus::Running) }
-    fn active_subagent_count(&self) -> usize { self.cached_subagents.iter().filter(|s| s.status == TaskStatus::Running).count() }
+    fn active_subagent_count(&self) -> usize { self.cached_subagents.iter().filter(|s| s.status == TaskStatus::Running).count() + self.dispatched.active_count() }
 
     fn active_background_count(&self) -> usize {
         self.active_subagent_count() + self.cached_bg_jobs_count
@@ -1733,8 +1737,9 @@ impl TuiApp {
     fn stop_focused_subagent(&mut self) {
         let target_id = self.focused_task_id.clone()
             .or_else(|| self.session_subagents().into_iter().find(|s| s.status == TaskStatus::Running).map(|s| s.task_id.clone()));
-        if let Some(tid) = target_id { self.cmd_stop(&tid); }
-        else if self.running {
+        if let Some(tid) = target_id { return self.cmd_stop(&tid); }
+        if self.stop_dispatched() { return; }
+        if self.running {
             self.stop_current_turn();
         } else {
             self.push_system(self.locale.t("No active subagent focused to stop.", "当前没有可停止的运行中子智能体。"));
@@ -2583,6 +2588,12 @@ impl TuiApp {
                             self.cached_todos = nola_engine::planning::session_todo_items(&load_session_todos(&self.store, &self.session_id));
                             self.cached_plan_mode = is_plan_mode(&self.store, &self.session_id);
                         }
+                        match name.as_str() {
+                            "dispatch_external_work" | "send_external_followup" => { self.refresh_dispatched(); }
+                            // The reply speaks about these results itself.
+                            "await_external_work" | "merge_or_discard_work" => self.refresh_dispatched_quietly(),
+                            _ => {}
+                        }
                     }
                     AgentEvent::Compacted { tokens_before, tokens_after, .. } => {
                         self.push_system(self.locale.format_compacted_context(tokens_before, tokens_after));
@@ -2610,6 +2621,10 @@ impl TuiApp {
                 WorkerMsg::Notice { is_error, text } => if is_error { self.push_error(text) } else { self.push_system(text) },
                 WorkerMsg::AssistantEntry { title, body } => self.push_entry(TranscriptKind::Assistant, title, body),
                 WorkerMsg::SubagentUpdate(snap) => self.upsert_subagent_snapshot(snap),
+                WorkerMsg::DispatchChanged { is_error, text } => {
+                    if !text.is_empty() && !is_error { self.refresh_dispatched_quietly(); } else { self.refresh_dispatched(); }
+                    if is_error { self.push_error(text); } else if !text.is_empty() { self.push_system(text); }
+                }
             }
             if self.auto_follow { self.scroll_offset = 0; }
         }
@@ -3414,8 +3429,13 @@ impl TuiApp {
     fn cmd_tasks(&mut self, rest: &str) {
         self.refresh_cached_runtime_state();
         let (sub, arg) = split_subcmd(rest);
+        let verb = sub.to_ascii_lowercase();
+        if matches!(verb.as_str(), "read" | "wait" | "stop" | "merge" | "diff" | "continue" | "discard") && self.dispatched_command(&verb, arg, false) { return; }
+        if !sub.is_empty() && arg.is_empty() && self.dispatched_command("read", sub, false) { return; }
+        if sub.is_empty() && self.interactive && self.open_task_picker() { return; }
         match sub.to_ascii_lowercase().as_str() {
             "" | "list" => {}
+            "merge" | "diff" | "continue" | "discard" => return self.push_usage("/tasks"),
             "read" | "wait" | "stop" if arg.is_empty() => return self.push_usage("/tasks"),
             "read" => return match self.find_task_snapshot(arg) {
                 Some(snap) => self.push_system(self.format_task_detail(&snap, true)),
@@ -3466,6 +3486,7 @@ impl TuiApp {
                 ));
             }
         }
+        lines.extend(self.dispatched_list());
         let jobs = self.ctx.shell.list_jobs();
         if !jobs.is_empty() {
             lines.push(format!("{} ({}):", self.locale.t("Background shell jobs", "后台终端任务"), jobs.len()));
@@ -3490,6 +3511,7 @@ impl TuiApp {
             }
             return;
         }
+        if self.dispatched_command("stop", target, false) { return; }
         if target.starts_with("job_") {
             let res = self.registry.execute("bash_control", &self.ctx, json!({"action": "stop", "job_id": target}));
             if res.is_error {
@@ -4340,7 +4362,7 @@ impl TuiApp {
             focused_task_id: self.focused_task_id.clone(), spinner: SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()],
             tasks: self.session_subagents().into_iter().cloned().collect(), todos: self.cached_todos.clone(),
         };
-        render_mission_control_sidebar(&ctx, width, height)
+        render_mission_control_sidebar(&ctx, &self.dispatched, width, height)
     }
 
     fn reset_slash_menu(&mut self) { self.slash_menu_dismissed = false; self.slash_menu_selected = 0; }
@@ -4656,7 +4678,7 @@ impl TuiApp {
                 let localized_tool = localized_tool_title(self.locale, tool_name);
                 let localized_reason = self.locale.localize_approval_reason(reason);
                 let mut body = wrap_modal_labeled_field(self.locale.t("Tool", "工具"), &localized_tool, inner_w, 1, true);
-                if !matches!(tool_name.as_str(), "bash" | "pty_exec") {
+                if !matches!(tool_name.as_str(), "bash" | "pty_exec") && target_key != tool_name {
                     body.extend(wrap_modal_labeled_field(self.locale.t("Target", "目标"), target_key, inner_w, 3, false));
                 }
                 let reason_lines = wrap_modal_labeled_field(self.locale.t("Reason", "原因"), &localized_reason, inner_w, 3, false);
@@ -4834,7 +4856,7 @@ impl TuiApp {
             } else {
                 self.locale.t("↑↓ Select · Type to filter · Enter Switch · Ctrl+Y Copy ID · Ctrl+D Delete · Esc Cancel", "↑↓ 选择 · 输入过滤 · Enter 切换 · Ctrl+Y 复制 ID · Ctrl+D 删除 · Esc 取消")
             }
-        } else if picker.kind == PickerKind::Command {
+        } else if matches!(picker.kind, PickerKind::Command | PickerKind::Task | PickerKind::TaskAction | PickerKind::TaskConfirm) {
             self.locale.t("↑↓ Select · Type to filter · Enter Run · Esc Close", "↑↓ 选择 · 输入过滤 · Enter 执行 · Esc 关闭")
         } else {
             self.locale.t("↑↓ Select · Type to filter · Enter Confirm · Esc Cancel", "↑↓ 选择 · 输入关键字过滤 · Enter 确认切换 · Esc 取消")
@@ -5043,6 +5065,11 @@ impl TuiApp {
                     PickerKind::Session => if chosen.value == "__new__" { self.execute_slash_command("/new", ""); } else { self.cmd_resume(&chosen.value); }
                     PickerKind::Language => self.cmd_lang(&chosen.value),
                     PickerKind::Command => self.choose_command(&chosen.value),
+                    PickerKind::Task => self.open_task_actions(&chosen.value),
+                    PickerKind::TaskAction | PickerKind::TaskConfirm => {
+                        let (verb, target) = split_subcmd(&chosen.value);
+                        if !verb.is_empty() { self.dispatched_command(verb, target, picker.kind == PickerKind::TaskConfirm); }
+                    }
                     PickerKind::History => {
                         self.composer.buffer = chosen.value;
                         self.composer.cursor = self.composer.buffer.len();
@@ -5468,8 +5495,7 @@ fn workspace_registry(
     let mut registry = suite.tool_registry();
     let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, _session_id);
     subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, discovered_mcp_tools, Vec::new())));
-    crate::continuity::register_history_tool(&mut registry, suite.store.clone());
-    crate::verify_runtime::register_verification_tool(&mut registry, suite.store.clone());
+    crate::orchestrator::tools::register_orchestration_tools(&mut registry, suite.store.clone());
     register_subagent_tools(subagents, &mut registry);
     let mut img_tool = crate::image_gen_tool::ImageGenerationTool::new(Arc::new(suite.store.clone()));
     if let Some(dir) = db_path.parent() { img_tool = img_tool.with_store_dir(dir.to_path_buf()); }
@@ -5674,7 +5700,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, authorized_queue_head: None, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
         transcript: Vec::new(), entry_render_cache: Vec::new(), light_terminal: false, live_markdown: LiveMarkdown::default(), user_starts: Vec::new(), last_turn: None, exit_armed: None, edit_armed: None, history_loaded: false, user_shell: None, focused: true, held_message: None, stream_shown: 0, stream_carry: 0.0, stream_tick: Instant::now(), stream_arrived: Instant::now(), streaming_text: String::new(), streaming_reasoning: String::new(),
-        scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_experts_count: initial_experts_count, cached_bg_jobs_count: 0, last_frame_rows: Vec::new(), last_frame_size: (0, 0),
+        scroll_offset: 0, auto_follow: true, last_max_scroll: 0, last_viewport_height: 24, cached_experts_count: initial_experts_count, cached_bg_jobs_count: 0, dispatched: Default::default(), last_frame_rows: Vec::new(), last_frame_size: (0, 0),
         last_cursor_pos: None,
         pending_subagent_wakeup: false, composer: ComposerState::default(),
         slash_menu_selected: 0, slash_menu_dismissed: false, completion_hint: None, active_modal: None,
@@ -5686,6 +5712,8 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         pending_mouse_capture: None, terminate_signal,
     };
     app.configure_parent();
+    app.refresh_dispatched_quietly();
+    if app.dispatched.active_count() == 0 { app.sidebar_visible = default_sidebar_visible; }
     app.subagents.set_approval_callback(Some(app.build_approval_callback()));
 
     if !first_turn {
@@ -5816,7 +5844,7 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             draft_changed_at = None;
         }
         let any_active = app.running
-            || app.has_running_subagents()
+            || app.active_subagent_count() > 0
             || app.compacting.load(Ordering::Relaxed)
             || app.user_shell.is_some()
             || matches!(app.active_modal, Some(ActiveModal::SideQuestion(ref m)) if m.asking);
@@ -5825,11 +5853,11 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             last_tick = Instant::now();
             dirty = true;
         }
-        if any_active && app.last_runtime_sync.elapsed() >= Duration::from_millis(600) {
-            if app.refresh_cached_runtime_state() {
-                dirty = true;
-            }
+        // Other programs can change this conversation while nothing happens here.
+        if app.last_runtime_sync.elapsed() >= Duration::from_millis(if any_active { 600 } else { 2_000 }) && app.refresh_cached_runtime_state() {
+            dirty = true;
         }
+        dirty |= app.tell_dispatch_news();
         dirty |= app.stream_pending();
         if dirty && (immediate_redraw || !any_active || last_draw.elapsed() >= STREAM_FRAME_INTERVAL) {
             app.draw_screen().map_err(|e| e.to_string())?;
@@ -6032,7 +6060,7 @@ fn prompt_approval_line_mode(
     ];
     let field = |name: &str, value: &str| format!("\x1b[38;5;245m{name}\x1b[0m  {value}");
     let mut body = Vec::new();
-    if !matches!(tool_name, "bash" | "pty_exec") { body.push(field(locale.t("Target", "目标"), &strip_untrusted_terminal_escapes(target_key))); }
+    if !matches!(tool_name, "bash" | "pty_exec") && target_key != tool_name { body.push(field(locale.t("Target", "目标"), &strip_untrusted_terminal_escapes(target_key))); }
     if !summary.trim().is_empty() {
         body.push(String::new());
         body.extend(strip_untrusted_terminal_escapes(summary).lines().map(|line| {
@@ -6245,7 +6273,7 @@ struct MissionControlContext {
     todos: Vec<TodoItem>,
 }
 
-fn render_mission_control_sidebar(ctx: &MissionControlContext, width: usize, height: usize) -> Vec<String> {
+fn render_mission_control_sidebar(ctx: &MissionControlContext, dispatched: &dispatch::Dispatched, width: usize, height: usize) -> Vec<String> {
     let inner_w = width.saturating_sub(3).max(18);
     let mut lines: Vec<String> = Vec::with_capacity(height);
     let active_subs: Vec<&SubagentTaskSnapshot> = ctx.tasks.iter().filter(|t| t.status == TaskStatus::Running).collect();
@@ -6296,57 +6324,63 @@ fn render_mission_control_sidebar(ctx: &MissionControlContext, width: usize, hei
         }
     }
 
-    lines.push(String::new());
-    lines.push(if !active_subs.is_empty() {
-        format!("  \x1b[38;5;245m{}\x1b[0m  \x1b[38;5;110m{} {}\x1b[0m", ctx.locale.t("Agents", "委派关系"), active_subs.len(), ctx.locale.t("active", "运行中"))
-    } else {
-        format!("  \x1b[38;5;245m{}\x1b[0m", ctx.locale.t("Agents", "委派关系"))
-    });
-    let main_focused = ctx.focused_task_id.is_none();
-    let main_state = if !active_subs.is_empty() { format!("\x1b[38;5;110m{}\x1b[0m", ctx.locale.t("coordinating", "协调中")) }
-        else if ctx.main_running { format!("\x1b[38;5;110m{}\x1b[0m", ctx.locale.t("running", "运行中")) }
-        else { format!("\x1b[38;5;245m{}\x1b[0m", ctx.locale.t("ready", "就绪")) };
-    lines.push(format!(
-        "  {} {}{}\x1b[0m \x1b[38;5;240m·\x1b[0m {main_state}",
-        if main_focused { "\x1b[38;5;110m●\x1b[0m" } else { "\x1b[38;5;246m●\x1b[0m" },
-        if main_focused { "\x1b[1;38;5;255m" } else { "\x1b[38;5;250m" },
-        ctx.locale.t("Main · Nola", "主会话 · Nola")
-    ));
+    if !ctx.tasks.is_empty() || dispatched.is_empty() {
+        lines.push(String::new());
+        lines.push(if !active_subs.is_empty() {
+            format!("  \x1b[38;5;245m{}\x1b[0m  \x1b[38;5;110m{} {}\x1b[0m", ctx.locale.t("Agents", "委派关系"), active_subs.len(), ctx.locale.t("active", "运行中"))
+        } else {
+            format!("  \x1b[38;5;245m{}\x1b[0m", ctx.locale.t("Agents", "委派关系"))
+        });
+        let main_focused = ctx.focused_task_id.is_none();
+        let main_state = if !active_subs.is_empty() { format!("\x1b[38;5;110m{}\x1b[0m", ctx.locale.t("coordinating", "协调中")) }
+            else if ctx.main_running { format!("\x1b[38;5;110m{}\x1b[0m", ctx.locale.t("running", "运行中")) }
+            else { format!("\x1b[38;5;245m{}\x1b[0m", ctx.locale.t("ready", "就绪")) };
+        lines.push(format!(
+            "  {} {}{}\x1b[0m \x1b[38;5;240m·\x1b[0m {main_state}",
+            if main_focused { "\x1b[38;5;110m●\x1b[0m" } else { "\x1b[38;5;246m●\x1b[0m" },
+            if main_focused { "\x1b[1;38;5;255m" } else { "\x1b[38;5;250m" },
+            ctx.locale.t("Main · Nola", "主会话 · Nola")
+        ));
 
-    if ctx.tasks.is_empty() {
-        lines.push(format!("    \x1b[38;5;238m└─\x1b[0m \x1b[38;5;245m{}\x1b[0m", ctx.locale.t("None yet", "暂无委派")));
-    } else {
-        let task_ids: BTreeSet<&str> = ctx.tasks.iter().map(|t| t.task_id.as_str()).collect();
-        let roots: Vec<&SubagentTaskSnapshot> = ctx.tasks.iter().filter(|t| t.parent_task_id.as_deref().is_none_or(|pid| !task_ids.contains(pid))).collect();
-        fn append_branch(lines: &mut Vec<String>, ctx: &MissionControlContext, task: &SubagentTaskSnapshot, prefix: &str, is_last: bool, inner_w: usize, depth: usize) {
-            let connector = if is_last { "└─" } else { "├─" };
-            let child_prefix = format!("{prefix}{}", if is_last { "   " } else { "│  " });
-            let (glyph, color) = match task.status {
-                TaskStatus::Running => (ctx.spinner, "\x1b[38;5;110m"),
-                TaskStatus::Completed => ("✓", "\x1b[38;5;78m"),
-                TaskStatus::Failed => ("✗", "\x1b[38;5;203m"),
-                TaskStatus::Stopped | TaskStatus::Interrupted => ("■", "\x1b[38;5;215m"),
-            };
-            let meta = format_elapsed_ms(task.started_at_ms, task.ended_at_ms);
-            let role_txt = truncate_to_width(&task.role, inner_w.saturating_sub(str_display_width(prefix) + str_display_width(&meta) + 8).max(6));
-            let name_style = if ctx.focused_task_id.as_deref() == Some(task.task_id.as_str()) { "\x1b[1;38;5;255m" } else { "\x1b[38;5;250m" };
-            lines.push(format!("  {prefix}\x1b[38;5;238m{connector}\x1b[0m {color}{glyph}\x1b[0m {name_style}@{role_txt}\x1b[0m \x1b[38;5;245m{meta}\x1b[0m"));
-            if let Some(sub_info) = task.active_tool.as_deref().map(|t| format!("{t} · step {}", task.steps))
-                .or_else(|| task.last_event_summary.clone()).or_else(|| task.prompt_summary.clone())
-            {
-                let sub_budget = inner_w.saturating_sub(str_display_width(&child_prefix) + 4).max(8);
-                lines.push(format!("  \x1b[38;5;238m{child_prefix}\x1b[0m\x1b[38;5;245m{}\x1b[0m", truncate_to_width(&sub_info, sub_budget)));
-            }
-            if depth < 3 {
-                let children: Vec<_> = ctx.tasks.iter().filter(|c| c.parent_task_id.as_deref() == Some(task.task_id.as_str())).collect();
-                for (cidx, child) in children.iter().enumerate() {
-                    append_branch(lines, ctx, child, &child_prefix, cidx + 1 == children.len(), inner_w, depth + 1);
+        if ctx.tasks.is_empty() {
+            lines.push(format!("    \x1b[38;5;238m└─\x1b[0m \x1b[38;5;245m{}\x1b[0m", ctx.locale.t("None yet", "暂无委派")));
+        } else {
+            let task_ids: BTreeSet<&str> = ctx.tasks.iter().map(|t| t.task_id.as_str()).collect();
+            let roots: Vec<&SubagentTaskSnapshot> = ctx.tasks.iter().filter(|t| t.parent_task_id.as_deref().is_none_or(|pid| !task_ids.contains(pid))).collect();
+            fn append_branch(lines: &mut Vec<String>, ctx: &MissionControlContext, task: &SubagentTaskSnapshot, prefix: &str, is_last: bool, inner_w: usize, depth: usize) {
+                let connector = if is_last { "└─" } else { "├─" };
+                let child_prefix = format!("{prefix}{}", if is_last { "   " } else { "│  " });
+                let (glyph, color) = match task.status {
+                    TaskStatus::Running => (ctx.spinner, "\x1b[38;5;110m"),
+                    TaskStatus::Completed => ("✓", "\x1b[38;5;78m"),
+                    TaskStatus::Failed => ("✗", "\x1b[38;5;203m"),
+                    TaskStatus::Stopped | TaskStatus::Interrupted => ("■", "\x1b[38;5;215m"),
+                };
+                let meta = format_elapsed_ms(task.started_at_ms, task.ended_at_ms);
+                let role_txt = truncate_to_width(&task.role, inner_w.saturating_sub(str_display_width(prefix) + str_display_width(&meta) + 8).max(6));
+                let name_style = if ctx.focused_task_id.as_deref() == Some(task.task_id.as_str()) { "\x1b[1;38;5;255m" } else { "\x1b[38;5;250m" };
+                lines.push(format!("  {prefix}\x1b[38;5;238m{connector}\x1b[0m {color}{glyph}\x1b[0m {name_style}@{role_txt}\x1b[0m \x1b[38;5;245m{meta}\x1b[0m"));
+                if let Some(sub_info) = task.active_tool.as_deref().map(|t| format!("{t} · step {}", task.steps))
+                    .or_else(|| task.last_event_summary.clone()).or_else(|| task.prompt_summary.clone())
+                {
+                    let sub_budget = inner_w.saturating_sub(str_display_width(&child_prefix) + 4).max(8);
+                    lines.push(format!("  \x1b[38;5;238m{child_prefix}\x1b[0m\x1b[38;5;245m{}\x1b[0m", truncate_to_width(&sub_info, sub_budget)));
+                }
+                if depth < 3 {
+                    let children: Vec<_> = ctx.tasks.iter().filter(|c| c.parent_task_id.as_deref() == Some(task.task_id.as_str())).collect();
+                    for (cidx, child) in children.iter().enumerate() {
+                        append_branch(lines, ctx, child, &child_prefix, cidx + 1 == children.len(), inner_w, depth + 1);
+                    }
                 }
             }
+            for (idx, root) in roots.iter().enumerate() {
+                append_branch(&mut lines, ctx, root, " ", idx + 1 == roots.len(), inner_w, 0);
+            }
         }
-        for (idx, root) in roots.iter().enumerate() {
-            append_branch(&mut lines, ctx, root, " ", idx + 1 == roots.len(), inner_w, 0);
-        }
+    }
+    if !dispatched.is_empty() {
+        let room = height.saturating_sub(lines.len() + 1);
+        lines.extend(dispatch::sidebar_lines(dispatched, ctx.locale, ctx.spinner, inner_w, room));
     }
 
     if !ctx.todos.is_empty() && lines.len() + 4 < height {

@@ -2812,6 +2812,68 @@ fn run_command_shows_steps_approval_and_formatted_reply_on_a_terminal_e2e() {
     assert_eq!(env.run_ok(&["run", "检查"]), "## 结果\n\n**全部通过**\n");
 }
 
+/// Dispatching, following, leaving and merging delegated work without any other client.
+#[cfg(unix)]
+#[test]
+fn tui_dispatches_work_that_goes_on_without_it_e2e() {
+    const AGENT: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo "2.0.0 (Claude Code)"; exit; }
+for prompt; do :; done
+echo '{"type":"system","subtype":"init","session_id":"s1"}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]}}'
+sleep 3
+echo "$prompt" > made.txt
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":""}]}}'
+echo '{"type":"result","result":"The form is split."}'
+"#;
+    let env = IsolatedEnv::new();
+    let mock = MockLlmServer::start();
+    env.write_and_apply_mock_config(&mock.v1_endpoint());
+    git(&env.workspace, &["init", "-q"]);
+    git(&env.workspace, &["add", "-A"]);
+    git(&env.workspace, &["commit", "-qm", "start"]);
+    let agent = env.home.join("agent.sh");
+    fs::write(&agent, AGENT).unwrap();
+    fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let store = nola_store::Store::open(&env.db_path).unwrap();
+    let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), env.workspace.clone(), Some(env.home.clone())));
+    nola_app::daemon::dispatch_command(&store, &suite, "execution_backend_profile_set", &json!({"backend_id": "claude_code", "custom_binary_path": agent})).unwrap();
+    drop((suite, store));
+    mock.push_turn(MockSseTurn::ToolCall { call_id: "c1".into(), name: "dispatch_external_work".into(), arguments: json!({"title": "结算页", "items": [
+        {"title": "拆分表单", "backend": "claude_code", "prompt": "split it"}]}) });
+    mock.push_turn(MockSseTurn::LiveText("已经开始。".into()));
+
+    let t = Duration::from_secs(20);
+    let mut pty = PtySession::spawn_with_opts(&env, &env.workspace, "zh-Hans", 110, 40);
+    pty.wait_screen_contains("输入消息…", t);
+    let _ = pty.send_command("派工");
+    pty.wait_screen_contains("1. 拆分表单 · Claude Code", t);
+    assert!(pty.vt.screen_text().contains("split it"), "an approval shows what the worker is told:\n{}", pty.vt.screen_text());
+    let _ = pty.send_raw(b"1");
+    pty.wait_screen_contains("1 个任务已开始", t);
+    pty.wait_screen_contains("协作任务  0/1", t);
+    pty.wait_screen_contains("运行命令 · 1 步", t);
+    // Leave at once. The worker goes on, and the next start knows its state.
+    let _ = pty.send_command("/exit");
+    let (status, _) = pty.wait_exit(t);
+    assert!(status.success());
+
+    let mut pty = PtySession::spawn_command(&env, &env.workspace, "zh-Hans", 110, 40, &["tui", "--resume"]);
+    pty.wait_screen_contains("◆ 1. 拆分表单 · 待合并 · Claude Code · 1 个文件", t);
+    let _ = pty.send_command("/tasks diff 1");
+    pty.wait_screen_contains("+split it", t);
+    let _ = pty.send_command("/tasks");
+    pty.wait_screen_contains("任务 (1/1)", t);
+    let _ = pty.send_raw(b"\r");
+    pty.wait_screen_contains("查看改动", t);
+    let _ = pty.send_raw(b"\r");
+    pty.wait_screen_contains("已将“拆分表单”合并到项目。", t);
+    pty.wait_screen_contains("已合并 · 1 个文件", t);
+    assert_eq!(fs::read_to_string(env.workspace.join("made.txt")).unwrap(), "split it\n");
+    let _ = pty.send_command("/exit");
+    assert!(pty.wait_exit(t).0.success());
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = Command::new("git").current_dir(dir)
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main"]).args(args)

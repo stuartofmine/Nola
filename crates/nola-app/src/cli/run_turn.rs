@@ -703,6 +703,10 @@ pub(super) fn execute_agent_turn(
         let mut out = io::stdout().lock();
         let _ = write!(out, "{text}{end}").and_then(|()| out.flush());
     }
+    if !json_mode {
+        let locale = crate::tui::i18n::TuiLocale::from_env_or_override(effective_lang.as_deref(), None);
+        if let Some(note) = crate::orchestrator::still_working(store, &effective_session_id, locale) { eprintln!("{note}"); }
+    }
     if res.cancelled { return Ok(130); }
     if let Some(reason) = res.stop_reason.as_deref() {
         eprintln!("{}", crate::tui::incomplete_turn_notice(reason, effective_lang.as_deref()));

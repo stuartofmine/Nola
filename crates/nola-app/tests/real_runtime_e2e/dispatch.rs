@@ -472,6 +472,7 @@ fn real_dispatch_outlives_the_program_that_started_it() {
             .arg("Hand it out.").current_dir(&host.repo).env("HOME", &host.home).env("NOLA_VAULT_PATH", host.home.join("vault.json"))
             .stdin(std::process::Stdio::null()).output().unwrap();
         assert!(reply.status.success() && String::from_utf8_lossy(&reply.stdout).contains("All done."), "{reply:?}");
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("nola orch"), "nobody said that work goes on: {reply:?}");
         let listed: Value = host.http.get(format!("{}/api/orchestration/runs", host.base)).header("Origin", &host.base).send().unwrap().json().unwrap();
         let run = &listed["runs"][0];
         assert_eq!(run["run"]["status"], "running", "the reply ended first: {listed:#}");

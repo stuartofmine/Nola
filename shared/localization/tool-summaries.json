@@ -149,6 +149,100 @@
       }
     }
   ],
+  "dispatch_external_work": [
+    {
+      "pattern": "^Tasks started: ([0-9]{1,20})$",
+      "labels": {
+        "en": "{1} started",
+        "zh-Hans": "{1} 个任务已开始",
+        "zh-Hant": "{1} 個任務已開始",
+        "ja": "{1} 件を開始",
+        "ko": "{1}개 시작됨",
+        "de": "{1} gestartet",
+        "es": "{1} iniciadas",
+        "fr": "{1} lancées",
+        "ru": "Запущено: {1}"
+      }
+    }
+  ],
+  "await_external_work": [
+    {
+      "pattern": "^Tasks finished: ([0-9]{1,20}) of ([0-9]{1,20})$",
+      "labels": {
+        "en": "{1} of {2} finished",
+        "zh-Hans": "已结束 {1}/{2}",
+        "zh-Hant": "已結束 {1}/{2}",
+        "ja": "{2} 件中 {1} 件が終了",
+        "ko": "{2}개 중 {1}개 종료",
+        "de": "{1} von {2} beendet",
+        "es": "{1} de {2} terminadas",
+        "fr": "{1} sur {2} terminées",
+        "ru": "Завершено {1} из {2}"
+      }
+    }
+  ],
+  "send_external_followup": [
+    {
+      "pattern": "^Continued: ([^\\r\\n]{1,120})$",
+      "labels": {
+        "en": "{1}",
+        "zh-Hans": "{1}",
+        "zh-Hant": "{1}",
+        "ja": "{1}",
+        "ko": "{1}",
+        "de": "{1}",
+        "es": "{1}",
+        "fr": "{1}",
+        "ru": "{1}"
+      }
+    }
+  ],
+  "inspect_work_diff": [
+    {
+      "pattern": "^Files changed: ([0-9]{1,20})$",
+      "labels": {
+        "en": "{1} files changed",
+        "zh-Hans": "{1} 个文件有改动",
+        "zh-Hant": "{1} 個檔案有變更",
+        "ja": "{1} ファイルを変更",
+        "ko": "파일 {1}개 변경",
+        "de": "{1} Dateien geändert",
+        "es": "{1} archivos modificados",
+        "fr": "{1} fichiers modifiés",
+        "ru": "Изменено файлов: {1}"
+      }
+    }
+  ],
+  "merge_or_discard_work": [
+    {
+      "pattern": "^Merged: ([^\\r\\n]{1,120})$",
+      "labels": {
+        "en": "Merged “{1}”",
+        "zh-Hans": "已合并“{1}”",
+        "zh-Hant": "已合併「{1}」",
+        "ja": "「{1}」をマージ",
+        "ko": "‘{1}’ 병합됨",
+        "de": "„{1}“ zusammengeführt",
+        "es": "«{1}» fusionado",
+        "fr": "« {1} » fusionné",
+        "ru": "«{1}» объединено"
+      }
+    },
+    {
+      "pattern": "^Discarded: ([^\\r\\n]{1,120})$",
+      "labels": {
+        "en": "Discarded “{1}”",
+        "zh-Hans": "已放弃“{1}”",
+        "zh-Hant": "已捨棄「{1}」",
+        "ja": "「{1}」を破棄",
+        "ko": "‘{1}’ 버림",
+        "de": "„{1}“ verworfen",
+        "es": "«{1}» descartado",
+        "fr": "« {1} » abandonné",
+        "ru": "«{1}» отброшено"
+      }
+    }
+  ],
   "*": [
     {
       "pattern": "^cancelled: Approval cancelled$",

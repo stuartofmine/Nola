@@ -513,6 +513,8 @@ pub fn run_daemon(store: Store, suite: Arc<ModulesSuite>, db_path: &Path, args: 
             i += 1;
         }
 
+        // It ends with the app that started it, like the replies of that app do.
+        if parent_pid.is_some() { crate::orchestrator::keeper::this_program_ends_early(); }
         let _lock = ServiceLock::acquire(db_path, &socket_path).map_err(|e| format!("failed to acquire single-writer lock: {e}"))?;
         let _ = reconcile_orphaned_runs_on_startup(&store);
         crate::continuity::finish_interrupted_turns(&store);
