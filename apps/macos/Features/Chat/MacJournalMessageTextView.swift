@@ -2283,12 +2283,10 @@ struct MacJournalProcessView<Content: View>: View {
         delivery == .running && !summary.answerFollows && (summary.hasReasoning || summary.toolCount > 0)
     }
     private var expanded: Bool {
-        if let manualChoice { return manualChoice }
-        // Keep the live process drawer calmly open across the entire pre-answer phase
-        // (Thinking -> Tool 1 -> brief inter-tool gap -> Parallel Tools -> Thinking 2)
-        // without yo-yo collapsing/expanding. Fold cleanly ONCE when answer prose starts.
-        if isLivePreAnswerPhase { return true }
-        return CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: summary.reasoningActive, choice: nil)
+        AppleMessagePartFlow.detailsOpen(
+            activity: activity, choice: manualChoice, beforeAnswer: isLivePreAnswerPhase,
+            hasReasoning: summary.hasReasoning, multipleTools: summary.toolCount > 1
+        )
     }
 
     private var activity: CorePresentationPolicy.ReplyActivity { summary.activity(delivery, input: wait != nil) }

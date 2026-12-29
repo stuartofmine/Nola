@@ -257,29 +257,14 @@ public final class ModelSelectionManager {
         }
     }
 
-    /// Preferred model for new unsent chats: respects the user's last explicit
-    /// execution target selection, including a paired Remote Host.
     nonisolated public static func preferredNewChatModel(from catalog: [ModelInfo]? = nil) -> ModelInfo? {
-        let models = catalog ?? getAvailableModels()
-        let last = getLastSelectedModel()
-        if let last, models.contains(where: { $0.id == last.id && $0.isWebBackend == last.isWebBackend }) {
-            return last
-        }
-        return last ?? models.first
+        guard let store = IOSApplicationRuntime.shared else { return nil }
+        return try? defaultChatModel(using: store, candidates: catalog)
     }
 
-    /// Preferred model for standalone on-device / Bot conversations:
-    /// prefers an enabled direct API or local MLX model over a potentially offline Web Host.
     nonisolated public static func preferredOnDeviceModel(from catalog: [ModelInfo]? = nil) -> ModelInfo? {
-        let models = catalog ?? getAvailableModels()
-        let last = getLastSelectedModel()
-        if let last, !last.isWebBackend, models.contains(where: { $0.id == last.id }) {
-            return last
-        }
-        if let direct = models.first(where: { !$0.isWebBackend }) {
-            return direct
-        }
-        return last ?? models.first
+        guard let store = IOSApplicationRuntime.shared else { return nil }
+        return try? initialBotModel(nil, from: catalog ?? availableModels(using: store), using: store)
     }
 
     public static func resolvedCloudModelForRun(_ selected: ModelInfo) throws -> ModelInfo {
@@ -309,7 +294,7 @@ public final class ModelSelectionManager {
               current.id == profile.id, current.source == profile.provider,
               current.effectiveUpstreamModelId == profile.modelName else {
             if selected.isChatGPTPlan { throw IOSChatGPTPlanError.unavailable }
-            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 3, userInfo: [NSLocalizedDescriptionKey: "The selected cloud model profile is no longer available."])
+            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 3, userInfo: [NSLocalizedDescriptionKey: String(localized: "chat.model.unavailable_notice")])
         }
         var request: [String: AgentCoreJSONValue] = [:]
         if let parameters {
@@ -376,9 +361,7 @@ public final class ModelSelectionManager {
     nonisolated static func initialBotModel(_ override: String?, from catalog: [ModelInfo], using runtime: IOSApplicationRuntime) -> ModelInfo? {
         let direct = catalog.filter { !$0.isWebBackend }
         guard let override, !override.isEmpty else {
-            if let selected = try? lastSelectedModel(using: runtime),
-               let current = direct.first(where: { $0.id == selected.id }) { return current }
-            return direct.first
+            return try? defaultChatModel(using: runtime, candidates: direct)
         }
         if let exact = direct.first(where: { $0.id == override }) { return exact }
         if let keyed = direct.first(where: { IOSConversationGenerationOverride.modelKey(for: $0) == override }) { return keyed }
@@ -387,17 +370,20 @@ public final class ModelSelectionManager {
     }
 
     nonisolated static func lastSelectedModel(using store: IOSApplicationRuntime) throws -> ModelInfo? {
-        guard let setting = try store.productSetting(key: "chat.default_model") else { return nil }
-        try store.validateDefaultChatModel(valueJSON: setting.valueJSON)
-        struct Configuration: Decodable {
-            struct Selection: Decodable { let kind: String; let profile_id: String? }
-            let selection: Selection
-        }
-        let selection = try AppleJSONCodec.decoder.decode(Configuration.self, from: Data(setting.valueJSON.utf8)).selection
-        if selection.kind == "automatic" { return nil }
-        guard let id = selection.profile_id, let profile = try store.modelProfile(id: id),
-              profile.enabled, profile.deletedAtMs == nil, let model = modelInfo(from: profile) else {
-            throw IOSApplicationRuntimeError.rejected("The selected default chat model is unavailable.")
+        try defaultChatModel(using: store, includeAutomatic: false)
+    }
+
+    /// For conversations without an explicit selection. An empty candidate list stays empty.
+    nonisolated static func defaultChatModel(
+        using store: IOSApplicationRuntime, candidates: [ModelInfo]? = nil, includeAutomatic: Bool = true
+    ) throws -> ModelInfo? {
+        let value = try store.productSetting(key: "chat.default_model")?.valueJSON
+        if !includeAutomatic, value == nil { return nil }
+        let models = try candidates ?? availableModels(using: store)
+        guard let selection = try store.resolveChatModel(defaultValueJSON: value, candidates: models.map(\.id)),
+              includeAutomatic || !selection.automatic else { return nil }
+        guard let model = models.first(where: { $0.id == selection.profileID }) else {
+            throw IOSApplicationRuntimeError.invalidResponse
         }
         return model
     }
@@ -434,7 +420,7 @@ public final class ModelSelectionManager {
         let defaultSnapshot = try store.productSetting(key: "chat.default_model")
         let existing = try store.modelProfile(id: model.id)
         guard existing == nil || (existing?.enabled == true && existing?.deletedAtMs == nil) else {
-            throw IOSApplicationRuntimeError.rejected("The selected default chat model is unavailable.")
+            throw IOSApplicationRuntimeError.rejected(String(localized: "chat.model.unavailable_notice"))
         }
         let managedConnection = existing.flatMap { try? JSONSerialization.jsonObject(with: Data($0.sourceJSON.utf8)) as? [String: Any] }?["connectionID"] as? String
         if model.isChatGPTPlan {
@@ -455,7 +441,7 @@ public final class ModelSelectionManager {
             _ = try publishCloudModel(model, existing: existing, selected: existing?.selected ?? false, using: store)
         } else {
             guard let expected = UInt64(exactly: existing?.revision ?? 0) else {
-                throw IOSApplicationRuntimeError.rejected("Invalid model profile revision.")
+                throw IOSApplicationRuntimeError.invalidResponse
             }
             _ = try store.upsertModelProfileCAS(canonicalProfile(for: model, selected: existing?.selected ?? false, existing: existing), expectedRevision: expected)
         }
@@ -490,7 +476,7 @@ public final class ModelSelectionManager {
 
     public static func addConfiguredCloudModel(_ model: ModelInfo) throws {
         guard !model.isLocal, !model.isWebBackend, let store = IOSApplicationRuntime.shared else {
-            throw NSError(domain: "Nola.ModelConfiguration", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cloud model storage is unavailable."])
+            throw NSError(domain: "Nola.ModelConfiguration", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "runtime.error.application_unavailable")])
         }
         let existing = try store.modelProfile(id: model.id)
         _ = try publishCloudModel(model, existing: existing, selected: existing?.selected ?? false, using: store)
@@ -526,7 +512,7 @@ public final class ModelSelectionManager {
 
     public static func updateExecutionCapabilities(for model: ModelInfo, to capabilities: ModelExecutionCapabilities) throws -> ModelInfo {
         guard let store = IOSApplicationRuntime.shared else {
-            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 1, userInfo: [NSLocalizedDescriptionKey: "The configured cloud model is no longer available."])
+            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "runtime.error.application_unavailable")])
         }
         return try updateExecutionCapabilities(for: model, to: capabilities, using: store)
     }
@@ -534,10 +520,12 @@ public final class ModelSelectionManager {
     static func updateExecutionCapabilities(for model: ModelInfo, to capabilities: ModelExecutionCapabilities, using store: IOSApplicationRuntime) throws -> ModelInfo {
         guard let existing = try store.modelProfile(id: model.id), existing.runtime == "remote", !model.isLocal, !model.isWebBackend,
               let current = modelInfo(from: existing) else {
-            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 1, userInfo: [NSLocalizedDescriptionKey: "The configured cloud model is no longer available."])
+            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 1, userInfo: [NSLocalizedDescriptionKey: String(localized: "experts.savedModelUnavailable")])
         }
         guard !capabilities.samplingRequiresNoReasoning else {
-            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 2, userInfo: [NSLocalizedDescriptionKey: "Direct Chat Completions cannot configure conditional sampling."])
+            let field = String(localized: "Sampling requires reasoning disabled", table: "ModelCenter")
+            let message = String(format: String(localized: "Invalid model configuration field: %@"), field)
+            throw NSError(domain: "Nola.ModelExecutionCapabilities", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
         }
         let source = try JSONSerialization.jsonObject(with: Data(existing.sourceJSON.utf8)) as? [String: Any]
         if let connectionID = source?["connectionID"] as? String {

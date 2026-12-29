@@ -1875,7 +1875,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             endpoint: deepSeek ? "https://api.deepseek.com/v1" : "https://api.openai.com/v1",
             wireProtocol: MacModelWireProtocol.chatCompletions.rawValue, secret: receiveProviderTestInput(from: socket))
         defer { try? connections.delete(connection) }
-        let catalog = try connections.addManualModel(connection, modelID: deepSeek ? "deepseek-flash" : "gpt-4.1-mini")
+        let modelID = deepSeek ? "deepseek-flash" : "gpt-6-luna"
+        let catalog = try connections.addManualModel(connection, modelID: modelID)
         let option = try XCTUnwrap(catalog.document.catalog?.models.first)
         try connections.enable(catalog, modelIDs: [option.id])
         model.newConversation()
@@ -1884,8 +1885,10 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let selected = try XCTUnwrap(model.switchWorkspace(to: workspace))
         XCTAssertEqual(selected.standardizedFileURL.path, workspace.resolvingSymlinksInPath().standardizedFileURL.path)
         try await model.waitForModelConfigurationCommit()
-        model.selectModel(try XCTUnwrap(model.configuredModelOptions.first { $0.modelID == option.model_id }))
+        let target = try XCTUnwrap(model.configuredModelOptions.first { $0.modelID == option.model_id })
+        model.selectModel(target)
         try await model.waitForModelConfigurationCommit()
+        XCTAssertEqual(model.selectedConversation?.modelSelectionID, target.id)
         model.permissionMode = .cautious
         try await model.waitForModelConfigurationCommit()
         let tools = try port.createToolset(.init(name: "Local workspace", builtinTools: [deepSeek ? "read_file" : "bash"]))
@@ -1967,7 +1970,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         try await renderHostedView(LiveActivityTranscript(model: model, reader: reader),
             label: "MacLiveCommandFinished", size: NSSize(width: 740, height: 428), colorScheme: .light) { host in
             try self.saveLiveActivity(host, label: "MacLiveCommandRunning_light")
-            try await self.click(x: 100, y: 32, in: host)
+            // The command is the first disclosure below the live reply badge.
+            try await self.click(x: 100, y: 73, in: host)
             try await Task.sleep(for: .milliseconds(380))
             XCTAssertEqual(reader.processChoices[id], true)
             let inputView = reader.body(partID: id, field: "tool_input")
@@ -2023,8 +2027,12 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(model.composerQueueCompletion?.successful, true)
         XCTAssertEqual(model.composerQueueCompletion?.accepted, true)
         let history = try port.loadConversationProjectionPageV1(conversation, offset: 0, limit: 20)
+        let settings = try XCTUnwrap(port.loadConversationMetadata(conversation)?.settingsJSON)
+        let fields = try JSONSerialization.jsonObject(with: Data(settings.utf8)) as? [String: Any]
+        XCTAssertEqual(fields?["modelSelectionID"] as? String, target.id,
+                       "A host turn must not change the selected profile")
         let persisted = try XCTUnwrap(history.messages.last { $0.role == .assistant })
-        XCTAssertEqual(persisted.replyAttribution?.modelID, "gpt-4.1-mini")
+        XCTAssertEqual(persisted.replyAttribution?.modelID, modelID)
         XCTAssertEqual(persisted.replyAttribution?.kind, .nola)
         try await verifyQueueCanvas(model, port: port, conversation: conversation, first: later, draft: draft)
     }

@@ -331,6 +331,7 @@ struct ModelsView: View {
                 .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card))
             }
         }
+        .scrollDismissesKeyboard(.immediately)
         .sheet(item: $editingProvider) { provider in
             NavigationStack {
                 IOSManualProviderEditor(provider: provider, service: IOSModelConnectionService(application: container.applicationRuntime)) { deleted in

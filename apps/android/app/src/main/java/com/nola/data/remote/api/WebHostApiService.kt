@@ -580,9 +580,15 @@ class WebHostApiService @Inject constructor(
         return parseHostWorkspaceDirectoryListing(getV2Json(hostBaseUrl, token, queryPath, pinnedCertificateSha256))
     }
 
-    suspend fun updateConversationWorkspace(hostBaseUrl: String, token: String, conversationId: String, workspaceRoot: String, pinnedCertificateSha256: String = ""): Pair<String, Boolean> {
+    suspend fun updateConversationWorkspace(
+        hostBaseUrl: String, token: String, conversationId: String, workspaceRoot: String,
+        pinnedCertificateSha256: String = "", expectedHostId: String = "",
+    ): Pair<String, Boolean> {
         val body = patchV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/workspace",
-            buildJsonObject { put("workspace_root", workspaceRoot) }, pinnedCertificateSha256)
+            buildJsonObject {
+                put("workspace_root", workspaceRoot)
+                if (expectedHostId.isNotBlank()) put("expected_host_id", expectedHostId)
+            }, pinnedCertificateSha256)
         body.nonBlankString("conversation_id")?.let { check(sameVerifyOwner(it, conversationId)) }
         return checkNotNull(body.nonBlankString("workspace_root")) to (body["is_scratch_workspace"]?.jsonPrimitive?.booleanOrNull ?: false)
     }

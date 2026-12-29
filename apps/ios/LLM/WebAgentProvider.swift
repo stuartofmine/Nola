@@ -836,9 +836,9 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
-    public static func updateConversationWorkspace(baseURL: URL, token: String, conversationId: String, workspaceRoot: String, pinnedCertificateSHA256: String? = nil) async throws -> (workspaceRoot: String, isScratch: Bool) {
+    public static func updateConversationWorkspace(baseURL: URL, token: String, conversationId: String, workspaceRoot: String, expectedHostID: String? = nil, pinnedCertificateSHA256: String? = nil) async throws -> (workspaceRoot: String, isScratch: Bool) {
         try await withEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256) {
-            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: $0, conversationID: conversationId, workspaceRoot: workspaceRoot, requireResolvedNonEmpty: true, timeout: 30)
+            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: $0, conversationID: conversationId, workspaceRoot: workspaceRoot, expectedHostID: expectedHostID, requireResolvedNonEmpty: true, timeout: 30)
         }
     }
 

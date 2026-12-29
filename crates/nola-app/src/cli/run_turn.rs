@@ -160,10 +160,16 @@ pub(super) fn handle_run_subcommand(
             .ok_or("host request missing 'prompt' or 'message'")?;
         let session_id = req.str_non_empty(&["conversation_id", "session_id", "conversationId"]).map(str::to_owned).or_else(|| opts.session_id.clone());
         let resume = req.bool_any(&["resume"]).or_else(|| session_id.as_deref().and_then(|id| store.get_session(id).ok().flatten()).map(|_| true));
-        let connection_id = req.str_non_empty(&["connection_id", "connectionId"]).map(str::to_owned).or_else(|| {
-            req.str_any(&["model_profile_id"]).and_then(|pid| pid.strip_prefix("conn:"))
-                .and_then(|r| r.split(':').next()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
-        });
+        let mut connection_id = req.str_non_empty(&["connection_id", "connectionId"]).map(str::to_owned);
+        let mut model_id = req.str_non_empty(&["model_id", "model", "modelId"]).map(str::to_owned);
+        if let Some(pid) = req.str_non_empty(&["model_profile_id"]).filter(|p| p.starts_with("conn:") || p.starts_with("configured:conn:")) {
+            let (id, name) = crate::conversation_model::profile_route(store, pid).ok_or("model_not_configured")?;
+            if connection_id.as_ref().is_some_and(|c| c != &id) || model_id.as_ref().is_some_and(|m| m != &name) {
+                return Err("model_not_configured".into());
+            }
+            connection_id = Some(id);
+            model_id = Some(name);
+        }
         let mc = req.val_any(&["model_capabilities", "modelCapabilities"]);
         let overrides = HostRunOverrides {
             session_id, resume, connection_id,
@@ -173,7 +179,7 @@ pub(super) fn handle_run_subcommand(
             queued_user_command_id: req["queued_user_command_id"].as_str().map(str::to_owned),
             user_message_id: req.str_non_empty(&["user_message_id"]).map(str::to_owned),
             assistant_message_id: req.str_non_empty(&["assistant_message_id"]).map(str::to_owned),
-            model_id: req.str_non_empty(&["model_id", "model", "modelId"]).map(str::to_owned),
+            model_id,
             endpoint: req.str_non_empty(&["endpoint", "base_url", "baseURL"]).map(str::to_owned),
             api_key: req.str_any(&["api_key", "apiKey", "credential"]).map(str::to_owned),
             protocol: req.str_any(&["model_protocol", "modelProtocol", "protocol", "wire_protocol", "wireProtocol"]).map(str::to_owned),
@@ -316,17 +322,6 @@ pub(super) fn execute_agent_turn(
     if is_external_backend_override {
         crate::turn_context::ensure_external_agent_allowed(&initial_turn_policy)?;
     }
-    let mut route = if is_external_backend_override {
-        crate::turn_context::external_backend_route(
-            overrides.as_ref().and_then(|o| o.execution_backend.clone()).unwrap_or_else(|| "external".into()),
-            overrides.as_ref().and_then(|o| o.execution_model.clone()).unwrap_or_default(),
-            overrides.as_ref().and_then(|o| o.reasoning_effort.clone()).or_else(|| opts.reasoning_effort.clone()),
-        )
-    } else {
-        resolve_route_with_overrides(&cfg, opts, overrides.as_ref())?
-    };
-    enrich_route_from_overrides_and_catalog(store, &cfg, opts, overrides.as_ref(), &mut route);
-
     let mut session_id = overrides.as_ref().and_then(|o| o.session_id.clone()).or_else(|| opts.session_id.clone());
     let mut resume = overrides.as_ref().and_then(|o| o.resume)
         .unwrap_or(opts.resume || opts.continue_last || opts.session_id.is_some());
@@ -347,6 +342,22 @@ pub(super) fn execute_agent_turn(
     }
     let _turn_permit = crate::continuity::TurnPermit::reserve(store, &effective_session_id)
         .map_err(|(_, message)| message)?;
+    let mut route = if is_external_backend_override {
+        crate::turn_context::external_backend_route(
+            overrides.as_ref().and_then(|o| o.execution_backend.clone()).unwrap_or_else(|| "external".into()),
+            overrides.as_ref().and_then(|o| o.execution_model.clone()).unwrap_or_default(),
+            overrides.as_ref().and_then(|o| o.reasoning_effort.clone()).or_else(|| opts.reasoning_effort.clone()),
+        )
+    } else {
+        resolve_route_with_overrides(&cfg, opts, overrides.as_ref(), Some((store, &effective_session_id)))
+            .map_err(|error| {
+                if error == "model_not_configured" && !opts.json_mode && !opts.host_request_stdin {
+                    TuiLocale::from_env_or_override(opts.lang.as_deref(), None).unavailable_model().into()
+                } else { error }
+            })?
+    };
+    enrich_route_from_overrides_and_catalog(store, &cfg, opts, overrides.as_ref(), &mut route);
+
     let queued_text = overrides.as_ref().and_then(|o| o.queued_user_command_id.as_deref())
         .map(|id| nola_modules::a2ui::queued_ui_action_text(store, &format!("agent_cmd_queue:{effective_session_id}"), id))
         .transpose()?;
@@ -606,7 +617,11 @@ pub(super) fn execute_agent_turn(
         .map_err(|e| e.to_string())?;
     let effective_prompt = input.render(prompt, attachment_reads.then_some(&mut ctx));
     let out_lock_ev = Arc::clone(&stdout_lock);
-    let res = engine.run_with_media(&ctx, &effective_prompt, input.media, run_cfg, |ev| {
+    let pin_new_model = !is_external_backend_override && (
+        opts.model.as_deref().is_some_and(|name| !name.trim().is_empty())
+        || opts.profile.as_deref().is_some_and(|name| PermissionProfile::parse(name).is_none())
+    );
+    let res = engine.run_with_model_selection(&ctx, &effective_prompt, input.media, run_cfg, None, pin_new_model, |ev| {
         if json_mode {
             if let Ok(line) = serde_json::to_string(&ev) {
                 let _g = out_lock_ev.lock().unwrap();
@@ -918,19 +933,21 @@ fn run_canonical_mac_host_turn(
 
     if !prompt.trim().is_empty() {
         let now = now_ms();
-        let mut sess = store.get_session(conv_id).ok().flatten().unwrap_or_else(|| nola_types::Session {
-            id: conv_id.to_string(),
-            title: prompt.trim().chars().take(60).collect(),
-            workspace_root: workspace.to_string_lossy().to_string(),
-            model_connection: None,
-            model_id: (!route_model.is_empty()).then(|| route_model.to_string()),
-            created_at_ms: now,
-            updated_at_ms: now,
-        });
-        sess.updated_at_ms = now;
-        let _ = store.upsert_session(&sess);
         let user_msg_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
-        let _ = store.append_event(conv_id, "chat_user", json!({"id": user_msg_id, "message_id": user_msg_id, "content": prompt}), 50_000);
+        store.with_write_tx(|tx| {
+            if tx.conversation_deleted(conv_id)? {
+                return Err(nola_store::StoreError::Other("conversation_deleted".into()));
+            }
+            if tx.get_session(conv_id)?.is_none() {
+                tx.upsert_session(&nola_types::Session {
+                    id: conv_id.to_string(), title: prompt.trim().chars().take(60).collect(),
+                    workspace_root: workspace.to_string_lossy().to_string(),
+                    model_connection: None, model_id: None, created_at_ms: now, updated_at_ms: now,
+                })?;
+            }
+            // append_event already touches the session inside this transaction.
+            tx.append_event(conv_id, "chat_user", json!({"id": user_msg_id, "message_id": user_msg_id, "content": prompt}), 50_000)
+        }).map_err(|e| e.to_string())?;
     }
     let effective_prompt = input.render(prompt, attachment_reads.then_some(ctx));
     let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
@@ -1108,10 +1125,6 @@ fn run_canonical_mac_host_turn(
                 }
                 crate::turn_context::apply_reply_attribution_fields(&mut payload, effective_attribution_model, false, turn_execution_backend, None, None);
                 store.append_event(conv_id, "chat_assistant", payload, 50_000).map_err(|e| e.to_string())?;
-                if let Ok(Some(mut sess)) = store.get_session(conv_id) {
-                    sess.updated_at_ms = now_ms();
-                    let _ = store.upsert_session(&sess);
-                }
             }
             emit_line(&json!({"type": "assistant_journal_committed_v1", "session_id": conv_id, "source_host_id": source_host_id, "through": finished_journal.latest_cursor}));
             let seq = emit_trace(if was_cancelled { "run.cancelled" } else if incomplete { "run.incomplete" } else { "run.completed" }, status, None, json!({}));
@@ -1251,20 +1264,62 @@ pub(super) fn format_user_facing_run_error(raw: &str, endpoint: &str) -> String 
 
 pub(super) fn resolve_route_with_overrides(
     cfg: &AppliedConfig, opts: &CliOptions, overrides: Option<&HostRunOverrides>,
+    conversation: Option<(&Store, &str)>,
 ) -> Result<ModelRouteConfig, String> {
-    let profile = opts.profile.as_deref().filter(|n| PermissionProfile::parse(n).is_none()).and_then(|name| {
-        cfg.connection(name).or_else(|| {
-            cfg.connection_extras.iter().find(|(_, ex)| ex.name.as_deref() == Some(name)).and_then(|(id, _)| cfg.connection(id))
-        })
-    });
-    let connection = overrides.and_then(|o| o.connection_id.as_deref()).filter(|v| !v.trim().is_empty()).or_else(|| profile.map(|c| c.id.as_str()));
+    let mut connection = overrides.and_then(|o| o.connection_id.as_deref()).filter(|v| !v.trim().is_empty());
+    if let Some(name) = opts.profile.as_deref().filter(|n| PermissionProfile::parse(n).is_none()) {
+        let profile = if let Some(c) = cfg.connection(name) { c } else {
+            let mut matches = cfg.connection_extras.iter().filter(|(_, ex)| ex.name.as_deref() == Some(name))
+                .filter_map(|(id, _)| cfg.connection(id));
+            let c = matches.next().ok_or("model_not_configured")?;
+            if matches.next().is_some() { return Err("model_not_configured".into()); }
+            c
+        };
+        if connection.is_some_and(|id| id != profile.id) { return Err("model_not_configured".into()); }
+        connection = Some(profile.id.as_str());
+    }
     let model = overrides.and_then(|o| o.model_id.as_deref()).or(opts.model.as_deref()).map(str::trim).filter(|m| !m.is_empty());
     let endpoint = overrides.and_then(|o| o.endpoint.as_deref()).or(opts.endpoint.as_deref()).map(str::trim).filter(|ep| !ep.is_empty());
-    let mut route = match (endpoint, model) {
-        (Some(ep), Some(name)) => cfg.endpoint_route(ep, name, connection),
-        (Some(ep), None) => cfg.endpoint_route(ep, &cfg.selected_route(connection, None)?.model, connection),
-        (None, _) => cfg.selected_route(connection, model)?,
+    // A qualified name is still a binding when an endpoint override is supplied.
+    let qualified = match (conversation, model) {
+        (Some((store, _)), Some(name)) if endpoint.is_some() && name.contains(':') =>
+            crate::config::explicit_model(store, cfg, name)?,
+        _ => None,
     };
+    let model = if let Some((id, name)) = &qualified {
+        if connection.is_some_and(|other| other != id) { return Err("model_not_configured".into()); }
+        connection = Some(id.as_str());
+        Some(name.as_str())
+    } else { model };
+    let mut route = match (endpoint, model, conversation) {
+        // A native endpoint with its own credential is independent of accounts
+        // that happen to use the same URL. Do not inherit their keys or headers.
+        (Some(ep), Some(name), _) if connection.is_none()
+            && overrides.and_then(|o| o.api_key.as_deref()).is_some_and(|k| !k.is_empty()) =>
+        {
+            crate::config::ConnectionConfig { id: "host".into(), endpoint: ep.into(), ..Default::default() }
+                .declared_route(name, cfg.network_policy.as_deref() != Some("deny"))
+        }
+        (Some(ep), Some(name), _) => cfg.endpoint_route(ep, name, connection)?,
+        (Some(ep), None, _) => cfg.endpoint_route(ep, &cfg.selected_route(connection, None)?.model, connection)?,
+        (None, _, Some((store, id))) if connection.is_none() => {
+            let session = store.get_session(id).map_err(|e| e.to_string())?;
+            let current = crate::conversation_model::stored_route(store, cfg, session.as_ref());
+            match model {
+                None => current?,
+                Some(name) if session.as_ref().is_some_and(|s| s.model_id.as_deref() == Some(name)
+                    || current.as_ref().is_ok_and(|r| r.model == name)) => current?,
+                Some(name) => crate::config::explicit_route(store, cfg, name)?,
+            }
+        }
+        (None, _, _) => cfg.selected_route(connection, model)?,
+    };
+    if let Some((store, _)) = conversation {
+        if let Some(id) = connection.filter(|id| cfg.connection(id).is_none()) {
+            if crate::config::removed_connection(store, id)? { return Err("model_not_configured".into()); }
+        }
+        crate::config::check_model_binding(store, &route.connection_id, &route.endpoint, &route.model)?;
+    }
     if let Some(key) = overrides.and_then(|o| o.api_key.as_ref()) { route.api_key.clone_from(key); }
     if let Some(protocol) = overrides.and_then(|o| o.protocol.as_deref()).and_then(ModelProtocol::parse) { route.protocol = protocol; }
     if let Some(effort) = overrides.and_then(|o| o.reasoning_effort.as_deref()).or(opts.reasoning_effort.as_deref()).filter(|v| !v.trim().is_empty()) {

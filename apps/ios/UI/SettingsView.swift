@@ -1228,11 +1228,11 @@ struct IOSBotSettingsEditorSheet: View {
     @State private var discardConflict = false
     @State private var discardChanges = false
     @State private var availableModels: [ModelInfo] = []
-    @State private var modelsLoaded = false
+    @State private var savedModelMissing = false
     @State private var loadFailed = false
     @State private var loaded = false
     @State private var activeDocTab: DocTab = .soul
-    @State private var loading = false
+    @State private var editorRevision = 0
     @State private var saving = false
     @State private var confirmsDelete = false
     @State private var error: String?
@@ -1276,7 +1276,7 @@ struct IOSBotSettingsEditorSheet: View {
                     } description: {
                         Text(error ?? "")
                     } actions: {
-                        Button(String(localized: "Retry")) { Task { await loadEditor() } }
+                        Button(String(localized: "Retry")) { editorRevision &+= 1 }
                     }
                     .background(NolaPageBackground())
                 } else if !loaded {
@@ -1347,8 +1347,8 @@ struct IOSBotSettingsEditorSheet: View {
                     if !Task.isCancelled { self.error = error.localizedDescription }
                 }
             }
-            .task { if !loaded { await loadEditor() } }
-            .onCoreChange([.models]) { if loaded { Task { try? await loadModels() } } }
+            .task(id: editorRevision) { await loadEditor() }
+            .onCoreChange([.models, .agents]) { editorRevision &+= 1 }
             .sheet(isPresented: Binding(
                 get: { conflict != nil }, set: { if !$0 { conflict = nil } }
             )) {
@@ -1520,7 +1520,7 @@ struct IOSBotSettingsEditorSheet: View {
                     Text(model.name).tag(model.id)
                 }
             }
-            if modelsLoaded, !modelOverride.isEmpty, !availableModels.contains(where: { $0.id == modelOverride }) {
+            if modelMissing {
                 Label(botCopy("missingModel"), systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(DesignTokens.dangerColor)
@@ -1575,31 +1575,24 @@ struct IOSBotSettingsEditorSheet: View {
     }
 
     private func loadEditor() async {
-        guard !loading else { return }
-        loading = true
-        loadFailed = false
-        error = nil
-        defer { loading = false }
-        let runtime = container.applicationRuntime
+        if !loaded {
+            loadFailed = false
+            error = nil
+        }
         do {
             if let botID {
-                let detail: IOSBotDetailEnvelope = try await runtime.executeQueryAsync(IOSBotGetCommand(bot_id: botID))
+                let detail: IOSBotDetailEnvelope = try await container.applicationRuntime.executeQueryAsync(IOSBotGetCommand(bot_id: botID))
                 guard !Task.isCancelled else { return }
-                settingsRevision = detail.bot.updated_at_ms
-                enabled = detail.bot.enabled ?? true
-                name = detail.bot.name
-                description = detail.bot.description
-                color = detail.bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
-                avatarImage = detail.bot.avatar_image
-                modelOverride = detail.bot.model_override ?? ""
-                reasoningEffort = detail.bot.reasoning_effort ?? ""
-                permissionProfile = detail.bot.permission_profile ?? ""
-                capabilities = detail.bot.capabilities ?? AppleBotCapabilities()
-                tagsText = (detail.bot.tags ?? []).joined(separator: ", ")
-                docs = detail.docs
-                originalDocs = detail.docs
+                // Recheck after the read. Edits made in flight keep their original
+                // revision so Core can still detect a conflict on save.
+                if !hasChanges, !saving, !loadingPhoto, pendingCropImage == nil, conflict == nil {
+                    apply(detail)
+                } else if detail.bot.model_override == originalSettings?.model_override {
+                    savedModelMissing = detail.bot.model_missing == true
+                }
+            } else if !loaded {
+                originalSettings = settings
             }
-            originalSettings = settings
             loaded = true
             // Keep identity and documents available when the model catalog is slow or unavailable.
             try await loadModels()
@@ -1610,12 +1603,36 @@ struct IOSBotSettingsEditorSheet: View {
         }
     }
 
+    private func apply(_ detail: IOSBotDetailEnvelope) {
+        let bot = detail.bot
+        settingsRevision = bot.updated_at_ms
+        enabled = bot.enabled ?? true
+        name = bot.name
+        description = bot.description
+        color = bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
+        avatarImage = bot.avatar_image
+        modelOverride = bot.model_override ?? ""
+        savedModelMissing = bot.model_missing == true
+        reasoningEffort = bot.reasoning_effort ?? ""
+        permissionProfile = bot.permission_profile ?? ""
+        capabilities = bot.capabilities ?? AppleBotCapabilities()
+        tagsText = (bot.tags ?? []).joined(separator: ", ")
+        docs = detail.docs
+        originalDocs = detail.docs
+        originalSettings = settings
+    }
+
+    private var modelMissing: Bool {
+        guard !modelOverride.isEmpty else { return false }
+        if modelOverride == originalSettings?.model_override { return savedModelMissing }
+        return !availableModels.contains { $0.id == modelOverride }
+    }
+
     private func loadModels() async throws {
         let models = try await container.applicationRuntime.listModelProfilesAsync()
             .compactMap(ModelSelectionManager.modelInfo(from:)).filter { !$0.isWebBackend }
         guard !Task.isCancelled else { return }
         availableModels = models
-        modelsLoaded = true
     }
 
     private func resolveConflict(keepDraft: Bool) {

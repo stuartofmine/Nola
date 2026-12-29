@@ -56,6 +56,9 @@ struct IOSMainTabs: View {
             }
         }
         .environmentObject(container)
+        // All tabs and presented sheets share this catalog, including while
+        // the data sources page isn't mounted.
+        .onCoreChange([.dataSources]) { container.urlFetcher?.reloadCanonicalSources() }
         .tint(DesignTokens.actionColor)
         .toggleStyle(NolaSwitchToggleStyle())
         .background(DesignTokens.backgroundColor.ignoresSafeArea())

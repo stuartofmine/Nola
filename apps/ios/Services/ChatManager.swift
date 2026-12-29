@@ -6,6 +6,22 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+nonisolated struct IOSChatModelChanged: LocalizedError {
+    var errorDescription: String? { String(localized: "Model route changed") }
+}
+
+nonisolated extension ModelInfo {
+    func requireSameChatTarget(_ current: ModelInfo?) throws {
+        guard let current, isWebBackend == current.isWebBackend else { throw IOSChatModelChanged() }
+        if isWebBackend {
+            guard baseURL == current.baseURL, tlsCertificateSHA256 == current.tlsCertificateSHA256 else { throw IOSChatModelChanged() }
+        } else if id != current.id || isLocal != current.isLocal || baseURL != current.baseURL
+            || effectiveUpstreamModelId != current.effectiveUpstreamModelId || cloudCredential != current.cloudCredential {
+            throw IOSChatModelChanged()
+        }
+    }
+}
+
 @MainActor final class SendConversationTurnUseCase {
     struct Prepared {
         let conversationID: UUID
@@ -13,6 +29,7 @@ import UniformTypeIdentifiers
         let execution: ChatManager
         let draft: ConversationComposerDraftStore.Submission
         let configurationRevision: Int64?
+        let expectedModel: ModelInfo
     }
     struct Input {
         let prompt: String
@@ -33,7 +50,7 @@ import UniformTypeIdentifiers
     private var runs: [UUID: (identity: UUID, runID: String, task: Task<Void, Never>)] = [:]
     init(workspace: ChatManager) { self.workspace = workspace }
 
-    func prepare(initialParameters: ModelParameters?, drafts: inout ConversationComposerDraftStore) throws -> Prepared {
+    func prepare(initialParameters: ModelParameters?, drafts: inout ConversationComposerDraftStore, expectedModel: ModelInfo) throws -> Prepared {
         try workspace.reconcileCommittedDraftSubmissions()
         try drafts.validateForSubmission()
         switch (workspace.currentConversationId, drafts.selected) {
@@ -42,11 +59,13 @@ import UniformTypeIdentifiers
         default:
             throw IOSApplicationRuntimeError.rejected("Conversation selection changed. Your original draft is retained; reopen its conversation before sending.")
         }
+        if workspace.currentConversationId == nil { try expectedModel.requireSameChatTarget(workspace.selectedModelInfo) }
         guard let conversationID = workspace.currentConversationId ??
                 workspace.startConversation(initialParameters: initialParameters, selectOnCreate: false) else {
             throw IOSApplicationRuntimeError.rejected(String(localized: "chat.history.create_failed"))
         }
         let configuration = try workspace.conversationForSubmission(conversationID)
+        try expectedModel.requireSameChatTarget(configuration.selectedModelInfo)
         guard runs[conversationID] == nil,
               let execution = workspace.executionForConversation(conversationID, prepareForSubmission: true),
               execution.canBeginNewMessage else { throw DeviceAgentCoordinatorError.alreadyRunning }
@@ -57,7 +76,8 @@ import UniformTypeIdentifiers
         execution.prepareAgentTrace(conversationId: conversationID, canonicalAssistantMessageID: identity.assistantMessageID)
         execution.thinking = ""; execution.thinkingFinished = false; execution.currentResponse = ""
         execution.hostToolEvents = []; execution.sourceReferences = []
-        return Prepared(conversationID: conversationID, identity: identity, execution: execution, draft: submittedDraft, configurationRevision: configurationRevision)
+        return Prepared(conversationID: conversationID, identity: identity, execution: execution, draft: submittedDraft,
+                        configurationRevision: configurationRevision, expectedModel: expectedModel)
     }
 
     func submittedRunID(for conversationID: UUID) -> String? { runs[conversationID]?.runID }
@@ -92,6 +112,7 @@ import UniformTypeIdentifiers
             let result: Result<String, Error>
             do {
                 let current = try workspace.conversationForSubmission(owner)
+                try prepared.expectedModel.requireSameChatTarget(current.selectedModelInfo)
                 guard current.configurationRevision == prepared.configurationRevision else {
                     throw IOSConversationPermissionError()
                 }
@@ -102,6 +123,7 @@ import UniformTypeIdentifiers
                     selectedExperts: input.selectedExperts, expertMentions: input.expertMentions,
                     expertSelectionSourceEpoch: input.expertSelectionSourceEpoch,
                     queuedMessageID: input.queuedMessageID,
+                    expectedModel: prepared.expectedModel,
                     onConfirmedCompletion: { completedNormally = true }
                 ))
             } catch {

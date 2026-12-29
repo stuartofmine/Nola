@@ -156,6 +156,10 @@
 /* MLX / 本地推理 */
 "model.downloaded.status" = "%1$@ 已下载";
 "model.not_downloaded" = "未下载 - 请在模型管理中下载";
+"model.parameters.changed_elsewhere" = "设置已在别处更改。你输入的内容还在，刷新前请先复制需要保留的部分。";
+"model.parameters.output_below_context" = "输出上限（%1$@）必须小于上下文窗口（%2$@）。请降低输出上限或增大上下文窗口。";
+"model.parameters.responses_unsupported" = "使用 Responses 时，请在模型设置中清空 Seed 和停止词，并将存在惩罚、频率惩罚设为 0。";
+"model.parameters.anthropic_unsupported" = "使用 Anthropic 时，请在模型设置中清空 Seed，并将存在惩罚、频率惩罚设为 0。";
 "model.parameters.context" = "上下文长度";
 "model.parameters.sampling" = "采样参数";
 "model.parameters.max_length" = "最大长度";
@@ -889,7 +893,7 @@
 "model.parameters.response_style.hint" = "系统提示只会注入当前选择的语言风格 prompt。新对话中也可临时切换。";
 "model.parameters.seed.optional" = "Seed（可选）";
 "model.parameters.stop_sequences" = "停止词，每行一个";
-"model.parameters.stop_sequences.hint" = "停止词最多会取前 8 个；Seed 留空表示不固定随机种子。";
+"model.parameters.stop_sequences.hint" = "仅当模型和协议支持时才填写 Seed 或停止词，否则请留空。";
 "scheduled.runs.path.server" = "服务器";
 "scheduled.runs.path.local" = "本地";
 "scheduled.run_detail.status.trigger" = "触发方式";
@@ -2050,7 +2054,7 @@
 "Response stopped" = "响应已停止";
 "Model request failed" = "模型请求失败";
 "Request restarted" = "请求已重新开始";
-"Model route changed" = "模型调用路线已变更";
+"Model route changed" = "模型或账户已更改。请确认当前选择后重试。";
 "Model request recorded" = "已记录模型请求";
 
 "prompt.templates.error.missing" = "所选模板不可用，请选择可用的模板。";
@@ -3112,10 +3116,10 @@
 "context.field.memory_record" = "记忆条目";
 "context.field.skill_named" = "技能：%@";
 "context.field.document_named" = "文档：%@";
-"context.suggestion.near_limit.title" = "上下文即将触顶";
-"context.suggestion.near_limit.detail" = "当前约 %d/%d tokens。建议先 compact，再继续长链路推理。";
-"context.suggestion.high_watermark.title" = "上下文已进入高水位";
-"context.suggestion.high_watermark.detail" = "当前约 %d/%d tokens。建议提前 compact，避免后续请求触发截断。";
+"context.suggestion.near_limit.title" = "上下文接近上限";
+"context.suggestion.near_limit.detail" = "已使用约 %d/%d 个 token。建议先压缩上下文，再继续对话。";
+"context.suggestion.high_watermark.title" = "上下文用量较高";
+"context.suggestion.high_watermark.detail" = "已使用约 %d/%d 个 token。提前压缩上下文可避免后续消息被截断。";
 "context.suggestion.active_messages.title" = "对话消息占用偏高";
 "context.suggestion.active_messages.detail" = "活跃消息占上下文约 %d%%（%d 条），可折叠较早轮次。";
 "context.suggestion.session_memory.title" = "会话记忆过长";
@@ -3133,7 +3137,7 @@
 "context.suggestion.archived_messages.title" = "历史消息已折叠";
 "context.suggestion.archived_messages.detail" = "已有 %d 条较早消息从模型上下文移除，但仍保留在本地历史。";
 "context.suggestion.healthy.title" = "当前上下文状态良好";
-"context.suggestion.healthy.detail" = "暂不需要 compact，可继续当前工作流。";
+"context.suggestion.healthy.detail" = "暂时无需压缩，可以继续对话。";
 "context.search.source.compact_snapshot" = "Compact 原始快照";
 "context.search.source.archived_message" = "已折叠消息";
 "llm.error.invalid_json_output" = "LLM 返回内容无法解码为预期 JSON（示例前缀：%@）";

@@ -95,13 +95,12 @@ struct IOSModelSetupForm: View {
                 }
             } label: {
                 HStack(spacing: 10) {
-                    Text("model.setup.step_provider").font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 4)
                     if presets.isEmpty {
                         ProgressView().controlSize(.small)
                     } else {
                         Text(selectedPreset?.title ?? String(localized: "model.setup.preset.custom"))
-                            .multilineTextAlignment(.trailing)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
                         Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold))
                     }
                 }
@@ -112,6 +111,8 @@ struct IOSModelSetupForm: View {
                 .contentShape(Rectangle())
             }
             .disabled(presets.isEmpty || busy || draft.savedModel != nil)
+            .accessibilityLabel(Text("model.setup.step_provider"))
+            .accessibilityValue(Text(selectedPreset?.title ?? String(localized: "model.setup.preset.custom")))
             .accessibilityIdentifier("model.setup.provider")
         }
     }
@@ -139,10 +140,9 @@ struct IOSModelSetupForm: View {
     private func applyPreset(_ preset: AppleModelProviderPreset) {
         error = nil
         let previous = selectedPreset
-        if preset.isCustom && previous == nil {
-            focusedField = .endpoint
-            return
-        }
+        // Keep the whole form scrollable while the user reviews a preset.
+        focusedField = nil
+        if preset.isCustom && previous == nil { return }
         if previous?.id != preset.id {
             let useDefaultName = draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || previous?.defaultName == draft.name
             if draft.endpoint == preset.endpoint && draft.wire != preset.wire { clearSuggestedModel() }
@@ -150,7 +150,6 @@ struct IOSModelSetupForm: View {
             draft.wire = preset.wire
             if useDefaultName { draft.name = preset.defaultName }
         }
-        focusedField = preset.isCustom ? .endpoint : preset.requiresAPIKey ? .key : .model
     }
 
     private func stepHeader(_ number: Int, title: String) -> some View {
@@ -167,7 +166,7 @@ struct IOSModelSetupForm: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             stepHeader(1, title: String(localized: "model.setup.step_provider"))
             providerPicker
             field(NSLocalizedString("model.connections.name", comment: "Connection name"), focused: focusedField == .name) {
@@ -186,7 +185,7 @@ struct IOSModelSetupForm: View {
                     .accessibilityIdentifier("model.setup.endpoint")
             }
             stepHeader(2, title: NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"))
-            field(NSLocalizedString("model.setup.api_key", value: "API key", comment: "API key"), focused: focusedField == .key) {
+            field(focused: focusedField == .key) {
                 HStack(spacing: 8) {
                     if showSecret {
                         TextField("model.setup.api_key", text: $draft.secret, prompt: .nolaFieldPrompt(keyHint))
@@ -410,9 +409,9 @@ struct IOSModelSetupForm: View {
         .onDisappear { cancelDiscovery() }
     }
 
-    private func field<Content: View>(_ title: String, focused: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+    private func field<Content: View>(_ title: String? = nil, focused: Bool = false, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+            if let title { Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.primary) }
             content().disabled(busy || draft.savedModel != nil).padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 44)
                 .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor,
                     border: focused ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),

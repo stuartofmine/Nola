@@ -11,6 +11,10 @@ private func macExtensionsText(_ key: String, _ fallback: String) -> String {
     return keyed != key ? keyed : Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil)
 }
 
+private func macExtensionAccessTitle(_ editable: Bool) -> String {
+    editable ? macExtensionsText("mac.extensions.detail.editable", "Editable") : macExtensionsText("mac.extensions.detail.read_only", "Read Only")
+}
+
 private func macMCPStateText(_ state: MacMCPCapabilitySummary.State) -> String {
     switch state {
     case .configured: macExtensionsText("mac.extensions.mcp.configured", "Configured")
@@ -750,6 +754,13 @@ private struct MacExtensionGalleryCard: View {
     let action: () -> Void
     @State private var isHovering = false
 
+    private var sourceTitle: String {
+        guard item.kind == .skill, item.source == .builtIn else { return item.source.title }
+        return "\(item.source.title) · \(macExtensionAccessTitle(item.isLocallyEditable))"
+    }
+
+    private var accessibleTitle: String { "\(item.title), \(sourceTitle)" }
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Button(action: action) {
@@ -775,7 +786,7 @@ private struct MacExtensionGalleryCard: View {
                     }
 
                     HStack {
-                        Label(item.source.title, systemImage: sourceSymbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        Label(sourceTitle, systemImage: sourceSymbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         if onEnabledChange == nil {
                             MacStatusBadge(
@@ -793,7 +804,7 @@ private struct MacExtensionGalleryCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(item.title), \(item.source.title)")
+            .accessibilityLabel(accessibleTitle)
             .accessibilityHint(macExtensionsText("mac.extensions.action.open_details", "Open details"))
             .accessibilityIdentifier("mac.extensions.details.\(item.id)")
             if item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:") {
@@ -802,7 +813,7 @@ private struct MacExtensionGalleryCard: View {
                 Toggle(macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
                        isOn: Binding(get: { item.isEnabled }, set: onEnabledChange))
                     .toggleStyle(.macSwitchControl)
-                    .accessibilityLabel(item.title)
+                    .accessibilityLabel(accessibleTitle)
                     .accessibilityIdentifier("mac.extensions.toggle.\(item.id)")
                     .padding(.trailing, 16).padding(.bottom, 14)
             }
@@ -1177,7 +1188,7 @@ private struct MacExtensionDetail: View {
                 Spacer()
                 if let document {
                     MacStatusBadge(
-                        title: document.isEditable ? macExtensionsText("mac.extensions.detail.editable", "Editable") : macExtensionsText("mac.extensions.detail.read_only", "Read Only"),
+                        title: macExtensionAccessTitle(document.isEditable),
                         tint: document.isEditable ? detailTint : Color.secondary, symbol: document.isEditable ? "pencil.line" : "lock.fill")
                 }
             }.padding(.horizontal, 22).padding(.vertical, 15)

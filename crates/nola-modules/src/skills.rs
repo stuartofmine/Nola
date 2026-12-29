@@ -70,11 +70,17 @@ pub fn builtin_skills() -> Vec<SkillDescriptor> {
 pub fn localized_skill_text(record: &Value) -> Option<Value> {
     static SUMMARIES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
         serde_json::from_str(include_str!("skills/builtin_summaries.json")).expect("built-in skill summaries"));
+    static TITLES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
+        serde_json::from_str(include_str!("skills/builtin_titles.json")).expect("built-in skill titles"));
     // An app that ships its own Skills supplies their translations with them.
     let Some(key) = builtin_key(record) else { return record.get("localized").filter(|text| text.is_object()).cloned() };
     let original = builtin_skills().into_iter().find(|skill| skill.name == key)?;
     let summary = SUMMARIES.get(key).filter(|_| record["summary"] == original.description)?;
-    Some(json!({"summary": summary}))
+    let mut text = json!({"summary": summary});
+    if record["display_name"] == key {
+        text["display_name"] = TITLES.get(key)?.clone();
+    }
+    Some(text)
 }
 
 pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
@@ -95,7 +101,10 @@ pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
             "writing-polish" | "meeting-summary" => "communication",
             _ => "general",
         };
+        // Bundled entries have no persisted timestamps until their first edit.
+        // Reads must return the same snapshot, independent of the wall clock.
         combined.push(json!({
+            "created_at_ms": 0, "updated_at_ms": 0,
             "id": stable_id, "source": "built_in", "display_name": builtin.name, "summary": builtin.description,
             "category": category, "instructions_ref": builtin.path, "instructions_text": builtin.body,
             "required_tools": [], "default_mode": "inline", "version": "1.0.0",

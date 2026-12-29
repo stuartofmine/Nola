@@ -454,7 +454,10 @@ class WebAgentProvider @Inject constructor(
     suspend fun listWorkspaceDirectories(path: String? = null, configuration: Config? = config): HostWorkspaceDirectoryListing =
         withConfig(configuration) { webHostApi.listWorkspaceDirectories(it.hostBaseUrl, it.token, path, it.pinnedCertificateSha256) }
     suspend fun updateConversationWorkspace(conversationId: String, workspaceRoot: String, configuration: Config? = config): Pair<String, Boolean> =
-        withConfig(configuration) { webHostApi.updateConversationWorkspace(it.hostBaseUrl, it.token, conversationId, workspaceRoot, it.pinnedCertificateSha256) }
+        withConfig(configuration) {
+            webHostApi.updateConversationWorkspace(it.hostBaseUrl, it.token, conversationId, workspaceRoot,
+                it.pinnedCertificateSha256, expectedHostId = it.expectedHostId)
+        }
     internal suspend fun workerAccess(config: Config): List<WorkerAccess> =
         webHostApi.workerAccess(config.hostBaseUrl, config.token, config.pinnedCertificateSha256)
 

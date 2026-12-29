@@ -7,6 +7,7 @@ use nola_engine::bot_context::BotPrompt;
 use nola_modules::bots::{self, BotRecord};
 use nola_store::{Store, StoreError};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 
 /// Metadata wins even if the referenced Bot has been deleted. Retain the
 /// published object-valued settings fallback for existing conversations.
@@ -165,25 +166,45 @@ impl BotIdentity {
     }
 }
 
+// Control writes keep the explicit choice in session metadata. The saved
+// settings may still contain the Bot's backend from conversation creation.
+fn explicit_backend(meta: &Value) -> Option<&str> {
+    if meta.bool_any(&["executionBackendExplicit", "execution_backend_explicit"]) != Some(true) {
+        return None;
+    }
+    meta.str_non_empty(&["execution_backend", "executionBackend"])
+}
+
 /// Lives only for this directory request. Cache the current local identity,
 /// never the per-conversation fallback or a paired Host's display snapshot.
 #[derive(Default)]
 pub(crate) struct DirectoryBots(std::collections::HashMap<String, Option<BotIdentity>>);
 
 impl DirectoryBots {
+    fn get(&mut self, store: &Store, id: &str) -> Option<&BotIdentity> {
+        self.0.entry(id.to_owned()).or_insert_with(|| bots::get_bot(store, id).map(BotIdentity::from_record)).as_ref()
+    }
+
+    pub fn header(&mut self, store: &Store, meta: &Value) -> Cow<'_, BotIdentity> {
+        let Some(id) = bots::metadata_bot_id(meta) else { return Cow::Owned(BotIdentity::default()) };
+        match self.get(store, id) {
+            Some(bot) => Cow::Borrowed(bot),
+            None => Cow::Owned(BotIdentity::resolve_with(meta, &Value::Null, |_| None)),
+        }
+    }
+
     pub fn settings(&mut self, store: &Store, meta: &Value, raw: Option<String>) -> Option<String> {
         if matches!(raw.as_deref(), None | Some("{}")) && bots::metadata_bot_id(meta).is_none() {
             return raw;
         }
-        merge_settings(raw, |fields| BotIdentity::resolve_with(meta, fields, |id| {
-            self.0.entry(id.to_owned())
-                .or_insert_with(|| bots::get_bot(store, id).map(BotIdentity::from_record)).clone()
-        }))
+        merge_settings(raw, explicit_backend(meta), |fields| {
+            BotIdentity::resolve_with(meta, fields, |id| self.get(store, id).cloned())
+        })
     }
 }
 
 pub(crate) fn live_settings(store: &Store, meta: &Value, raw: Option<String>) -> Option<String> {
-    merge_settings(raw, |fields| BotIdentity::resolve(store, meta, fields))
+    merge_settings(raw, explicit_backend(meta), |fields| BotIdentity::resolve(store, meta, fields))
 }
 
 /// Use the already projected header so a concurrent edit cannot produce a
@@ -193,7 +214,11 @@ pub(crate) fn settings_from_header(
     header: &Value,
     raw: Option<String>,
 ) -> Option<String> {
-    merge_settings(raw, |fields| {
+    // The header already resolved the session override. Its display fallback
+    // must not turn an absent backend into an explicit selection.
+    let backend = header.str_non_empty(&["executionBackend"])
+        .filter(|&id| id != "nola-v2" && bots::metadata_bot_id(header).is_some());
+    merge_settings(raw, backend, |fields| {
         if let Some(id) = bots::metadata_bot_id(header) {
             BotIdentity {
                 id: Some(id.to_owned()),
@@ -214,6 +239,7 @@ pub(crate) fn settings_from_header(
 
 fn merge_settings(
     raw: Option<String>,
+    backend: Option<&str>,
     resolve: impl FnOnce(&Value) -> BotIdentity,
 ) -> Option<String> {
     let Ok(mut fields @ Value::Object(_)) = serde_json::from_str(raw.as_deref().unwrap_or("{}"))
@@ -258,7 +284,10 @@ fn merge_settings(
         .or_else(|| map.get("model_explicit"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !explicit_conv_backend {
+    if let Some(id) = backend.filter(|&id| Some(id) != identity.execution_backend.as_deref()) {
+        map.remove("execution_backend");
+        map.insert("executionBackend".to_owned(), json!(id));
+    } else if !explicit_conv_backend {
         if let Some(s) = identity.execution_backend {
             let is_external = crate::execution_backends::is_external_backend(Some(s.as_str()));
             map.insert("executionBackend".to_owned(), Value::String(s.clone()));

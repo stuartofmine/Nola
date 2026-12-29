@@ -633,11 +633,12 @@ struct IOSInformationView: View {
     private var dataSourcesHeroCard: some View {
         let totalConnected = summary.connectedSourceCount
         let displayedSources = Array(sources.prefix(4))
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 0) {
             Button { activeRequest = nil; path.append(.sources) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "display")
-                        .font(.subheadline)
+                HStack(spacing: 10) {
+                    Image("nola-link").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 18, height: 18)
+                        .frame(width: 24)
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .accessibilityHidden(true)
                     Text(IOSHubL10n.sourcesAndConnections)
@@ -650,7 +651,7 @@ struct IOSInformationView: View {
                             .foregroundStyle(DesignTokens.secondaryContentColor)
                     }
                     Image(systemName: "chevron.forward")
-                        .font(.footnote.weight(.semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.mutedContentColor)
                         .accessibilityHidden(true)
                 }
@@ -660,13 +661,13 @@ struct IOSInformationView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("information.sources")
 
-            // Paired Host Row
+            Divider().padding(.leading, 34)
             Button {
                 activeRequest = nil
                 NotificationCenter.default.post(name: .nolaOpenModelTab, object: IOSModelSetupSection.host,
                                                 userInfo: ["connectionsTab": true])
             } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Image(systemName: "desktopcomputer")
                         .font(.system(size: 17, weight: .regular))
                         .foregroundStyle(DesignTokens.secondaryContentColor)
@@ -684,41 +685,35 @@ struct IOSInformationView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(DesignTokens.mutedContentColor)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(IOSHubPalette.nestedFill(colorScheme))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(IOSHubPalette.nestedBorder(colorScheme), lineWidth: 0.6)
-                )
+                .padding(.vertical, 11)
                 .contentShape(Rectangle())
             }
             .buttonStyle(NolaPressableButtonStyle())
             .accessibilityIdentifier("information.host")
 
-            // Compact Single-line Data Source Rows
+            Divider().padding(.leading, 34)
             VStack(spacing: 0) {
                 if displayedSources.isEmpty {
                     Button { activeRequest = nil; path.append(.sources) } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: "plus.circle")
+                            Image("nola-plus").renderingMode(.template).resizable().scaledToFit()
+                                .frame(width: 18, height: 18)
+                                .frame(width: 24)
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
                                 .accessibilityHidden(true)
                             Text(IOSHubL10n.addDataSource)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(DesignTokens.contentColor)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(DesignTokens.mutedContentColor)
                         }
-                        .padding(.horizontal, 14)
                         .frame(minHeight: 46)
                         .contentShape(Rectangle())
                     }
@@ -730,6 +725,7 @@ struct IOSInformationView: View {
                                 Circle()
                                     .fill(sourceDotColor(for: source))
                                     .frame(width: 7, height: 7)
+                                    .frame(width: 24)
                                 Text(source.name)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(DesignTokens.contentColor)
@@ -739,11 +735,10 @@ struct IOSInformationView: View {
                                     .font(.caption.weight(source.needsAttention ? .medium : .regular))
                                     .foregroundStyle(source.needsAttention ? IOSHubPalette.amberText(colorScheme) : DesignTokens.secondaryContentColor)
                                     .lineLimit(1)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(DesignTokens.mutedContentColor)
                             }
-                            .padding(.horizontal, 14)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -752,23 +747,16 @@ struct IOSInformationView: View {
                             Rectangle()
                                 .fill(IOSHubPalette.hairline(colorScheme))
                                 .frame(height: 0.5)
-                                .padding(.leading, 31)
+                                .padding(.leading, 34)
                                 .accessibilityHidden(true)
                         }
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(IOSHubPalette.nestedFill(colorScheme))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(IOSHubPalette.nestedBorder(colorScheme), lineWidth: 0.6)
-            )
         }
-        .padding(16)
-        .hubGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var compactStatCardsRow: some View {

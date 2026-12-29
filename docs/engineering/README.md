@@ -10,7 +10,6 @@
 | 模块与依赖 | [架构入口](../architecture/README.md) |
 | 测试方法与已测范围 | [质量入口](../quality/README.md) |
 | 主流产品对标整改方案 | [对标整改设计方案](MAINSTREAM_PARITY_REMEDIATION.md) |
-| Apple 端交接（临时） | [交接说明](APPLE_HANDOFF.md) |
 
 普通编译与测试使用隔离夹具。Mac XCTest 使用 Test 配置；正常 Debug 签名制品不能被未签名测试输出覆盖。真实模型验收会产生费用，不能把生产数据库或真实设备随意当夹具。
 

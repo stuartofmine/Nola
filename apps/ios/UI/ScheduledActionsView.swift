@@ -45,11 +45,7 @@ struct ScheduledActionsView: View {
             ScheduledActionEditorSheet(source: source) { reloadOverview() }.environmentObject(container)
         }
         .onAppear { reloadOverview() }
-        .onCoreChange([.automations, .dataSources]) {
-            // The schedules are read from the sources, which announce themselves once reloaded.
-            container.urlFetcher?.reloadCanonicalSources()
-            reloadOverview()
-        }
+        .onCoreChange([.automations], refresh: reloadOverview)
         .onReceive(NotificationCenter.default.publisher(for: .nolaCustomSourcesUpdated)) { _ in reloadOverview() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaScheduledActionRunsUpdated)) { _ in reloadOverview() }
         .onChange(of: scenePhase) { _, newPhase in

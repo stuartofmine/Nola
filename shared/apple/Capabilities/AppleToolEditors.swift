@@ -237,7 +237,7 @@ struct AppleCreateCustomToolSheet: View {
             switch driver {
             case .http(let method, let urlTemplate, _, let bodyTemplate, let authHeader, let authPrefix, let timeout):
                 dKind = .http; hMethod = method; hURL = urlTemplate; hBody = bodyTemplate ?? ""
-                hAuth = authHeader ?? ""; hPrefix = authPrefix ?? "Bearer "; tSecs = Int(timeout)
+                hAuth = authHeader ?? ""; hPrefix = authPrefix; tSecs = Int(timeout)
             case .shell(let commandTemplate, let timeout, _):
                 dKind = .shell; sCmd = commandTemplate; tSecs = Int(timeout)
             case .quickJs(let script, let timeout):

@@ -275,7 +275,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
             conversation.selectedModelInfo = model.redactedForPersistence
             let key = IOSConversationGenerationOverride.modelKey(for: model)
             let initial = try settingsJSON(conversation, initialPermission: permission)
-            var fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(initial, modelKey: key, parameters: parameters))
+            var fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(initial, modelKey: key, parameters: parameters, defaults: modelDefaults(for: key)))
             if let hostBot {
                 fields["botId"] = hostBot.identity.id
                 fields["botName"] = hostBot.identity.name
@@ -285,7 +285,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
                 fields["permissionProfile"] = hostBot.permission.rawValue
             }
             if model.isWebBackend { fields["executionHostBinding"] = try hostBinding(model) }
-            else { try validateModel(model); fields["modelSelectionID"] = key }
+            else { fields["modelSelectionID"] = key }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
             return try create(conversation, settings: json, permission: permission)
         }
@@ -309,14 +309,14 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
     func selectConversationModel(conversationID: UUID, model: ModelInfo, initialParameters: ModelParameters) throws {
         try queue.sync {
             let stored = try requireHeader(conversationID)
-            if !model.isWebBackend { try validateModel(model) }
             let key = IOSConversationGenerationOverride.modelKey(for: model)
+            let defaults = try modelDefaults(for: key)
             var fields = try IOSConversationSettingsObject.decode(stored.settingsJSON)
             if (model.isWebBackend && fields["clientHostParameters"] != nil) || (fields["modelOverrides"] as? [String: Any])?[key] != nil {
-                _ = try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: key)
+                _ = try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: key, defaults: defaults)
             } else {
                 guard fields["modelOverrides"] == nil || fields["modelOverrides"] is [String: Any] else { throw IOSApplicationRuntimeError.rejected("Invalid conversation parameters") }
-                fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(stored.settingsJSON, modelKey: key, parameters: initialParameters))
+                fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(stored.settingsJSON, modelKey: key, parameters: initialParameters, defaults: defaults))
             }
             guard let revision = stored.configurationRevision else { throw IOSApplicationRuntimeError.rejected("Missing configuration revision") }
             func wire(_ fields: [String: Any]) throws -> [String: AgentCoreJSONValue] {
@@ -349,7 +349,27 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
     public func getConversation(conversationId: UUID) throws -> Conversation? {
         try queue.sync {
             guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString, includeSourceOverrides: true) else { return nil }
-            return try domainConversation(stored)
+            var conversation = try domainConversation(stored)
+            // A resolved default is a read-time value. Leave modelSelectionID
+            // empty so opening the conversation never pins the current account.
+            guard conversation.selectedModelInfo == nil, conversation.modelSelectionID == nil,
+                  conversation.executionBackend.isEmpty || conversation.executionBackend == "nola" else { return conversation }
+            do {
+                if conversation.botIdentity != nil {
+                    let models = try ModelSelectionManager.availableModels(using: applicationRuntime)
+                    conversation.selectedModelInfo = ModelSelectionManager.initialBotModel(
+                        conversation.botModelOverride, from: models, using: applicationRuntime)
+                    if conversation.selectedModelInfo == nil && conversation.botModelOverride != nil {
+                        conversation.modelUnavailableReason = AppleBotText(Locale.current)("missingModel")
+                    }
+                } else {
+                    conversation.selectedModelInfo = try ModelSelectionManager.defaultChatModel(using: applicationRuntime)
+                }
+            } catch {
+                // History must remain readable if the default is unavailable.
+                conversation.modelUnavailableReason = String(localized: "chat.model.unavailable_notice")
+            }
+            return conversation
         }
     }
 
@@ -358,33 +378,7 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
     }
 
     func conversationParameters(conversationId: UUID, modelKey: String) throws -> ModelParameters {
-        try queue.sync { try ConversationParameterSnapshot.read(try requireHeader(conversationId).settingsJSON, modelKey: modelKey) }
-    }
-
-    func hasConversationParameters(conversationId: UUID, modelKey: String) throws -> Bool {
-        try queue.sync {
-            let stored = try requireHeader(conversationId)
-            let root = try IOSConversationSettingsObject.decode(stored.settingsJSON)
-            if modelKey == "execution-host" {
-                guard let hostParams = root["clientHostParameters"], !(hostParams is NSNull) else { return false }
-                _ = try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: modelKey)
-                return true
-            }
-            guard let raw = root["modelOverrides"], !(raw is NSNull) else { return false }
-            guard let models = raw as? [String: Any] else { throw IOSApplicationRuntimeError.rejected("Invalid conversation model parameters") }
-            guard let entry = models[modelKey], !(entry is NSNull) else { return false }
-            _ = try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: modelKey)
-            return true
-        }
-    }
-
-    func saveConversationParameters(conversationId: UUID, modelKey: String, parameters: ModelParameters) throws {
-        try queue.sync {
-            let stored = try requireHeader(conversationId)
-            let updated = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(stored.settingsJSON, modelKey: modelKey, parameters: parameters))
-            let patch = updated.filter { ["modelOverrides", "clientModelPresentation", "clientHostParameters"].contains($0.key) }
-            try patchConfiguration(stored: stored, patchJSON: String(decoding: try JSONSerialization.data(withJSONObject: patch, options: [.sortedKeys]), as: UTF8.self))
-        }
+        try queue.sync { try ConversationParameterSnapshot.read(try requireHeader(conversationId).settingsJSON, modelKey: modelKey, defaults: modelDefaults(for: modelKey)) }
     }
 
     func setGenerationOverride(conversationId: UUID, modelKey: String, override value: IOSConversationGenerationOverride) throws {
@@ -399,10 +393,10 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         try queue.sync {
             let stored = try requireHeader(conversationId)
             if let expectedBaseline, IOSConversationGenerationOverrides.read(stored.settingsJSON, modelKey: modelKey) != expectedBaseline {
-                throw IOSApplicationRuntimeError.rejected("Conversation parameters changed while editing; reload and retry")
+                throw IOSApplicationRuntimeError.rejected(String(localized: "This draft changed in another window. Your local edits are kept; copy them before reopening the draft."))
             }
-            let fields = try IOSConversationSettingsObject.decode(IOSConversationGenerationOverrides.patching(stored.settingsJSON, modelKey: modelKey, override: value))
-            try patchConfiguration(stored: stored, patchJSON: String(decoding: try JSONSerialization.data(withJSONObject: ["modelOverrides": fields["modelOverrides"] ?? [:]]), as: UTF8.self))
+            let patch = try IOSConversationGenerationOverrides.patch(modelKey: modelKey, override: value)
+            try patchConfiguration(stored: stored, patchJSON: patch)
         }
     }
 
@@ -708,12 +702,16 @@ nonisolated final class LocalConversationStore: Sendable, ConversationPermission
         return conversation
     }
 
-    private func validateModel(_ model: ModelInfo) throws {
-        guard let profile = try applicationRuntime.modelProfile(id: model.id),
-              profile.runtime == (model.isLocal ? "mlx" : "remote"),
+    private func modelDefaults(for key: String) throws -> ModelParameters? {
+        guard key != "execution-host" else { return nil }
+        let parts = key.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, parts[0] == "local" || parts[0] == "configured",
+              let profile = try applicationRuntime.modelProfile(id: String(parts[1])),
+              profile.runtime == (parts[0] == "local" ? "mlx" : "remote"),
               ModelSelectionManager.modelInfo(from: profile) != nil else {
             throw IOSApplicationRuntimeError.rejected("Selected model profile is unavailable")
         }
+        return try ModelParameters.decodeProfile(profile.parametersJSON, inheriting: .defaults(isLocal: profile.runtime == "mlx"))
     }
 
     private func hostBinding(_ model: ModelInfo) throws -> [String: Any] {
@@ -801,18 +799,17 @@ nonisolated enum IOSConversationGenerationOverrides {
         return .init(maxContextLength: model["maxContextLength"] as? Int, maxOutputTokens: model["maxOutputTokens"] as? Int)
     }
 
-    static func patching(_ json: String?, modelKey: String, override value: IOSConversationGenerationOverride) throws -> String {
+    static func patch(modelKey: String, override value: IOSConversationGenerationOverride) throws -> String {
         guard !modelKey.isEmpty else { throw IOSApplicationRuntimeError.rejected("Model key is required") }
         if let limit = value.maxContextLength, !ModelParameterLimits.remoteContextTokens.contains(limit) { throw IOSApplicationRuntimeError.rejected("Invalid context window") }
         if let limit = value.maxOutputTokens, !ModelParameterLimits.outputTokens.contains(limit) { throw IOSApplicationRuntimeError.rejected("Invalid output token limit") }
-        var fields = try IOSConversationSettingsObject.decode(json)
-        var models = fields["modelOverrides"] as? [String: Any] ?? [:]
-        var model = models[modelKey] as? [String: Any] ?? [:]
-        if let limit = value.maxContextLength { model["maxContextLength"] = limit }
-        if let limit = value.maxOutputTokens { model["maxOutputTokens"] = limit }
-        if model.isEmpty { models.removeValue(forKey: modelKey) } else { models[modelKey] = model }
-        if models.isEmpty { fields.removeValue(forKey: "modelOverrides") } else { fields["modelOverrides"] = models }
-        return String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
+        // Core applies a JSON merge patch. Only an explicit null clears a limit.
+        let limits: [String: Any] = [
+            "maxContextLength": value.maxContextLength.map { $0 as Any } ?? NSNull(),
+            "maxOutputTokens": value.maxOutputTokens.map { $0 as Any } ?? NSNull()
+        ]
+        let patch = ["modelOverrides": [modelKey: limits]]
+        return String(decoding: try JSONSerialization.data(withJSONObject: patch, options: [.sortedKeys]), as: UTF8.self)
     }
 }
 

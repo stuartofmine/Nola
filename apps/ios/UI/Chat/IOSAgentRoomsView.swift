@@ -39,7 +39,16 @@ struct IOSAgentRoomsView: View {
     @State private var showArchiveConfirmation = false
     @State private var isSaving = false
     private enum EditorField { case name, description }
-    @FocusState private var focusedField: EditorField?
+    // The presenting list and the editor are in different focus scopes.
+    private struct EditorFocus<Content: View>: View {
+        @FocusState private var field: EditorField?
+        let content: (FocusState<EditorField?>.Binding) -> Content
+
+        var body: some View {
+            content($field)
+                .nolaKeyboardDismiss(visible: field != nil, id: "experts.keyboard.done") { field = nil }
+        }
+    }
 
     init(embeddedInNavigationStack: Bool = false) {
         self.embeddedInNavigationStack = embeddedInNavigationStack
@@ -117,9 +126,11 @@ struct IOSAgentRoomsView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingEditor, onDismiss: { editorError = nil; Task { await reloadEditorDataAsync() } }) { expertEditorSheet }
+        .sheet(isPresented: $isShowingEditor, onDismiss: { editorError = nil; Task { await reloadEditorDataAsync() } }) {
+            EditorFocus(content: expertEditorSheet)
+        }
         .task { await reloadEditorDataAsync() }
-        .onCoreChange([.agents, .models]) { if !isShowingEditor { Task { await reloadEditorDataAsync() } } }
+        .onCoreChange([.agents, .models]) { Task { await reloadEditorDataAsync() } }
     }
 
     private var starterRolesShelf: some View {
@@ -259,7 +270,7 @@ struct IOSAgentRoomsView: View {
         .accessibilityIdentifier("experts.edit." + agent.id)
     }
 
-    private var expertEditorSheet: some View {
+    private func expertEditorSheet(_ focus: FocusState<EditorField?>.Binding) -> some View {
         NavigationStack {
             List {
                 Group {
@@ -274,10 +285,10 @@ struct IOSAgentRoomsView: View {
                         ).padding(.vertical, 4)
                     }
                     Section(NSLocalizedString("experts.section.identity", value: "Identity & Role", comment: "Identity section")) {
-                        TextField("room.agent_name", text: $agentName).focused($focusedField, equals: .name)
-                            .submitLabel(.done).onSubmit { focusedField = nil }.accessibilityIdentifier("experts.name")
+                        TextField("room.agent_name", text: $agentName).focused(focus, equals: .name)
+                            .submitLabel(.done).onSubmit { focus.wrappedValue = nil }.accessibilityIdentifier("experts.name")
                         TextField("room.agent_description", text: $agentDescription, axis: .vertical)
-                            .lineLimit(2...4).focused($focusedField, equals: .description).accessibilityIdentifier("experts.description")
+                            .lineLimit(2...4).focused(focus, equals: .description).accessibilityIdentifier("experts.description")
                     }
                     Section(NSLocalizedString("experts.section.model", value: "Model & Reasoning", comment: "Model and reasoning section")) {
                         DisclosureGroup("tools.ui.advanced") {
@@ -353,21 +364,27 @@ struct IOSAgentRoomsView: View {
             .nolaGroupedSurface()
             .disabled(isSaving)
             .scrollDismissesKeyboard(.immediately)
+            .onChange(of: showDiscardConfirmation || showArchiveConfirmation) { _, showing in
+                if showing { focus.wrappedValue = nil }
+            }
             .navigationTitle(String(localized: editing == nil ? "room.create_agent" : "experts.edit.title"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.cancel) { requestEditorAction(.close) }.disabled(isSaving).accessibilityIdentifier("experts.editor.cancel")
+                    Button { requestEditorAction(.close) } label: {
+                        Label(L10n.cancel, systemImage: "xmark").labelStyle(.iconOnly)
+                    }
+                    .disabled(isSaving).accessibilityIdentifier("experts.editor.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("common.save") { saveAgentAsync() }
-                        .disabled(isSaving || !editorIsDirty || agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("experts.save")
-                }
-                if focusedField != nil {
-                    ToolbarItem(placement: .keyboard) {
-                        Button(L10n.done) { focusedField = nil }.accessibilityIdentifier("experts.keyboard.done")
+                    Button {
+                        focus.wrappedValue = nil
+                        saveAgentAsync()
+                    } label: {
+                        Label("common.save", systemImage: "checkmark").labelStyle(.iconOnly)
                     }
+                    .disabled(isSaving || !editorIsDirty || agentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("experts.save")
                 }
             }
             .onChange(of: configuration.modelID) { _, _ in refreshReasoningEfforts() }
@@ -490,7 +507,6 @@ struct IOSAgentRoomsView: View {
     }
 
     private func requestEditorAction(_ action: PendingEditorAction) {
-        focusedField = nil
         if editorIsDirty { pendingEditorAction = action; showDiscardConfirmation = true } else { performEditorAction(action) }
     }
 
@@ -531,7 +547,6 @@ struct IOSAgentRoomsView: View {
 
     private func saveAgentAsync() {
         guard !isSaving else { return }
-        focusedField = nil
         do {
             let nextDefaults = try AppleExpertEditorValidator.validateAndApply(
                 configuration: configuration, originalDefaults: editing?.defaults ?? .object([:]),

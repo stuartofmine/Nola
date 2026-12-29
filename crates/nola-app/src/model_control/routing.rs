@@ -35,9 +35,10 @@ pub(crate) fn conversation_selection<'a>(
     {
         return (None, None);
     }
-    let saved = session.filter(|_| source.is_none());
+    let saved = session.filter(|s| source.is_none()
+        || (source == Some("") && model == s.model_id.as_deref()));
     (
-        source
+        source.filter(|s| !s.is_empty())
             .or_else(|| saved?.model_connection.as_deref())
             .filter(|s| !s.is_empty()),
         model
@@ -47,8 +48,7 @@ pub(crate) fn conversation_selection<'a>(
 }
 
 /// Whether a saved model choice still names something this app can route to.
-/// A turn falls back to the default model when it does not, so every place that
-/// shows the choice must be able to say so. Stopped local models still exist.
+/// Stopped local models still exist.
 pub(crate) fn model_choice_missing(store: &Store, cfg: &AppliedConfig, choice: &str) -> bool {
     let choice = choice.trim();
     if matches!(choice, "" | "automatic" | "inherit") || choice.starts_with("chatgpt-plan") { return false; }
@@ -107,6 +107,46 @@ pub(crate) fn missing_routing_slots(store: &Store, cfg: &AppliedConfig) -> Vec<&
         .collect()
 }
 
+/// A requester may supply a bare model name or a profile reference. A connection
+/// is an account boundary, including when two providers publish the same name.
+fn scoped_selection(
+    store: &Store, cfg: &AppliedConfig, source: Option<&str>, model: Option<&str>,
+) -> Result<Option<DefaultModelSelection>, String> {
+    use crate::product_settings::{chat_default_model, ChatDefaultModelSelection};
+    let default;
+    let model = match (source, model) {
+        (_, Some(name)) => name,
+        (None, None) => match chat_default_model(store)? {
+            ChatDefaultModelSelection::Automatic => return Ok(None),
+            ChatDefaultModelSelection::Profile(id) => {
+                default = id;
+                &default
+            }
+        },
+        _ => return Err("model_not_configured".into()),
+    };
+    if let Some(id) = source {
+        let connection = cfg.connection(id).ok_or("model_not_configured")?;
+        if connection.models.iter().any(|entry| entry.id == model) {
+            return Ok(Some(DefaultModelSelection { connection: id.to_owned(), model: model.to_owned() }));
+        }
+    }
+    let (connection, model) = resolve_requested_model_selection(store, cfg, model)
+        .filter(|(id, _)| source.is_none_or(|expected| expected == id))
+        .ok_or("model_not_configured")?;
+    Ok(Some(DefaultModelSelection { connection, model }))
+}
+
+pub(crate) fn chat_route(
+    store: &Store, cfg: &AppliedConfig, source: Option<&str>, model: Option<&str>,
+) -> Result<nola_types::ModelRouteConfig, String> {
+    if source == Some("env") { return cfg.selected_route(source, model); }
+    match scoped_selection(store, cfg, source, model)? {
+        Some(choice) => cfg.selected_route(Some(&choice.connection), Some(&choice.model)),
+        None => crate::config::resolve_model_route(cfg),
+    }
+}
+
 /// Apply per-conversation or per-request model override (including `model_intent`,
 /// running `local` / `local:*`, and user-created remote profile UUIDs in KV `web_model_profiles`).
 /// Fails closed with `Err("local_model_not_running")` when a local model is explicitly
@@ -124,21 +164,12 @@ pub fn apply_conversation_model_selection(
     let local_id = if source == Some("local") || local.is_some() {
         local.or(model)
     } else {
-        let Some(mid) = model else { return Ok(()) };
-        let scoped = source
-            .and_then(|id| cfg.connection(id))
-            .filter(|c| c.models.iter().any(|m| m.id == mid))
-            .map(|c| (c.id.clone(), mid.to_owned()));
-        let Some((connection, model)) =
-            scoped.or_else(|| resolve_requested_model_selection(store, cfg, mid))
-        else {
-            return Ok(());
-        };
-        if !connection.starts_with("local:") {
-            cfg.llm.default_model = Some(DefaultModelSelection { connection, model });
-            return Ok(());
+        let Some(choice) = scoped_selection(store, cfg, source, model)? else { return Ok(()) };
+        if let Some(local) = choice.connection.strip_prefix("local:") {
+            return select_local(store, cfg, Some(local));
         }
-        return select_local(store, cfg, connection.strip_prefix("local:"));
+        cfg.llm.default_model = Some(choice);
+        return Ok(());
     };
     select_local(store, cfg, local_id)
 }

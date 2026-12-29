@@ -155,6 +155,20 @@ impl TuiLocale {
         rows[self as usize]
     }
 
+    pub(crate) fn unavailable_model(self) -> &'static str {
+        self.pick([
+            "The selected model or connection is unavailable. Choose another model.",
+            "所选模型或连接不可用，请选择其他模型。",
+            "所選模型或連線無法使用，請選擇其他模型。",
+            "選択したモデルまたは接続を利用できません。別のモデルを選択してください。",
+            "선택한 모델 또는 연결을 사용할 수 없습니다. 다른 모델을 선택하세요.",
+            "Das gewählte Modell oder die Verbindung ist nicht verfügbar. Wähle ein anderes Modell.",
+            "El modelo o la conexión no están disponibles. Elige otro modelo.",
+            "Le modèle ou la connexion est indisponible. Choisissez un autre modèle.",
+            "Выбранная модель или подключение недоступны. Выберите другую модель.",
+        ])
+    }
+
     pub(super) fn queue_hint(self, count: usize, paused: bool) -> String {
         let rows = if paused {
             [
@@ -704,7 +718,7 @@ impl TuiLocale {
     pub(super) fn format_status_overview(
         self,
         session_id: &str,
-        route: &ModelRouteConfig,
+        route: Option<&ModelRouteConfig>,
         permission: PermissionProfile,
         plan_on: bool,
         expert: &str,
@@ -715,7 +729,9 @@ impl TuiLocale {
         attachments: usize,
         usage_line: &str,
     ) -> String {
-        let think_lbl = self.effort_label(route.reasoning_effort.as_deref());
+        let think_lbl = route.map_or("—", |r| self.effort_label(r.reasoning_effort.as_deref()));
+        let model = route.map_or_else(|| self.unavailable_model().to_owned(),
+            |r| format!("{}:{} ({})", r.connection_id, r.model, r.protocol.as_str()));
         let perm_lbl = self.permission_label(permission);
         let plan_lbl = if plan_on { self.t("ON [PLAN]", "已开启 [计划]") } else { self.t("OFF", "已关闭") };
         let run_lbl = if running { self.t("Running", "运行中") } else { self.t("ready", "就绪") };
@@ -733,7 +749,7 @@ impl TuiLocale {
         let active_word = self.t("active", "运行中");
         format!(
             "{l_sess}: {session_id}\n\
-             {l_model}: {}:{} ({})\n\
+             {l_model}: {model}\n\
              {l_think}: {think_lbl}\n\
              {l_perm}: {perm_lbl}\n\
              {l_plan}: {plan_lbl}\n\
@@ -744,7 +760,6 @@ impl TuiLocale {
              {l_att}: {attachments}\n\
              {l_lang}: {} ({})\n\
              {usage_line}",
-            route.connection_id, route.model, route.protocol.as_str(),
             self.native_name(), self.code(),
         )
     }

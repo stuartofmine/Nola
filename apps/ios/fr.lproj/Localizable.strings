@@ -41,6 +41,10 @@
 /* Errors */
 
 /* Alerts */
+"model.parameters.changed_elsewhere" = "Ces réglages ont été modifiés ailleurs. Vos saisies sont encore là. Copiez ce que vous souhaitez garder avant de recharger.";
+"model.parameters.output_below_context" = "La limite de sortie (%1$@) doit être inférieure à la fenêtre de contexte (%2$@). Réduisez la limite ou agrandissez la fenêtre.";
+"model.parameters.responses_unsupported" = "Pour Responses, effacez la graine et les séquences d’arrêt dans les réglages du modèle. Réglez les pénalités de présence et de fréquence sur 0.";
+"model.parameters.anthropic_unsupported" = "Pour Anthropic, effacez la graine dans les réglages du modèle. Réglez les pénalités de présence et de fréquence sur 0.";
 "model.parameters.context" = "Taille du contexte";
 "model.parameters.sampling" = "Paramètres d'échantillonnage";
 "model.parameters.max_length" = "Longueur max";
@@ -788,7 +792,7 @@
 "chat.message.copy" = "Copier le message";
 "chat.model.cloud" = "Modèle cloud";
 "chat.model.local" = "Modèle local";
-"chat.model.manage" = "Gérer les modèles et les paramètres";
+"chat.model.manage" = "Gérer les modèles";
 "chat.model.unconfigured" = "Modèle non configuré";
 "chat.model.web_backend" = "Hôte";
 "chat.more_settings.auto_compact_trigger" = "Déclencheur de compactage automatique";
@@ -810,9 +814,9 @@
 
 "model.parameters.response_style" = "Style de réponse";
 "model.parameters.response_style.hint" = "Seule l'invite de style de réponse sélectionnée est injectée dans l'invite système. Vous pouvez également changer par conversation.";
-"model.parameters.seed.optional" = "Semence (facultatif)";
+"model.parameters.seed.optional" = "Graine (facultatif)";
 "model.parameters.stop_sequences" = "Séquences d'arrêt, une par ligne";
-"model.parameters.stop_sequences.hint" = "Au maximum 8 séquences d'arrêt sont utilisées ; une graine vide signifie un échantillonnage non déterministe.";
+"model.parameters.stop_sequences.hint" = "Ne renseignez la graine ou les séquences d’arrêt que si le modèle et le protocole les prennent en charge.";
 "scheduled.runs.path.server" = "Serveur";
 "scheduled.runs.path.local" = "Locale";
 "scheduled.run_detail.status.trigger" = "Déclenchement";
@@ -2076,7 +2080,7 @@
 "Model request recorded" = "Requête au modèle enregistrée";
 "Model request running" = "Requête au modèle en cours";
 "Model request waiting" = "Requête au modèle en attente";
-"Model route changed" = "Routage du modèle modifié";
+"Model route changed" = "Le modèle ou le compte a changé. Vérifiez votre sélection et réessayez.";
 "Request restarted" = "Requête redémarrée";
 "a2ui.history.version" = "Voir le contenu";
 "activity.emptyResponse" = "Aucune réponse n’est nécessaire pour le moment";

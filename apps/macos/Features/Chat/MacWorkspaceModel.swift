@@ -1027,6 +1027,7 @@ final class MacWorkspaceModel {
     private(set) var activeConversationID: String?
     var inspectorSelectedConversationIsRunning: Bool { isRunning && activeConversationID == selectedConversationID }
     @ObservationIgnored private var conversationLoadRevision: UInt64 = 0
+    @ObservationIgnored private var contextRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var conversationRecallSearchTask: Task<Void, Never>?
     @ObservationIgnored private let archiveScheduler = MacConversationArchiveScheduler()
     @ObservationIgnored private var residencyPolicy = MacConversationResidencyPolicy()
@@ -1448,7 +1449,7 @@ final class MacWorkspaceModel {
     }
 
     var inheritsDefaultModel: Bool {
-        selectedConversation?.modelSelectionID == nil
+        executionBackend.id == "nola" && selectedConversation?.modelSelectionID == nil
             && (selectedConversation?.botModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 
@@ -1579,8 +1580,11 @@ final class MacWorkspaceModel {
     }
 
     func selectExecutionBackend(_ option: MacExecutionBackendOption, available: Bool) {
-        guard available else { return }
-        guard let selectedConversationID, let index = conversations.firstIndex(where: { $0.id == selectedConversationID }),
+        // The picker follows a return to Nola with selectModel or restoreDefaultModelInheritance.
+        // That command owns both fields, including when there is no explicit model.
+        guard available, option.id != "nola", let selectedConversationID else { return }
+        queuedModelSelectionByConversation.removeValue(forKey: selectedConversationID)
+        guard let index = conversations.firstIndex(where: { $0.id == selectedConversationID }),
               conversations[index].executionBackendRawValue != option.id else { return }
         conversations[index].executionBackendRawValue = option.id
         persistArchiveNow(conversationID: selectedConversationID)
@@ -1654,12 +1658,6 @@ final class MacWorkspaceModel {
             // Conversation selection must not rewrite the global model default.
             _ = localModel
         }
-        if let selectedConversationID,
-           let index = conversations.firstIndex(where: { $0.id == selectedConversationID }),
-           conversations[index].executionBackendRawValue != "nola" {
-            conversations[index].executionBackendRawValue = "nola"
-            persistArchiveNow(conversationID: selectedConversationID)
-        }
         commitModelConfiguration(selectionID: option.id, displayName: option.displayName,
             host: option.isLocal ? .local : option.source == .connectedHost ? .remote : nil)
     }
@@ -1667,16 +1665,10 @@ final class MacWorkspaceModel {
     func selectExecutionHost(_ host: MacExecutionHost) { executionHost = host }
 
     func restoreDefaultModelInheritance() {
-        var resetExternalBackend = false
-        if let selectedConversationID,
-           let index = conversations.firstIndex(where: { $0.id == selectedConversationID }),
-           conversations[index].executionBackendRawValue != "nola" {
-            conversations[index].executionBackendRawValue = "nola"
-            persistArchiveNow(conversationID: selectedConversationID)
-            resetExternalBackend = true
-        }
-        guard selectedConversation?.modelSelectionID != nil || resetExternalBackend else { return }
-        guard selectedConversation?.modelSelectionID != nil else { return }
+        guard let conversation = selectedConversation,
+              conversation.modelSelectionID != nil || executionBackend.id != "nola"
+                || queuedModelSelectionByConversation[conversation.id] != nil
+                || modelConfigurationPendingOwners.contains(conversation.id) else { return }
         commitModelConfiguration(selectionID: nil, displayName: String(localized: "Default model"))
     }
 
@@ -1701,33 +1693,40 @@ final class MacWorkspaceModel {
     private var modelConfigurationErrors: [String: Error] = [:]
     private var permissionConfigurationErrors: [String: Error] = [:]
     @ObservationIgnored private var queuedPermissionModeByConversation: [String: MacPermissionMode] = [:]
+    @ObservationIgnored private var queuedModelSelectionByConversation: [String: (id: String?, name: String, host: MacExecutionHost?, sourceAcknowledged: Bool)] = [:]
     @ObservationIgnored private var queuedModelOverrideByConversation: [String: (key: String, baseline: MacConversationModelOverride, value: MacConversationModelOverride)] = [:]
     var selectedModelConfigurationPending: Bool {
         selectedConversationID.map { configurationCommitIsPending($0) } ?? false
     }
 
-    private func configurationCommitIsPending(_ owner: String) -> Bool {
+    private func configurationWriteInFlight(_ owner: String) -> Bool {
         modelConfigurationPendingOwners.contains(owner) || scheduledConfigurationOwners.contains(owner)
             || !(metadataConfigurationPendingWrites[owner]?.isEmpty ?? true)
+    }
+
+    private func configurationCommitIsPending(_ owner: String) -> Bool {
+        configurationWriteInFlight(owner) || queuedModelSelectionByConversation[owner] != nil
             || queuedPermissionModeByConversation[owner] != nil || queuedModelOverrideByConversation[owner] != nil
     }
 
     private func resumeConfigurationWaitersIfSettled(_ owner: String) {
-        let hasInFlightCommit = modelConfigurationPendingOwners.contains(owner)
-            || scheduledConfigurationOwners.contains(owner) || !(metadataConfigurationPendingWrites[owner]?.isEmpty ?? true)
-        guard !hasInFlightCommit else { return }
+        guard !configurationWriteInFlight(owner) else { return }
         if let queuedPermission = queuedPermissionModeByConversation.removeValue(forKey: owner) {
             if selectedConversationID == owner {
                 permissionMode = queuedPermission
-                if configurationCommitIsPending(owner) { return }
+                if configurationWriteInFlight(owner) { return }
             }
         }
         if let queuedOverride = queuedModelOverrideByConversation.removeValue(forKey: owner) {
             if let conv = conversations.first(where: { $0.id == owner }) {
                 commitModelConfiguration(selectionID: conv.modelSelectionID, displayName: String(localized: "Model"),
                     changesSelection: false, overrideEdit: queuedOverride, ownerID: owner)
-                if configurationCommitIsPending(owner) { return }
+                if configurationWriteInFlight(owner) { return }
             }
+        }
+        if let selection = queuedModelSelectionByConversation.removeValue(forKey: owner) {
+            commitModelConfiguration(selectionID: selection.id, displayName: selection.name, host: selection.host,
+                ownerID: owner, sourceAcknowledged: selection.sourceAcknowledged)
         }
         guard !configurationCommitIsPending(owner) else { return }
         let error = workspaceSaveError(for: owner) ?? modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] ?? (permissionModeDrafts[owner] != nil &&
@@ -1755,16 +1754,18 @@ final class MacWorkspaceModel {
         var overrides = conversations[index].modelOverrides ?? [:]
         overrides[key] = value
         conversations[index].modelOverrides = overrides
-        refreshModelConfiguration()
+        if selectedConversationID == conversationID { refreshModelConfiguration() }
     }
 
     @discardableResult
     private func applyModelConfigurationReceipt(_ receipt: MacCanonicalConversationRepository.ModelConfigurationReceipt, at index: Int) -> Bool {
         guard conversations[index].configurationRevision.map({ $0 <= receipt.revision }) ?? true else { return false }
-        conversations[index].modelSelectionID = receipt.selectionID
-        conversations[index].modelOverrides = receipt.overrides
-        conversations[index].executionHostRawValue = receipt.executionHostRawValue
+        conversations[index].modelSelectionID = receipt.settings.modelSelectionID
+        conversations[index].modelOverrides = receipt.settings.modelOverrides
+        conversations[index].executionHostRawValue = receipt.settings.executionHostRawValue
+        conversations[index].executionBackendRawValue = receipt.settings.executionBackend
         conversations[index].configurationRevision = receipt.revision
+        if selectedConversationID == conversations[index].id { refreshModelConfiguration() }
         return true
     }
 
@@ -1774,14 +1775,15 @@ final class MacWorkspaceModel {
         ownerID: String? = nil, sourceAcknowledged: Bool = false) {
         guard let conversation = ownerID.flatMap({ owner in conversations.first { $0.id == owner } }) ?? (ownerID == nil ? selectedConversation : nil),
               let repository = canonicalRepository else { return }
-        // Cancel any idle background archive debounce before starting an explicit
-        // user configuration write so it cannot race on configurationRevision.
-        if scheduledConfigurationOwners.remove(conversation.id) != nil {
-            archiveScheduler.cancelPending(conversationID: conversation.id)
-        }
-        let hasActiveCommit = modelConfigurationPendingOwners.contains(conversation.id)
-            || !(metadataConfigurationPendingWrites[conversation.id]?.isEmpty ?? true)
-        if hasActiveCommit {
+        if configurationWriteInFlight(conversation.id) {
+            if changesSelection, overrideEdit == nil {
+                // Keep the last click, including inherit (nil). Resolve the owner's
+                // revision only after the pending save has delivered its receipt.
+                if !sourceAcknowledged || queuedModelSelectionByConversation[conversation.id] == nil {
+                    queuedModelSelectionByConversation[conversation.id] = (selectionID, displayName, host, sourceAcknowledged)
+                }
+                return
+            }
             if let edit = overrideEdit {
                 // Preserve the true persisted baseline from the first queued edit
                 // so optimistic UI updates never cause a staleSnapshot mismatch on drain.
@@ -1833,12 +1835,16 @@ final class MacWorkspaceModel {
                 }
             } catch {
                 modelConfigurationErrors[conversation.id] = error
-                updateActivity(title: "Model", detail: error.localizedDescription, state: .failed)
+                if selectedConversationID == conversation.id {
+                    updateActivity(title: "Model", detail: error.localizedDescription, state: .failed)
+                }
                 return
             }
         }
+        let resetBackend = changesSelection && overrideEdit == nil && (conversation.executionBackendRawValue ?? "nola") != "nola"
         if !conversation.isPersisted {
             guard let index = conversations.firstIndex(where: { $0.id == conversation.id }) else { return }
+            if resetBackend { conversations[index].executionBackendRawValue = "nola" }
             if let edit = overrideEdit {
                 var values = conversations[index].modelOverrides ?? [:]
                 values[edit.key] = edit.value
@@ -1846,7 +1852,7 @@ final class MacWorkspaceModel {
             } else if changesSelection { conversations[index].modelSelectionID = selectionID }
             if let host { conversations[index].executionHostRawValue = host.rawValue }
             persistDraft(conversationID: conversation.id, textChanged: false)
-            refreshModelConfiguration()
+            if selectedConversationID == conversation.id { refreshModelConfiguration() }
             return
         }
         modelConfigurationPendingOwners.insert(conversation.id)
@@ -1854,7 +1860,7 @@ final class MacWorkspaceModel {
         // so the composer pill updates on the click frame with zero layout jump or flicker.
         if let edit = overrideEdit { applyModelOverride(edit.key, value: edit.value, conversationID: conversation.id) }
         repository.enqueueModelConfiguration(conversation: conversation, selectionID: selectionID,
-            host: host, changesSelection: changesSelection,
+            host: host, changesSelection: changesSelection, resetBackend: resetBackend,
             overrideEdit: overrideEdit) { [weak self] result in
             guard let self else { return }
             self.modelConfigurationPendingOwners.remove(conversation.id)
@@ -1869,7 +1875,6 @@ final class MacWorkspaceModel {
                 // A reload may have observed a later canonical commit while
                 // this queue's main-actor callback was waiting. Never regress it.
                 guard self.applyModelConfigurationReceipt(receipt, at: index) else { return }
-                self.refreshModelConfiguration()
                 if self.selectedConversationID == conversation.id && overrideEdit == nil {
                     self.updateActivity(title: "Model", detail: displayName, state: .completed)
                 }
@@ -1894,6 +1899,7 @@ final class MacWorkspaceModel {
             // Reading back the winner repairs our snapshot, not the rejected
             // edit. Its original callers must not receive a successful ACK.
             defer {
+                self.resumeConfigurationWaitersIfSettled(owner)
                 for waiter in waiters {
                     switch result {
                     case .success: waiter.resume(throwing: rejectedEditError)
@@ -1906,7 +1912,6 @@ final class MacWorkspaceModel {
             case .success(let receipt):
                 self.applyModelConfigurationReceipt(receipt, at: index)
                 self.modelConfigurationErrors.removeValue(forKey: owner)
-                self.refreshModelConfiguration()
                 if self.selectedConversationID == owner {
                     self.updateActivity(title: String(localized: "Model"), detail: String(localized: "Configuration changed elsewhere and has been refreshed. Retry your change."), state: .failed)
                 }
@@ -2042,22 +2047,8 @@ final class MacWorkspaceModel {
 
     typealias ContextDisplaySnapshot = MacConversationContextSnapshot
 
-    struct MacInspectorContextBreakdown: Equatable {
-        let systemTokens: Int
-        let toolsTokens: Int
-        let memoryTokens: Int
-        let historyTokens: Int
-        let outputReservedTokens: Int
-        let remainingTokens: Int
-        let contextWindowTokens: Int
-        let isEstimated: Bool
-
-        var usedTokens: Int { systemTokens + toolsTokens + memoryTokens + historyTokens }
-    }
-
     private var contextSnapshotsByConversation: [String: ContextDisplaySnapshot] = [:]
     private var conversationCacheUsageByConversation: [String: MacConversationCacheUsage] = [:]
-    private var contextBreakdownByConversation: [String: MacCanonicalConversationProjectionV1.ContextUsage.ContextBreakdown] = [:]
 
     var contextUsed: Int {
         guard let selectedConversationID else { return 0 }
@@ -2090,11 +2081,11 @@ final class MacWorkspaceModel {
     var contextUsageText: String {
         guard contextUsageIsAvailable else { return String(localized: "Context not measured") }
         let prefix = contextUsageIsEstimated ? "~" : ""
-        return String(format: String(localized: "Context %@ / %@"), "\(prefix)\(compactContextValue(contextUsed))",
-            compactContextValue(contextWindowTokens))
+        return String(format: String(localized: "Context %@ / %@"), "\(prefix)\(ApplePromptUsage.tokens(contextUsed))",
+            ApplePromptUsage.tokens(contextPromptLimit))
     }
 
-    var contextUsageFraction: Double { min(1, max(0, Double(contextUsed) / Double(max(contextWindowTokens, 1)))) }
+    var promptUsage: ApplePromptUsage { ApplePromptUsage(used: contextUsed, limit: contextPromptLimit) }
 
     private var selectedContextSnapshot: ContextDisplaySnapshot? {
         guard let selectedConversationID else { return nil }
@@ -2138,66 +2129,8 @@ final class MacWorkspaceModel {
         selectedContextSnapshot?.promptCacheDiagnostic?.fragmentChanges ?? []
     }
 
-    var contextStructureBreakdown: MacInspectorContextBreakdown {
-        let window = max(contextWindowTokens, 1)
-        if let selectedConversationID, let breakdown = contextBreakdownByConversation[selectedConversationID],
-           breakdown.contextWindowTokens > 0 {
-            return MacInspectorContextBreakdown(systemTokens: Int(clamping: breakdown.systemTokens),
-                toolsTokens: Int(clamping: breakdown.toolsTokens), memoryTokens: Int(clamping: breakdown.memoryTokens),
-                historyTokens: Int(clamping: breakdown.historyTokens),
-                outputReservedTokens: Int(clamping: breakdown.outputReservedTokens),
-                remainingTokens: Int(clamping: breakdown.remainingTokens),
-                contextWindowTokens: Int(clamping: breakdown.contextWindowTokens), isEstimated: contextUsageIsEstimated)
-        }
-
-        let outputReserved = max(0, window - contextPromptLimit)
-        let used = max(0, min(contextUsed, window))
-        guard used > 0 else {
-            return MacInspectorContextBreakdown(systemTokens: 0, toolsTokens: 0, memoryTokens: 0, historyTokens: 0,
-                outputReservedTokens: outputReserved, remainingTokens: max(0, window - outputReserved),
-                contextWindowTokens: window, isEstimated: true)
-        }
-
-        let messages = selectedConversationID.map { renderedMessages(conversationID: $0) } ?? []
-        let rawHistory = messages.reduce(0) { partial, message in
-            let textBytes = message.text.utf8.count
-            let thinkingBytes = (message.presentation?.traceItems ?? []).reduce(0) { $0 + $1.detail.utf8.count }
-            return partial + max(4, (textBytes + thinkingBytes) / 4)
-        }
-        let hasMemory = memoryEnabled
-        let baselineSystem = min(used, max(256, min(1_600, used / 5)))
-        let baselineTools = min(max(0, used - baselineSystem), max(320, min(2_400, used / 4)))
-        let baselineMemory = hasMemory ? min(max(0, used - baselineSystem - baselineTools), max(128, min(900, used / 10))) : 0
-        let remainingForHistory = max(0, used - baselineSystem - baselineTools - baselineMemory)
-
-        let historyTokens: Int
-        let systemTokens: Int
-        let toolsTokens: Int
-        let memoryTokens: Int
-        if rawHistory > 0 && remainingForHistory > 0 {
-            historyTokens = remainingForHistory
-            systemTokens = baselineSystem
-            toolsTokens = baselineTools
-            memoryTokens = baselineMemory
-        } else if rawHistory > 0 {
-            // Small total budget: split proportionally so every active category stays visible.
-            let sysShare = max(1, used * 22 / 100)
-            let toolShare = max(1, used * 24 / 100)
-            let memShare = hasMemory ? max(1, used * 8 / 100) : 0
-            systemTokens = min(used, sysShare)
-            toolsTokens = min(max(0, used - systemTokens), toolShare)
-            memoryTokens = min(max(0, used - systemTokens - toolsTokens), memShare)
-            historyTokens = max(0, used - systemTokens - toolsTokens - memoryTokens)
-        } else {
-            systemTokens = baselineSystem
-            toolsTokens = baselineTools
-            memoryTokens = baselineMemory
-            historyTokens = max(0, used - systemTokens - toolsTokens - memoryTokens)
-        }
-
-        return MacInspectorContextBreakdown(systemTokens: systemTokens, toolsTokens: toolsTokens,
-            memoryTokens: memoryTokens, historyTokens: historyTokens, outputReservedTokens: outputReserved,
-            remainingTokens: max(0, window - used), contextWindowTokens: window, isEstimated: true)
+    var contextStructureBreakdown: AppleConversationProjectionV1.ContextBreakdown? {
+        selectedContextSnapshot?.breakdown
     }
 
     var cacheHitRateValue: Double? {
@@ -2217,8 +2150,6 @@ final class MacWorkspaceModel {
 
     var cacheInputTokensSummary: UInt64? { promptCacheUsage?.input_tokens ?? selectedContextSnapshot?.cacheUsage?.input_tokens }
 
-    func formattedCompactTokens(_ value: Int) -> String { compactContextValue(max(0, value)) }
-
     @discardableResult
     func compactSelectedConversation() async -> Bool {
         guard let cid = selectedConversationID, !isSelectedConversationVisiblyRunning else { return false }
@@ -2234,12 +2165,6 @@ final class MacWorkspaceModel {
         } catch {
             return false
         }
-    }
-
-    private func compactContextValue(_ value: Int) -> String {
-        if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
-        if value >= 1_000 { return String(format: "%.0fk", Double(value) / 1_000) }
-        return String(value)
     }
 
     var memoryEnabled: Bool {
@@ -2276,15 +2201,8 @@ final class MacWorkspaceModel {
         }
         set {
             guard let owner = selectedConversationID, let conversation = selectedConversation else { return }
-            // Never let a deferred idle archive save silently drop an explicit
-            // permission mode switch right after a turn finishes.
-            if scheduledConfigurationOwners.contains(owner) {
-                archiveScheduler.cancelPending(conversationID: owner)
-                scheduledConfigurationOwners.remove(owner)
-            }
-            let hasInFlightCommit = modelConfigurationPendingOwners.contains(owner)
-                || !(metadataConfigurationPendingWrites[owner]?.isEmpty ?? true)
-            if hasInFlightCommit {
+            // A scheduled settings save can also own a waiting model selection.
+            if configurationWriteInFlight(owner) {
                 queuedPermissionModeByConversation[owner] = newValue
                 if committedPermissionModes[owner] == nil { committedPermissionModes[owner] = permissionMode }
                 permissionModeDrafts[owner] = newValue
@@ -3094,6 +3012,8 @@ final class MacWorkspaceModel {
     func presentationDidDetach() {
         guard isPresentationAttached else { return }
         isPresentationAttached = false
+        contextRefreshTask?.cancel()
+        contextRefreshTask = nil
         // Enqueue the latest edits before a newly opened window loads its drafts.
         // The repository orders saves and loads without blocking the main actor.
         for id in Array(pendingDraftSaveTasks.keys) { persistDraft(conversationID: id, textChanged: false) }
@@ -3182,8 +3102,27 @@ final class MacWorkspaceModel {
         return min(max(profile.configurableContext.lowerBound, parameters.maxContextLength), profile.nativeContextTokens)
     }
 
+    func refreshSelectedContextUsage() {
+        contextRefreshTask?.cancel()
+        guard let canonicalRepository, let conversation = selectedConversation, conversation.isPersisted,
+              executionHost == .local, executionBackend.id == "nola", !isSelectedConversationVisiblyRunning else { return }
+        let owner = conversation.id, revision = conversationLoadRevision
+        contextRefreshTask = Task { [weak self] in
+            do {
+                let usage = try await canonicalRepository.conversationContextUsageAsync(conversationID: owner)
+                guard let self, !Task.isCancelled, isPresentationAttached, conversationLoadRevision == revision,
+                      selectedConversationID == owner, executionHost == .local, executionBackend.id == "nola",
+                      !isSelectedConversationVisiblyRunning else { return }
+                applyCanonicalContextUsage(usage, conversationID: owner)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.logger.log("Context refresh failed", level: .warn, category: "MacChatContext",
+                                 metadata: ["error": error.localizedDescription])
+            }
+        }
+    }
+
     func applyCanonicalContextUsage(_ usage: MacCanonicalConversationProjectionV1.ContextUsage, conversationID: String) {
-        if let breakdown = usage.contextBreakdown { contextBreakdownByConversation[conversationID] = breakdown }
         conversationCacheUsageByConversation[conversationID] = usage.conversationCacheUsage
         applyContextSnapshot(ContextDisplaySnapshot(canonical: usage), conversationID: conversationID)
     }
@@ -4048,6 +3987,8 @@ final class MacWorkspaceModel {
         userInputWaitErrors[conversation.id] = nil
         contextSnapshotsByConversation[conversation.id] = nil
         archiveScheduler.forget(conversationID: conversation.id)
+        scheduledConfigurationOwners.remove(conversation.id)
+        queuedModelSelectionByConversation.removeValue(forKey: conversation.id)
         residencyPolicy.remove(conversationID: conversation.id)
         conversationWindowCache.evict(conversationID: conversation.id)
         bookmarkStore.removeWorkspace(conversationID: conversation.id)
@@ -4108,11 +4049,12 @@ final class MacWorkspaceModel {
         if messagesByConversation[selectedConversationID]?.isEmpty == false {
             clearLoadingIndicator(matching: selectedConversationID)
             markConversationResident(selectedConversationID)
-            if contextSnapshotsByConversation[selectedConversationID] == nil {
-                if let projectionUsage = try? canonicalRepository?.conversationContextUsage(conversationID: selectedConversationID),
-                   projectionUsage.usedTokens > 0 {
-                    applyCanonicalContextUsage(projectionUsage, conversationID: selectedConversationID)
-                } else { refreshEstimatedContextSnapshot(conversationID: selectedConversationID) }
+            // A resident transcript may have missed model changes while another
+            // conversation was selected. Keep displaying it during the read.
+            if executionHost == .local, executionBackend.id == "nola" {
+                refreshSelectedContextUsage()
+            } else if contextSnapshotsByConversation[selectedConversationID] == nil {
+                refreshEstimatedContextSnapshot(conversationID: selectedConversationID)
             }
             return
         }
@@ -8786,6 +8728,7 @@ final class MacWorkspaceModel {
                 guard let window = conversationWindow(for: conversationID) else { return }
                 // Refresh the selected page even while this conversation runs.
                 // Only explicit navigation may discard the user's history cursor.
+                var reusingTranscript = false
                 if window.window == nil {
                     try await window.select(conversationID: conversationID)
                 } else if try await !window.refreshIfChanged(waitMilliseconds: shouldPublishCurrentWindow ? 0 : 1_500,
@@ -8799,6 +8742,10 @@ final class MacWorkspaceModel {
                        !window.isViewingHistory,
                        !(messagesByConversation[conversationID] ?? []).isEmpty {
                         try await window.returnToLatest()
+                    } else {
+                        // A model or settings edit does not advance the transcript
+                        // cursor. Its cached receipt predates the independent read.
+                        reusingTranscript = true
                     }
                 }
                 guard let projection = window.window?.projection else { continue }
@@ -8816,7 +8763,7 @@ final class MacWorkspaceModel {
                 }
                 if let index = conversations.firstIndex(where: { $0.id == conversationID }),
                    conversations[index].title != projection.title { conversations[index].title = projection.title }
-                if projection.contextUsage.windowTokens > 0 {
+                if !reusingTranscript, projection.contextUsage.windowTokens > 0 {
                     applyCanonicalContextUsage(projection.contextUsage, conversationID: conversationID)
                 }
                 if let activeAssistantMessageID,
@@ -9096,13 +9043,12 @@ final class MacWorkspaceModel {
         if let expectedRevision,
            !archiveScheduler.isCurrent(conversationID: conversationID, revision: expectedRevision) { return }
         archiveScheduler.cancelPending(conversationID: conversationID)
-        if configurationEdit {
-            scheduledConfigurationOwners.remove(conversationID)
-        }
+        // A coalesced knowledge or idle save also contains any scheduled settings.
+        let hadScheduledConfiguration = scheduledConfigurationOwners.remove(conversationID) != nil
         defer { resumeConfigurationWaitersIfSettled(conversationID) }
         guard var conversation = conversations.first(where: { $0.id == conversationID }) else { return }
         let savesKnowledge = knowledgeSavePendingConversationIDs.contains(conversationID)
-        let tracksConfigWrite = configurationEdit || !savesKnowledge
+        let tracksConfigWrite = configurationEdit || hadScheduledConfiguration || !savesKnowledge
         if savesKnowledge { knowledgeSaveFailedConversationIDs.remove(conversationID) }
         // A composer draft is transient UI state until Core commits the first
         // user turn. Persisting an untouched draft creates empty sidebar rows
@@ -9139,10 +9085,9 @@ final class MacWorkspaceModel {
         let saveRevision = archiveScheduler.invalidate(conversationID: conversationID)
         if let canonicalRepository {
             let writeID = UUID()
-            if tracksConfigWrite {
-                if !configurationCommitIsPending(conversationID) { modelConfigurationErrors[conversationID] = nil }
-                metadataConfigurationPendingWrites[conversationID, default: []].insert(writeID)
-            }
+            if tracksConfigWrite, !configurationCommitIsPending(conversationID) { modelConfigurationErrors[conversationID] = nil }
+            // Knowledge-only patches also advance the same Core configuration revision.
+            metadataConfigurationPendingWrites[conversationID, default: []].insert(writeID)
             do {
                 try canonicalRepository.enqueueMetadataSave(conversation: conversation, knowledge: submittedKnowledge,
                     configurationCommitted: { [weak self] revision in
@@ -9153,10 +9098,8 @@ final class MacWorkspaceModel {
                     }
                 ) { [weak self] result in
                     guard let self else { return }
-                    if tracksConfigWrite {
-                        self.metadataConfigurationPendingWrites[conversationID]?.remove(writeID)
-                        if case .failure(let error) = result { self.modelConfigurationErrors[conversationID] = error }
-                    }
+                    self.metadataConfigurationPendingWrites[conversationID]?.remove(writeID)
+                    if tracksConfigWrite, case .failure(let error) = result { self.modelConfigurationErrors[conversationID] = error }
                     defer { self.resumeConfigurationWaitersIfSettled(conversationID) }
                     guard self.archiveScheduler.isCurrent(conversationID: conversationID, revision: saveRevision),
                           self.conversations.contains(where: { $0.id == conversationID }) else { return }
@@ -9180,10 +9123,8 @@ final class MacWorkspaceModel {
                     }
                 }
             } catch {
-                if tracksConfigWrite {
-                    metadataConfigurationPendingWrites[conversationID]?.remove(writeID)
-                    modelConfigurationErrors[conversationID] = error
-                }
+                metadataConfigurationPendingWrites[conversationID]?.remove(writeID)
+                if tracksConfigWrite { modelConfigurationErrors[conversationID] = error }
                 resumeConfigurationWaitersIfSettled(conversationID)
                 logger.log("Canonical conversation commit failed", level: .error, category: "MacConversationStore",
                     metadata: [

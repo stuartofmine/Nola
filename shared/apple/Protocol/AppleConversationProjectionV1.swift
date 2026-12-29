@@ -26,6 +26,30 @@ nonisolated struct AppleToolExecutionStageHint: Decodable, Sendable {
 
 /// Shared wire types for the Core conversation projection.
 nonisolated enum AppleConversationProjectionV1 {
+    nonisolated struct ContextBreakdown: Codable, Hashable, Sendable {
+        let systemTokens, toolsTokens, memoryTokens, historyTokens, outputReservedTokens, remainingTokens, contextWindowTokens: UInt64
+        private enum CodingKeys: String, CodingKey {
+            case systemTokens = "system_tokens", toolsTokens = "tools_tokens", memoryTokens = "memory_tokens"
+            case historyTokens = "history_tokens", outputReservedTokens = "output_reserved_tokens"
+            case remainingTokens = "remaining_tokens", contextWindowTokens = "context_window_tokens"
+        }
+        init(systemTokens: UInt64 = 0, toolsTokens: UInt64 = 0, memoryTokens: UInt64 = 0, historyTokens: UInt64 = 0, outputReservedTokens: UInt64 = 0, remainingTokens: UInt64 = 0, contextWindowTokens: UInt64 = 0) {
+            self.systemTokens = systemTokens; self.toolsTokens = toolsTokens; self.memoryTokens = memoryTokens
+            self.historyTokens = historyTokens; self.outputReservedTokens = outputReservedTokens
+            self.remainingTokens = remainingTokens; self.contextWindowTokens = contextWindowTokens
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            systemTokens = try c.decodeIfPresent(UInt64.self, forKey: .systemTokens) ?? 0
+            toolsTokens = try c.decodeIfPresent(UInt64.self, forKey: .toolsTokens) ?? 0
+            memoryTokens = try c.decodeIfPresent(UInt64.self, forKey: .memoryTokens) ?? 0
+            historyTokens = try c.decodeIfPresent(UInt64.self, forKey: .historyTokens) ?? 0
+            outputReservedTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputReservedTokens) ?? 0
+            remainingTokens = try c.decodeIfPresent(UInt64.self, forKey: .remainingTokens) ?? 0
+            contextWindowTokens = try c.decodeIfPresent(UInt64.self, forKey: .contextWindowTokens) ?? 0
+        }
+    }
+
     enum Role: String, Decodable, Equatable, Sendable { case user, assistant, system }
 
     enum ActivityState: String, Decodable, Equatable, Sendable {

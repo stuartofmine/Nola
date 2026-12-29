@@ -73,11 +73,14 @@ nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
     /// Core's translations of a built-in text the user has not changed.
     var localized: [String: [String: String]]? = nil
 
-    /// For display. Edits and requests use `summary`, the saved text.
-    var displaySummary: String {
-        guard let copy = localized?["summary"] else { return summary }
+    // Only presentation uses translations. Preserve the canonical text for edits and requests.
+    var displayTitle: String { shownText("display_name", fallback: displayName) }
+    var displaySummary: String { shownText("summary", fallback: summary) }
+
+    private func shownText(_ key: String, fallback: String) -> String {
+        guard let copy = localized?[key] else { return fallback }
         let text = AppleExpertRoleTemplate.localized(copy, locale: .current)
-        return text.isEmpty ? summary : text
+        return text.isEmpty ? fallback : text
     }
 
     var gitHubSourceURL: URL? {

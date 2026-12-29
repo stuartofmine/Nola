@@ -24,6 +24,10 @@
 "model.execution.output_auto" = "Automatisch";
 "app.unit_tests.placeholder" = "Nola Unit-Tests";
 
+"model.parameters.changed_elsewhere" = "Die Einstellungen wurden an anderer Stelle geändert. Deine Eingaben sind noch da. Kopiere vor dem Neuladen, was du behalten möchtest.";
+"model.parameters.output_below_context" = "Das Ausgabelimit (%1$@) muss kleiner als das Kontextfenster (%2$@) sein. Senke das Limit oder vergrößere das Kontextfenster.";
+"model.parameters.responses_unsupported" = "Leere für Responses in den Modelleinstellungen die Felder für Startwert und Stoppsequenzen. Setze Präsenzstrafe und Frequenzstrafe auf 0.";
+"model.parameters.anthropic_unsupported" = "Leere für Anthropic in den Modelleinstellungen das Feld für den Startwert. Setze Präsenzstrafe und Frequenzstrafe auf 0.";
 "model.parameters.context" = "Kontextlänge";
 "model.parameters.sampling" = "Sampling-Parameter";
 "model.parameters.max_length" = "Maximale Länge";
@@ -770,7 +774,7 @@
 "chat.message.copy" = "Nachricht kopieren";
 "chat.model.cloud" = "Cloud-Modell";
 "chat.model.local" = "Lokales Modell";
-"chat.model.manage" = "Verwalten Sie Modelle und Parameter";
+"chat.model.manage" = "Modelle verwalten";
 "chat.model.unconfigured" = "Modell nicht konfiguriert";
 "chat.model.web_backend" = "Host";
 "chat.more_settings.auto_compact_trigger" = "Autokompakt-Trigger";
@@ -792,9 +796,9 @@
 
 "model.parameters.response_style" = "Antwortstil";
 "model.parameters.response_style.hint" = "Nur die ausgewählte Eingabeaufforderung im Antwortstil wird in die Systemeingabeaufforderung eingefügt. Sie können auch pro Gespräch wechseln.";
-"model.parameters.seed.optional" = "Saatgut (optional)";
+"model.parameters.seed.optional" = "Startwert (optional)";
 "model.parameters.stop_sequences" = "Stoppsequenzen, eine pro Zeile";
-"model.parameters.stop_sequences.hint" = "Es werden höchstens 8 Stoppsequenzen verwendet; leerer Seed bedeutet nichtdeterministische Stichprobe.";
+"model.parameters.stop_sequences.hint" = "Trage Startwert oder Stoppsequenzen nur ein, wenn Modell und Protokoll sie unterstützen.";
 "scheduled.runs.path.server" = "Server";
 "scheduled.runs.path.local" = "Lokal";
 "scheduled.run_detail.status.trigger" = "Auslösen";
@@ -2058,7 +2062,7 @@
 "Model request recorded" = "Modellanfrage erfasst";
 "Model request running" = "Modellanfrage läuft";
 "Model request waiting" = "Modellanfrage wartet";
-"Model route changed" = "Modellroute geändert";
+"Model route changed" = "Das Modell oder Konto hat sich geändert. Prüfe die Auswahl und versuche es erneut.";
 "Request restarted" = "Anfrage neu gestartet";
 "a2ui.history.version" = "Inhalt anzeigen";
 "activity.emptyResponse" = "Derzeit ist keine Antwort erforderlich";

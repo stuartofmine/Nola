@@ -793,8 +793,9 @@ nonisolated enum IOSExpertInstructionProducer {
         let data = try AppleJSONCodec.encoder.encode(defaults)
         guard let values = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw IOSApplicationRuntimeError.invalidResponse }
         let key = IOSConversationGenerationOverride.modelKey(for: model)
-        if let overrides = values["modelOverrides"] as? [String: Any], overrides[key] != nil {
-            parameters = try ConversationParameterSnapshot.applyingOverrides(String(decoding: data, as: UTF8.self), modelKey: key, to: parameters)
+        if let raw = (values["modelOverrides"] as? [String: Any])?[key] {
+            guard let overrides = raw as? [String: Any] else { throw IOSApplicationRuntimeError.invalidResponse }
+            parameters = try ConversationParameterSnapshot.applyingOverrides(overrides, to: parameters)
         }
         if let limit = values["contextLimitOverride"] as? Int { parameters.maxContextLength = limit }
         parameters = try ConversationParameterSnapshot.applyingPresentation(presentation, to: parameters)

@@ -881,7 +881,8 @@ final class MacCanonicalConversationRepository {
         for (canonical, local) in configurationKeyAliases {
             if let value = fields.removeValue(forKey: local) { fields[canonical] = value }
         }
-        if fields["executionBackend"] is NSNull { fields["executionBackend"] = "nola" }
+        // Omission inherits the backend. Only an explicit selection should pin Nola.
+        if fields["executionBackend"] is NSNull { fields.removeValue(forKey: "executionBackend") }
         let stored = try conversation.settingsJSON.flatMap { $0.data(using: .utf8) }
             .map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] ?? [:] } ?? [:]
         fields = fields.filter { key, value in
@@ -970,21 +971,24 @@ final class MacCanonicalConversationRepository {
     }
 
     nonisolated struct ModelConfigurationReceipt: Sendable {
-        let selectionID: String?; let overrides: [String: MacConversationModelOverride]?; let executionHostRawValue: String?; let revision: Int64
+        nonisolated struct Settings: Decodable, Sendable {
+            let modelSelectionID: String?
+            let modelOverrides: [String: MacConversationModelOverride]?
+            let executionHostRawValue: String?
+            let executionBackend: String?
+        }
+        let settings: Settings
+        let revision: Int64
+
+        init(settingsJSON: String?, revision: Int64) throws {
+            settings = try JSONDecoder().decode(Settings.self, from: Data((settingsJSON ?? "{}").utf8))
+            self.revision = revision
+        }
     }
 
     nonisolated enum ModelConfigurationConflict: Error, LocalizedError {
         case staleSnapshot
         var errorDescription: String? { "Conversation configuration changed. Reload before editing." }
-    }
-
-    nonisolated private static func modelConfigurationFields(_ stored: MacCanonicalConversationMetadata) throws -> [String: Any] {
-        _ = try requireConfigurationRevision(stored)
-        guard let json = stored.settingsJSON else { return [:] }
-        guard let fields = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
-            throw MacApplicationPortError.rejected("Invalid conversation configuration.")
-        }
-        return fields
     }
 
     func reloadModelConfiguration(conversationID: String,
@@ -993,17 +997,13 @@ final class MacCanonicalConversationRepository {
             guard let stored = try backgroundStore.loadConversationMetadata(conversationID) else {
                 throw MacApplicationPortError.rejected("Conversation configuration is unavailable.")
             }
-            let fields = try Self.modelConfigurationFields(stored)
-            let overrides = try (fields["modelOverrides"] as? [String: Any]).map {
-                try JSONDecoder().decode([String: MacConversationModelOverride].self, from: JSONSerialization.data(withJSONObject: $0))
-            }
-            return ModelConfigurationReceipt(selectionID: fields["modelSelectionID"] as? String, overrides: overrides,
-                executionHostRawValue: fields["executionHostRawValue"] as? String, revision: try Self.requireConfigurationRevision(stored))
+            return try ModelConfigurationReceipt(settingsJSON: stored.settingsJSON, revision: Self.requireConfigurationRevision(stored))
         }, completion: completion)
     }
 
     func enqueueModelConfiguration(
         conversation: MacConversation, selectionID: String?, host: MacExecutionHost? = nil, changesSelection: Bool = true,
+        resetBackend: Bool = false,
         overrideEdit: (key: String, baseline: MacConversationModelOverride, value: MacConversationModelOverride)? = nil,
         completion: @escaping @MainActor @Sendable (Result<ModelConfigurationReceipt, Error>) -> Void
     ) {
@@ -1012,13 +1012,13 @@ final class MacCanonicalConversationRepository {
             guard let stored = try backgroundStore.loadConversationMetadata(conversation.id) else {
                 throw MacApplicationPortError.rejected("Conversation configuration is unavailable.")
             }
-            let fields = try Self.modelConfigurationFields(stored)
-            guard stored.configurationRevision == expectedRevision,
-                  fields["modelSelectionID"] as? String == conversation.modelSelectionID else { throw ModelConfigurationConflict.staleSnapshot }
-            let receipt: [String: MacCanonicalJSONValue]
+            let current = try ModelConfigurationReceipt(settingsJSON: stored.settingsJSON, revision: Self.requireConfigurationRevision(stored))
+            guard current.revision == expectedRevision,
+                  (current.settings.executionBackend ?? "nola") == (conversation.executionBackendRawValue ?? "nola"),
+                  current.settings.modelSelectionID == conversation.modelSelectionID else { throw ModelConfigurationConflict.staleSnapshot }
+            let result: MacConfigurationCommitResult
             if let edit = overrideEdit {
-                let current = (fields["modelOverrides"] as? [String: Any] ?? [:])[edit.key] as? [String: Any] ?? [:]
-                guard try JSONDecoder().decode(MacConversationModelOverride.self, from: JSONSerialization.data(withJSONObject: current)) == edit.baseline else {
+                guard (current.settings.modelOverrides?[edit.key] ?? .init()) == edit.baseline else {
                     throw ModelConfigurationConflict.staleSnapshot
                 }
                 guard let before = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit.baseline)) as? [String: Any],
@@ -1030,26 +1030,31 @@ final class MacCanonicalConversationRepository {
                     changes[key] = after[key] ?? NSNull()
                 }
                 let json = String(decoding: try JSONSerialization.data(withJSONObject: ["modelOverrides": [edit.key: changes]]), as: UTF8.self)
-                receipt = try backgroundStore.patchConversationConfiguration(.init(conversationID: conversation.id,
-                    expectedRevision: expectedRevision, patchJSON: json, updatedAtMs: Self.milliseconds(.now))).committedSnapshot()
+                result = try backgroundStore.patchConversationConfiguration(.init(conversationID: conversation.id,
+                    expectedRevision: expectedRevision, patchJSON: json, updatedAtMs: Self.milliseconds(.now)))
             } else {
                 let selection: SelectConversationExecutionCommand<MacCanonicalJSONValue>.Selection
-                if changesSelection { selection = selectionID.map { .model(id: $0, parameters: [:], presentation: [:]) } ?? .inherit }
+                if changesSelection { selection = selectionID.map { .model(id: $0) } ?? .inherit }
                 else if let host { selection = .location(executionHost: host.rawValue) }
                 else { throw MacApplicationPortError.rejected("Missing execution selection") }
-                receipt = try backgroundStore.selectConversationExecution(.init(input: .init(
+                result = try backgroundStore.selectConversationExecution(.init(input: .init(
                     conversation_id: conversation.id, expected_revision: expectedRevision, selection: selection,
-                    updated_at_ms: Self.milliseconds(.now), execution_host: changesSelection ? host?.rawValue : nil))).committedSnapshot()
+                    updated_at_ms: Self.milliseconds(.now), execution_host: changesSelection ? host?.rawValue : nil,
+                    patch: resetBackend ? ["executionBackend": .string("nola")] : nil)))
             }
-            guard let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)) as? [String: Any] else {
+            if result.status == .conflict { throw ModelConfigurationConflict.staleSnapshot }
+            let receipt = try result.committedSnapshot()
+            // Use the same sparse settings as reload. The header also contains display defaults.
+            guard receipt["conversationId"] == .string(conversation.id),
+                  let revision = receipt["configurationRevision"]?.journalInt64, revision > expectedRevision,
+                  let settings = receipt["settings_json"]?.journalString else {
                 throw MacApplicationPortError.invalidResponse
             }
-            let overrides = try (value["modelOverrides"] as? [String: Any]).map {
-                try JSONDecoder().decode([String: MacConversationModelOverride].self, from: JSONSerialization.data(withJSONObject: $0))
+            let committed = try ModelConfigurationReceipt(settingsJSON: settings, revision: revision)
+            if resetBackend, (committed.settings.executionBackend ?? "nola") != "nola" {
+                throw ModelConfigurationConflict.staleSnapshot
             }
-            return ModelConfigurationReceipt(selectionID: value["modelSelectionID"] as? String, overrides: overrides,
-                executionHostRawValue: value["executionHostRawValue"] as? String,
-                revision: (value["configurationRevision"] as? NSNumber)?.int64Value ?? expectedRevision + 1)
+            return committed
         }, completion: completion)
     }
 
@@ -1136,7 +1141,7 @@ final class MacCanonicalConversationRepository {
         try await readAsync(priority: .utility) { try $0.countContextCheckpoints(conversationID) }
     }
     @discardableResult func commitContextCheckpoint(_ input: MacCanonicalContextCommit) throws -> MacCanonicalContextAggregate { try store.commitContextCheckpoint(input) }
-    func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner { try store.conversationSourceOwner(conversationID: conversationID) }
+    nonisolated func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner { try store.conversationSourceOwner(conversationID: conversationID) }
     func cachedRemotePeers(_ contextIDs: Set<String>, parentID: String) async -> Set<String> {
         guard !contextIDs.isEmpty else { return [] }
         let store = store
@@ -1181,6 +1186,9 @@ final class MacCanonicalConversationRepository {
 
     func conversationProjection(conversationID: String) throws -> MacCanonicalConversationProjectionV1 { try loadProjection(conversationID: conversationID) }
     func conversationContextUsage(conversationID: String) throws -> MacCanonicalConversationProjectionV1.ContextUsage { try store.loadConversationContextUsage(conversationID) }
+    func conversationContextUsageAsync(conversationID: String) async throws -> MacCanonicalConversationProjectionV1.ContextUsage {
+        try await readAsync { try $0.loadConversationContextUsage(conversationID) }
+    }
     private func loadProjection(conversationID: String) throws -> MacCanonicalConversationProjectionV1 {
         let snapshot = try store.loadConversationProjectionSnapshot(conversationID)
         recordProjectionSequence(snapshot.sequence, conversationID: conversationID)

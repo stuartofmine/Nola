@@ -216,6 +216,10 @@
 "model.test.run" = "실행";
 "model.downloaded.status" = "%1$@ 다운로드함";
 "model.not_downloaded" = "아직 다운로드하지 않았습니다. 모델 관리에서 다운로드하세요.";
+"model.parameters.changed_elsewhere" = "다른 곳에서 설정이 변경되었습니다. 입력한 내용은 그대로입니다. 새로고침하기 전에 필요한 내용을 복사하세요.";
+"model.parameters.output_below_context" = "출력 한도(%1$@)는 컨텍스트 창 크기(%2$@)보다 작아야 합니다. 출력 한도를 낮추거나 컨텍스트 창을 늘리세요.";
+"model.parameters.responses_unsupported" = "Responses를 사용하려면 모델 설정에서 시드와 중지 시퀀스를 비우고 존재 패널티와 빈도 패널티를 모두 0으로 설정하세요.";
+"model.parameters.anthropic_unsupported" = "Anthropic을 사용하려면 모델 설정에서 시드를 비우고 존재 패널티와 빈도 패널티를 모두 0으로 설정하세요.";
 "model.parameters.context" = "컨텍스트 창";
 "model.parameters.sampling" = "샘플링";
 "model.parameters.max_length" = "최대 길이";
@@ -751,7 +755,7 @@
 "chat.markdown.expand" = "확대 보기";
 "chat.message.copied" = "복사됨";
 "chat.message.copy" = "메시지 복사";
-"chat.model.manage" = "모델 및 매개변수 관리";
+"chat.model.manage" = "모델 관리";
 "chat.suggest.brainstorm" = "최근 데이터에서 의미 있는 변화를 살펴봐 줘";
 "chat.suggest.schedule" = "내 일정과 우선순위에 맞춰 오늘 계획을 세워 줘";
 "chat.suggest.translate" = "업로드한 파일을 분석해 사실과 시사점을 정리해 줘";
@@ -759,7 +763,7 @@
 "model.parameters.response_style.hint" = "선택한 응답 스타일의 프롬프트만 시스템 프롬프트에 추가합니다. 대화별로 변경할 수도 있습니다.";
 "model.parameters.seed.optional" = "시드(선택 사항)";
 "model.parameters.stop_sequences" = "중지 시퀀스(한 줄에 하나씩)";
-"model.parameters.stop_sequences.hint" = "중지 시퀀스는 최대 8개까지 사용합니다. 시드 값을 비우면 샘플링 결과가 달라질 수 있습니다.";
+"model.parameters.stop_sequences.hint" = "모델과 프로토콜이 모두 지원하는 경우에만 시드나 중지 시퀀스를 입력하세요.";
 "scheduled.runs.path.server" = "서버";
 "scheduled.runs.path.local" = "로컬";
 "scheduled.run_detail.status.trigger" = "트리거";
@@ -1796,7 +1800,7 @@
 "Response stopped" = "응답이 중지되었습니다";
 "Model request failed" = "모델 요청 실패";
 "Request restarted" = "요청이 다시 시작되었습니다";
-"Model route changed" = "모델 경로 변경됨";
+"Model route changed" = "모델 또는 계정이 변경되었습니다. 선택한 항목을 확인한 후 다시 시도하세요.";
 "Model request recorded" = "모델 요청 기록됨";
 "prompt.templates.error.missing" = "선택한 템플릿을 사용할 수 없습니다. 사용 가능한 템플릿을 선택하세요.";
 "prompt.templates.error.denied" = "이 템플릿을 읽을 권한이 없습니다.";

@@ -85,7 +85,8 @@ impl ChangeTopic {
             "conv_goal" | "goal_for_conv" => &[ConversationState, Goals],
             "conv_knowledge" | "conv_data_sources" | "ds_override" | "aux_conv_sources" | "conversation_access"
             | "conv_resources" | "conv_room" | "plan" | "plan_mode" | "todos" | "tool_sources"
-            | "session_queue" | "ui_queue" | "model_conn_selections" => &[ConversationState],
+            | "session_queue" | "ui_queue" => &[ConversationState],
+            "model_conn_selections" => &[Models, ConversationState],
             "current_run" | "run_terminal" | "open_waits" | "pending_permissions" | "worktree_fanout" => &[Activity],
             "nola_v2_applied_config" | "external_agent_profiles_v1" | "external_provider_env_policies"
             | "web_model_profiles" | "siwc_account" | "siwc_connection" | "model_disabled_connections"
@@ -102,10 +103,8 @@ impl ChangeTopic {
             "product_setting" | "tui_locale" => &[Settings],
             "latest_update_snapshot" => &[Updates],
             "paired_worker" | "paired_latest" | "relay" => &[Devices],
-            // Product settings use their dotted public name as the storage key.
-            other if other.contains('.') => {
-                if other.starts_with("chat.default_model") { &[Settings, Models] } else { &[Settings] }
-            }
+            "chat.default_model" => &[Settings, Models],
+            other if other.contains('.') => &[Settings],
             _ => &[],
         }
     }

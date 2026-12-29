@@ -216,6 +216,10 @@
 "model.test.run" = "運行";
 "model.downloaded.status" = "%1$@ 已下載";
 "model.not_downloaded" = "未下載 - 請在模型管理中下載";
+"model.parameters.changed_elsewhere" = "設定已在別處變更。你輸入的內容還在，重新整理前請先複製要保留的部分。";
+"model.parameters.output_below_context" = "輸出上限（%1$@）必須小於上下文視窗（%2$@）。請降低輸出上限或增大上下文視窗。";
+"model.parameters.responses_unsupported" = "使用 Responses 時，請在模型設定中清空 Seed 和停止詞，並將存在懲罰和頻率懲罰設為 0。";
+"model.parameters.anthropic_unsupported" = "使用 Anthropic 時，請在模型設定中清空 Seed，並將存在懲罰和頻率懲罰設為 0。";
 "model.parameters.context" = "上下文視窗";
 "model.parameters.sampling" = "採樣";
 "model.parameters.max_length" = "最大長度";
@@ -759,7 +763,7 @@
 "model.parameters.response_style.hint" = "系統提示只會注入當前選擇的語言風格 prompt。新對話中也可臨時切換。";
 "model.parameters.seed.optional" = "Seed（可選）";
 "model.parameters.stop_sequences" = "停止詞，每行一個";
-"model.parameters.stop_sequences.hint" = "停止詞最多會取前 8 個；Seed 留空表示不固定隨機種子。";
+"model.parameters.stop_sequences.hint" = "僅在模型和通訊協定支援時填寫 Seed 或停止詞，否則請留空。";
 "scheduled.runs.path.server" = "服務器";
 "scheduled.runs.path.local" = "本地";
 "scheduled.run_detail.status.trigger" = "觸發方式";
@@ -1796,7 +1800,7 @@
 "Response stopped" = "回應已停止";
 "Model request failed" = "模型請求失敗";
 "Request restarted" = "請求已重新開始";
-"Model route changed" = "模型呼叫路線已變更";
+"Model route changed" = "模型或帳號已變更。請確認目前的選擇後再試一次。";
 "Model request recorded" = "已記錄模型請求";
 "prompt.templates.error.missing" = "所選模板不可用，請選擇可用的模板。";
 "prompt.templates.error.denied" = "你沒有讀取此模板的權限。";

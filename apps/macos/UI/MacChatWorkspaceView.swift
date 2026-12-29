@@ -868,6 +868,7 @@ struct MacChatWorkspaceView: View {
             model.refreshModelConfiguration()
         }
         .onCoreChange([.conversations]) { Task { await model.followConversationDirectory() } }
+        .onCoreChange([.models, .conversationState]) { model.refreshSelectedContextUsage() }
         .onCoreChange([.agents]) { Task { await roomWorkspace.refreshExpertDirectory() } }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             model.refreshModelConfiguration()

@@ -785,6 +785,7 @@ struct PersonalCapabilitiesLibraryView: View {
         case .skills:
             let entries = profile.uploadedSkills.filter { item in
                 search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
+                    || profile.skillTitle(item).localizedCaseInsensitiveContains(search)
                     || profile.skillSummary(item).localizedCaseInsensitiveContains(search)
                     || item.content.localizedCaseInsensitiveContains(search)
             }
@@ -797,9 +798,10 @@ struct PersonalCapabilitiesLibraryView: View {
             if !entries.isEmpty {
                 LazyVGrid(columns: columns, spacing: 4) {
                     ForEach(entries) { item in
+                        let title = profile.skillTitle(item)
                         let summary = profile.skillSummary(item)
                         PersonalCapabilityCard(
-                            title: item.name.isEmpty ? piText("personal.capabilities.untitled_skill", "Untitled Skill") : item.name,
+                            title: title.isEmpty ? piText("personal.capabilities.untitled_skill", "Untitled Skill") : title,
                             detail: summary.isEmpty ? skillPreview(item.content) : summary,
                             icon: "nola-file", enabled: item.enabled,
                             onToggle: { toggleSkill(item, enabled: $0) }, onEdit: { openSkill(item) },

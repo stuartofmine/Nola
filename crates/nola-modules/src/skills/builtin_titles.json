@@ -1,0 +1,79 @@
+{
+  "code-review": {
+    "en": "Code review",
+    "zh-Hans": "代码审查",
+    "zh-Hant": "程式碼審查",
+    "ja": "コードレビュー",
+    "ko": "코드 검토",
+    "de": "Codeprüfung",
+    "es": "Revisión de código",
+    "fr": "Revue de code",
+    "ru": "Проверка кода"
+  },
+  "debugging": {
+    "en": "Debugging",
+    "zh-Hans": "问题排查",
+    "zh-Hant": "問題排查",
+    "ja": "デバッグ",
+    "ko": "디버깅",
+    "de": "Fehlersuche",
+    "es": "Depuración",
+    "fr": "Débogage",
+    "ru": "Отладка"
+  },
+  "tdd": {
+    "en": "Test-driven development",
+    "zh-Hans": "测试驱动开发",
+    "zh-Hant": "測試驅動開發",
+    "ja": "テスト駆動開発",
+    "ko": "테스트 주도 개발",
+    "de": "Testgetriebene Entwicklung",
+    "es": "Desarrollo guiado por pruebas",
+    "fr": "Développement piloté par les tests",
+    "ru": "Разработка через тестирование"
+  },
+  "deep-research": {
+    "en": "Deep research",
+    "zh-Hans": "深度研究",
+    "zh-Hant": "深入研究",
+    "ja": "詳細調査",
+    "ko": "심층 조사",
+    "de": "Vertiefte Recherche",
+    "es": "Investigación en profundidad",
+    "fr": "Recherche approfondie",
+    "ru": "Углублённое исследование"
+  },
+  "meeting-summary": {
+    "en": "Meeting summary",
+    "zh-Hans": "会议纪要",
+    "zh-Hant": "會議紀錄",
+    "ja": "議事録",
+    "ko": "회의 요약",
+    "de": "Besprechungsprotokoll",
+    "es": "Resumen de la reunión",
+    "fr": "Compte rendu de réunion",
+    "ru": "Протокол встречи"
+  },
+  "writing-polish": {
+    "en": "Writing refinement",
+    "zh-Hans": "文字润色",
+    "zh-Hant": "文字潤飾",
+    "ja": "文章の推敲",
+    "ko": "글 다듬기",
+    "de": "Textüberarbeitung",
+    "es": "Revisión de textos",
+    "fr": "Révision de texte",
+    "ru": "Редактирование текста"
+  },
+  "nola-plugin-builder": {
+    "en": "Nola plugin builder",
+    "zh-Hans": "Nola 插件开发",
+    "zh-Hant": "Nola 外掛開發",
+    "ja": "Nola プラグイン開発",
+    "ko": "Nola 플러그인 개발",
+    "de": "Nola-Plug-in-Entwicklung",
+    "es": "Creación de complementos de Nola",
+    "fr": "Création de modules Nola",
+    "ru": "Разработка плагинов Nola"
+  }
+}

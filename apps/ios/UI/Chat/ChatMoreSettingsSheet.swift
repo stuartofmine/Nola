@@ -9,7 +9,7 @@ struct ChatMoreSettingsSheet: View {
     let hostComputerUseStatus: WebAgentProvider.HostComputerUseStatus?
     let hostNativeBrowserStatus: WebAgentProvider.HostNativeBrowserStatus?
     let conversationGenerationOverride: IOSConversationGenerationOverride
-    let onSaveGenerationOverride: (IOSConversationGenerationOverride) throws -> Void
+    let onSaveGenerationOverride: (IOSConversationGenerationOverride, IOSConversationGenerationOverride) throws -> Void
     @Binding var hybridDeviceToolsEnabled: Bool
     @Binding var hybridFilesEnabled: Bool
     @Binding var hybridClipboardEnabled: Bool
@@ -38,7 +38,6 @@ struct ChatMoreSettingsSheet: View {
     @State private var showPersonalIntelligence = false
     @State private var showContextDestination = false
     @State private var showSkillLibraryDestination = false
-    @State private var savedGenerationOverride: IOSConversationGenerationOverride?
     @State private var generationEditorPreventsDismiss = false
     @State private var generationEditorActive = false
 
@@ -60,23 +59,11 @@ struct ChatMoreSettingsSheet: View {
     var body: some View {
         Form {
             Group {
-                Section {
-                    ChatConversationScopeSummary(
-                        symbol: "slider.horizontal.3",
-                        title: selectedModel?.name ?? tr("chat.more_settings.model.not_selected", "No model selected", comment: "Fallback label when no model is selected in chat more settings"),
-                        detail: tr("chat.more_settings.subtitle", "Manage this conversation or adjust defaults for the selected model.", comment: "Simplified chat settings subtitle"),
-                        scopeLabel: tr("chat.scope.current_conversation", "This conversation", comment: "Current conversation scope label")
-                    )
-                }
                 conversationSection
+                if selectedModel?.isWebBackend != true { modelParametersSection }
                 executionSection
                 intelligenceSection
-                modelParametersSection
                 globalSection
-                Section {
-                    Text(tr("chat.more_settings.immediate_changes", "Changes on this page take effect immediately. Model parameter editors have their own Save action.", comment: "Immediate settings persistence explanation"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
             }
             .listRowBackground(DesignTokens.surfaceColor)
             .listRowSeparatorTint(DesignTokens.borderColor)
@@ -126,41 +113,57 @@ struct ChatMoreSettingsSheet: View {
             Picker(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title"), selection: $permissionMode) {
                 ForEach(IOSPermissionMode.allCases) { mode in Text(mode.title).tag(mode) }
             }
-            Text(permissionMode.detail).font(.caption).foregroundStyle(.secondary)
             Button {
                 if contextDestination != nil { showContextDestination = true } else { onOpenContextSettings() }
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "circle.hexagongrid").foregroundStyle(DesignTokens.primaryColor).frame(width: 24)
+                    settingsIcon("nola-overview")
                     VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
                         Text(tr("chat.more_settings.scope.current", "Context and memory", comment: "Current conversation settings entry")).foregroundStyle(.primary)
                         if let contextUsage, contextUsage.hasCommittedTokenTotals {
                             let estimate = contextUsage.contextIsEstimated ? "≈ " : ""
-                            Text(verbatim: "\(estimate)\(formattedTokenCount(contextUsage.totalTokens)) / \(formattedTokenCount(contextUsage.estimatedTokenLimit)) · \(contextUsage.percentage)%")
+                            let prompt = ApplePromptUsage(used: contextUsage.totalTokens, limit: contextUsage.estimatedTokenLimit)
+                            Text(verbatim: "\(estimate)\(prompt.ratio) · \(prompt.percentText)")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            ProgressView(value: Double(contextUsage.percentage), total: 100)
+                            ProgressView(value: prompt.fraction)
                                 .tint(contextUsage.percentage >= autoCompactTriggerPercent ? DesignTokens.warningColor : DesignTokens.primaryColor)
                         }
                     }
-                    Spacer()
+                    Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 14, height: 14).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
             }
             .accessibilityIdentifier("chat.more_settings.context")
         } header: {
-            Text(tr("chat.more_settings.conversation.header", "This conversation", comment: "Current conversation section header"))
+            HStack {
+                Text("chat.more_settings.conversation.header").fixedSize(horizontal: true, vertical: false)
+                Spacer()
+                if let selectedModel {
+                    Text(verbatim: selectedModel.name).textCase(nil).foregroundStyle(.primary)
+                        .lineLimit(2).multilineTextAlignment(.trailing).truncationMode(.middle)
+                }
+            }
+        } footer: {
+            Text(permissionMode.detail)
         }
+    }
+
+    private func settingsIcon(_ name: String) -> some View {
+        Image(name).renderingMode(.template).resizable().scaledToFit()
+            .frame(width: 21, height: 21).foregroundStyle(DesignTokens.primaryColor)
+            .accessibilityHidden(true)
     }
 
     private var intelligenceSection: some View {
         Section {
             Button { showPersonalIntelligence = true } label: {
-                Label(tr("chat.more_settings.scope.intelligence", "Personal intelligence", comment: "Personal intelligence dashboard entry"), systemImage: "brain.head.profile")
+                Label { Text("chat.more_settings.scope.intelligence").foregroundStyle(.primary) } icon: { settingsIcon("nola-brain") }
             }
             Button {
                 if skillLibraryDestination != nil { showSkillLibraryDestination = true } else { onOpenSkillLibrary() }
             } label: {
-                Label(tr("chat.more_settings.scope.skills", "Skills library", comment: "Global Skills library entry"), systemImage: "shippingbox")
+                Label { Text("chat.more_settings.scope.skills").foregroundStyle(.primary) } icon: { settingsIcon("nola-puzzle") }
             }
         } header: {
             Text(tr("chat.more_settings.intelligence.header", "Intelligence and knowledge", comment: "Intelligence section header"))
@@ -178,7 +181,7 @@ struct ChatMoreSettingsSheet: View {
                         Text(tr("chat.more_settings.permissions_and_data.hint", "Manage global trust tiers, PII redaction, tool policies, and saved rules.", comment: "Permissions and data redirect hint"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                } icon: { Image(systemName: "checkmark.shield").foregroundStyle(DesignTokens.primaryColor) }
+                } icon: { settingsIcon("nola-shield") }
             }
             .accessibilityIdentifier("chat.more_settings.permissions_and_data")
 
@@ -186,12 +189,12 @@ struct ChatMoreSettingsSheet: View {
                 if let onDismissSheet { onDismissSheet() } else { dismiss() }
                 NotificationCenter.default.post(name: .nolaOpenSettingsTab, object: nil)
             } label: {
-                Label(tr("chat.more_settings.scope.global", "Global app settings", comment: "Global app settings entry"), systemImage: "gearshape")
+                Label { Text("chat.more_settings.scope.global").foregroundStyle(.primary) } icon: { settingsIcon("nola-settings") }
             }
         } header: {
             Text(tr("chat.more_settings.global.header", "Security & global settings", comment: "Global security and settings section header"))
         } footer: {
-            Text(tr("chat.more_settings.global.footer", "Global security, privacy, and data boundary rules are managed in Settings → Permissions & Data.", comment: "Global security settings redirect footer"))
+            Text("chat.more_settings.immediate_changes")
         }
     }
 
@@ -216,48 +219,57 @@ struct ChatMoreSettingsSheet: View {
     private var modelParametersSection: some View {
         Section {
             if let selectedModel {
-                if !selectedModel.isLocal && !selectedModel.isWebBackend {
+                if !selectedModel.isLocal {
                     NavigationLink {
                         IOSConversationGenerationSettingsView(
                             model: selectedModel,
-                            initialOverride: savedGenerationOverride ?? conversationGenerationOverride,
+                            initialOverride: conversationGenerationOverride,
                             preventsSheetDismiss: $generationEditorPreventsDismiss,
                             editorActive: $generationEditorActive,
-                            onSave: { try onSaveGenerationOverride($0); savedGenerationOverride = $0 }
+                            onSave: onSaveGenerationOverride
                         )
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(tr("chat.more_settings.conversation_model_limits", "Conversation model limits", comment: "Per-conversation model parameter editor"))
-                                Text(tr("chat.more_settings.conversation_model_limits_hint", "Override context and output limits, or inherit model defaults.", comment: "Per-conversation limits hint"))
-                                    .font(.caption).foregroundStyle(.secondary)
+                                if conversationGenerationOverride.isEmpty {
+                                    Text("chat.style.inherit_model").font(.subheadline).foregroundStyle(.secondary)
+                                } else {
+                                    VStack(spacing: 2) {
+                                        if let window = conversationGenerationOverride.maxContextLength {
+                                            LabeledContent("model.parameters.max_context_length", value: window.formatted())
+                                        }
+                                        if let output = conversationGenerationOverride.maxOutputTokens {
+                                            LabeledContent("model.parameters.max_output_tokens", value: output.formatted())
+                                        }
+                                    }
+                                    .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                                }
                             }
-                        } icon: { Image(systemName: "slider.horizontal.3") }
+                        } icon: { settingsIcon("nola-tune") }
                     }
                     .accessibilityIdentifier("chat-conversation-model-limits")
                 }
-                if !selectedModel.isWebBackend {
-                    NavigationLink {
-                        ModelParametersView(modelID: selectedModel.id, displayName: selectedModel.name, isLocal: selectedModel.isLocal).id(selectedModel.id)
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(tr("chat.more_settings.model_output.advanced", "Advanced model defaults", comment: "Advanced model defaults entry"))
-                                Text(selectedModel.name).font(.caption).foregroundStyle(.secondary)
-                            }
-                        } icon: { Image(systemName: "slider.horizontal.3") }
-                    }
-                    .accessibilityIdentifier("chat-model-defaults")
+                NavigationLink {
+                    ModelParametersView(modelID: selectedModel.id, displayName: selectedModel.name, isLocal: selectedModel.isLocal).id(selectedModel.id)
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(tr("chat.more_settings.model_output.advanced", "Advanced model defaults", comment: "Advanced model defaults entry"))
+                            Text(selectedModel.name).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: { settingsIcon("nola-models") }
                 }
+                .accessibilityIdentifier("chat-model-defaults")
             } else {
                 Text(tr("chat.more_settings.model.not_selected", "No model selected", comment: "Fallback label when no model is selected")).foregroundStyle(.secondary)
             }
         } header: {
             Text(tr("chat.more_settings.model_output.header", "Model", comment: "Global model output section header"))
         } footer: {
-            if let selectedModel, !selectedModel.isLocal && !selectedModel.isWebBackend {
+            if let selectedModel, !selectedModel.isLocal {
                 Text(tr("chat.more_settings.model_output.scoped_footer", "Conversation limits affect only this conversation; advanced defaults apply to every conversation using the model.", comment: "Distinguishes session overrides from global model defaults"))
-            } else if selectedModel?.isWebBackend != true {
+            } else if selectedModel != nil {
                 Text(tr("chat.more_settings.model_output.footer", "Advanced defaults are saved for the selected model and apply to every conversation using it.", comment: "Section footer for model and output settings"))
             }
         }
@@ -376,11 +388,7 @@ struct ChatMoreSettingsSheet: View {
         HStack { Text(title); Spacer(); Text(value).font(.caption).foregroundColor(.secondary) }
     }
 
-    private func formattedTokenCount(_ value: Int) -> String {
-        if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
-        if value >= 1_000 { return String(format: "%.1fK", Double(value) / 1_000) }
-        return String(value)
-    }
+
 }
 
 nonisolated struct IOSConversationGenerationDraft: Equatable {
@@ -389,60 +397,114 @@ nonisolated struct IOSConversationGenerationDraft: Equatable {
     var contextText: String
     var outputText: String
 
+    private var context: Int? { contextEnabled ? ModelParameterNumberParser.integer(contextText) : nil }
+    private var output: Int? { outputEnabled ? ModelParameterNumberParser.integer(outputText) : nil }
+
+    func invalidContext(inheriting defaults: ModelParameters? = nil) -> Bool {
+        let number = contextEnabled ? context : defaults?.maxContextLength
+        return number.map { !ModelParameterLimits.remoteContextTokens.contains($0) } ?? contextEnabled
+    }
+
+    func invalidOutput(inheriting defaults: ModelParameters? = nil) -> Bool {
+        let number = outputEnabled ? output : defaults?.maxOutputTokens
+        return number.map { !ModelParameterLimits.outputTokens.contains($0) } ?? outputEnabled
+    }
+
     var value: IOSConversationGenerationOverride? {
-        let context = contextEnabled ? ModelParameterNumberParser.integer(contextText) : nil
-        let output = outputEnabled ? ModelParameterNumberParser.integer(outputText) : nil
-        guard (!contextEnabled || context.map(ModelParameterLimits.remoteContextTokens.contains) == true),
-              (!outputEnabled || output.map(ModelParameterLimits.outputTokens.contains) == true) else { return nil }
+        guard !invalidContext(), !invalidOutput() else { return nil }
         return .init(maxContextLength: context, maxOutputTokens: output)
     }
 
-    mutating func inheritModelDefaults() { contextEnabled = false; outputEnabled = false }
+    init(_ value: IOSConversationGenerationOverride) {
+        contextEnabled = value.maxContextLength != nil
+        outputEnabled = value.maxOutputTokens != nil
+        contextText = value.maxContextLength.map(String.init) ?? ""
+        outputText = value.maxOutputTokens.map(String.init) ?? ""
+    }
 }
 
 private struct IOSConversationGenerationSettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let model: ModelInfo
     let initialOverride: IOSConversationGenerationOverride
-    let onSave: (IOSConversationGenerationOverride) throws -> Void
+    let onSave: (IOSConversationGenerationOverride, IOSConversationGenerationOverride) throws -> Void
     @Binding private var preventsSheetDismiss: Bool
     @Binding private var editorActive: Bool
-    @State private var initialDraft: IOSConversationGenerationDraft
+    @State private var modelSnapshot: ModelParametersStore.ParameterSnapshot?
+    @State private var modelRevision = 0
+    @State private var loadedModelRevision: Int?
+    @State private var loadFailed = false
+    @State private var baseline: IOSConversationGenerationOverride
     @State private var editor: IOSConversationGenerationDraft
     @State private var errorMessage: String?
     @State private var showDiscardConfirmation = false
     private enum LimitField: Hashable { case context, output }
     @FocusState private var limitField: LimitField?
 
-    init(model: ModelInfo, initialOverride: IOSConversationGenerationOverride, preventsSheetDismiss: Binding<Bool>, editorActive: Binding<Bool>, onSave: @escaping (IOSConversationGenerationOverride) throws -> Void) {
+    init(model: ModelInfo, initialOverride: IOSConversationGenerationOverride, preventsSheetDismiss: Binding<Bool>, editorActive: Binding<Bool>, onSave: @escaping (IOSConversationGenerationOverride, IOSConversationGenerationOverride) throws -> Void) {
         self.model = model; self.initialOverride = initialOverride; self.onSave = onSave
         _preventsSheetDismiss = preventsSheetDismiss; _editorActive = editorActive
-        let defaults = ModelParameters.defaults(isLocal: false)
-        let initial = IOSConversationGenerationDraft(contextEnabled: false, outputEnabled: initialOverride.maxOutputTokens != nil, contextText: String(defaults.maxContextLength), outputText: String(initialOverride.maxOutputTokens ?? defaults.maxOutputTokens))
-        _initialDraft = State(initialValue: initial); _editor = State(initialValue: initial)
+        _baseline = State(initialValue: initialOverride)
+        _editor = State(initialValue: IOSConversationGenerationDraft(initialOverride))
     }
 
-    private var hasChanges: Bool { editor != initialDraft }
+    private var hasChanges: Bool { editor.value != baseline }
+    private var defaults: ModelParameters? { modelSnapshot?.parameters }
+    private var invalidContext: Bool { editor.invalidContext(inheriting: defaults) }
+    private var invalidOutput: Bool { editor.invalidOutput(inheriting: defaults) }
+
+    private var validationMessage: String? {
+        guard !invalidContext, !invalidOutput, let value = editor.value,
+              let modelSnapshot, loadedModelRevision == modelRevision else { return nil }
+        let effective = value.applying(to: modelSnapshot.parameters)
+        do { try modelSnapshot.validateForSave(effective) }
+        catch { return error.localizedDescription }
+        return nil
+    }
+
+    private var canSave: Bool {
+        hasChanges && !invalidContext && !invalidOutput && modelSnapshot != nil
+            && loadedModelRevision == modelRevision && validationMessage == nil
+    }
+
+    private func refreshBaselineIfClean() {
+        guard !hasChanges else { return }
+        errorMessage = nil
+        guard initialOverride != baseline else { return }
+        baseline = initialOverride
+        editor = IOSConversationGenerationDraft(initialOverride)
+    }
 
     var body: some View {
         Form {
             Group {
                 Section {
-                    Toggle(NSLocalizedString("model.parameters.max_output_tokens", value: "Output token limit", comment: "Output token parameter"), isOn: $editor.outputEnabled)
-                    if editor.outputEnabled {
-                        TextField("64–1,000,000", text: $editor.outputText).keyboardType(.numberPad).focused($limitField, equals: .output).accessibilityIdentifier("conversation-output-limit")
+                    limit(String(localized: "model.parameters.max_context_length"), .context, ModelParameterLimits.remoteContextTokens,
+                          enabled: $editor.contextEnabled, text: $editor.contextText, inherited: defaults?.maxContextLength)
+                    limit(String(localized: "model.parameters.max_output_tokens"), .output, ModelParameterLimits.outputTokens,
+                          enabled: $editor.outputEnabled, text: $editor.outputText, inherited: defaults?.maxOutputTokens)
+                    if let validationMessage {
+                        Text(validationMessage)
+                            .font(.callout).foregroundStyle(DesignTokens.dangerColor).accessibilityIdentifier("conversation-model-limits-validation-error")
                     }
-                    if hasChanges && editor.value == nil {
-                        Text(NSLocalizedString("chat.more_settings.conversation_model_limits.invalid", value: "Enter a valid output token limit within the allowed range (64–1,000,000).", comment: "Inline validation error for per-conversation model limits"))
-                            .font(.caption).foregroundStyle(DesignTokens.dangerColor).accessibilityIdentifier("conversation-model-limits-validation-error")
+                    if loadFailed {
+                        Text("settings.preference.read_failed").foregroundStyle(DesignTokens.dangerColor)
+                        Button("common.retry") { modelRevision &+= 1 }
+                    } else if loadedModelRevision != modelRevision {
+                        ProgressView()
                     }
                 } footer: {
                     Text(NSLocalizedString("chat.more_settings.conversation_model_limits_footer", value: "Unset limits inherit this model's defaults. These values affect only this conversation and model.", comment: "Per-conversation model limits scope"))
                 }
-                if let errorMessage { Section { Text(errorMessage).foregroundStyle(.red) } }
-                Section {
-                    Button(NSLocalizedString("chat.style.inherit_model", value: "Use model default", comment: "Reset per-conversation model overrides")) {
-                        editor.inheritModelDefaults(); errorMessage = nil
+                if let errorMessage { Section { Text(errorMessage).foregroundStyle(DesignTokens.dangerColor) } }
+                if editor.contextEnabled || editor.outputEnabled {
+                    Section {
+                        Button("chat.style.inherit_model") {
+                            limitField = nil
+                            editor = IOSConversationGenerationDraft(.init())
+                        }
+                        .accessibilityIdentifier("conversation-model-limits-inherit")
                     }
                 }
             }
@@ -450,21 +512,37 @@ private struct IOSConversationGenerationSettingsView: View {
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
+        .scrollDismissesKeyboard(.interactively)
+        .nolaKeyboardDismiss(visible: limitField != nil, id: "conversation-model-limits-done") { limitField = nil }
         .navigationTitle(model.name)
         .navigationBarBackButtonHidden(hasChanges)
         .interactiveDismissDisabled(hasChanges)
-        .onChange(of: hasChanges, initial: true) { _, changed in preventsSheetDismiss = changed }
+        .onChange(of: hasChanges, initial: true) { _, changed in
+            preventsSheetDismiss = changed
+            if !changed { refreshBaselineIfClean() }
+        }
         .onAppear { editorActive = true }
-        .task(id: model.id) {
-            let modelID = model.id; let store = ModelParametersStore.shared
-            let defaults = await Task.detached(priority: .userInitiated) { store.loadParameters(for: modelID, isLocal: false) }.value
-            guard !Task.isCancelled, !hasChanges else { return }
-            let loaded = IOSConversationGenerationDraft(contextEnabled: false, outputEnabled: initialOverride.maxOutputTokens != nil, contextText: String(defaults.maxContextLength), outputText: String(initialOverride.maxOutputTokens ?? defaults.maxOutputTokens))
-            initialDraft = loaded; editor = loaded
+        .onChange(of: initialOverride) { _, _ in refreshBaselineIfClean() }
+        .onCoreChange([.models]) { modelRevision &+= 1 }
+        .task(id: modelRevision) {
+            let modelID = model.id, revision = modelRevision
+            let store = ModelParametersStore.shared
+            loadedModelRevision = nil
+            loadFailed = false
+            do {
+                let current = try await Task.detached(priority: .userInitiated) {
+                    try store.parameterSnapshot(for: modelID)
+                }.value
+                guard !Task.isCancelled, revision == modelRevision else { return }
+                modelSnapshot = current
+                loadedModelRevision = revision
+            } catch {
+                if !Task.isCancelled, revision == modelRevision { loadFailed = true }
+            }
         }
         .onDisappear { editorActive = false; preventsSheetDismiss = false }
         .confirmationDialog(NSLocalizedString("common.discard_changes", value: "Discard Changes?", comment: "Discard changes confirmation"), isPresented: $showDiscardConfirmation, titleVisibility: .visible) {
-            Button(L10n.commonSave) { if let value = editor.value { persist(value) } }.disabled(editor.value == nil)
+            Button(L10n.commonSave, action: persist).disabled(!canSave)
             Button(NSLocalizedString("model.parameters.discard.action", value: "Discard Changes", comment: "Discard model parameter changes action"), role: .destructive) { preventsSheetDismiss = false; dismiss() }
             Button(L10n.cancel, role: .cancel) {}
         }
@@ -475,16 +553,79 @@ private struct IOSConversationGenerationSettingsView: View {
                         .accessibilityIdentifier("conversation-model-limits-back")
                 }
             }
-            ToolbarItemGroup(placement: .keyboard) { Spacer(); Button(L10n.done) { limitField = nil } }
             ToolbarItem(placement: .confirmationAction) {
-                Button(L10n.commonSave) { if let value = editor.value { persist(value) } }
-                    .disabled(editor.value == nil || !hasChanges).accessibilityIdentifier("conversation-model-limits-save")
+                Button(L10n.commonSave, action: persist)
+                    .disabled(!canSave).accessibilityIdentifier("conversation-model-limits-save")
             }
         }
     }
 
-    private func persist(_ value: IOSConversationGenerationOverride) {
-        do { try onSave(value); preventsSheetDismiss = false; dismiss() }
+    @ViewBuilder
+    private func limit(_ label: String, _ field: LimitField, _ range: ClosedRange<Int>,
+                       enabled: Binding<Bool>, text: Binding<String>, inherited: Int?) -> some View {
+        let invalid = field == .context ? invalidContext : invalidOutput
+        let selection = Binding(get: { enabled.wrappedValue }, set: { isOn in
+            enabled.wrappedValue = isOn
+            if isOn {
+                if text.wrappedValue.isEmpty, let inherited { text.wrappedValue = String(inherited) }
+                limitField = field
+            } else {
+                text.wrappedValue = ""
+                if limitField == field { limitField = nil }
+            }
+        })
+        Toggle(isOn: selection) {
+            HStack {
+                Text(label)
+                Spacer(minLength: 4)
+                if !enabled.wrappedValue, let inherited {
+                    Text(inherited, format: .number).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+        }
+        .toggleStyle(NolaFullRowToggleStyle())
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+        .accessibilityIdentifier(field == .context ? "conversation-context-toggle" : "conversation-output-toggle")
+        if enabled.wrappedValue || invalid {
+            let hint = String.localizedStringWithFormat(String(localized: "model.parameters.token_range"), range.lowerBound, range.upperBound)
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                if enabled.wrappedValue {
+                    TextField("", text: text)
+                        .keyboardType(.numberPad)
+                        .focused($limitField, equals: field)
+                        .monospacedDigit()
+                        .foregroundStyle(invalid ? DesignTokens.dangerColor : Color.primary)
+                        .frame(minWidth: 90)
+                        .accessibilityLabel(Text(label))
+                        .accessibilityIdentifier(field == .context ? "conversation-context-limit" : "conversation-output-limit")
+                }
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(DesignTokens.dangerColor).opacity(invalid ? 1 : 0).accessibilityHidden(true)
+                    if invalid {
+                        let message = String(format: String(localized: "%@ must be between %@ and %@.", table: "ModelCenter"),
+                                             label, range.lowerBound.formatted(), range.upperBound.formatted())
+                        Text(hint).foregroundStyle(DesignTokens.dangerColor)
+                            .accessibilityLabel(message)
+                            .accessibilityIdentifier(field == .output && invalidContext ? "conversation-output-limit-error" : "conversation-model-limits-validation-error")
+                    } else {
+                        Text(hint).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+            }
+        }
+    }
+
+    private func persist() {
+        guard canSave, let value = editor.value else { return }
+        limitField = nil
+        do { try onSave(value, baseline); preventsSheetDismiss = false; dismiss() }
+        catch IOSApplicationRuntimeError.revisionConflict { errorMessage = String(localized: "model.parameters.changed_elsewhere") }
         catch { errorMessage = error.localizedDescription }
     }
 }

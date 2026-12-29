@@ -350,8 +350,9 @@ struct ChatMessageTimeline: View {
     var isHydrating: Bool = false
     let activeAssistantMessageID: UUID?
     let retrievalInProgress: Bool
-    let hasModels: Bool
-    let selectedModel: ModelInfo?
+    let modelChoices: ChatModelChoices
+    let modelNotice: String?
+    private var selectedModel: ModelInfo? { modelChoices.selectedModel }
     let hybridDeviceToolsEnabled: Bool
     let hostConnectionPhase: ChatHostConnectionPhase
     let pendingHostPermissionRequest: HostAgentPermissionRequest?
@@ -736,7 +737,7 @@ struct ChatMessageTimeline: View {
             ZStack {
                 Color.clear.containerRelativeFrame(.vertical)
                 ChatEmptyStateCard(
-                    hasModels: hasModels, selectedModel: selectedModel,
+                    modelChoices: modelChoices, modelNotice: modelNotice,
                     hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
                     hostConnectionPhase: hostConnectionPhase,
                     onSuggestion: onSuggestion, onPrimaryAction: onPrimaryAction,

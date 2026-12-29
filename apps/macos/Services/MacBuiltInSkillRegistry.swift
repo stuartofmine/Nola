@@ -159,6 +159,15 @@ nonisolated struct MacBuiltInSkillDescriptor: Identifiable, Hashable, Sendable {
     let instructionURL: URL
 }
 
+nonisolated extension AppleCanonicalSkill {
+    /// Core's discovery catalog uses the built-in instruction key instead of the record UUID.
+    var coreBuiltInKey: String? {
+        let prefix = "builtin://"
+        guard source == .builtIn, instructionsRef.hasPrefix(prefix) else { return nil }
+        return String(instructionsRef.dropFirst(prefix.count))
+    }
+}
+
 nonisolated enum MacBuiltInSkillRegistry {
     private static let managedStart = "<!-- NOLA_MAC_BUILTIN_SKILLS_START -->"
     private static let managedEnd = "<!-- NOLA_MAC_BUILTIN_SKILLS_END -->"
@@ -305,16 +314,16 @@ nonisolated enum MacBuiltInSkillRegistry {
             let url = try materializedInstructionURL(for: id, record: record)
             return MacExtensionItem(
                 id: "builtin-skill:\(id.rawValue)", kind: .skill, source: .builtIn,
-                title: id.localizedTitle, detail: id.localizedSummary, path: url.path, isEnabled: record.enabled
+                title: record.displayTitle, detail: record.displaySummary, path: url.path, isEnabled: record.enabled
             )
         }
     }
 
     /// Skills built into Core. The agent can use them, so they can be read and switched off here.
     static func coreItems(_ skills: [AppleCanonicalSkill]) -> [MacExtensionItem] {
-        skills.filter { $0.source == .builtIn && $0.instructionsRef.hasPrefix("builtin://") }.map { skill in
+        skills.filter { $0.coreBuiltInKey != nil }.map { skill in
             MacExtensionItem(id: MacExtensionItem.coreSkillPrefix + skill.id, kind: .skill, source: .builtIn,
-                             title: skill.displayName, detail: skill.displaySummary, path: nil, isEnabled: skill.enabled)
+                             title: skill.displayTitle, detail: skill.displaySummary, path: nil, isEnabled: skill.enabled)
         }
     }
 

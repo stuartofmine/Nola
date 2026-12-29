@@ -5,6 +5,9 @@
 "Download the selected model before choosing Local Model in chat." = "Téléchargez le modèle avant de le choisir dans le chat.";
 "Estimated download" = "Téléchargement estimé";
 "Keep Editing" = "Continuer";
+"%@ must be between %@ and %@." = "%@ doit être compris entre %@ et %@.";
+"%@ must be at least %@." = "La valeur minimale de %@ est %@.";
+"Seed must be a whole number." = "Saisissez un entier pour la graine ou laissez le champ vide.";
 "Local MLX inference parameters" = "Paramètres d’inférence MLX locale";
 "Local models" = "Modèles locaux";
 "Native MLX inference" = "Inférence MLX native";

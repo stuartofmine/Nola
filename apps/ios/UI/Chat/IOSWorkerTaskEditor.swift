@@ -25,6 +25,7 @@ struct IOSWorkerTaskEditor: View {
                     editor
                 }
             }
+            .nolaGroupedSurface()
             .navigationTitle(reviewing ? workerLabel("checkDispatch") : workerLabel("newTask"))
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
@@ -45,10 +46,6 @@ struct IOSWorkerTaskEditor: View {
                         }
                         .disabled(busy)
                     }
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button(workerLabel("done")) { editing = nil }
                 }
             }
             .disabled(session.submitting)
@@ -176,40 +173,64 @@ struct IOSWorkerTaskEditor: View {
     }
 
     private var footer: some View {
-        VStack(spacing: 10) {
+        let chooseProject = !reviewing && session.repository.isEmpty && !session.shouldReload ? onChooseProject : nil
+        return VStack(spacing: 10) {
             if let issue = session.issue {
                 Label(workerLabel(issue), systemImage: "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(.red)
+                    .font(.subheadline).foregroundStyle(DesignTokens.dangerColor)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if !busy && !reviewing, let missing = session.missing {
-                Text(workerLabel(missing)).font(.footnote).foregroundStyle(.secondary)
+            } else if !busy && !reviewing, chooseProject == nil, let missing = session.missing {
+                Text(workerLabel(missing)).font(.subheadline).foregroundStyle(DesignTokens.contentColor)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button {
-                editing = nil
-                if reviewing {
-                    Task {
-                        await session.send()
-                        if session.showingHistory { onFinish() }
+            HStack(spacing: 8) {
+                if let chooseProject {
+                    Button {
+                        editing = nil
+                        chooseProject()
+                    } label: {
+                        Label(workerLabel("chooseProject"), systemImage: "folder")
+                            .frame(maxWidth: .infinity, minHeight: 48)
                     }
+                    .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 24, horizontalPadding: 14))
+                    .disabled(busy)
+                    .accessibilityIdentifier("worker.task.project")
                 } else {
-                    session.review()
+                    reviewButton
                 }
-            } label: {
-                HStack {
-                    if busy { ProgressView().controlSize(.small) }
-                    if session.submitting { Text(workerLabel("startingRun")) }
-                    else { Text(reviewing ? workerLabel("sendTask") : workerLabel("checkDispatch")) }
+                if editing != nil {
+                    NolaKeyboardDismissButton { editing = nil }
+                        .accessibilityIdentifier("worker.task.keyboard.done")
                 }
-                .fontWeight(.semibold)
-                .frame(maxWidth: .infinity, minHeight: 48)
             }
-            .frame(minHeight: 48)
-            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 24, horizontalPadding: 14))
-            .disabled(busy || session.shouldReload || session.missing != nil)
-            .accessibilityIdentifier(reviewing ? "worker.task.send" : "worker.task.review")
         }
         .padding(.horizontal, 20).padding(.vertical, 10)
-        .background(.bar)
+        .background(DesignTokens.backgroundColor)
+    }
+
+    private var reviewButton: some View {
+        Button {
+            editing = nil
+            if reviewing {
+                Task {
+                    await session.send()
+                    if session.showingHistory { onFinish() }
+                }
+            } else {
+                session.review()
+            }
+        } label: {
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                if session.submitting { Text(workerLabel("startingRun")) }
+                else { Text(reviewing ? workerLabel("sendTask") : workerLabel("checkDispatch")) }
+            }
+            .fontWeight(.semibold)
+            .frame(maxWidth: .infinity, minHeight: 48)
+        }
+        .frame(minHeight: 48)
+        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 24, horizontalPadding: 14))
+        .disabled(busy || session.shouldReload || session.missing != nil)
+        .accessibilityIdentifier(reviewing ? "worker.task.send" : "worker.task.review")
     }
 }

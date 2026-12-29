@@ -5,6 +5,9 @@
 "Download the selected model before choosing Local Model in chat." = "チャットでローカルモデルを選ぶ前にダウンロードしてください。";
 "Estimated download" = "推定ダウンロード";
 "Keep Editing" = "編集を続ける";
+"%@ must be between %@ and %@." = "%@ は %@ から %@ の範囲で入力してください。";
+"%@ must be at least %@." = "%@ は %@ 以上にしてください。";
+"Seed must be a whole number." = "シードには整数を入力するか、空欄にしてください。";
 "Local MLX inference parameters" = "ローカルMLX推論パラメータ";
 "Local models" = "ローカルモデル";
 "Native MLX inference" = "ネイティブMLX推論";

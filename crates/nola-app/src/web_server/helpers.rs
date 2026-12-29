@@ -102,9 +102,8 @@ pub(super) fn replace_settings_mcp_servers(
 
 pub(super) fn conversation_source_projection(store: &Store, suite: &ModulesSuite, conversation: &str) -> Result<Value, (&'static str, String)> {
     let session = store.get_session(conversation).map_err(|e| ("storage_error", e.to_string()))?;
-    let mut cfg = load_active_config(store);
-    let _ = apply_conversation_model_selection(store, &mut cfg, session.as_ref(), &Value::Null);
-    let cloud = resolve_model_route(&cfg).ok().is_none_or(|route| {
+    let cfg = load_active_config(store);
+    let cloud = crate::conversation_model::stored_route(store, &cfg, session.as_ref()).ok().is_none_or(|route| {
         !LocalModelProcessManager::verifies_local_route(&route)
             || !crate::config::resolve_fallback_routes(&cfg, &route).iter().all(LocalModelProcessManager::verifies_local_route)
     });

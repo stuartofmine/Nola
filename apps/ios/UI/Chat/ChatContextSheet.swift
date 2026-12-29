@@ -68,53 +68,6 @@ struct ConversationKnowledgeSaveSnapshot: Equatable, Sendable {
     let conversationID: UUID?; let knowledgePoints: String; let wiki: String
 }
 
-nonisolated struct IOSContextRingSegment: Identifiable, Equatable, Sendable {
-    enum Kind: String, CaseIterable, Identifiable, Sendable {
-        case system, tools, memory, history
-        var id: String { rawValue }
-        var titleKey: String { "chat.context.ring.segment.\(rawValue)" }
-        var defaultTitle: String {
-            switch self { case .system: "System"; case .tools: "Tools"; case .memory: "Memory"; case .history: "History" }
-        }
-    }
-    let kind: Kind; let tokens: Int; let startFraction, endFraction: Double
-    var id: String { kind.id }
-}
-
-nonisolated struct IOSContextRingModel: Equatable, Sendable {
-    let totalTokens, tokenLimit, percentage: Int
-    let segments: [IOSContextRingSegment]
-
-    static func compactTokens(_ value: Int) -> String {
-        let safe = max(0, value)
-        if safe >= 1_000_000 { let s = Double(safe) / 1_000_000; return String(format: s >= 10 ? "%.0fM" : "%.1fM", s) }
-        if safe >= 1_000 { let s = Double(safe) / 1_000; return String(format: s >= 10 ? "%.0fk" : "%.1fk", s) }
-        return String(safe)
-    }
-
-    static func build(from usage: ConversationContextUsage) -> IOSContextRingModel {
-        let total = usage.totalTokens, limit = usage.estimatedTokenLimit
-        let summary = Self(totalTokens: total, tokenLimit: limit, percentage: usage.percentage, segments: [])
-        // An older host can provide a total without a breakdown. Never
-        // manufacture percentages or mix in a different local transcript.
-        guard let counts = usage.coreBreakdown else { return summary }
-        let parts: [(IOSContextRingSegment.Kind, UInt64)] = [
-            (.system, counts.system), (.tools, counts.tools), (.memory, counts.memory), (.history, counts.history),
-        ]
-        let denominator = Double(max(limit, total, 1))
-        var cursor = 0
-        var segments: [IOSContextRingSegment] = []
-        for (kind, count) in parts {
-            guard let tokens = Int(exactly: count), tokens <= total - cursor else { return summary }
-            let start = Double(cursor) / denominator
-            cursor += tokens
-            segments.append(.init(kind: kind, tokens: tokens, startFraction: start, endFraction: Double(cursor) / denominator))
-        }
-        guard cursor == total else { return summary }
-        return Self(totalTokens: total, tokenLimit: limit, percentage: usage.percentage, segments: segments)
-    }
-}
-
 nonisolated struct IOSPromptCacheRatePresentation: Equatable, Sendable {
     enum Tier: Equatable, Sendable { case high, medium, low, empty }
     let hitRatePercent: Double?; let cachedInputTokens, totalInputTokens: Int?; let tier: Tier
@@ -428,13 +381,7 @@ struct ChatContextSheet: View {
                     compactContextButton(identifier: "chat.context.compact.now")
                     if let errorMessage, !errorMessage.isEmpty { Text(errorMessage).font(.footnote).foregroundColor(.red) }
                     else if let noticeMessage, !noticeMessage.isEmpty { Text(noticeMessage).font(.footnote).foregroundColor(.secondary) }
-                    if !contextUsage.suggestionDetails.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) { ForEach(contextUsage.suggestionDetails, content: contextSuggestionCard) }
-                    } else if !contextUsage.suggestions.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(contextUsage.suggestions, id: \.self) { Text("• \($0)").font(.caption).foregroundColor(.secondary) }
-                        }
-                    }
+                    ForEach(contextUsage.suggestionDetails, content: contextSuggestionCard)
                 }.padding(.vertical, 4)
             } else {
                 Text(String(localized: "chat.context.usage.empty")).font(.subheadline).foregroundColor(.secondary)
@@ -686,15 +633,6 @@ struct ChatContextSheet: View {
 
     // MARK: - Reusable Builders
 
-    private func ringSegmentColor(_ kind: IOSContextRingSegment.Kind) -> Color {
-        switch kind {
-        case .system: Color(red: 0.24, green: 0.52, blue: 0.94)
-        case .tools: Color(red: 0.58, green: 0.38, blue: 0.92)
-        case .memory: Color(red: 0.16, green: 0.68, blue: 0.56)
-        case .history: Color(red: 0.92, green: 0.56, blue: 0.20)
-        }
-    }
-
     private func cacheTierTint(_ tier: IOSPromptCacheRatePresentation.Tier) -> Color {
         switch tier { case .high: DesignTokens.successColor; case .medium: DesignTokens.warningColor; case .low, .empty: .secondary }
     }
@@ -743,8 +681,8 @@ struct ChatContextSheet: View {
                               value: cache.hitRatePercent.map { ($0 / 100).formatted(.percent.precision(.fractionLength(1))) } ?? String(localized: "chat.context.metric.cache_unknown"))
                 if let v = usage.cacheReportedRequests { contextMetric(title: String(localized: "chat.context.metric.cache_reported"), value: v.formatted()) }
                 if let v = usage.cacheUnreportedRequests, v > 0 { contextMetric(title: String(localized: "chat.context.metric.cache_unreported"), value: v.formatted()) }
-                if let v = usage.cachedInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_read"), value: formattedTokenCount(v)) }
-                if let v = usage.cacheWriteInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_write"), value: formattedTokenCount(v)) }
+                if let v = usage.cachedInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_read"), value: ApplePromptUsage.tokens(v)) }
+                if let v = usage.cacheWriteInputTokens { contextMetric(title: String(localized: "chat.context.metric.cache_write"), value: ApplePromptUsage.tokens(v)) }
                 if usage.hasEstimatedBreakdown {
                     contextMetric(title: String(localized: "chat.context.metric.supplemental"), value: "\(usage.supplementalTokens)")
                     contextMetric(title: String(localized: "chat.context.metric.archived"), value: "\(usage.archivedMessageCount)")
@@ -758,62 +696,21 @@ struct ChatContextSheet: View {
     }
 
     private func contextStructureRingCard(usage: ConversationContextUsage) -> some View {
-        let ring = IOSContextRingModel.build(from: usage)
-        let total = IOSContextRingModel.compactTokens(ring.totalTokens)
-        let limit = IOSContextRingModel.compactTokens(ring.tokenLimit)
+        let prompt = ApplePromptUsage(used: usage.totalTokens, limit: usage.estimatedTokenLimit)
         return VStack(alignment: .leading, spacing: 12) {
             LabeledContent {
-                Text(verbatim: "\(total) / \(limit)").monospacedDigit()
+                Text(verbatim: prompt.ratio).monospacedDigit()
                     .accessibilityIdentifier("chat.context.tokens")
             } label: {
                 Text(String(localized: usage.contextIsEstimated
                     ? "chat.context.metric.estimated_request" : "chat.context.metric.measured_request"))
             }
             .font(.subheadline)
-            if ring.segments.isEmpty {
-                ProgressView(value: Double(ring.percentage), total: 100)
-            } else {
-                let dial = ZStack {
-                    Circle().strokeBorder(Color.secondary.opacity(0.14), lineWidth: 10)
-                    ForEach(ring.segments) { segment in
-                        if segment.endFraction > segment.startFraction {
-                            Circle().inset(by: 5)
-                                .trim(from: segment.startFraction, to: segment.endFraction)
-                                .stroke(ringSegmentColor(segment.kind), lineWidth: 10)
-                                .rotationEffect(.degrees(-90))
-                        }
-                    }
-                    Text(verbatim: "\(ring.percentage)%")
-                        .font(.title3.weight(.bold).monospacedDigit()).lineLimit(1)
-                        .foregroundStyle(ring.percentage >= 80 ? DesignTokens.warningColor : DesignTokens.contentColor)
-                }
-                .aspectRatio(1, contentMode: .fit)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("chat.context.ring")
-                let legend = VStack(spacing: 8) {
-                    ForEach(ring.segments) { segment in
-                        HStack(spacing: 8) {
-                            Circle().fill(ringSegmentColor(segment.kind)).frame(width: 8, height: 8)
-                            Text(NSLocalizedString(segment.kind.titleKey, value: segment.kind.defaultTitle,
-                                                   comment: "Context ring legend segment"))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                            Spacer(minLength: 4)
-                            Text(verbatim: IOSContextRingModel.compactTokens(segment.tokens))
-                                .fontWeight(.medium).monospacedDigit()
-                                .accessibilityIdentifier("chat.context.tokens." + segment.kind.rawValue)
-                        }
-                        .font(.subheadline)
-                    }
-                }
-                // Let the legend determine the chart height and adapt to Dynamic Type.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 20) {
-                        dial
-                        legend
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    legend
-                }
+            ApplePromptUsageChart(usage: prompt, breakdown: usage.coreBreakdown)
+            if let window = usage.contextWindowTokens, window > 0 {
+                LabeledContent("model.parameters.max_context_length", value: window.formatted())
+                    .font(.subheadline).monospacedDigit()
+                    .accessibilityIdentifier("chat.context.window")
             }
         }
         .padding(.vertical, 4)
@@ -832,7 +729,7 @@ struct ChatContextSheet: View {
                 if cache.hitRatePercent != nil {
                     if let cached = cache.cachedInputTokens, let total = cache.totalInputTokens {
                         Text(String(format: NSLocalizedString("chat.context.cache.hit_ratio_format", value: "Hit %@ / Input %@", comment: "Prompt cache hit over input tokens"),
-                                    IOSContextRingModel.compactTokens(cached), IOSContextRingModel.compactTokens(total)))
+                                    ApplePromptUsage.tokens(cached), ApplePromptUsage.tokens(total)))
                             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     } else if let status = promptCacheStatus {
                         Text(promptCacheStatusLabel(status)).font(.caption2).foregroundStyle(.secondary)
@@ -859,12 +756,6 @@ struct ChatContextSheet: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func formattedTokenCount(_ value: Int) -> String {
-        if value >= 1_000_000 { return String(format: "%.1fM", Double(value) / 1_000_000) }
-        if value >= 1_000 { return String(format: "%.1fK", Double(value) / 1_000) }
-        return String(value)
-    }
-
     private func promptCacheStatusLabel(_ status: String) -> String {
         switch status {
         case "disabled": String(localized: "chat.context.cache.disabled")
@@ -885,17 +776,18 @@ struct ChatContextSheet: View {
         }
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
-                Text(suggestion.title).font(.caption.weight(.semibold)).foregroundColor(.primary)
+                Text(suggestion.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                 Spacer()
                 if suggestion.estimatedSavingsTokens > 0 {
                     Text("~\(suggestion.estimatedSavingsTokens) \(String(localized: "chat.context.tokens"))").font(.caption).monospacedDigit().foregroundColor(.secondary)
                 }
             }
-            if !suggestion.detail.isEmpty { Text(suggestion.detail).font(.caption).foregroundColor(.secondary) }
+            if !suggestion.detail.isEmpty { Text(suggestion.detail).font(.footnote).foregroundStyle(.primary) }
         }
-        .padding(14)
-        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 1))
+        .padding(.leading, suggestion.severity == .info ? 0 : 12)
+        .overlay(alignment: .leading) {
+            if suggestion.severity != .info { Capsule().fill(tint).frame(width: 3) }
+        }
     }
 
     private func uploadedItemsList(items: Binding<[UserUploadedContextItem]>, emptyText: String) -> some View {

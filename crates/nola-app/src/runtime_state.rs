@@ -782,12 +782,22 @@ fn commit_control<T>(
             None => return Err(("invalid_argument", "invalid execution_backend".into())),
         },
     };
-    let patched_model_override: Option<Option<String>> = model.map(|raw| {
-        raw.as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    });
+    // Configuration edits already supply their own source and commit the pair in their callback.
+    let requested = model.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let resolved = match (revision_owner, requested) {
+        (RevisionOwner::Control, Some(name)) => {
+            let cfg = crate::config::load_active_config(store);
+            let pair = crate::config::resolve_requested_model_selection(store, &cfg, name);
+            if pair.is_none() && (name.starts_with("configured:") || name.starts_with("conn:")) {
+                let locale = crate::tui::i18n::TuiLocale::from_env_or_override(patch.str_non_empty(&["locale", "lang"]), None);
+                return Err(("model_not_configured", locale.unavailable_model().into()));
+            }
+            pair
+        }
+        _ => None,
+    };
+    let canonical = resolved.as_ref().map(|(_, id)| json!(id));
+    let model = canonical.as_ref().or(model);
     let _guard = conversation_commit_guard();
     let state = store
         .with_write_tx(|tx| {
@@ -829,14 +839,42 @@ fn commit_control<T>(
             if permission.is_some() || model.is_some() || reasoning.is_some() || execution_backend.is_some() {
                 let meta_key = session_meta_key(conversation_id);
                 let mut meta = tx.get_kv(&meta_key)?.unwrap_or_else(|| json!({}));
+                let revision = meta.i64_any(&["configurationRevision", "configuration_revision"]).unwrap_or(1).max(1);
                 if let Some(profile) = permission {
                     write_explicit_permission(tx, conversation_id, &mut meta, profile, revision_owner)?;
                 }
                 let fields = meta.as_object_mut().ok_or_else(|| {
                     nola_store::StoreError::Other("invalid conversation metadata".into())
                 })?;
+                let mut selection_changed = false;
+                if revision_owner == RevisionOwner::Control && model.is_some() {
+                    selection_changed = clear_native_selection(tx, conversation_id)?;
+                    fields.remove("modelSelectionId");
+                    if let Some(mut session) = tx.get_session(conversation_id)? {
+                        // A bare repeat must keep the current account, even when
+                        // another connection is the default for the same model.
+                        let id = model.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                        let connection = session.model_connection.as_deref()
+                            .filter(|_| id.is_some() && requested == id && id == session.model_id.as_deref())
+                            .or_else(|| resolved.as_ref().map(|(connection, _)| connection.as_str()));
+                        let changed = session.model_id.as_deref() != id || session.model_connection.as_deref() != connection;
+                        if changed {
+                            session.model_connection = connection.map(str::to_owned);
+                            session.model_id = id.map(str::to_owned);
+                            session.updated_at_ms = now_ms();
+                            tx.upsert_session(&session)?;
+                        }
+                        selection_changed |= changed || fields.bool_any(&["modelExplicit", "model_explicit"]).unwrap_or(false) != id.is_some();
+                        fields.remove("model_explicit");
+                    }
+                }
                 if let Some(next_backend) = &execution_backend {
+                    // Pinning the Bot's current backend changes future inheritance.
+                    let previous = fields.val_any(&["execution_backend", "executionBackend"]).and_then(parse_execution_backend);
+                    let explicit = fields.bool_any(&["executionBackendExplicit", "execution_backend_explicit"]).unwrap_or(false);
+                    selection_changed |= previous != *next_backend || explicit != next_backend.is_some();
                     fields.remove("execution_backend");
+                    fields.remove("execution_backend_explicit");
                     if let Some(id) = next_backend {
                         fields.insert("executionBackend".into(), Value::String(id.to_string()));
                         fields.insert("executionBackendExplicit".into(), json!(true));
@@ -844,6 +882,12 @@ fn commit_control<T>(
                         fields.remove("executionBackend");
                         fields.remove("executionBackendExplicit");
                     }
+                }
+                // Use the revision from before this patch, even if it also edited permissions.
+                if revision_owner == RevisionOwner::Control && selection_changed {
+                    let next = revision.checked_add(1)
+                        .ok_or_else(|| nola_store::StoreError::Other("configuration revision overflow".into()))?;
+                    fields.insert("configurationRevision".into(), json!(next));
                 }
                 for (incoming, draft_key, meta_key, alias, explicit_key) in [
                     (
@@ -890,9 +934,6 @@ fn commit_control<T>(
             if let Some(enabled) = field("plan_mode", "planMode").and_then(Value::as_bool) {
                 tx.set_kv(&format!("plan_mode:{conversation_id}"), &json!(enabled))?;
             }
-            if let Some(next_model_id) = patched_model_override {
-                tx.update_session_model(conversation_id, next_model_id.as_deref())?;
-            }
             commit(tx)?;
             read_control(&tx.snapshot(), conversation_id).map(Some)
         })
@@ -911,6 +952,36 @@ fn commit_control<T>(
 }
 
 type ControlError = (&'static str, String);
+
+/// A paired client can select a shared folder before sending its first turn.
+/// Resolve the owner and write the validated path in the same transaction, so a
+/// stale picker cannot resurrect a deleted chat or overwrite a newer model.
+pub(crate) fn assign_workspace(
+    store: &Store, id: &str, root: String, paired_selection: bool,
+) -> Result<nola_types::Session, ControlError> {
+    let _guard = conversation_commit_guard();
+    store.with_write_tx(|tx| {
+        let current = session_in_snapshot(&tx.snapshot(), id)?;
+        let owner = current.as_ref().map_or(id, |s| s.id.as_str());
+        crate::continuity::authorize_tx(tx, owner)?;
+        if tx.conversation_deleted(owner)? { return Ok(None); }
+        let now = now_ms();
+        let mut session = match current {
+            Some(s) if s.workspace_root == root => return Ok(Some(s)),
+            Some(s) => s,
+            None if paired_selection && nola_types::is_session_uuid(id) => nola_types::Session {
+                id: id.to_owned(), title: String::new(), workspace_root: String::new(),
+                model_connection: None, model_id: None, created_at_ms: now, updated_at_ms: now,
+            },
+            None => return Ok(None),
+        };
+        session.workspace_root = root;
+        session.updated_at_ms = now;
+        tx.upsert_session(&session)?;
+        Ok(Some(session))
+    }).map_err(crate::continuity::map_storage)?
+        .ok_or_else(|| ("conversation_not_found", "Conversation not found".into()))
+}
 
 /// Adapter for the configuration and session HTTP routes and native setters.
 /// The revision check runs on the same SQLite transaction as the control patch.
@@ -1093,15 +1164,20 @@ pub(crate) fn configure_with_settings(
             meta["executionBackendExplicit"] = json!(true);
             if let Some(fields) = meta.as_object_mut() { fields.remove("execution_backend"); }
         }
-        if let Some(source) = body.str_any(&["selectedModelSource"]) {
-            session.model_connection = (!source.is_empty()).then(|| source.to_owned());
-        }
         if let Some(model) = patch.get("model_override") {
-            session.model_id = model
+            if !is_native { clear_native_selection(tx, id)?; }
+            let next = model
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
+            if next.is_none() || next != session.model_id { session.model_connection = None; }
+            session.model_id = next;
+        }
+        // Some clients repeat a bare model with an empty source when saving
+        // unrelated fields. Only a changed or cleared model drops the old binding.
+        if let Some(source) = body.str_non_empty(&["selectedModelSource"]) {
+            session.model_connection = Some(source.to_owned());
         }
         if let Some(selection) = body.get("modelSelectionId") {
             meta["modelSelectionId"] = selection.clone();
@@ -1167,6 +1243,18 @@ pub(crate) fn configure_with_settings(
     }
     outcome?;
     result.ok_or(("storage_error", "missing session".into()))
+}
+
+/// A previously removed or device-only profile lives in native settings.
+/// An explicit selection (including /model clear) replaces it atomically.
+fn clear_native_selection(tx: &nola_store::StoreTx<'_>, id: &str) -> Result<bool, nola_store::StoreError> {
+    let key = format!("conv_settings:{id}");
+    let mut settings = read_settings(tx, &key)?;
+    let fields = settings.as_object_mut()
+        .ok_or_else(|| nola_store::StoreError::Other("invalid conversation settings".into()))?;
+    if fields.remove("modelSelectionID").is_none() { return Ok(false); }
+    tx.set_kv(&key, &json!(settings.to_string()))?;
+    Ok(true)
 }
 
 fn mirror_permission(

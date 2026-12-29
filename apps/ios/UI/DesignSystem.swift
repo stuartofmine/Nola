@@ -271,6 +271,30 @@ struct NolaSecondaryButtonStyle: ButtonStyle {
     }
 }
 
+struct NolaKeyboardDismissButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Image(systemName: "keyboard.chevron.compact.down") }
+            .buttonStyle(NolaSecondaryButtonStyle(horizontalPadding: 10))
+            .accessibilityLabel(L10n.done)
+    }
+}
+
+/// Keep keyboard actions in the form's safe area. The iOS 26 keyboard toolbar
+/// can measure its accessory bar before the new field has a valid width.
+extension View {
+    func nolaKeyboardDismiss(visible: Bool, id: String, action: @escaping () -> Void) -> some View {
+        safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+            if visible {
+                NolaKeyboardDismissButton(action: action)
+                    .accessibilityIdentifier(id)
+                    .padding(.trailing, 16).padding(.vertical, 4)
+            }
+        }
+    }
+}
+
 struct NolaPressableButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -617,6 +641,19 @@ struct NolaActionButtonStyle: ButtonStyle {
                 raised: false
             ))
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
+    }
+}
+
+struct NolaFullRowToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack {
+                configuration.label.foregroundStyle(.primary); Spacer()
+                Toggle("", isOn: .constant(configuration.isOn)).labelsHidden().toggleStyle(.switch)
+                    .tint(DesignTokens.switchTintColor).allowsHitTesting(false).accessibilityHidden(true)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
     }
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // File Overview:
-// - Purpose: Live iOS Simulator XCUITest driving unsupported-DB diagnostics and real LAN model chat + all 4 root tabs with PNG evidence.
+// - Purpose: Live iOS Simulator XCUITest driving unsupported-DB diagnostics and real model chat + all 4 root tabs with PNG evidence.
 
 import SQLite3
 import UIKit
@@ -19,22 +19,23 @@ final class IOSRealModelE2ETests: XCTestCase {
 
     private func loadRealLLMConfig() throws -> RealLLMConfig {
         let env = ProcessInfo.processInfo.environment
-        let fixtureURL = URL(fileURLWithPath: "/tmp/nola-real-llm-e2e.json")
-        let fixture = (try? Data(contentsOf: fixtureURL))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
-
+        let configuredEndpoint = env["NOLA_REAL_LLM_ENDPOINT"].flatMap { $0.isEmpty ? nil : $0 }
         let envKey = env["NOLA_REAL_LLM_API_KEY"] ?? env["NOLA_PRIMARY_API_KEY"]
-        let apiKey = (envKey?.isEmpty == false ? envKey : nil) ?? fixture?["apiKey"] ?? ""
-        let endpoint = (env["NOLA_REAL_LLM_ENDPOINT"].flatMap { $0.isEmpty ? nil : $0 })
-            ?? fixture?["endpoint"]
-            ?? "http://192.168.31.18:8081/v1"
+        // Endpoint, credentials and protocol must come from the same configuration.
+        let fixtureURL = URL(fileURLWithPath: "/tmp/nola-real-llm-e2e.json")
+        let fixture = configuredEndpoint == nil && envKey == nil ? (try? Data(contentsOf: fixtureURL))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] }
+            : nil
+
+        let endpoint = configuredEndpoint ?? fixture?["endpoint"] ?? "https://api.openai.com/v1"
+        let apiKey = envKey ?? (fixture?["endpoint"] == endpoint ? fixture?["apiKey"] : nil) ?? ""
         let loopback = URL(string: endpoint)?.host == "127.0.0.1"
         guard !apiKey.isEmpty || loopback else {
             throw XCTSkip("Configure a real model credential or an authenticated loopback relay")
         }
         let model = (env["NOLA_REAL_LLM_MODEL"].flatMap { $0.isEmpty ? nil : $0 })
             ?? fixture?["model"]
-            ?? "qwen3.8-flash-next-iq3_s"
+            ?? "gpt-6-luna"
         let syntheticHealthAverage = (env["NOLA_REAL_LLM_SYNTHETIC_HEALTH_AVERAGE"] ?? fixture?["syntheticHealthAverage"]).flatMap(Int.init)
         if syntheticHealthAverage != nil {
             #if targetEnvironment(simulator)
@@ -252,10 +253,11 @@ final class IOSRealModelE2ETests: XCTestCase {
                 let save = app.buttons["chat.context.save"]
                 XCTAssertTrue(save.waitForExistence(timeout: 8))
                 XCTAssertFalse(save.isEnabled)
-                let historyTokens = app.staticTexts["chat.context.tokens.history"]
+                let historyTokens = app.descendants(matching: .any)["chat.context.tokens.history"]
                 XCTAssertTrue(historyTokens.waitForExistence(timeout: 10))
-                XCTAssertFalse(historyTokens.label.isEmpty)
-                XCTAssertNotEqual(historyTokens.label, "0", "The Core estimate must include the imported messages")
+                let historyValue = try XCTUnwrap(historyTokens.value as? String)
+                XCTAssertFalse(historyValue.isEmpty)
+                XCTAssertNotEqual(historyValue, "0", "The Core estimate must include the imported messages")
                 saveEvidenceScreenshot("history-context.png")
                 for (pane, title) in [("knowledge", "知识"), ("tools", "工具"), ("overview", "概览")] {
                     let tab = app.buttons["chat-context-pane-" + pane]
@@ -770,7 +772,12 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertEqual(name.value as? String, connectionName)
         address.tap()
         address.typeText(endpoint)
-        for _ in 0..<4 where !model.isHittable { app.swipeUp() }
+        // A full-screen swipe can start on the software keyboard. Drag the visible form instead.
+        for _ in 0..<4 where !model.isHittable {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.51))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.24))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
         XCTAssertTrue(model.isHittable)
         model.tap()
         model.typeText(modelID + "\n")
@@ -3167,6 +3174,8 @@ final class IOSRealModelE2ETests: XCTestCase {
         }
         XCTAssertTrue(assistantText(containing: "OK_IOS_REAL_MODEL").waitForExistence(timeout: 90))
         waitForIdle()
+        let modelNotice = app.descendants(matching: .any)["chat.model.configuration.notice"].firstMatch
+        XCTAssertFalse(modelNotice.exists, "Completing a native turn must keep the selected model available")
         let timeline = app.scrollViews["chat.timeline.viewport"].firstMatch
         XCTAssertLessThan(input.frame.minY - timeline.frame.maxY, 48)
         let latest = app.buttons["chat.scroll.latest"]
@@ -3236,6 +3245,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         }
         XCTAssertTrue(assistantText(containing: "OK_IOS_AFTER_STOP").waitForExistence(timeout: 60))
         waitForIdle()
+        XCTAssertFalse(modelNotice.exists, "Reopening the conversation must preserve its model selection")
         XCTAssertTrue(assistantText(containing: "IOS_STOP_TEST").exists, "Stopping a recovered turn must preserve its streamed reply")
         saveEvidenceScreenshot("ios-chat-after-stop.png")
 
@@ -3697,6 +3707,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         let details = app.descendants(matching: .any)["model.setup.advanced"].firstMatch
         if !details.waitForExistence(timeout: 2) || !details.isHittable { app.swipeUp() }
         guard details.waitForExistence(timeout: 5), details.isHittable else {
+            saveShot("model_advanced_failed")
             return XCTFail("Advanced connection settings must be reachable")
         }
         details.tap()

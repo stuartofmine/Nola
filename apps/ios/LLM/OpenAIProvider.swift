@@ -329,15 +329,22 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         ) {
             throw NolaError.llm(.invalidInput(reason: "This model does not declare sampling parameter support"))
         }
-        if config.wireProtocol == .responses && (
-            config.presencePenalty != 0 || config.frequencyPenalty != 0 ||
-            config.seed != nil || !config.stopSequences.isEmpty
-        ) {
+        try validateProtocolParameters(
+            config.wireProtocol, presencePenalty: config.presencePenalty, frequencyPenalty: config.frequencyPenalty,
+            seed: config.seed, hasStopSequences: !config.stopSequences.isEmpty
+        )
+    }
+
+    /// Protocol restrictions can be checked before credentials and reasoning are resolved.
+    nonisolated static func validateProtocolParameters(
+        _ wireProtocol: ModelWireProtocol, presencePenalty: Double, frequencyPenalty: Double,
+        seed: Int?, hasStopSequences: Bool
+    ) throws {
+        let hasPenaltyOrSeed = presencePenalty != 0 || frequencyPenalty != 0 || seed != nil
+        if wireProtocol == .responses && (hasPenaltyOrSeed || hasStopSequences) {
             throw NolaError.llm(.invalidInput(reason: "Unsupported Responses model parameters"))
         }
-        if config.wireProtocol == .anthropic && (
-            config.presencePenalty != 0 || config.frequencyPenalty != 0 || config.seed != nil
-        ) {
+        if wireProtocol == .anthropic && hasPenaltyOrSeed {
             throw NolaError.llm(.invalidInput(reason: "Unsupported Anthropic model parameters"))
         }
     }

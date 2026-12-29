@@ -198,12 +198,30 @@ pub(crate) fn parse_tool_schema(raw: &Value) -> Option<ToolSchema> {
 
 /// Both native agent turns and direct inference use the same provider contract.
 pub(crate) fn native_route(
+    store: Option<&nola_store::Store>,
     obj: &serde_json::Map<String, Value>,
     endpoint: &str,
     model: &str,
     default_connection: &str,
 ) -> Result<ModelRouteConfig, String> {
     let local = endpoint.is_empty();
+    // Device callbacks and independent native endpoints have no Core binding.
+    // A scoped request naming a Core account must still match the saved route.
+    if !local {
+        if let (Some(store), Some(id)) = (store, obj.str_non_empty(&["connection_id"])) {
+            crate::config::check_model_binding(store, id, endpoint, model)?;
+            let saved = store.get_kv(crate::config::KV_APPLIED_CONFIG).map_err(|e| e.to_string())?;
+            if let Some(conn) = saved.as_ref().and_then(|v| v["llm"]["connections"].as_array())
+                .and_then(|rows| rows.iter().find(|c| c["id"] == id))
+            {
+                if conn.str_or(&["endpoint"], "").trim_end_matches('/') != endpoint.trim_end_matches('/') {
+                    return Err("model_not_configured".into());
+                }
+            } else if crate::config::removed_connection(store, id)? {
+                return Err("model_not_configured".into());
+            }
+        }
+    }
     let api_key = obj.str_or(&["api_key"], "")
         .to_string();
     let protocol_str = obj.str_or(&["protocol", "wire_protocol"], "openai_chat");
@@ -323,7 +341,7 @@ fn parse_stream_request(req: &Value, store: Option<&nola_store::Store>) -> Resul
             store.ok_or("chatgpt_plan requires an application handle")?, obj, endpoint, model,
         )?
     } else {
-        native_route(obj, endpoint, model, "core_ffi")?
+        native_route(store, obj, endpoint, model, "core_ffi")?
     };
 
     let mut frozen_system_prefix: Vec<FrozenSystemBlock> = Vec::new();

@@ -647,7 +647,7 @@ fn run_mac_scheduler_worker(
             last_minute = Some(minute);
             if AutomationScheduler::has_scheduled_work(suite, at) {
                 let cfg = load_active_config(store);
-                let model = resolve_route_with_overrides(&cfg, opts, None).ok().and_then(|route| {
+                let model = resolve_route_with_overrides(&cfg, opts, None, None).ok().and_then(|route| {
                     let caller: Arc<dyn ModelCaller> =
                         Arc::new(crate::config::http_model_caller(300).ok()?);
                     Some((caller, route))
@@ -685,7 +685,7 @@ pub(super) fn handle_scheduler_cmd(
                 return run_mac_scheduler_worker(store, suite, opts);
             }
             let cfg = load_active_config(store);
-            let route = resolve_route_with_overrides(&cfg, opts, None)?;
+            let route = resolve_route_with_overrides(&cfg, opts, None, None)?;
             let caller: Arc<dyn ModelCaller> =
                 Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
             let profile = resolve_profile(opts);

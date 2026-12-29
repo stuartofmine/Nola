@@ -363,8 +363,10 @@ pub(super) fn handle_sse_chat_turn(
     }
 
     let mut cfg = load_active_config(&store);
-    let (sess, conv_meta) = match store.get_session(&conversation_id).and_then(|session| {
-        store.get_kv(&session_meta_key(&conversation_id)).map(|meta| (session, meta.unwrap_or_else(|| json!({}))))
+    let (sess, conv_meta, conversation_settings) = match store.get_session(&conversation_id).and_then(|session| {
+        let keys = [session_meta_key(&conversation_id), format!("conv_settings:{conversation_id}")];
+        let mut values = store.get_kv_batch(&keys)?;
+        Ok((session, values.remove(&keys[0]).unwrap_or_else(|| json!({})), values.remove(&keys[1])))
     }) {
         Ok(v) => v,
         Err(error) => {
@@ -466,22 +468,13 @@ pub(super) fn handle_sse_chat_turn(
         }
     }
 
-    let effective_sess_for_model: Option<nola_types::Session> = sess.as_ref().map(|s| {
-        let mut copy = s.clone();
-        if live_bot.is_some() && !explicit_conv_model {
-            copy.model_id = live_bot_model.map(ToString::to_string);
-            if copy.model_id.is_some() {
-                copy.model_connection = None;
-            }
-        }
-        copy
-    });
-    let plan_selection = chatgpt_plan_selection(effective_sess_for_model.as_ref(), &body);
+    let effective = sess.as_ref().map(|s| crate::conversation_model::effective_session(&store, s, &conv_meta, conversation_settings.as_ref()));
+    let plan_selection = chatgpt_plan_selection(effective.as_deref(), &body);
     let using_plan = !is_external_turn && plan_selection.is_some();
     if !using_plan && !is_external_turn {
-        if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, effective_sess_for_model.as_ref(), &body) {
+        if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, effective.as_deref(), &body) {
             drop(cancel_guard);
-            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok.as_deref());
+            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e, "code": e}), crypto_tok.as_deref());
             return;
         }
     }
@@ -506,7 +499,10 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     };
-    if !is_external_turn { crate::config::ensure_fresh_route_credentials(&store, &mut route); }
+    if !is_external_turn {
+        crate::conversation_model::Selections::default().apply_limits(&store, &mut route, conversation_settings.as_ref());
+        crate::config::ensure_fresh_route_credentials(&store, &mut route);
+    }
     let sse_route_model = route.model.clone();
     let effective_effort = body.str_any(&["reasoningEffort", "reasoning_effort"])
         .map(str::trim).filter(|s| !s.is_empty())

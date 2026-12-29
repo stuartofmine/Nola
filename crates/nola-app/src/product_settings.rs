@@ -146,6 +146,14 @@ pub(crate) fn parse_chat_default_model_config(raw: &str) -> Result<ChatDefaultMo
     chat_default_selection(&parsed)
 }
 
+pub(crate) fn chat_default_model(store: &Store) -> Result<ChatDefaultModelSelection, String> {
+    let record = store.get_kv("product_setting:chat.default_model").map_err(|e| e.to_string())?;
+    match record.as_ref().and_then(nola_store::db::unwrap_product_setting_value) {
+        Some(value) => chat_default_selection(value),
+        None => Ok(ChatDefaultModelSelection::Automatic),
+    }
+}
+
 fn chat_default_selection(parsed: &Value) -> Result<ChatDefaultModelSelection, String> {
     let Some(obj) = parsed.as_object() else { return Err("chat.default_model must be a JSON object".into()); };
     if obj.len() != 2 || !obj.contains_key("version") || !obj.contains_key("selection") {

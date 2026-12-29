@@ -252,10 +252,8 @@ struct MacHandedOffConversation: View {
         @Bindable var session = session
         return VStack(alignment: .leading, spacing: 10) {
             if let serverError = session.serverError, !serverError.isEmpty {
-                MacInlineNotice(message: serverError, kind: .failure, actionTitle: copy("close")) {
-                    session.dismissServerError()
-                }
-                .accessibilityIdentifier("chat.handoff.serverError")
+                MacInlineNotice(message: serverError, kind: .failure, dismiss: session.dismissServerError)
+                    .accessibilityIdentifier("chat.handoff.serverError")
             } else if let warning = session.warning {
                 HStack {
                     Label(copy(warning), systemImage: "exclamationmark.circle")

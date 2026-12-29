@@ -784,12 +784,15 @@ struct ChatBubble: View {
         let preview = choice?.preview ?? true
         let activity = presentation.activity
         let hasReasoning = presentation.activeReasoning != nil
-        let hasTools = !message.hostToolEvents.isEmpty || parts.contains { if case .tool = $0 { return true }; return false }
-        let isLivePreAnswerPhase = presentation.active && !presentation.hasStartedText && (hasReasoning || hasTools)
+        let multipleTools = message.hostToolEvents.count > 1 || parts.lazy.filter {
+            if case .tool = $0 { return true }
+            return false
+        }.dropFirst().first != nil
         let expanded = Binding<Bool>(get: {
-            if let explicit = choice?.open { return explicit }
-            if isLivePreAnswerPhase { return true }
-            return CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: hasReasoning, choice: nil)
+            AppleMessagePartFlow.detailsOpen(
+                activity: activity, choice: choice?.open, beforeAnswer: presentation.active && !presentation.hasStartedText,
+                hasReasoning: hasReasoning, multipleTools: multipleTools
+            )
         }, set: { open in
             processChoice = (owner, open, !open && preview)
         })

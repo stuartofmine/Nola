@@ -25,7 +25,7 @@ pub struct ChangeSet {
 }
 
 /// Bump when a trigger body changes. Older generations are dropped on open.
-const GENERATION: &str = "change_feed_v1_";
+const GENERATION: &str = "change_feed_v2_";
 
 /// (table, source expression over the row alias, unchanged-row guard)
 const WATCHED: &[(&str, &str, &str)] = &[
@@ -33,8 +33,10 @@ const WATCHED: &[(&str, &str, &str)] = &[
     ("memory_items", "'memory_items'", "NEW.namespace IS NOT OLD.namespace OR NEW.title IS NOT OLD.title OR NEW.content IS NOT OLD.content OR NEW.tags_json IS NOT OLD.tags_json"),
     ("mcp_servers", "'mcp_servers'", "NEW.json IS NOT OLD.json"),
     ("module_records", "'record:' || ROW.kind", "NEW.json IS NOT OLD.json"),
-    // Only the key family is kept. The suffix can identify a conversation or account.
-    ("kv", "'kv:' || CASE instr(ROW.key, ':') WHEN 0 THEN ROW.key ELSE substr(ROW.key, 1, instr(ROW.key, ':') - 1) END",
+    // Keep the public name of the chat default so a change also invalidates
+    // inherited models. Never publish arbitrary suffixes (account/session IDs).
+    ("kv", "'kv:' || CASE WHEN ROW.key = 'product_setting:chat.default_model' THEN 'chat.default_model'
+        WHEN instr(ROW.key, ':') = 0 THEN ROW.key ELSE substr(ROW.key, 1, instr(ROW.key, ':') - 1) END",
         "NEW.value_json IS NOT OLD.value_json"),
 ];
 

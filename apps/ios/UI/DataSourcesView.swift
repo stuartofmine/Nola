@@ -333,7 +333,6 @@ struct DataSourcesView: View {
         .onAppear { reloadPolicies() }
         .onCoreChange([.dataSources]) {
             reloadPolicies()
-            container.urlFetcher?.reloadCanonicalSources()
             Task { await refreshDataSources(force: false, showErrors: false) }
         }
         .task { await refreshDataSources(force: false, showErrors: false) }

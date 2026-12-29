@@ -176,15 +176,9 @@ pub(crate) fn side_question(
     }) {
         return Err(unavailable(lang));
     }
-    let mut cfg = crate::config::load_active_config(store);
-    crate::model_control::routing::apply_conversation_model_selection(
-        store,
-        &mut cfg,
-        Some(&row),
-        &json!({}),
-    )
-    .map_err(|_| unavailable(lang))?;
-    let mut route = crate::config::resolve_model_route(&cfg).map_err(|_| unavailable(lang))?;
+    let cfg = crate::config::load_active_config(store);
+    let mut route = crate::conversation_model::stored_route(store, &cfg, Some(&row))
+        .map_err(|_| unavailable(lang))?;
     if route.connection_id.starts_with("local:") || route.connection_id == "local" {
         return Err(unavailable(lang));
     }

@@ -282,6 +282,10 @@
 "model.not_downloaded" = "Not downloaded - please download from Model Management";
 
 /* Model Parameters */
+"model.parameters.changed_elsewhere" = "These settings changed elsewhere. Your edits are still here. Copy what you want to keep before reloading.";
+"model.parameters.output_below_context" = "The output limit (%1$@) must be less than the context window (%2$@). Lower the output limit or increase the context window.";
+"model.parameters.responses_unsupported" = "For Responses, clear Seed and stop sequences in model settings. Set both presence and frequency penalties to 0.";
+"model.parameters.anthropic_unsupported" = "For Anthropic, clear Seed in model settings. Set both presence and frequency penalties to 0.";
 "model.parameters.context" = "Context Length";
 "model.parameters.sampling" = "Sampling Parameters";
 "model.parameters.max_length" = "Max Length";
@@ -887,7 +891,7 @@
 "chat.markdown.expand" = "Expand";
 "chat.message.copied" = "Copied";
 "chat.message.copy" = "Copy message";
-"chat.model.manage" = "Manage models and parameters";
+"chat.model.manage" = "Manage models";
 "chat.suggest.brainstorm" = "Review meaningful changes in my recent data";
 "chat.suggest.schedule" = "Plan today around my schedule and priorities";
 "chat.suggest.translate" = "Analyze my uploaded file and extract facts and implications";
@@ -896,7 +900,7 @@
 "model.parameters.response_style.hint" = "Only the selected response-style prompt is injected into the system prompt. You can also switch per conversation.";
 "model.parameters.seed.optional" = "Seed (optional)";
 "model.parameters.stop_sequences" = "Stop sequences, one per line";
-"model.parameters.stop_sequences.hint" = "At most 8 stop sequences are used; empty Seed means nondeterministic sampling.";
+"model.parameters.stop_sequences.hint" = "Leave Seed and stop sequences blank unless your model and protocol support them.";
 "scheduled.runs.path.server" = "Server";
 "scheduled.runs.path.local" = "Local";
 "scheduled.run_detail.status.trigger" = "Trigger";
@@ -2053,7 +2057,7 @@
 "Response stopped" = "Response stopped";
 "Model request failed" = "Model request failed";
 "Request restarted" = "Request restarted";
-"Model route changed" = "Model route changed";
+"Model route changed" = "The model or account changed. Check your selection and try again.";
 "Model request recorded" = "Model request recorded";
 
 "prompt.templates.error.missing" = "The selected template is unavailable. Choose an available template.";

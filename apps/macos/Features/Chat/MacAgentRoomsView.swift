@@ -1719,10 +1719,14 @@ struct MacBotsCenterView: View {
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(.primary)
                                             Spacer()
-                                            Text(botCopy("botAdvancedSummary"))
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
+                                            if selectedModelMissing && !showsBotAdvanced {
+                                                missingModelWarning
+                                            } else {
+                                                Text(botCopy("botAdvancedSummary"))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                         .padding(.vertical, 2)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2055,13 +2059,20 @@ struct MacBotsCenterView: View {
             }
             .labelsHidden()
             .frame(maxWidth: .infinity, alignment: .leading)
-            if selectedBot?.model_missing == true, form.model == savedForm.model {
-                Label(botCopy("missingModel"), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if selectedModelMissing { missingModelWarning }
         }
+    }
+
+    private var selectedModelMissing: Bool {
+        guard let selectedBot, let current = bots.first(where: { $0.id == selectedBot.id }) else { return false }
+        return current.model_missing == true && form.model == current.model_override
+    }
+
+    private var missingModelWarning: some View {
+        Label(botCopy("missingModel"), systemImage: "exclamationmark.triangle")
+            .font(.callout)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func loadModels() async {
@@ -2117,7 +2128,7 @@ struct MacBotsCenterView: View {
                 conversationCount = detail.conversation_count ?? recentConversations.count
                 form = MacBotSettingsDraft(detail.bot)
                 savedForm = form
-                showsBotAdvanced = false
+                showsBotAdvanced = detail.bot.model_missing == true
                 notice = nil
             } catch {
                 guard version == selectionVersion else { return }

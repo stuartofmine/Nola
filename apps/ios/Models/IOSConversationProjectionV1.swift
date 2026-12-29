@@ -143,14 +143,7 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         let unreported_requests: UInt64
     }
 
-    struct ContextBreakdown: Decodable, Equatable, Sendable {
-        let system, tools, memory, history: UInt64
-
-        private enum CodingKeys: String, CodingKey {
-            case system = "system_tokens", tools = "tools_tokens"
-            case memory = "memory_tokens", history = "history_tokens"
-        }
-    }
+    typealias ContextBreakdown = AppleConversationProjectionV1.ContextBreakdown
 
     struct ContextUsage: Decodable, Equatable, Sendable {
         var breakdown: ContextBreakdown? = nil

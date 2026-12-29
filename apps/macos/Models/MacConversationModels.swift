@@ -49,6 +49,7 @@ struct MacConversationContextSnapshot: Hashable, Codable, Sendable {
     let usedTokens: Int
     let contextWindowTokens: Int
     let promptTokenLimit: Int
+    let breakdown: AppleConversationProjectionV1.ContextBreakdown?
     let isEstimated: Bool
     let cachedInputTokens: Int?
     let cacheWriteInputTokens: Int?
@@ -62,6 +63,7 @@ struct MacConversationContextSnapshot: Hashable, Codable, Sendable {
         usedTokens: Int,
         contextWindowTokens: Int,
         promptTokenLimit: Int,
+        breakdown: AppleConversationProjectionV1.ContextBreakdown? = nil,
         isEstimated: Bool,
         cachedInputTokens: Int? = nil,
         cacheWriteInputTokens: Int? = nil,
@@ -74,6 +76,7 @@ struct MacConversationContextSnapshot: Hashable, Codable, Sendable {
         self.usedTokens = usedTokens
         self.contextWindowTokens = contextWindowTokens
         self.promptTokenLimit = promptTokenLimit
+        self.breakdown = breakdown
         self.isEstimated = isEstimated
         self.cachedInputTokens = cachedInputTokens
         self.cacheWriteInputTokens = cacheWriteInputTokens
@@ -87,7 +90,7 @@ struct MacConversationContextSnapshot: Hashable, Codable, Sendable {
     init(canonical usage: MacCanonicalConversationProjectionV1.ContextUsage) {
         self.init(usedTokens: Int(clamping: usage.usedTokens),
             contextWindowTokens: Int(clamping: usage.windowTokens),
-            promptTokenLimit: Int(clamping: usage.promptTokenLimit), isEstimated: usage.estimated,
+            promptTokenLimit: Int(clamping: usage.promptTokenLimit), breakdown: usage.contextBreakdown, isEstimated: usage.estimated,
             promptCacheDiagnostic: usage.promptCacheDiagnostic, cacheUsage: usage.cacheUsage,
             conversationCacheUsage: usage.conversationCacheUsage, measurement: usage.measurement,
             promptCacheMeasurement: usage.promptCacheMeasurement)

@@ -750,6 +750,12 @@ nonisolated struct AppleBotCapabilityCatalog: Decodable, Sendable {
         let id: String
         let name: String
         let available: Bool
+        var summary: String? = nil
+
+        var detail: String? {
+            guard let summary, !summary.isEmpty, summary != name else { return nil }
+            return summary
+        }
     }
     let mcp: [Item]
     let data_sources: [Item]
@@ -860,9 +866,11 @@ struct AppleBotCapabilitiesEditor: View {
     @ViewBuilder private func choices(_ kind: BotCapabilityKind, _ items: [AppleBotCapabilityCatalog.Item]) -> some View {
         let selected = Set(value[kind] ?? [])
         let missing = selected.subtracting(items.map(\.id)).sorted()
-        let all = items + missing.map { AppleBotCapabilityCatalog.Item(id: $0, name: $0, available: false) }
+        let all = items + missing.map {
+            AppleBotCapabilityCatalog.Item(id: $0, name: kind == .skills ? String(localized: "bot_caps_skills") : $0, available: false)
+        }
         let visible = all.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) }
-        if all.count > 5 || !query.isEmpty {
+        if (kind == .skills && !all.isEmpty) || all.count > 5 || !query.isEmpty {
             TextField("bot_caps_search", text: $query).textFieldStyle(.roundedBorder)
         }
         if visible.isEmpty { Text("bot_caps_empty").font(.callout).foregroundStyle(detailColor) }
@@ -880,14 +888,19 @@ struct AppleBotCapabilitiesEditor: View {
                             HStack {
                                 Image(systemName: checked ? "checkmark.square.fill" : "square")
                                     .foregroundStyle(checked ? Color.accentColor : Color.secondary)
-                                Text(item.name).lineLimit(1).foregroundStyle(labelColor)
+                                VStack(alignment: .leading) {
+                                    Text(item.name).lineLimit(1).foregroundStyle(labelColor)
+                                    if let detail = item.detail {
+                                        Text(detail).font(.caption).lineLimit(1).foregroundStyle(detailColor)
+                                    }
+                                }
                                 Spacer()
                                 if !item.available { Text("bot_caps_unavailable").font(.caption).foregroundStyle(detailColor) }
                             }.frame(minHeight: 40).contentShape(Rectangle())
                         }.buttonStyle(.plain).disabled(!item.available && !checked)
                             .opacity(item.available || checked ? 1 : 0.65)
                             .accessibilityAddTraits(checked ? .isSelected : [])
-                            .help(item.id)
+                            .help(kind == .skills ? [item.name, item.detail].compactMap { $0 }.joined(separator: "\n") : item.id)
                     }
                 }
             }.frame(height: CGFloat(min(5, visible.count) * 40))

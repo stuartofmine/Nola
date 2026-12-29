@@ -117,12 +117,19 @@ final class AppleCoreChanges {
 private struct AppleCoreChangeModifier: ViewModifier {
     let topics: Set<AppleCoreTopic>
     let refresh: @MainActor () -> Void
+    #if os(macOS)
+    // A visible NSHostingView can have no SwiftUI scene and report .background.
+    // Let SwiftUI cancel its subscription when the view actually disappears.
+    private var paused: Bool { false }
+    #else
     @Environment(\.scenePhase) private var scenePhase
+    private var paused: Bool { scenePhase == .background }
+    #endif
     @State private var seen: Int?
 
     func body(content: Content) -> some View {
-        content.task(id: scenePhase == .background) {
-            guard scenePhase != .background else { return }
+        content.task(id: paused) {
+            guard !paused else { return }
             let changes = AppleCoreChanges.shared
             let updates = changes.updates()
             catchUp(changes)

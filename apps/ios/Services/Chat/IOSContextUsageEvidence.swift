@@ -19,6 +19,7 @@ struct IOSContextUsageEvidence {
     var measuredRequestID: String? = nil
     var cacheDiagnosticRequestID: String? = nil
     var cacheDiagnosticAttemptID: String? = nil
+    var contextWindowTokens: Int? = nil
     var breakdown: IOSConversationProjectionV1.ContextBreakdown? = nil
 
     static func committed(_ usage: IOSConversationProjectionV1.ContextUsage) -> Self? {
@@ -37,6 +38,6 @@ struct IOSContextUsageEvidence {
             measuredRequestID: usage.measurement?.request_id,
             cacheDiagnosticRequestID: usage.promptCacheMeasurement?.request_id,
             cacheDiagnosticAttemptID: usage.promptCacheMeasurement?.attempt_id,
-            breakdown: usage.breakdown)
+            contextWindowTokens: Int(exactly: usage.windowTokens), breakdown: usage.breakdown)
     }
 }

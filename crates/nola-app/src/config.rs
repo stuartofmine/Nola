@@ -776,19 +776,26 @@ impl ConnectionConfig {
         caps
     }
 
-    fn route(&self, model: &str, allow_net: bool, has_credential_ref: bool) -> ModelRouteConfig {
-        let entry = self.models.iter().find(|e| e.id == model);
-        let api_key = resolve_connection_api_key(self).or_else(|| {
-            if has_credential_ref || self.api_key_env.as_deref().is_some_and(|v| !v.trim().is_empty())
+    fn route(&self, model: &str, allow_net: bool, environment: bool) -> ModelRouteConfig {
+        let mut route = self.declared_route(model, allow_net);
+        route.api_key = resolve_connection_api_key(self).or_else(|| {
+            if !environment || self.api_key_env.as_deref().is_some_and(|v| !v.trim().is_empty())
                 || self.api_key.as_deref().is_some_and(|v| v.trim().starts_with("env:"))
             {
                 return None;
             }
             openai_key(&self.endpoint)
         }).unwrap_or_default();
+        route
+    }
+
+    /// Model metadata only. Native profiles may have a key in their own
+    /// Keychain, outside Core's vault and environment.
+    pub(crate) fn declared_route(&self, model: &str, allow_net: bool) -> ModelRouteConfig {
+        let entry = self.models.iter().find(|e| e.id == model);
         ModelRouteConfig {
             connection_id: self.id.clone(), endpoint: self.endpoint.clone(),
-            protocol: self.model_protocol(), model: model.to_owned(), api_key,
+            protocol: self.model_protocol(), model: model.to_owned(), api_key: String::new(),
             context_window: crate::model_catalog::resolve_model_context_window(
                 entry.and_then(|e| e.context_window), &self.endpoint, model, allow_net,
             ),
@@ -825,7 +832,7 @@ impl ConnectionConfig {
         Ok(())
     }
 
-    fn matches_endpoint(&self, endpoint: &str) -> bool {
+    pub(crate) fn matches_endpoint(&self, endpoint: &str) -> bool {
         self.endpoint.trim_end_matches('/') == endpoint.trim_end_matches('/')
     }
 }
@@ -875,7 +882,7 @@ impl AppliedConfig {
         self.llm.connections.iter().find(|c| c.id == id)
     }
 
-    fn default_selection(&self) -> Option<(&ConnectionConfig, &str)> {
+    pub(crate) fn default_selection(&self) -> Option<(&ConnectionConfig, &str)> {
         self.llm.default_model.as_ref().and_then(|sel| {
             let conn = self.connection(&sel.connection)?;
             (sel.connection.starts_with("local:") || conn.models.iter().any(|m| m.id == sel.model))
@@ -883,11 +890,16 @@ impl AppliedConfig {
         }).or_else(|| self.llm.connections.iter().find_map(|c| Some((c, c.models.first()?.id.as_str()))))
     }
 
+    // Gateway ids include the connection verbatim, which may itself contain colons.
+    fn qualified_model<'a>(&'a self, spec: &'a str) -> Option<(&'a ConnectionConfig, &'a str)> {
+        spec.rmatch_indices(':').find_map(|(index, _)| {
+            Some((self.connection(spec[..index].trim())?, spec[index+1..].trim()))
+        })
+    }
+
     pub(crate) fn model_selection<'a>(&'a self, spec: &'a str) -> Option<(&'a ConnectionConfig, &'a str)> {
-        if let Some((prefix, name)) = spec.split_once(':') {
-            if let Some(conn) = self.connection(prefix.trim()).filter(|_| !name.trim().is_empty()) {
-                return Some((conn, name.trim()));
-            }
+        if let Some((conn, name)) = self.qualified_model(spec) {
+            return conn.models.iter().any(|m| m.id == name).then_some((conn, name));
         }
         let preferred = self.default_selection().map(|(c, _)| c);
         preferred.into_iter().chain(&self.llm.connections)
@@ -895,8 +907,10 @@ impl AppliedConfig {
     }
 
     pub(crate) fn configured_route(&self, conn: &ConnectionConfig, model: &str) -> ModelRouteConfig {
-        let bound = self.connection_extras.get(&conn.id).is_some_and(|ex| ex.credential_ref.is_some());
-        let mut route = conn.route(model, self.network_policy.as_deref() != Some("deny"), bound);
+        // A configured account must opt into an environment key explicitly.
+        // The implicit OpenAI key belongs only to the environment route.
+        let environment = conn.id == "env" && self.connection("env").is_none();
+        let mut route = conn.route(model, self.network_policy.as_deref() != Some("deny"), environment);
         if let Some(value) = self.capability_override(&conn.id, route.protocol.as_str(), model) {
             let caps = &mut route.capabilities;
             caps.chat_output_token_field = serde_json::from_value(value["chatOutputTokenField"].clone()).ok();
@@ -923,10 +937,17 @@ impl AppliedConfig {
     }
 
     pub(crate) fn selected_route(&self, connection: Option<&str>, model: Option<&str>) -> Result<ModelRouteConfig, String> {
-        if let Some(conn) = connection.and_then(|id| self.connection(id)) {
+        if let Some(id) = connection {
+            if id == "env" && self.connection(id).is_none() {
+                return self.environment_route(model);
+            }
+            let conn = self.connection(id).ok_or("model_not_configured")?;
             let name = model.map(|s| s.split_once(':').filter(|(id, name)| *id == conn.id && !name.is_empty()).map_or(s, |(_, name)| name))
                 .or_else(|| conn.models.first().map(|m| m.id.as_str()))
                 .ok_or_else(|| format!("no model configured for connection '{}'", conn.id))?;
+            if !conn.id.starts_with("local:") && !conn.models.iter().any(|m| m.id == name) {
+                return Err("model_not_configured".into());
+            }
             return Ok(self.configured_route(conn, name));
         }
         if let Some((conn, name)) = model.and_then(|spec| self.model_selection(spec)) {
@@ -935,6 +956,10 @@ impl AppliedConfig {
         if let Some((conn, default)) = self.default_selection() {
             return Ok(self.configured_route(conn, model.unwrap_or(default)));
         }
+        self.environment_route(model)
+    }
+
+    fn environment_route(&self, model: Option<&str>) -> Result<ModelRouteConfig, String> {
         let (Ok(endpoint), Ok(default)) = (std::env::var("NOLA_LLM_ENDPOINT"), std::env::var("NOLA_LLM_MODEL")) else {
             return Err("no model configured. Run `nola config edit` to set a connection and default model, then retry. Nola reads the file on startup. You can also set NOLA_LLM_ENDPOINT and NOLA_LLM_MODEL.".into());
         };
@@ -954,18 +979,32 @@ impl AppliedConfig {
         Ok(self.configured_route(&conn, model))
     }
 
-    pub(crate) fn endpoint_route(&self, endpoint: &str, model: &str, connection: Option<&str>) -> ModelRouteConfig {
-        let matched = match connection {
-            Some(id) => self.connection(id).filter(|c| c.matches_endpoint(endpoint)),
-            None => self.llm.connections.iter().find(|c| c.matches_endpoint(endpoint) && c.models.iter().any(|m| m.id == model))
-                .or_else(|| self.llm.connections.iter().find(|c| c.matches_endpoint(endpoint))),
-        };
-        if let Some(conn) = matched { return self.configured_route(conn, model); }
+    pub(crate) fn endpoint_route(&self, endpoint: &str, model: &str, connection: Option<&str>) -> Result<ModelRouteConfig, String> {
+        if let Some(id) = connection {
+            if let Some(conn) = self.connection(id) {
+                if !conn.matches_endpoint(endpoint) { return Err("model_not_configured".into()); }
+                return Ok(self.configured_route(conn, model));
+            }
+        } else {
+            let mut endpoints = self.llm.connections.iter().filter(|c| c.matches_endpoint(endpoint));
+            let mut listed = endpoints.clone().filter(|c| c.models.iter().any(|m| m.id == model));
+            if let Some(conn) = listed.next() {
+                if listed.next().is_some() { return Err("model_not_configured".into()); }
+                return Ok(self.configured_route(conn, model));
+            }
+            if let Some(conn) = endpoints.next() {
+                if endpoints.next().is_some() { return Err("model_not_configured".into()); }
+                return Ok(self.configured_route(conn, model));
+            }
+        }
+        // An endpoint override is not authorization to forward an unrelated environment key.
+        let env_matches = connection.is_none() && std::env::var("NOLA_LLM_ENDPOINT").is_ok_and(|ep|
+            ep.trim_end_matches('/') == endpoint.trim_end_matches('/'));
         let conn = ConnectionConfig {
             id: connection.unwrap_or("host").to_owned(), endpoint: endpoint.to_owned(),
-            api_key: bound_key(Some("NOLA_API_KEY"), None), ..Default::default()
+            api_key: env_matches.then(|| bound_key(Some("NOLA_API_KEY"), None)).flatten(), ..Default::default()
         };
-        self.configured_route(&conn, model)
+        Ok(conn.route(model, self.network_policy.as_deref() != Some("deny"), env_matches))
     }
 }
 
@@ -997,14 +1036,20 @@ pub fn resolve_fallback_routes(cfg: &AppliedConfig, route: &ModelRouteConfig) ->
         .filter(|conn| conn.matches_endpoint(&route.endpoint))
         .and_then(|conn| cfg.connection_extras.get(&conn.id));
     scoped.into_iter().flat_map(|ex| &ex.fallbacks).chain(&cfg.fallbacks).filter_map(|fb| {
-        let conn = fb.connection.as_deref().and_then(|id| cfg.connection(id));
+        let conn = match fb.connection.as_deref() {
+            Some(id) => Some(cfg.connection(id)?),
+            None => None,
+        };
         let model = fb.model.as_deref().or_else(|| Some(conn?.models.first()?.id.as_str()))?;
         let endpoint = fb.endpoint.as_deref().or_else(|| Some(conn?.endpoint.as_str()))?;
         if model.trim().is_empty() || endpoint.trim().is_empty() { return None; }
-        let mut fallback = match conn.filter(|c| c.matches_endpoint(endpoint)) {
+        // A named fallback refers to a catalog entry. Never turn a removed
+        // binding into an independent endpoint with the same account id.
+        let mut fallback = match conn {
+            Some(c) if !c.matches_endpoint(endpoint) || !c.models.iter().any(|m| m.id == model) => return None,
             Some(c) => cfg.configured_route(c, model),
             None => cfg.configured_route(&ConnectionConfig {
-                id: fb.connection.clone().unwrap_or_else(|| "fallback".into()), endpoint: endpoint.to_owned(), ..Default::default()
+                id: "fallback".into(), endpoint: endpoint.to_owned(), ..Default::default()
             }, model),
         };
         if let Some(protocol) = &fb.protocol { fallback.protocol = crate::model_catalog::model_protocol(protocol); }
@@ -1015,7 +1060,73 @@ pub fn resolve_fallback_routes(cfg: &AppliedConfig, route: &ModelRouteConfig) ->
     }).collect()
 }
 
+/// Explicit transports may use models which have never appeared in discovery.
+/// Check negative evidence without opening the vault or creating a profile.
+pub(crate) fn check_model_binding(store: &Store, id: &str, endpoint: &str, model: &str) -> Result<(), String> {
+    if let Some(row) = store.get_module_record::<Value>("model_connection", id).map_err(|e| e.to_string())? {
+        if row["enabled"] == false || row.str_non_empty(&["base_url", "endpoint", "baseURL"])
+            .is_some_and(|base| base.trim_end_matches('/') != endpoint.trim_end_matches('/'))
+        { return Err("model_not_configured".into()); }
+    }
+    let saved = store.get_kv(&format!("model_conn_selections:{id}")).map_err(|e| e.to_string())?;
+    if saved.is_some_and(|s| inactive_model(&s, model)) { return Err("model_not_configured".into()); }
+    Ok(())
+}
+
+fn inactive_model(selection: &Value, model: &str) -> bool {
+    selection["inactive_models"].as_array().is_some_and(|rows| rows.iter().any(|m| m["id"] == model))
+}
+
+// Removing a connection removes its selection, but leaves native tombstones.
+// Only use this evidence when there is no current connection by that id.
+pub(crate) fn removed_connection(store: &Store, id: &str) -> Result<bool, String> {
+    let rows = store.list_module_records_with_prefix::<Value>("model", &format!("conn:{id}:"))
+        .map_err(|e| e.to_string())?;
+    Ok(rows.iter().any(|row| !row["deleted_at_ms"].is_null() && row["source_json"].as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok()).is_some_and(|s| s["connectionID"] == id)))
+}
+
+/// Distinguish an unknown provider model from a failed account/profile lookup.
+/// Only the former may be forwarded verbatim to the selected endpoint.
+pub(crate) fn explicit_model(
+    store: &Store, cfg: &AppliedConfig, name: &str,
+) -> Result<Option<(String, String)>, String> {
+    if let Some(pair) = resolve_requested_model_selection(store, cfg, name) {
+        if pair.1 == name && cfg.llm.connections.iter()
+            .filter(|c| c.models.iter().any(|m| m.id == name)).nth(1).is_some()
+        { return Err("model_not_configured".into()); }
+        return Ok(Some(pair));
+    }
+    if name.starts_with("configured:") || name.starts_with("conn:") || cfg.qualified_model(name).is_some() {
+        return Err("model_not_configured".into());
+    }
+    if let Some((prefix, _)) = name.split_once(':') {
+        if removed_connection(store, prefix)? { return Err("model_not_configured".into()); }
+    }
+    if let Some(Value::Array(rows)) = store.get_kv("web_model_profiles").map_err(|e| e.to_string())? {
+        if rows.iter().any(|p| p.str_any(&["id", "profile_id"]) == Some(name)
+            || p.str_any(&["modelName", "model_name", "modelId"]) == Some(name)
+                && (p["enabled"] == false || p["endpoint"]["enabled"] == false))
+        { return Err("model_not_configured".into()); }
+    }
+    if store.list_kv_prefix("model_conn_selections:").map_err(|e| e.to_string())?
+        .iter().any(|(_, s)| inactive_model(s, name))
+    { return Err("model_not_configured".into()); }
+    Ok(None)
+}
+
+pub(crate) fn explicit_route(store: &Store, cfg: &AppliedConfig, name: &str) -> Result<ModelRouteConfig, String> {
+    match explicit_model(store, cfg, name)? {
+        Some((id, model)) => cfg.selected_route(Some(&id), Some(&model)),
+        None => cfg.selected_route(None, Some(name)),
+    }
+}
+
 pub(crate) fn resolve_requested_model_selection(store: &Store, cfg: &AppliedConfig, mid: &str) -> Option<(String, String)> {
+    if mid.starts_with("configured:") || mid.starts_with("conn:") {
+        let (connection, model) = crate::conversation_model::profile_route(store, mid)?;
+        return cfg.connection(&connection)?.models.iter().any(|m| m.id == model).then_some((connection, model));
+    }
     if let Ok(Some(Value::Array(profiles))) = store.get_kv("web_model_profiles") {
         if let Some(prof) = profiles.iter().find(|p| p.str_any(&["id"]) == Some(mid) || p.str_any(&["profile_id"]) == Some(mid)) {
             if prof["enabled"] == false || prof.pointer("/endpoint/enabled") == Some(&Value::Bool(false)) { return None; }
@@ -1023,10 +1134,11 @@ pub(crate) fn resolve_requested_model_selection(store: &Store, cfg: &AppliedConf
                 prof.pointer("/endpoint/id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 prof.str_non_empty(&["modelName", "model_name", "modelId"]),
             ) {
-                if cfg.llm.connections.iter().any(|c| c.id == cid) {
+                if cfg.connection(cid).is_some_and(|c| c.models.iter().any(|m| m.id == mname)) {
                     return Some((cid.to_string(), mname.to_string()));
                 }
             }
+            return None;
         }
     }
     if let Some((conn, name)) = cfg.model_selection(mid) {

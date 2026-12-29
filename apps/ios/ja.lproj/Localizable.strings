@@ -24,6 +24,10 @@
 "model.execution.output_auto" = "自動";
 "app.unit_tests.placeholder" = "Nola ユニットテスト";
 
+"model.parameters.changed_elsewhere" = "ほかの画面で設定が変更されました。入力内容は残っています。必要な内容をコピーしてから再読み込みしてください。";
+"model.parameters.output_below_context" = "出力上限（%1$@）はコンテキストウィンドウ（%2$@）未満にしてください。出力上限を下げるか、コンテキストウィンドウを広げてください。";
+"model.parameters.responses_unsupported" = "Responses を使うには、モデル設定でシードと停止シーケンスを空にし、存在ペナルティと頻度ペナルティを 0 にしてください。";
+"model.parameters.anthropic_unsupported" = "Anthropic を使うには、モデル設定でシードを空にし、存在ペナルティと頻度ペナルティを 0 にしてください。";
 "model.parameters.context" = "コンテキスト長";
 "model.parameters.sampling" = "サンプリングパラメータ";
 "model.parameters.max_length" = "最大長";
@@ -770,7 +774,7 @@
 "chat.message.copy" = "メッセージをコピーする";
 "chat.model.cloud" = "クラウドモデル";
 "chat.model.local" = "ローカルモデル";
-"chat.model.manage" = "モデルとパラメータを管理する";
+"chat.model.manage" = "モデルを管理";
 "chat.model.unconfigured" = "モデルが設定されていません";
 "chat.model.web_backend" = "ホスト";
 "chat.more_settings.auto_compact_trigger" = "自動コンパクトトリガー";
@@ -794,7 +798,7 @@
 "model.parameters.response_style.hint" = "選択した応答スタイルのプロンプトのみがシステム プロンプトに挿入されます。会話ごとに切り替えることもできます。";
 "model.parameters.seed.optional" = "シード (オプション)";
 "model.parameters.stop_sequences" = "停止シーケンス (1 行に 1 つ)";
-"model.parameters.stop_sequences.hint" = "最大 8 つの停止シーケンスが使用されます。空のシードは非決定的なサンプリングを意味します。";
+"model.parameters.stop_sequences.hint" = "シードと停止シーケンスは、モデルとプロトコルの両方が対応している場合のみ入力してください。";
 "scheduled.runs.path.server" = "サーバ";
 "scheduled.runs.path.local" = "地元";
 "scheduled.run_detail.status.trigger" = "トリガー";
@@ -2045,7 +2049,7 @@
 "Model request recorded" = "モデルへのリクエストを記録済み";
 "Model request running" = "モデルへのリクエストを実行中";
 "Model request waiting" = "モデルへのリクエストが待機中";
-"Model route changed" = "モデルのルートを変更済み";
+"Model route changed" = "モデルまたはアカウントが変更されました。選択内容を確認して、もう一度お試しください。";
 "Request restarted" = "リクエストを再開済み";
 "a2ui.history.version" = "内容を表示";
 "activity.emptyResponse" = "現在、応答が必要な項目はありません";

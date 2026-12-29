@@ -28,7 +28,7 @@ mod audit_20_round_invariants;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.
-const OPENAI_MODEL: &str = "gpt-4.1-mini";
+const OPENAI_MODEL: &str = "gpt-6-luna";
 const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1";
 fn openai_e2e_config() -> nola_app::config::AppliedConfig {
     assert_eq!(std::env::var("NOLA_E2E_OPENAI").as_deref(), Ok("1"));

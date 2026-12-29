@@ -402,6 +402,7 @@ struct ParsedTurnRequest {
     media: Vec<MediaAttachment>,
     frozen_system_blocks: Vec<FrozenSystemBlock>,
     is_local_host_model: bool,
+    has_connection: bool,
     route: ModelRouteConfig,
     generation: GenerationParams,
     device_tools: Vec<ToolSpec>,
@@ -476,7 +477,11 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         }
     }
 
-    let (is_local_host_model, route) = parse_route_config(store, obj.get("route"))?;
+    let (is_local_host_model, route) = parse_route_config(store, &conversation_id, obj.get("route"))?;
+    // A bare endpoint and a device callback are execution details, not
+    // persisted connection IDs. Only a named connection can seed a new row.
+    let has_connection = obj.get("route").and_then(Value::as_object)
+        .is_some_and(|route| route.str_non_empty(&["connection_id"]).is_some());
     let generation = crate::core_llm_bridge::parse_generation(obj)?;
     let device_tools = obj.arr_any(&["device_tools"]).into_iter().flatten().filter_map(|raw| {
         let schema = parse_tool_schema(raw)?;
@@ -525,7 +530,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             Some((caption.to_owned(), payload.to_owned()))
         }),
         attachments, is_edited_resend, plan_mode, resume, prompt, media, frozen_system_blocks,
-        is_local_host_model, route, generation, device_tools, disable_builtin_tools,
+        is_local_host_model, has_connection, route, generation, device_tools, disable_builtin_tools,
         mobile_safe_builtins: obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false),
         permission_profile: turn_policy.effective_permission_profile,
         auto_recall_memory: turn_policy.auto_recall_memory,
@@ -545,11 +550,11 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     })
 }
 
-fn parse_route_config(store: &Store, raw_route: Option<&Value>) -> Result<(bool, ModelRouteConfig), String> {
+fn parse_route_config(store: &Store, conversation: &str, raw_route: Option<&Value>) -> Result<(bool, ModelRouteConfig), String> {
     let Some(obj) = raw_route.and_then(Value::as_object) else {
         let active_cfg = crate::config::load_active_config(store);
-        let mut route = crate::config::resolve_model_route(&active_cfg)
-            .map_err(|e| format!("no route supplied and active config route unavailable: {e}"))?;
+        let session = store.get_session(conversation).map_err(|e| e.to_string())?;
+        let mut route = crate::conversation_model::stored_route(store, &active_cfg, session.as_ref())?;
         crate::config::ensure_fresh_route_credentials(store, &mut route);
         return Ok((false, route));
     };
@@ -570,7 +575,7 @@ fn parse_route_config(store: &Store, raw_route: Option<&Value>) -> Result<(bool,
         return Err("missing non-empty 'route.endpoint' for remote route".into());
     }
     let mut route = crate::core_llm_bridge::native_route(
-        obj, if is_local_host { "" } else { endpoint }, &model,
+        Some(store), obj, if is_local_host { "" } else { endpoint }, &model,
         if is_local_host { "local_host" } else { "core_agent_turn" },
     )?;
     route.prompt_cache_key.get_or_insert_with(|| {
@@ -889,8 +894,8 @@ fn run_agent_turn_worker(
                         id: req.conversation_id.clone(),
                         title: nola_engine::conversation_title::message_title(&event).unwrap_or_default(),
                         workspace_root: workspace_root.display().to_string(),
-                        model_connection: Some(req.route.connection_id.clone()),
-                        model_id: Some(req.route.model.clone()),
+                        model_connection: req.has_connection.then(|| req.route.connection_id.clone()),
+                        model_id: req.has_connection.then(|| req.route.model.clone()),
                         created_at_ms, updated_at_ms: created_at_ms,
                     })?;
                 }

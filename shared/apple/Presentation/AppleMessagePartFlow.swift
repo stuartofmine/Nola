@@ -12,6 +12,17 @@ nonisolated struct AppleMessagePartFlowSegment<Part>: Identifiable {
 }
 
 nonisolated enum AppleMessagePartFlow {
+    /// A single call already has a live heading. Only preview a drawer when
+    /// there's additional content, and keep a user's decision across updates.
+    static func detailsOpen(
+        activity: CorePresentationPolicy.ReplyActivity, choice: Bool?,
+        beforeAnswer: Bool, hasReasoning: Bool, multipleTools: Bool
+    ) -> Bool {
+        if let choice { return choice }
+        if beforeAnswer && (hasReasoning || multipleTools) { return true }
+        return CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: hasReasoning, choice: nil)
+    }
+
     /// Resolve message-owned Part choices after a segment regroup. An explicit
     /// collapse wins; native transient state never becomes a Core Run fact.
     static func expansionChoice<Choices: Sequence>(_ choices: Choices) -> Bool? where Choices.Element == Bool {

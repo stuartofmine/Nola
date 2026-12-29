@@ -1768,7 +1768,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/configuration") => {
             let id = conv_path_id(p, "/configuration");
             let paired_q = parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
-            match store.get_session(&id) {
+            match crate::runtime_state::get_session_case_insensitive(&store, &id) {
                 Ok(Some(sess)) => {
                     let conv = if !paired_q && parse_query_str(query, "header_only").as_deref() == Some("true") {
                         crate::web_api::session_header_json(&store, &sess)
@@ -2716,11 +2716,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace") => {
             let conv_id = conv_path_id(p, "/workspace");
-            let Some(mut sess) = store.get_session(&conv_id).ok().flatten() else {
-                return reply_err_msg(req, 404, "conversation_not_found", "Conversation not found", crypto_tok);
-            };
+            let paired = has_expected_host_id(&body);
+            if paired && body.str_any(&["expected_host_id"]) != Some(host_id) {
+                return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
+            }
             let raw_ws = body.str_any(&["workspace_root", "workspaceRoot", "path"]).map(str::trim).unwrap_or("");
-            let resolved = if raw_ws.is_empty() || raw_ws.eq_ignore_ascii_case("default") {
+            let reset = raw_ws.is_empty() || raw_ws.eq_ignore_ascii_case("default");
+            let resolved = if reset {
                 crate::web_api::host_effective_default_workspace(&store, &suite)
             } else {
                 match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
@@ -2728,14 +2730,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Err((code, message)) => return reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
                 }
             };
-            sess.workspace_root = resolved.display().to_string();
-            sess.updated_at_ms = now_ms();
-            if let Err(e) = store.upsert_session(&sess) {
-                return reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
-            }
-            crate::daemon::projection::append_projection_event(&store, "__conversations__", json!({"type": "invalidate_projection"}));
+            let sess = match crate::runtime_state::assign_workspace(
+                &store, &conv_id, resolved.display().to_string(), paired && !reset && handoff_key.is_none(),
+            ) {
+                Ok(sess) => sess,
+                Err((code, msg)) => return reply_err_msg(req, code_http_status(code), code, msg, crypto_tok),
+            };
             reply(req, 200, &json!({
-                "ok": true, "conversation_id": conv_id, "workspace_root": sess.workspace_root,
+                "ok": true, "conversation_id": sess.id, "workspace_root": sess.workspace_root,
                 "is_scratch_workspace": crate::web_api::is_scratch_workspace_path(&resolved)
             }));
         }

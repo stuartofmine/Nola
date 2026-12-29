@@ -72,6 +72,10 @@
 "datasource.calendars.subtitle" = "Eventos y reuniones";
 "datasource.contacts.subtitle" = "Cumpleaños y contactos importantes";
 "datasource.reminders.subtitle" = "Tareas pendientes";
+"model.parameters.changed_elsewhere" = "Estos ajustes cambiaron en otro lugar. Tus cambios siguen aquí. Copia lo que quieras conservar antes de volver a cargar.";
+"model.parameters.output_below_context" = "El límite de salida (%1$@) debe ser menor que la ventana de contexto (%2$@). Reduce el límite o amplía la ventana.";
+"model.parameters.responses_unsupported" = "Para usar Responses, borra la semilla y las secuencias de parada en los ajustes del modelo. Pon a 0 las penalizaciones de presencia y frecuencia.";
+"model.parameters.anthropic_unsupported" = "Para usar Anthropic, borra la semilla en los ajustes del modelo. Pon a 0 las penalizaciones de presencia y frecuencia.";
 "model.parameters.context" = "Longitud de contexto";
 "model.parameters.sampling" = "Parámetros de muestreo";
 "model.parameters.max_length" = "Longitud máxima";
@@ -770,7 +774,7 @@
 "chat.message.copy" = "Copiar mensaje";
 "chat.model.cloud" = "modelo de nube";
 "chat.model.local" = "modelo local";
-"chat.model.manage" = "Gestionar modelos y parámetros.";
+"chat.model.manage" = "Gestionar modelos";
 "chat.model.unconfigured" = "Modelo no configurado";
 "chat.model.web_backend" = "Host";
 "chat.more_settings.auto_compact_trigger" = "Gatillo autocompacto";
@@ -793,8 +797,8 @@
 "model.parameters.response_style" = "Estilo de respuesta";
 "model.parameters.response_style.hint" = "Solo el mensaje del estilo de respuesta seleccionado se inyecta en el mensaje del sistema. También puedes cambiar por conversación.";
 "model.parameters.seed.optional" = "Semilla (opcional)";
-"model.parameters.stop_sequences" = "Detener secuencias, una por línea";
-"model.parameters.stop_sequences.hint" = "Se utilizan como máximo 8 secuencias de paradas; Semilla vacía significa muestreo no determinista.";
+"model.parameters.stop_sequences" = "Secuencias de parada, una por línea";
+"model.parameters.stop_sequences.hint" = "Deja en blanco la semilla y las secuencias de parada si el modelo o el protocolo no las admiten.";
 "scheduled.runs.path.server" = "Servidor";
 "scheduled.runs.path.local" = "Local";
 "scheduled.run_detail.status.trigger" = "Desencadenar";
@@ -2057,7 +2061,7 @@
 "Model request recorded" = "Solicitud al modelo registrada";
 "Model request running" = "Solicitud al modelo en curso";
 "Model request waiting" = "Solicitud al modelo en espera";
-"Model route changed" = "Ruta del modelo cambiada";
+"Model route changed" = "El modelo o la cuenta han cambiado. Comprueba tu selección e inténtalo de nuevo.";
 "Request restarted" = "Solicitud reiniciada";
 "a2ui.history.version" = "Ver contenido";
 "activity.emptyResponse" = "No hay nada que requiera una respuesta ahora";

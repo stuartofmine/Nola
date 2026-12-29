@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use crate::config::{
-    load_active_config, resolve_model_route, resolve_requested_model_selection,
-    resolve_vault_path_for_store, DefaultModelSelection,
+    explicit_model, load_active_config, resolve_model_route,
+    resolve_vault_path_for_store,
 };
 
 use super::auth::{ct_eq, extract_bearer_token, header_value, method_as_str, MAX_HTTP_BODY_BYTES};
@@ -168,7 +168,7 @@ pub(super) fn handle_gateway_route(
         return;
     }
 
-    let mut cfg = load_active_config(store);
+    let cfg = load_active_config(store);
     if *method == Method::Get && path == "/gateway/v1/models" {
         let mut data: Vec<Value> = Vec::new();
         for conn in &cfg.llm.connections {
@@ -198,19 +198,31 @@ pub(super) fn handle_gateway_route(
         return;
     }
 
-    // Resolve requested `body["model"]` against `cfg.llm.connections` (and `web_model_profiles`)!
+    // Unlisted provider names pass through, but a failed binding must never
+    // reach the default account with the original request body.
+    let reject_model = || json!({"error": {
+        "type": "invalid_request_error", "code": "model_not_configured",
+        "message": "model_not_configured", "param": "model"
+    }});
+    let mut selected = None;
     let mut forward_body = raw_body.to_vec();
     if let Ok(mut parsed_body) = serde_json::from_slice::<Value>(raw_body) {
         if let Some(req_model) = parsed_body.str_non_empty(&["model"])
             .map(ToString::to_string)
         {
-            if let Some((conn_id, model_id)) =
-                resolve_requested_model_selection(store, &cfg, &req_model)
-            {
-                cfg.llm.default_model = Some(DefaultModelSelection {
-                    connection: conn_id,
-                    model: model_id.clone(),
-                });
+            let selection = match explicit_model(store, &cfg, &req_model) {
+                Ok(selection) => selection,
+                Err(_) => {
+                    let _ = respond_json(req, 400, &reject_model());
+                    return;
+                }
+            };
+            if let Some((conn_id, model_id)) = selection {
+                let Ok(route) = cfg.selected_route(Some(&conn_id), Some(&model_id)) else {
+                    let _ = respond_json(req, 400, &reject_model());
+                    return;
+                };
+                selected = Some(route);
                 if model_id != req_model {
                     if let Some(obj) = parsed_body.as_object_mut() {
                         obj.insert("model".into(), json!(model_id));
@@ -223,7 +235,7 @@ pub(super) fn handle_gateway_route(
         }
     }
 
-    let mut route = match resolve_model_route(&cfg) {
+    let mut route = match selected.map_or_else(|| resolve_model_route(&cfg), Ok) {
         Ok(r) => r,
         Err(e) => {
             let attempt_id = new_id();
@@ -245,6 +257,10 @@ pub(super) fn handle_gateway_route(
             return;
         }
     };
+    if crate::config::check_model_binding(store, &route.connection_id, &route.endpoint, &route.model).is_err() {
+        let _ = respond_json(req, 400, &reject_model());
+        return;
+    }
     crate::config::ensure_fresh_route_credentials(store, &mut route);
 
     let Ok(endpoint_url) = url::Url::parse(&route.endpoint) else {

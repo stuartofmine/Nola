@@ -55,7 +55,7 @@ use nola_tools::{
 };
 use nola_types::{
     new_id, now_ms, sha256_hex, AgentRoom, ExpertPeer, GoalStatus,
-    HistoryMessage, HostCapabilities, MediaAttachment, MemoryItem, ModelCapabilities,
+    HistoryMessage, HostCapabilities, MediaAttachment, MemoryItem,
     ModelProtocol, ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, PermissionProfile,
     Session, StructuredModelRequest, TokenUsage, ToolModelPayload,
 };
@@ -63,7 +63,7 @@ use serde_json::{json, Value};
 
 use crate::config::{
     connection_has_api_key, default_vault_path, load_active_config,
-    fallback_resolver, AppliedConfig, DefaultModelSelection,
+    fallback_resolver, AppliedConfig,
 };
 
 pub(crate) mod i18n;
@@ -1456,7 +1456,8 @@ struct TuiApp {
     git_branch: Option<String>,
     db_path: PathBuf,
     cfg: AppliedConfig,
-    live_route: Arc<Mutex<ModelRouteConfig>>,
+    fallback_routes: Arc<Mutex<Option<nola_engine::FallbackResolver>>>,
+    live_route: Option<ModelRouteConfig>,
     last_step_usage: Arc<Mutex<Option<TokenUsage>>>,
     caller: Arc<dyn ModelCaller>,
     planning: Arc<PlanningState>,
@@ -1475,6 +1476,7 @@ struct TuiApp {
     session_title: Option<String>,
     active_turn_session_id: Arc<Mutex<String>>,
     first_turn: bool,
+    pin_new_model: bool,
     cancel: Arc<AtomicBool>,
     pending_questions: Arc<Mutex<Vec<PendingQuestionRecord>>>,
     session_inbox: Arc<Mutex<Vec<String>>>,
@@ -1525,6 +1527,7 @@ struct TuiApp {
     sidebar_user_dismissed: bool,
     focused_task_id: Option<String>,
     should_exit: bool,
+    exit_error: Option<String>,
     last_ctrl_c_while_running: Option<Instant>,
     editing_turn: Option<(i64, i64, String)>,
     interactive: bool,
@@ -1534,11 +1537,43 @@ struct TuiApp {
 }
 
 impl TuiApp {
-    fn route_snapshot(&self) -> ModelRouteConfig { self.live_route.lock().unwrap().clone() }
+    fn model_label(&self) -> &str {
+        self.live_route.as_ref().map_or("—", |route| route.model.as_str())
+    }
 
-    fn update_route(&self, next: ModelRouteConfig) {
-        *self.live_route.lock().unwrap() = next.clone();
-        self.subagents.configure_parent(next, self.base_policy.clone());
+    fn refresh_route_config(&mut self) {
+        let fresh = load_active_config(&self.store);
+        // A connection can disappear while the terminal stays open. Don't re-resolve
+        // a bare name on another account, or reject a manually typed unlisted model.
+        if let Some(route) = &self.live_route {
+            if let Some(old) = self.cfg.connection(&route.connection_id) {
+                let listed = old.models.iter().any(|m| m.id == route.model);
+                if fresh.connection(&route.connection_id).is_none_or(|conn| {
+                    conn.endpoint != old.endpoint || (listed && !conn.models.iter().any(|m| m.id == route.model))
+                }) || crate::config::check_model_binding(&self.store, &route.connection_id, &route.endpoint, &route.model).is_err() {
+                    self.live_route = None;
+                }
+            }
+        }
+        if let Ok(mut routes) = self.fallback_routes.lock() { *routes = fallback_resolver(&fresh); }
+        self.cfg = fresh;
+    }
+
+    fn route_for_send(&mut self) -> Option<ModelRouteConfig> {
+        if self.live_route.is_some() { self.refresh_route_config(); }
+        if self.live_route.is_none() { self.route_error(self.locale.unavailable_model()); }
+        self.live_route.clone()
+    }
+
+    fn configure_parent(&self) {
+        if let Some(route) = &self.live_route {
+            self.subagents.configure_parent(route.clone(), self.base_policy.clone());
+        }
+    }
+
+    fn update_route(&mut self, next: ModelRouteConfig) {
+        self.live_route = Some(next);
+        self.configure_parent();
     }
 
     fn build_approval_callback(&self) -> ApprovalCallback {
@@ -1866,7 +1901,7 @@ impl TuiApp {
             self.last_usage = Some(u.clone());
             self.last_reply_usage = Some(u);
         }
-        let restored = reconstruct_session_transcript(&self.store, sid, &self.route_snapshot().model, &events, self.locale);
+        let restored = reconstruct_session_transcript(&self.store, sid, self.model_label(), &events, self.locale);
         let shown = restored.len();
         for entry in restored { self.push_entry(entry.kind, entry.title, entry.body); }
         if shown > 0 {
@@ -1999,14 +2034,27 @@ impl TuiApp {
         self.last_cursor_pos = None;
     }
 
-    fn resume_session(&mut self, sess: &Session, keep_model: bool, keep_permission: bool) {
-        if let Err(error) = crate::continuity::authorize(&self.store, &sess.id) {
-            return self.push_error(self.locale.continuity_error(error));
+    fn route_error(&mut self, message: impl Into<String>) {
+        // Piped input may already contain the next prompt for the requested account.
+        if self.interactive {
+            self.push_error(message);
+        } else {
+            self.should_exit = true;
+            self.exit_error = Some(message.into());
         }
-        let target = match session_workspace(sess, self.locale) {
-            Ok(path) => path,
-            Err(message) => { self.push_error(message); return; }
-        };
+    }
+
+    fn resume_session(&mut self, sess: &Session) {
+        if let Err(message) = self.restore_session(sess, false, false) {
+            self.route_error(message);
+        }
+    }
+
+    fn restore_session(&mut self, sess: &Session, keep_model: bool, keep_permission: bool) -> Result<(), String> {
+        crate::continuity::authorize(&self.store, &sess.id).map_err(|e| self.locale.continuity_error(e))?;
+        let target = session_workspace(sess, self.locale)?;
+        // History remains readable without a route. Never carry over the previous account.
+        if !keep_model { self.load_session_route(Some(sess)); }
         if target != self.ctx.workspace_root {
             self.ctx.pty.close_all();
             self.workspace = target.clone();
@@ -2043,31 +2091,21 @@ impl TuiApp {
                 });
         }
         self.ctx.permission_profile = self.permission_profile;
-        if !keep_model {
-            if let Some(mid) = sess.model_id.as_deref().filter(|s| !s.trim().is_empty()) {
-                let target = match sess.model_connection.as_deref().filter(|s| !s.trim().is_empty()) {
-                    Some(conn) => format!("{conn}:{mid}"),
-                    None => mid.to_string(),
-                };
-                let mut route = self.route_snapshot();
-                if let Some((conn, model)) = self.cfg.model_selection(&target) {
-                    route = self.cfg.configured_route(conn, model);
-                    crate::config::ensure_fresh_route_credentials(&self.store, &mut route);
-                    self.update_route(route);
-                } else if sess.model_connection.as_deref() == Some(route.connection_id.as_str()) {
-                    let prefix = format!("{}:", route.connection_id);
-                    if mid.trim_start_matches(prefix.as_str()) != route.model {
-                        route.model = mid.to_owned();
-                        self.update_route(route);
-                    }
-                }
-            }
-        }
         self.reload_base_policy(self.permission_profile, is_plan_mode(&self.store, &self.session_id));
         self.refresh_cached_runtime_state();
         let short_id: String = self.session_id.chars().take(8).collect();
         self.push_system(format!("{} {} ({})", self.locale.t("Resumed session", "已恢复会话"), short_id, sess.title));
         self.load_session_preview(&sess.id);
+        if self.live_route.is_none() { self.push_system(format!("/model · {}", self.locale.unavailable_model())); }
+        Ok(())
+    }
+
+    fn load_session_route(&mut self, session: Option<&Session>) {
+        self.cfg = load_active_config(&self.store);
+        self.live_route = crate::conversation_model::stored_route(&self.store, &self.cfg, session).ok();
+        if let Some(route) = &mut self.live_route {
+            crate::config::ensure_fresh_route_credentials(&self.store, route);
+        }
     }
 
     fn reload_base_policy(&mut self, profile: PermissionProfile, plan_mode: bool) {
@@ -2076,7 +2114,7 @@ impl TuiApp {
         );
         crate::web_api::apply_store_user_permission_rules(&self.store, &mut self.base_policy);
         self.base_policy.plan_mode = plan_mode;
-        self.subagents.configure_parent(self.route_snapshot(), self.base_policy.clone());
+        self.configure_parent();
         self.subagents.set_approval_callback(Some(self.build_approval_callback()));
     }
 
@@ -2104,7 +2142,7 @@ impl TuiApp {
                             self.locale.t("Start a fresh conversation", "开启一段全新对话"),
                             false,
                         ).with_preview(
-                            format!("{} · {}", self.route_snapshot().model, self.workspace.display()),
+                            format!("{} · {}", self.model_label(), self.workspace.display()),
                             self.locale.t("Start a new isolated conversation in the current workspace.", "在当前工作区开启一段全新的独立对话。"),
                         )];
                         items.extend(with_meta.into_iter()
@@ -2146,35 +2184,35 @@ impl TuiApp {
                         }
                         self.open_or_queue_modal(ActiveModal::Picker(picker));
                     } else if let Some(latest) = pick_best_resume_session(&self.store, &self.workspace, self.git_root.as_deref()) {
-                        self.resume_session(&latest, false, false);
+                        self.resume_session(&latest);
                     }
                 }
                 Ok(_) => self.push_system(self.locale.t("No saved sessions to resume.", "暂无可恢复的历史会话。")),
-                Err(e) => self.push_error(format!("resume error: {e}")),
+                Err(e) => self.route_error(format!("resume error: {e}")),
             }
             return;
         }
         if arg.eq_ignore_ascii_case("latest") {
             match pick_best_resume_session(&self.store, &self.workspace, self.git_root.as_deref()) {
-                Some(sess) => self.resume_session(&sess, false, false),
-                None => self.push_error(self.locale.t("No saved sessions to resume.", "暂无可恢复的历史会话。")),
+                Some(sess) => self.resume_session(&sess),
+                None => self.route_error(self.locale.t("No saved sessions to resume.", "暂无可恢复的历史会话。")),
             }
             return;
         }
         match self.store.get_session(arg) {
-            Ok(Some(sess)) => self.resume_session(&sess, false, false),
+            Ok(Some(sess)) => self.resume_session(&sess),
             Ok(None) => match self.store.list_sessions(200) {
                 Ok(list) => {
                     let matches: Vec<Session> = list.into_iter().filter(|s| s.id.starts_with(arg)).collect();
                     match matches.len() {
-                        1 => self.resume_session(&matches[0], false, false),
-                        0 => self.push_error(self.locale.format_session_not_found(arg)),
-                        n => self.push_error(self.locale.format_session_prefix_ambiguous(arg, n)),
+                        1 => self.resume_session(&matches[0]),
+                        0 => self.route_error(self.locale.format_session_not_found(arg)),
+                        n => self.route_error(self.locale.format_session_prefix_ambiguous(arg, n)),
                     }
                 }
-                Err(e) => self.push_error(format!("resume error: {e}")),
+                Err(e) => self.route_error(format!("resume error: {e}")),
             },
-            Err(e) => self.push_error(format!("resume error: {e}")),
+            Err(e) => self.route_error(format!("resume error: {e}")),
         }
     }
 
@@ -2232,6 +2270,7 @@ impl TuiApp {
         if let Err(error) = crate::continuity::authorize(&self.store, &self.session_id) {
             return self.push_error(self.locale.continuity_error(error));
         }
+        let Some(route) = self.route_for_send() else { return };
         // Respect external-agent session isolation: never silently fall back to Nola's chat model
         // when a resumed conversation is pinned to an external execution backend.
         let session_backend = self.store.get_kv(&format!("conv_meta:{}", self.session_id)).ok().flatten()
@@ -2295,7 +2334,7 @@ impl TuiApp {
                     self.clear_transcript();
                     let mut history = self.read_tail_events(&self.session_id, 400).unwrap_or_default();
                     history.retain(|event| event.seq < from);
-                    for entry in reconstruct_session_transcript(&self.store, &self.session_id, &self.route_snapshot().model, &history, self.locale) {
+                    for entry in reconstruct_session_transcript(&self.store, &self.session_id, self.model_label(), &history, self.locale) {
                         self.push_entry(entry.kind, entry.title, entry.body);
                     }
                 }
@@ -2371,7 +2410,6 @@ impl TuiApp {
         if !selected.is_empty() {
             frozen_blocks.push(crate::turn_context::delegation_block(json!(selected)));
         }
-        let route = self.route_snapshot();
         frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(
             &self.store, &self.session_id, self.caller.discloses_externally(&route),
         ));
@@ -2409,11 +2447,12 @@ impl TuiApp {
 
         if self.interactive {
             let engine = Arc::clone(&self.engine);
+            let pin_new_model = self.pin_new_model;
             let tx = self.worker_tx.clone();
             thread::spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let (tx_ev, rt_ev, conv_ev) = (tx.clone(), Arc::clone(&rt), rt_conv_id.clone());
-                    let res = engine.run_with_media(&ctx, &final_prompt, media_attachments, run_cfg, move |ev| {
+                    let res = engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, pin_new_model, move |ev| {
                         rt_ev.apply_event(&conv_ev, &ev);
                         let _ = tx_ev.send(WorkerMsg::AgentEvent(ev));
                     });
@@ -2434,7 +2473,7 @@ impl TuiApp {
             });
         } else {
             let verbose = self.verbose_tools;
-            let res = self.engine.run_with_media(&ctx, &final_prompt, media_attachments, run_cfg, |ev| {
+            let res = self.engine.run_with_model_selection(&ctx, &final_prompt, media_attachments, run_cfg, None, self.pin_new_model, |ev| {
                 rt.apply_event(&rt_conv_id, &ev);
                 match ev {
                     AgentEvent::ReasoningDelta { delta } if verbose => {
@@ -2497,7 +2536,7 @@ impl TuiApp {
                     res.final_text.clone()
                 };
                 if !final_body.is_empty() {
-                    let model = self.route_snapshot().model;
+                    let model = self.model_label().to_owned();
                     self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: model, body: final_body });
                 } else if res.final_text.is_empty() && !res.cancelled && res.stop_reason.is_none() {
                     self.push_system(self.locale.t(
@@ -2520,13 +2559,13 @@ impl TuiApp {
                 }
                 if !self.interactive {
                     println!();
-                    print_context_usage_footer(&self.route_snapshot(), &step_usage, self.locale);
+                    if let Some(route) = &self.live_route { print_context_usage_footer(route, &step_usage, self.locale); }
                     println!();
                 }
             }
             Err(e) => {
                 if !streamed_text.trim().is_empty() {
-                    let model = self.route_snapshot().model;
+                    let model = self.model_label().to_owned();
                     self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: model, body: streamed_text });
                 }
                 let _ = self.store.append_event(
@@ -2594,7 +2633,7 @@ impl TuiApp {
                         if !self.streaming_text.is_empty() {
                             let body = std::mem::take(&mut self.streaming_text);
                             self.streaming_render_cache = None;
-                            self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: self.route_snapshot().model, body });
+                            self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title: self.model_label().to_owned(), body });
                         }
                         self.active_tools.push(ActiveToolCall {
                             call_id,
@@ -2730,6 +2769,8 @@ impl TuiApp {
                 }
             }
             "/new" => {
+                self.load_session_route(None);
+                self.pin_new_model = false;
                 self.clear_session_modals();
                 let next = new_id();
                 self.switch_session_draft(&next);
@@ -2748,6 +2789,7 @@ impl TuiApp {
                 self.clear_transcript();
                 self.refresh_cached_runtime_state();
                 self.push_system(format!("{} {}", self.locale.t("Started new session (cleared session grants):", "已开启新会话（已清空会话授权）："), self.session_id));
+                if self.live_route.is_none() { self.push_system(format!("/model · {}", self.locale.unavailable_model())); }
             }
             "/resume" => self.cmd_resume(rest),
             "/sessions" => {
@@ -2783,8 +2825,8 @@ impl TuiApp {
             "/lang" => self.cmd_lang(rest),
             "/allow" => self.cmd_allow(rest),
             "/config" => {
-                let route = self.route_snapshot();
-                self.push_system(format_redacted_tui_config(&self.cfg, &route, self.permission_profile, &self.workspace, &self.db_path));
+                let Some(route) = &self.live_route else { return self.push_system(self.locale.unavailable_model()); };
+                self.push_system(format_redacted_tui_config(&self.cfg, route, self.permission_profile, &self.workspace, &self.db_path));
             }
             "/plan" => self.cmd_plan(rest),
             "/checkpoint" => match self.ctx.checkpoints.create(&self.workspace, if rest.is_empty() { "tui" } else { rest }) {
@@ -2892,34 +2934,20 @@ impl TuiApp {
         }
     }
 
-    fn collect_model_picker_items(&mut self, route: &ModelRouteConfig) -> Vec<PickerItem> {
-        let fresh = load_active_config(&self.store);
-        if !fresh.llm.connections.is_empty() { self.cfg = fresh; }
+    fn collect_model_picker_items(&mut self) -> Vec<PickerItem> {
+        self.refresh_route_config();
         let (mut items, mut seen) = (Vec::new(), BTreeSet::new());
-
+        let current = self.live_route.as_ref();
         for conn in &self.cfg.llm.connections {
             for m in &conn.models {
                 if seen.insert((conn.id.clone(), m.id.clone())) {
                     let value = format!("{}:{}", conn.id, m.id);
                     let detail = m.context_window.map_or_else(|| conn.endpoint.clone(), |ctx| format!("{} · ctx={}k", conn.endpoint, ctx / 1000));
-                    items.push(PickerItem::new(value.clone(), value, detail, conn.id == route.connection_id && m.id == route.model));
+                    items.push(PickerItem::new(value.clone(), value, detail, current.is_some_and(|route| conn.id == route.connection_id && m.id == route.model)));
                 }
             }
         }
-        if let Ok(conns) = self.store.list_module_records::<Value>("model_connection") {
-            for c in conns {
-                if !c.pointer("/connection/enabled").or_else(|| c.get("enabled")).and_then(Value::as_bool).unwrap_or(true) { continue; }
-                let Some(conn_id) = conn_str_field(&c, &["id"]).map(str::to_string) else { continue };
-                let endpoint = conn_str_field(&c, &["base_url", "endpoint"]).unwrap_or("").to_string();
-                for m in c.pointer("/catalog/models").and_then(Value::as_array).into_iter().flatten() {
-                    let Some(mid) = m.str_any(&["model_id", "id"]).map(str::trim).filter(|s| !s.is_empty()) else { continue };
-                    if seen.insert((conn_id.clone(), mid.to_string())) {
-                        let value = format!("{conn_id}:{mid}");
-                        items.push(PickerItem::new(value.clone(), value, endpoint.clone(), conn_id == route.connection_id && mid == route.model));
-                    }
-                }
-            }
-        }
+        let Some(route) = current else { return items };
         if !route.model.is_empty() && seen.insert((route.connection_id.clone(), route.model.clone())) {
             let value = if route.connection_id.is_empty() { route.model.clone() } else { format!("{}:{}", route.connection_id, route.model) };
             items.insert(0, PickerItem::new(value.clone(), value, format!("{} · ctx={}k", route.endpoint, route.context_window / 1000), true));
@@ -2928,19 +2956,18 @@ impl TuiApp {
     }
 
     fn cmd_model(&mut self, arg: &str) {
-        let mut route = self.route_snapshot();
         let trimmed_arg = arg.trim();
         if trimmed_arg.is_empty() {
-            let items = self.collect_model_picker_items(&route);
+            let items = self.collect_model_picker_items();
             if self.interactive && !items.is_empty() {
                 self.open_picker(PickerKind::Model, self.locale.t("Select Model", "选择模型"), items);
                 return;
             }
-            let mut lines = vec![format!(
+            let mut lines = vec![self.live_route.as_ref().map_or_else(|| self.locale.unavailable_model().to_owned(), |route| format!(
                 "Active model: {}:{} ({}, ctx={}k, thinking={})",
                 route.connection_id, route.model, route.protocol.as_str(),
                 route.context_window / 1000, route.reasoning_effort.as_deref().unwrap_or("automatic")
-            )];
+            ))];
             lines.extend(items.iter().map(|it| format!("  {} {}  ({})", if it.is_current { "*" } else { " " }, it.label, it.detail)));
             return self.push_system(lines.join("\n"));
         }
@@ -2972,65 +2999,60 @@ impl TuiApp {
             return;
         }
         let inline_effort = arg_parts.next().map(str::to_ascii_lowercase);
-        let prev_effort = route.reasoning_effort.clone();
-        let mut matched = false;
-
-        if let Some((conn, name)) = self.cfg.model_selection(arg) {
-            route = self.cfg.configured_route(conn, name);
-            if route.reasoning_effort.is_none() { route.reasoning_effort = prev_effort.clone(); }
-            matched = true;
+        self.refresh_route_config();
+        let current = self.live_route.as_ref();
+        let inherit = arg.eq_ignore_ascii_case("default") || arg.eq_ignore_ascii_case("clear");
+        let selection = if inherit {
+            None
         } else {
-            if let Some((conn_id, model_id)) = arg.split_once(':').map(|(a, b)| (a.trim(), b.trim())) {
-                if let Ok(conns) = self.store.list_module_records::<Value>("model_connection") {
-                    if let Some(c) = conns.into_iter().find(|c| conn_str_field(c, &["id"]) == Some(conn_id)) {
-                        let endpoint = conn_str_field(&c, &["base_url", "endpoint"]).unwrap_or("").to_string();
-                        if !endpoint.is_empty() && !model_id.is_empty() {
-                            let protocol = match conn_str_field(&c, &["wire_protocol", "protocol"]).unwrap_or("openai_chat") {
-                                "responses" | "openai_responses" | "open_ai_responses" => ModelProtocol::OpenAiResponses,
-                                "anthropic" | "anthropic_messages" => ModelProtocol::AnthropicMessages,
-                                "siwc" | "siwc_responses" | "chatgpt" => ModelProtocol::SiwcResponses,
-                                "gemini" | "google_gemini" | "google" => ModelProtocol::Gemini,
-                                _ => ModelProtocol::OpenAiChat,
-                            };
-                            let vault_key = Vault::open(default_vault_path(&self.db_path)).ok().and_then(|v| {
-                                v.get_secret(&format!("llm.connection.{conn_id}.api_key")).ok().flatten()
-                                    .or_else(|| v.get_secret(&format!("model_connection:{conn_id}")).ok().flatten())
-                            }).unwrap_or_default();
-                            let catalog_entry = c.pointer("/catalog/models").or_else(|| c.get("models")).and_then(Value::as_array)
-                                .and_then(|arr| arr.iter().find(|m| m.str_any(&["id", "model_id"]) == Some(model_id)));
-                            let ctx_override = catalog_entry.and_then(|m| m.u64_any(&["context_window", "contextWindow"]))
-                                .or_else(|| c.pointer("/connection/context_window").or_else(|| c.get("context_window")).and_then(Value::as_u64))
-                                .map(|v| v as usize);
-                            let parsed_caps = catalog_entry.and_then(|m| m.get("execution_capabilities").or_else(|| m.get("capabilities")))
-                                .or_else(|| c.get("capabilities")).and_then(|v| serde_json::from_value::<ModelCapabilities>(v.clone()).ok());
-                            route.connection_id = conn_id.to_string();
-                            route.model = model_id.to_string();
-                            route.endpoint = endpoint.clone();
-                            route.protocol = protocol;
-                            route.api_key = vault_key;
-                            route.context_window = crate::model_catalog::resolve_model_context_window(ctx_override, &endpoint, model_id, true);
-                            route.max_output_tokens = catalog_entry.and_then(|m| m.u64_any(&["max_output_tokens", "maxOutputTokens"])).map(|v| v as usize);
-                            (route.temperature, route.top_p, route.top_k) = (None, None, None);
-                            route.capabilities = crate::web_api::infer_model_capabilities(model_id, parsed_caps.as_ref());
-                            route.reasoning_effort = prev_effort.clone();
-                            matched = true;
-                        }
-                    }
+            // Repeating the active name must not select a different account with the same model.
+            let source = current.filter(|r| r.model == arg).map(|r| r.connection_id.as_str());
+            if source.is_some() {
+                crate::model_control::routing::chat_route(&self.store, &self.cfg, source, Some(arg)).ok()
+            } else {
+                match crate::config::explicit_model(&self.store, &self.cfg, arg) {
+                    Ok(Some((id, name))) => self.cfg.selected_route(Some(&id), Some(&name)).ok(),
+                    Ok(None) => None,
+                    Err(_) => return self.route_error(self.locale.unavailable_model()),
                 }
             }
-            if !matched {
-                if arg.contains(':') {
-                    return self.push_error(self.locale.fmt([
-                        "Unknown model or connection '{0}'. Run `/model` to list configured models.", "未找到模型连接或模型：{0}（请使用 /model 查看可用模型）",
-                        "找不到模型連線或模型：{0}（請使用 /model 查看可用模型）", "不明なモデルまたは接続 '{0}'。`/model` で設定済みモデルを確認してください。",
-                        "알 수 없는 모델 또는 연결 '{0}'. `/model` 로 구성된 모델을 확인하세요.", "Unbekanntes Modell oder Verbindung '{0}'. `/model` listet konfigurierte Modelle.",
-                        "Modelo o conexión desconocidos '{0}'. Usa `/model` para ver los modelos configurados.", "Modèle ou connexion inconnus '{0}'. Utilisez `/model` pour la liste.",
-                        "Неизвестная модель или подключение '{0}'. Введите `/model` для списка.",
-                    ], &[("{0}", arg)]));
-                }
-                route.model = arg.to_string();
-            }
-        }
+        };
+        let matched = inherit || selection.is_some();
+        let mut route = if matched {
+            // The first turn seeds a new session. Existing rows, including Bot
+            // overrides, must be edited through the shared configuration transaction.
+            let new_session = self.first_turn && !self.running;
+            let resolved = if new_session {
+                selection.map_or_else(|| crate::conversation_model::stored_route(&self.store, &self.cfg, None), Ok)
+            } else {
+                let patch = match selection {
+                    Some(selected) => json!({"selectedModelSource": selected.connection_id, "selectedModelId": selected.model}),
+                    None => json!({"selectedModelSource": "", "selectedModelId": null}),
+                };
+                let (session, _) = match crate::runtime_state::configure_with_settings(
+                    &self.store, &crate::shared_conversation_runtime(), &self.session_id, &patch, None,
+                    Some(&mut crate::conversation_model::drop_name), None,
+                ) {
+                    Ok(saved) => saved,
+                    Err(error) => return self.route_error(self.locale.continuity_error(error)),
+                };
+                crate::conversation_model::stored_route(&self.store, &self.cfg, Some(&session))
+            };
+            let Ok(mut next) = resolved else {
+                // A committed reset can reveal an unavailable inherited Bot or default.
+                self.live_route = None;
+                return self.push_system(format!("/model · {}", self.locale.unavailable_model()));
+            };
+            if next.reasoning_effort.is_none() { next.reasoning_effort = current.and_then(|r| r.reasoning_effort.clone()); }
+            next
+        } else {
+            // An uncatalogued name requires a valid, already selected connection.
+            let Some(mut route) = current.filter(|r| !arg.contains(':') && arg != r.model).cloned() else {
+                return self.route_error(self.locale.unavailable_model());
+            };
+            route.model = arg.to_owned();
+            route
+        };
         if let Some(ref eff) = inline_effort {
             match eff.as_str() {
                 "none" | "off" => route.reasoning_effort = Some("none".into()),
@@ -3050,13 +3072,8 @@ impl TuiApp {
                 "Modèle de session temporairement changé vers {0}:{1} (ID non reconnu ; modèle par défaut conservé)", "Модель сессии временно переключена на {0}:{1} (неизвестный ID; модель по умолчанию не изменена)",
             ], &[("{0}", &route.connection_id), ("{1}", &route.model)])
         };
-        if matched && !route.connection_id.is_empty() && !route.model.is_empty()
-            && self.cfg.llm.connections.iter().any(|c| c.id == route.connection_id)
-        {
-            self.cfg.llm.default_model = Some(DefaultModelSelection { connection: route.connection_id.clone(), model: route.model.clone() });
-            let _ = crate::config::save_applied_config(&self.store, &self.cfg);
-        }
         crate::config::ensure_fresh_route_credentials(&self.store, &mut route);
+        if self.first_turn { self.pin_new_model = !inherit; }
         self.update_route(route);
         self.push_system(msg);
     }
@@ -3105,14 +3122,14 @@ impl TuiApp {
 
     fn cycle_reasoning_effort(&mut self, forward: bool) {
         const LEVELS: [Option<&str>; 5] = [None, Some("none"), Some("low"), Some("medium"), Some("high")];
-        let mut route = self.route_snapshot();
+        let Some(mut route) = self.live_route.clone() else { return self.push_error(self.locale.unavailable_model()); };
         let cur_idx = LEVELS.iter().position(|lvl| *lvl == route.reasoning_effort.as_deref()).unwrap_or(0);
         route.reasoning_effort = LEVELS[cycle_index(cur_idx, LEVELS.len(), forward)].map(ToOwned::to_owned);
         self.update_route(route);
     }
 
     fn open_thinking_picker(&mut self, for_model: Option<&str>) {
-        let route = self.route_snapshot();
+        let Some(route) = &self.live_route else { return };
         let cur = route.reasoning_effort.as_deref().unwrap_or("automatic");
         let items = [
             ("automatic", "automatic", "自动 (auto)", "Follow model default", "跟随模型默认推理策略"),
@@ -3131,7 +3148,7 @@ impl TuiApp {
     }
 
     fn cmd_thinking(&mut self, arg: &str) {
-        let mut route = self.route_snapshot();
+        let Some(mut route) = self.live_route.clone() else { return self.push_error(self.locale.unavailable_model()); };
         if arg.is_empty() {
             if self.interactive { self.open_thinking_picker(None); return; }
             let cur_label = self.locale.effort_label(route.reasoning_effort.as_deref());
@@ -3207,10 +3224,11 @@ impl TuiApp {
     }
 
     fn cmd_compact(&mut self) {
+        let Some(route) = self.route_for_send() else { return };
         if self.compacting.swap(true, Ordering::SeqCst) {
             return self.push_system(self.locale.t("A compaction is already running in the background.", "已有压缩任务正在后台运行。"));
         }
-        let (route, store, client, sid, locale) = (self.route_snapshot(), self.store.clone(), self.llm_client.clone(), self.session_id.clone(), self.locale);
+        let (store, client, sid, locale) = (self.store.clone(), self.llm_client.clone(), self.session_id.clone(), self.locale);
         if !self.interactive {
             let (is_error, text) = compact_outcome_notice(compact_session_now(&store, client.as_ref(), Some(&route), &sid), locale);
             self.compacting.store(false, Ordering::SeqCst);
@@ -3289,7 +3307,7 @@ impl TuiApp {
 
     fn cmd_plan(&mut self, rest: &str) {
         self.cmd_plan_inner(rest);
-        self.subagents.configure_parent(self.route_snapshot(), self.base_policy.clone());
+        self.configure_parent();
     }
 
     fn cmd_plan_inner(&mut self, rest: &str) {
@@ -3455,6 +3473,7 @@ impl TuiApp {
         if raw_role.is_empty() || prompt.is_empty() {
             return self.push_error(self.locale.t("Usage: /delegate <@expert_or_role> <task prompt>", "用法：/delegate <@专家或角色名> <委派任务内容>"));
         }
+        if self.route_for_send().is_none() { return; }
         let mut args = json!({"prompt": prompt, "background": true});
         match self.resolve_expert(raw_role) {
             Ok(Some(peer)) => args["expert"] = json!(peer.id),
@@ -3741,7 +3760,8 @@ impl TuiApp {
             }
             "run" => {
                 if body.is_empty() { return self.push_error(self.locale.t("Usage: /goal run <goal-id>", "用法：/goal run <目标ID>")); }
-                let (suite, caller, route, policy) = (Arc::clone(&self.suite), Arc::clone(&self.raw_caller), self.route_snapshot(), self.base_policy.clone());
+                let Some(route) = self.route_for_send() else { return };
+                let (suite, caller, policy) = (Arc::clone(&self.suite), Arc::clone(&self.raw_caller), self.base_policy.clone());
                 let (goal_id, max_steps, cancel, locale) = (body.to_string(), self.cfg.max_iterations.unwrap_or(24), Arc::new(AtomicBool::new(false)), self.locale);
                 if self.interactive {
                     let tx = self.worker_tx.clone();
@@ -4117,15 +4137,15 @@ impl TuiApp {
     }
 
     fn cmd_status(&mut self) {
-        let route = self.route_snapshot();
+        let route = self.live_route.as_ref();
         let (undo_d, redo_d) = self.ctx.checkpoints.stack_depths(&self.workspace);
         let expert = self.active_expert.as_ref().map(|e| format!("@{} ({})", e.name, e.role))
             .unwrap_or_else(|| self.locale.t("default", "默认主助手").to_string());
-        let usage_line = self.last_usage.as_ref()
-            .map(|u| self.locale.format_context_usage_line(&route, u))
+        let usage_line = self.last_usage.as_ref().zip(route)
+            .map(|(u, route)| self.locale.format_context_usage_line(route, u))
             .unwrap_or_else(|| self.locale.t("Context: n/a", "上下文：暂无数据").to_string());
         self.push_system(self.locale.format_status_overview(
-            &self.session_id, &route, self.permission_profile, self.current_plan_mode(),
+            &self.session_id, route, self.permission_profile, self.current_plan_mode(),
             &expert, self.running, self.active_background_count(), undo_d, redo_d,
             self.pending_attachments.len(), &usage_line,
         ));
@@ -4142,6 +4162,7 @@ impl TuiApp {
     }
 
     fn cmd_side_question(&mut self, rest: &str) {
+        if self.route_for_send().is_none() { return; }
         let trimmed = rest.trim();
         if !self.interactive {
             if trimmed.is_empty() {
@@ -4197,7 +4218,7 @@ impl TuiApp {
             };
         }
         let mut md = format!("# Nola Session Export ({})\n\n- Workspace: `{}`\n- Model: `{}`\n\n---\n\n",
-            self.session_id, self.workspace.display(), self.route_snapshot().model);
+            self.session_id, self.workspace.display(), self.model_label());
         for entry in &self.transcript {
             let role = match entry.kind {
                 TranscriptKind::User => "## User",
@@ -4310,7 +4331,7 @@ impl TuiApp {
         } else {
             (None, tail)
         };
-        let route = self.route_snapshot();
+        let Some(route) = self.route_for_send() else { return };
         if self.interactive {
             let (suite, caller, policy, tx) = (Arc::clone(&self.suite), Arc::clone(&self.raw_caller), self.base_policy.clone(), self.worker_tx.clone());
             let (rid, msg, rec) = (room_id.to_string(), message.to_string(), recipient.map(ToString::to_string));
@@ -4370,7 +4391,7 @@ impl TuiApp {
     }
 
     fn render_welcome_lines(&self, width: usize) -> Vec<String> {
-        let (content_w, route) = (width.saturating_sub(6).max(24), self.route_snapshot());
+        let content_w = width.saturating_sub(6).max(24);
         let branch_txt = self.git_branch.as_deref().map(|b| format!(" · {b}")).unwrap_or_default();
         let experts_n = self.cached_experts_count;
         let expert_note = if experts_n > 0 { self.locale.format_experts_badge(experts_n) } else { String::new() };
@@ -4378,9 +4399,9 @@ impl TuiApp {
             String::new(), String::new(),
             format!("   \x1b[1mnola\x1b[0m   \x1b[38;5;244m{}{branch_txt}\x1b[0m", abbreviate_path_with_ellipsis(&self.workspace, content_w.saturating_sub(14).max(16))),
             format!("   \x1b[38;5;110m{}\x1b[0m \x1b[38;5;242m· {} · {}:{}{expert_note}\x1b[0m",
-                truncate_with_ellipsis(&route.model, content_w.saturating_sub(28).max(16)),
+                truncate_with_ellipsis(self.model_label(), content_w.saturating_sub(28).max(16)),
                 self.locale.permission_label(self.permission_profile), self.locale.t("think", "思考"),
-                self.locale.effort_label(route.reasoning_effort.as_deref())),
+                self.locale.effort_label(self.live_route.as_ref().and_then(|r| r.reasoning_effort.as_deref()))),
         ];
         if let Some(root) = self.git_root.as_ref().filter(|r| *r != &self.workspace) {
             lines.push(format!("   \x1b[38;5;215m{}\x1b[0m \x1b[38;5;242m{}\x1b[0m",
@@ -4493,7 +4514,7 @@ impl TuiApp {
             }
         }
         if !self.streaming_text.is_empty() {
-            lines.push(truncate_to_width(&format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", self.route_snapshot().model), width));
+            lines.push(truncate_to_width(&format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", self.model_label()), width));
             let text_len = self.streaming_text.len();
             let needs_update = !self.streaming_render_cache.as_ref().is_some_and(|(cw, clen, ..)| *cw == width && *clen == text_len);
             if needs_update {
@@ -4543,7 +4564,7 @@ impl TuiApp {
             calls => Some(self.locale.format_tools_count(calls.len())),
         };
         let ctx = MissionControlContext {
-            locale: self.locale, main_model: self.route_snapshot().model, main_running: self.running,
+            locale: self.locale, main_model: self.model_label().to_owned(), main_running: self.running,
             main_elapsed_secs: self.turn_started_at.map(|t| t.elapsed().as_secs_f32()),
             main_active_tool: active_tool_label, active_expert_role: self.active_expert.as_ref().map(|e| e.role.clone()),
             focused_task_id: self.focused_task_id.clone(), spinner: SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()],
@@ -4578,7 +4599,6 @@ impl TuiApp {
     fn draw_screen(&mut self) -> io::Result<()> {
         let (cols_u16, rows_u16) = terminal::size().unwrap_or((100, 30));
         let (cols, rows) = ((cols_u16 as usize).max(1), (rows_u16 as usize).max(1));
-        let route = self.route_snapshot();
         let ws_name = self.workspace.file_name().and_then(|s| s.to_str()).unwrap_or("workspace").to_string();
         let branch_badge = self.git_branch.as_deref().map(|b| format!(" · {b}")).unwrap_or_default();
         let plan_badge = if self.current_plan_mode() { " [PLAN]" } else { "" };
@@ -4625,7 +4645,7 @@ impl TuiApp {
             let session_badge = self.session_title.as_deref()
                 .map_or_else(|| format!(" · #{short_sid}"), |t| format!(" · #{short_sid} {}", truncate_to_width(&t.replace('\n', " "), 24)));
             let left_h = format!("  \x1b[1mnola\x1b[0m  \x1b[38;5;246m{ws_name}{branch_badge}\x1b[0m\x1b[38;5;242m{session_badge}{plan_badge}{expert_badge}\x1b[0m");
-            let right_h = if cols >= 80 { format!("\x1b[38;5;244m{} · {}\x1b[0m  ", truncate_to_width(&route.model, 24), self.locale.permission_label(self.permission_profile)) } else { String::new() };
+            let right_h = if cols >= 80 { format!("\x1b[38;5;244m{} · {}\x1b[0m  ", truncate_to_width(self.model_label(), 24), self.locale.permission_label(self.permission_profile)) } else { String::new() };
             let rw = str_display_width(&right_h);
             let cl = truncate_to_width(&left_h, cols.saturating_sub(rw + 1));
             frame_rows.push(format!("{cl}{}{right_h}", " ".repeat(cols.saturating_sub(str_display_width(&cl) + rw))));
@@ -4761,32 +4781,36 @@ impl TuiApp {
             }
         }
 
-        let mut left_parts = vec![
-            route.model.clone(), self.locale.permission_label(self.permission_profile).to_string(),
-            format!("{}:{}", self.locale.t("think", "思考"), self.locale.effort_label(route.reasoning_effort.as_deref())),
-        ];
-        if tasks_count > 0 { left_parts.push(format!("{}:{tasks_count}", self.locale.t("agents", "子代理"))); }
-        if !self.pending_attachments.is_empty() { left_parts.push(format!("{}:{}", self.locale.t("files", "附件"), self.pending_attachments.len())); }
-        if self.scroll_offset > 0 { left_parts.push(format!("↑{}", self.scroll_offset)); }
-        let left_status = if self.editing_turn.is_some() {
-            format!("  {}", self.locale.pick(["Enter to resend · Esc to cancel", "回车重发 · Esc 取消", "按 Enter 重送 · Esc 取消", "Enter で再送 · Esc で取消", "Enter 재전송 · Esc 취소", "Enter zum Senden · Esc zum Abbrechen", "Enter para reenviar · Esc para cancelar", "Entrée pour renvoyer · Échap pour annuler", "Enter — отправить · Esc — отменить"]))
-        } else if let Some(ref hint) = self.completion_hint { format!("  {hint}") } else { format!("  {}", left_parts.join(" · ")) };
-        let (ctx_pct, ctx_has_tokens) = self.last_usage.as_ref().map(|u| {
-            let excl = route.protocol == ModelProtocol::AnthropicMessages || u.cache_read_tokens > u.input_tokens;
-            let used = if excl { u.input_tokens.saturating_add(u.cache_read_tokens).saturating_add(u.cache_write_tokens) } else { u.input_tokens };
-            (((used as f64 / route.context_window.max(1) as f64) * 100.0).min(100.0), used > 0)
-        }).unwrap_or((0.0, false));
-        let ctx_sgr = if ctx_pct >= 85.0 { "\x1b[38;5;203m" } else if ctx_pct >= 65.0 { "\x1b[38;5;215m" } else { "\x1b[38;5;242m" };
-        let (cache_plain, cache_styled) = format_footer_cache_rate(self.last_reply_usage.as_ref(), &self.session_usage, route.protocol, self.locale);
-        let ctx_plain = format!("{} {}  ", if ctx_has_tokens && ctx_pct < 1.0 { "<1%".into() } else { format!("{ctx_pct:.0}%") }, self.locale.t("ctx", "上下文"));
-        let right_plain = format!("{cache_plain} · {ctx_plain}");
-        let rsw = str_display_width(&right_plain);
-        frame_rows.push(if rsw >= cols {
-            format!("\x1b[38;5;242m{}\x1b[0m", truncate_with_ellipsis(&right_plain, cols))
+        if let Some(route) = &self.live_route {
+            let mut left_parts = vec![
+                route.model.clone(), self.locale.permission_label(self.permission_profile).to_string(),
+                format!("{}:{}", self.locale.t("think", "思考"), self.locale.effort_label(route.reasoning_effort.as_deref())),
+            ];
+            if tasks_count > 0 { left_parts.push(format!("{}:{tasks_count}", self.locale.t("agents", "子代理"))); }
+            if !self.pending_attachments.is_empty() { left_parts.push(format!("{}:{}", self.locale.t("files", "附件"), self.pending_attachments.len())); }
+            if self.scroll_offset > 0 { left_parts.push(format!("↑{}", self.scroll_offset)); }
+            let left_status = if self.editing_turn.is_some() {
+                format!("  {}", self.locale.pick(["Enter to resend · Esc to cancel", "回车重发 · Esc 取消", "按 Enter 重送 · Esc 取消", "Enter で再送 · Esc で取消", "Enter 재전송 · Esc 취소", "Enter zum Senden · Esc zum Abbrechen", "Enter para reenviar · Esc para cancelar", "Entrée pour renvoyer · Échap pour annuler", "Enter — отправить · Esc — отменить"]))
+            } else if let Some(ref hint) = self.completion_hint { format!("  {hint}") } else { format!("  {}", left_parts.join(" · ")) };
+            let (ctx_pct, ctx_has_tokens) = self.last_usage.as_ref().map(|u| {
+                let excl = route.protocol == ModelProtocol::AnthropicMessages || u.cache_read_tokens > u.input_tokens;
+                let used = if excl { u.input_tokens.saturating_add(u.cache_read_tokens).saturating_add(u.cache_write_tokens) } else { u.input_tokens };
+                (((used as f64 / route.context_window.max(1) as f64) * 100.0).min(100.0), used > 0)
+            }).unwrap_or((0.0, false));
+            let ctx_sgr = if ctx_pct >= 85.0 { "\x1b[38;5;203m" } else if ctx_pct >= 65.0 { "\x1b[38;5;215m" } else { "\x1b[38;5;242m" };
+            let (cache_plain, cache_styled) = format_footer_cache_rate(self.last_reply_usage.as_ref(), &self.session_usage, route.protocol, self.locale);
+            let ctx_plain = format!("{} {}  ", if ctx_has_tokens && ctx_pct < 1.0 { "<1%".into() } else { format!("{ctx_pct:.0}%") }, self.locale.t("ctx", "上下文"));
+            let right_plain = format!("{cache_plain} · {ctx_plain}");
+            let rsw = str_display_width(&right_plain);
+            frame_rows.push(if rsw >= cols {
+                format!("\x1b[38;5;242m{}\x1b[0m", truncate_with_ellipsis(&right_plain, cols))
+            } else {
+                let cl = truncate_with_ellipsis(&left_status, cols.saturating_sub(rsw + 1));
+                format!("\x1b[38;5;242m{cl}\x1b[0m{}{cache_styled}\x1b[38;5;240m · \x1b[0m{ctx_sgr}{ctx_plain}\x1b[0m", " ".repeat(cols.saturating_sub(str_display_width(&cl) + rsw)))
+            });
         } else {
-            let cl = truncate_with_ellipsis(&left_status, cols.saturating_sub(rsw + 1));
-            format!("\x1b[38;5;242m{cl}\x1b[0m{}{cache_styled}\x1b[38;5;240m · \x1b[0m{ctx_sgr}{ctx_plain}\x1b[0m", " ".repeat(cols.saturating_sub(str_display_width(&cl) + rsw)))
-        });
+            frame_rows.push(truncate_with_ellipsis(&format!("  /model · {}", self.locale.unavailable_model()), cols));
+        }
 
         // Clamp every row to terminal column width so narrow panes/modals never wrap and desync row diffing.
         for row in &mut frame_rows {
@@ -4954,7 +4978,7 @@ impl TuiApp {
         let end = (scroll + max_visible).min(total);
         let count_badge = if total == 0 { format!("0/{}", picker.items.len()) } else { format!("{}/{total}", picker.selected.min(total - 1) + 1) };
         let title = if picker.kind == PickerKind::Model {
-            format!("{} · {}: {} ({count_badge})", picker.title, self.locale.t("think", "思考强度"), self.locale.effort_label(self.route_snapshot().reasoning_effort.as_deref()))
+            format!("{} · {}: {} ({count_badge})", picker.title, self.locale.t("think", "思考强度"), self.locale.effort_label(self.live_route.as_ref().and_then(|r| r.reasoning_effort.as_deref())))
         } else { format!("{} ({count_badge})", picker.title) };
         let mut body = Vec::new();
         if total == 0 {
@@ -5030,7 +5054,7 @@ impl TuiApp {
                             self.advance_modal_queue();
                             if !self.running {
                                 if let Ok(Some(sess)) = self.store.get_session(&new_id) {
-                                    self.resume_session(&sess, false, false);
+                                    self.resume_session(&sess);
                                 }
                                 self.push_system(format!(
                                     "{} #{short_id}",
@@ -5562,12 +5586,6 @@ fn split_subcmd(rest: &str) -> (&str, &str) {
     rest.trim().split_once(char::is_whitespace).map_or((rest.trim(), ""), |(s, b)| (s.trim(), b.trim()))
 }
 
-fn conn_str_field<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|k| v.pointer(&format!("/connection/{k}")).or_else(|| v.get(*k)).and_then(Value::as_str))
-        .map(str::trim).filter(|s| !s.is_empty())
-}
-
 fn finalize_runtime_turn(
     rt: &nola_engine::ConversationRuntime, conv_id: &str, res: Result<AgentRunResult, nola_engine::AgentError>,
 ) -> (Result<AgentRunResult, String>, Vec<ToolCallRecord>) {
@@ -5604,6 +5622,29 @@ fn workspace_registry(
     Arc::new(registry)
 }
 
+fn launch_route(
+    store: &Store, cfg: &AppliedConfig, session: Option<&Session>, model: Option<&str>,
+) -> Result<ModelRouteConfig, String> {
+    let Some(name) = model else { return crate::conversation_model::stored_route(store, cfg, session) };
+    let mut route = if name.contains(':') {
+        crate::model_control::routing::chat_route(store, cfg, None, Some(name))?
+    } else {
+        // A bare name can repeat an inherited Bot choice with no model on the row.
+        if let Some(saved) = session {
+            let current = crate::conversation_model::stored_route(store, cfg, Some(saved));
+            if saved.model_id.as_deref() == Some(name) || current.as_ref().is_ok_and(|r| r.model == name) {
+                return current;
+            }
+        }
+        crate::config::explicit_route(store, cfg, name)?
+    };
+    if let Some(saved) = session {
+        let settings = store.get_kv(&format!("conv_settings:{}", saved.id)).map_err(|e| e.to_string())?;
+        crate::conversation_model::Selections::default().apply_limits(store, &mut route, settings.as_ref());
+    }
+    Ok(route)
+}
+
 pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch: TuiLaunchOptions) -> Result<u8, String> {
     let saved_locale = store.get_kv("tui_locale").ok().flatten().and_then(|v| v.as_str().map(ToOwned::to_owned));
     let locale = TuiLocale::from_env_or_override(launch.lang.as_deref(), saved_locale.as_deref());
@@ -5632,14 +5673,31 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     } else { suite };
     let (git_root, git_branch) = (detect_git_root(workspace), detect_git_branch(workspace));
     let cfg = load_active_config(&store);
-    let mut route = cfg.selected_route(None, launch.model.as_deref())?;
-    if let Some(endpoint) = launch.endpoint.as_deref() { route = cfg.endpoint_route(endpoint, &route.model, None); }
-    crate::config::ensure_fresh_route_credentials(&store, &mut route);
+    let model = launch.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    let live_route = launch_route(&store, &cfg, resumed_session.as_ref(), model).ok().and_then(|mut route| {
+        // Several accounts can share the endpoint. Matching it again would pick the first one.
+        if let Some(endpoint) = launch.endpoint.as_deref().map(str::trim).filter(|ep| !ep.is_empty()) {
+            if route.endpoint.trim_end_matches('/') != endpoint.trim_end_matches('/') {
+                if model.is_some_and(|name| name.contains(':')) { return None; }
+                route = cfg.endpoint_route(endpoint, &route.model, None).ok()?;
+            }
+        }
+        crate::config::ensure_fresh_route_credentials(&store, &mut route);
+        Some(route)
+    });
 
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerMsg>();
-    let fallbacks = fallback_resolver(&cfg);
-    let live_route = Arc::new(Mutex::new(route.clone()));
+    // The TUI may outlive a connection edit. Don't retry using a startup
+    // snapshot after a fallback has been disabled or removed.
+    let fallback_routes = Arc::new(Mutex::new(fallback_resolver(&cfg)));
+    let fallbacks: Option<nola_engine::FallbackResolver> = Some({
+        let current = Arc::clone(&fallback_routes);
+        Arc::new(move |route: &ModelRouteConfig| {
+            let resolve = current.lock().ok().and_then(|guard| guard.clone());
+            resolve.map_or_else(Vec::new, |resolve| resolve(route))
+        }) as nola_engine::FallbackResolver
+    });
     let last_step_usage = Arc::new(Mutex::new(None::<TokenUsage>));
     let retry_tx = Mutex::new(worker_tx.clone());
     let caller: Arc<dyn ModelCaller> = Arc::new(TuiModelCaller {
@@ -5678,7 +5736,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     crate::execution_backends::ensure_external_expert_runner_registered();
     let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller)).with_source_delivery_check(crate::check_source_delivery));
     let _ = subagents.reconcile_orphaned_tasks();
-    subagents.configure_parent(route.clone(), base_policy.clone());
     let tx_sub = worker_tx.clone();
     subagents.set_observer(Some(Arc::new(move |snap| { let _ = tx_sub.send(WorkerMsg::SubagentUpdate(snap)); })));
 
@@ -5743,7 +5800,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     base_policy.plan_mode = initial_plan_mode;
     let session_inbox = Arc::new(Mutex::new(Vec::<String>::new()));
     subagents.set_parent_inbox_for(&session_id, Arc::clone(&session_inbox));
-    subagents.configure_parent(live_route.lock().unwrap().clone(), base_policy.clone());
     let initial_subagents = subagents.list_for_parent(&session_id);
     let initial_todos = nola_engine::planning::session_todo_items(&load_session_todos(&store, &session_id));
     let initial_session_usage = if first_turn { TokenUsage::default() } else { load_session_usage(&store, &session_id) };
@@ -5753,10 +5809,10 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let initial_experts_count = suite.list_records::<ExpertPeer>("expert_peer").map_or(0, |v| v.len());
     let mut app = TuiApp {
         store, suite, workspace: workspace.to_path_buf(), git_root, git_branch, db_path: launch.db_path, cfg,
-        live_route, last_step_usage, caller, planning, default_permission: permission_profile, raw_caller, llm_client,
+        live_route, fallback_routes, last_step_usage, caller, planning, default_permission: permission_profile, raw_caller, llm_client,
         registry, engine, subagents, ctx, permission_profile, base_policy, network_allowed, workspace_trusted,
         session_id: session_id.clone(), session_title: resumed_session.as_ref().map(|s| s.title.clone()).filter(|t| !t.trim().is_empty()),
-        active_turn_session_id, first_turn, cancel,
+        active_turn_session_id, first_turn, pin_new_model: model.is_some(), cancel,
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, authorized_queue_head: None, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
         transcript: Vec::new(), entry_render_cache: Vec::new(), streaming_render_cache: None, streaming_text: String::new(), streaming_reasoning: String::new(),
@@ -5767,20 +5823,17 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         pending_modals: VecDeque::new(), worker_tx, worker_rx, last_usage: None, last_reply_usage: None,
         session_usage: initial_session_usage, cached_plan_mode: initial_plan_mode, compacting: Arc::new(AtomicBool::new(false)),
         cached_subagents: initial_subagents, cached_todos: initial_todos, last_runtime_sync: Instant::now(),
-        sidebar_visible: default_sidebar_visible, sidebar_user_dismissed: false, focused_task_id: None, should_exit: false,
+        sidebar_visible: default_sidebar_visible, sidebar_user_dismissed: false, focused_task_id: None, should_exit: false, exit_error: None,
         last_ctrl_c_while_running: None, editing_turn: None, interactive, mouse_capture_enabled: true,
         pending_mouse_capture: None, terminate_signal,
     };
+    app.configure_parent();
     app.subagents.set_approval_callback(Some(app.build_approval_callback()));
 
     if !first_turn {
         if let Some(sess) = resumed_session {
-            app.resume_session(&sess, launch.model.is_some(), explicit_cli_profile.is_some());
+            app.restore_session(&sess, true, explicit_cli_profile.is_some())?;
             if explicit_cli_profile.is_some() { let _ = persist_session_profile(&app.store, &sess.id, app.permission_profile); }
-            if let Some(endpoint) = launch.endpoint {
-                let resumed = app.cfg.endpoint_route(&endpoint, &app.route_snapshot().model, None);
-                app.update_route(resumed);
-            }
         } else {
             if explicit_cli_profile.is_some() { let _ = persist_session_profile(&app.store, &session_id, app.permission_profile); }
             app.push_system(format!("{} {session_id}", app.locale.t("Resuming session", "正在恢复会话")));
@@ -5791,12 +5844,14 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     } else if !interactive {
         app.push_system(format!(
             "{} | model={} | permission={} | workspace={}",
-            locale.t("Nola v2 Interactive TUI", "Nola v2 交互式终端"), route.model, permission_profile.as_canonical_str(), workspace.display()
+            locale.t("Nola v2 Interactive TUI", "Nola v2 交互式终端"), app.model_label(), permission_profile.as_canonical_str(), workspace.display()
         ));
     }
+    if first_turn && app.live_route.is_none() { app.push_system(format!("/model · {}", locale.unavailable_model())); }
     let loop_res = if interactive { run_interactive_loop(&mut app) } else { run_line_fallback_loop(&mut app) };
     app.shutdown();
     loop_res?;
+    if let Some(error) = app.exit_error { return Err(error); }
     Ok(0)
 }
 
@@ -5837,7 +5892,7 @@ fn wait_for_handoff_return(app: &mut TuiApp, message: &str) -> Result<bool, Stri
         let session = app.store.get_session(&app.session_id).map_err(|e| e.to_string())?
             .ok_or_else(|| app.locale.t("No saved sessions to resume.", "暂无可恢复的历史会话。").to_owned())?;
         app.cancel_message_edit();
-        app.resume_session(&session, false, false);
+        app.restore_session(&session, false, false)?;
         return Ok(true);
     }
     Ok(false)

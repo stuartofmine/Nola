@@ -469,77 +469,20 @@ pub(crate) fn estimate_history_tokens(rows: &[Value]) -> u64 {
 }
 
 pub(crate) fn context_usage_with_history(store: &Store, conv_id: &str, rev: i64, history_tokens: impl FnOnce() -> u64) -> Value {
-    context_usage_with_preloaded(store, conv_id, rev, None, None, history_tokens)
+    let session = store.get_session(conv_id).ok().flatten();
+    let route = crate::conversation_model::context_route(store, None, session.as_ref());
+    context_usage_with_preloaded_state(store, conv_id, rev, route.as_ref(), None, None, history_tokens)
 }
 
-pub(crate) fn context_usage_with_preloaded(
-    store: &Store,
-    conv_id: &str,
-    rev: i64,
-    preloaded_cfg: Option<&crate::config::AppliedConfig>,
-    preloaded_session: Option<&nola_types::Session>,
-    history_tokens: impl FnOnce() -> u64,
-) -> Value {
-    context_usage_with_preloaded_state(
-        store,
-        conv_id,
-        rev,
-        preloaded_cfg,
-        None,
-        None,
-        preloaded_session,
-        None,
-        history_tokens,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn context_usage_with_preloaded_state(
     store: &Store,
     conv_id: &str,
     rev: i64,
-    preloaded_cfg: Option<&crate::config::AppliedConfig>,
-    preloaded_default_route: Option<Option<&nola_types::ModelRouteConfig>>,
+    route: Option<&nola_types::ModelRouteConfig>,
     preloaded_auto_compact_percent: Option<Option<u8>>,
-    preloaded_session: Option<&nola_types::Session>,
     preloaded_session_state: Option<Option<&Value>>,
     history_tokens: impl FnOnce() -> u64,
 ) -> Value {
-    let owned_sess = if preloaded_session.is_none() {
-        store.get_session(conv_id).ok().flatten()
-    } else {
-        None
-    };
-    let effective_sess = preloaded_session.or(owned_sess.as_ref());
-    let sess_override = effective_sess.and_then(|sess| {
-        let conn = sess.model_connection.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-        let model = sess.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-        Some((conn, model))
-    });
-    let owned_route: Option<nola_types::ModelRouteConfig>;
-    let route: Option<&nola_types::ModelRouteConfig> = match sess_override {
-        None => {
-            if let Some(pre) = preloaded_default_route {
-                pre
-            } else {
-                owned_route = preloaded_cfg
-                    .map(|c| crate::config::resolve_model_route(c).ok())
-                    .unwrap_or_else(|| crate::config::resolve_model_route(&crate::config::load_active_config(store)).ok());
-                owned_route.as_ref()
-            }
-        }
-        Some((conn, model)) => {
-            let mut cfg = preloaded_cfg
-                .cloned()
-                .unwrap_or_else(|| crate::config::load_active_config(store));
-            cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
-                connection: conn.to_owned(),
-                model: model.to_owned(),
-            });
-            owned_route = crate::config::resolve_model_route(&cfg).ok();
-            owned_route.as_ref()
-        }
-    };
     let owned_state;
     let state: &Value = match preloaded_session_state {
         Some(Some(s)) => s,

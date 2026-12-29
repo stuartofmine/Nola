@@ -131313,6 +131313,64 @@
         }
       }
     },
+    "model.parameters.changed_elsewhere" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Einstellungen wurden an anderer Stelle geändert. Deine Eingaben sind noch da. Kopiere vor dem Neuladen, was du behalten möchtest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These settings changed elsewhere. Your edits are still here. Copy what you want to keep before reloading."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Estos ajustes cambiaron en otro lugar. Tus cambios siguen aquí. Copia lo que quieras conservar antes de volver a cargar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ces réglages ont été modifiés ailleurs. Vos saisies sont encore là. Copiez ce que vous souhaitez garder avant de recharger."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかの画面で設定が変更されました。入力内容は残っています。必要な内容をコピーしてから再読み込みしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 곳에서 설정이 변경되었습니다. 입력한 내용은 그대로입니다. 새로고침하기 전에 필요한 내용을 복사하세요."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Настройки изменены в другом месте. Ваши правки остались на экране. Скопируйте нужные данные перед обновлением."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置已在别处更改。你输入的内容还在，刷新前请先复制需要保留的部分。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定已在別處變更。你輸入的內容還在，重新整理前請先複製要保留的部分。"
+          }
+        }
+      }
+    },
     "model.parameters.context" : {
       "localizations" : {
         "de" : {

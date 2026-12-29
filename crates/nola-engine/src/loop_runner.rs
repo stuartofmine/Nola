@@ -728,7 +728,17 @@ impl AgentEngine {
 
     pub fn run_identified(
         &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>,
-        mut cfg: AgentRunConfig, run_id: Option<&str>, on_event: impl FnMut(AgentEvent),
+        cfg: AgentRunConfig, run_id: Option<&str>, on_event: impl FnMut(AgentEvent),
+    ) -> Result<AgentRunResult, AgentError> {
+        self.run_with_model_selection(ctx, user_prompt, user_media, cfg, run_id, true, on_event)
+    }
+
+    /// A caller resolving an inherited default can execute that route without
+    /// turning it into a persistent choice on the first message.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_with_model_selection(
+        &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>,
+        mut cfg: AgentRunConfig, run_id: Option<&str>, pin_new_model: bool, on_event: impl FnMut(AgentEvent),
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = cfg.session_id.get_or_insert_with(new_id).clone();
         cfg.frozen_system_blocks.retain(|b| b.id != "host_calendar");
@@ -755,7 +765,7 @@ impl AgentEngine {
                     if cancel.load(Ordering::Acquire) || check() { break; }
                 }
             });
-            let result = self.run_session(ctx, user_prompt, user_media, cfg, on_event, &session_id, run_id, started_at);
+            let result = self.run_session(ctx, user_prompt, user_media, cfg, on_event, &session_id, run_id, started_at, pin_new_model);
             drop(done);
             result
         })
@@ -779,7 +789,7 @@ impl AgentEngine {
     #[allow(clippy::too_many_arguments)]
     fn run_session(
         &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>, mut cfg: AgentRunConfig,
-        mut on_event: impl FnMut(AgentEvent), session_id: &str, run_id: Option<&str>, now: i64,
+        mut on_event: impl FnMut(AgentEvent), session_id: &str, run_id: Option<&str>, now: i64, pin_new_model: bool,
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = session_id.to_owned();
         let guidance = self.runtime.as_ref().filter(|_| cfg.json_schema.is_none())
@@ -857,9 +867,17 @@ impl AgentEngine {
             let title = crate::conversation_title::run_title(tx, &session_id, existing.as_ref().map(|s| s.title.as_str()), user_prompt)?;
             let workspace_root = existing.as_ref().filter(|s| cfg.resume && !s.workspace_root.trim().is_empty())
                 .map(|s| s.workspace_root.clone()).unwrap_or_else(|| run_ctx.workspace_root.display().to_string());
+            // The run can use an execution alias, a Bot default, or a one-shot override.
+            let (model_connection, model_id) = if let Some(session) = &existing {
+                (session.model_connection.clone(), session.model_id.clone())
+            } else if pin_new_model {
+                (Some(cfg.route.connection_id.clone()), Some(cfg.route.model.clone()))
+            } else {
+                (None, None)
+            };
             tx.upsert_session(&Session {
                 id: session_id.clone(), title, workspace_root,
-                model_connection: Some(cfg.route.connection_id.clone()), model_id: Some(cfg.route.model.clone()),
+                model_connection, model_id,
                 created_at_ms: existing.map_or(now, |s| s.created_at_ms), updated_at_ms: now,
             })
         })?;

@@ -99,29 +99,9 @@ struct AppleModelParametersView: View {
     private enum FieldKey: String, Hashable { case context, compactThreshold, output, temperature, topP, topK, remoteTopK, presence, frequency, repetition, systemPrompt, seed, stopSequences }
 
     #if os(macOS)
-    private nonisolated struct RemoteParameterSnapshot: Sendable { let parameters: ModelParameters; let profile: MacCanonicalModelProfile; let revision: UInt64 }
-    private nonisolated enum LoadedSnapshot: Sendable { case local(MacLocalModelConfigurationStore.ParameterSnapshot), remote(RemoteParameterSnapshot) }
-
-    private nonisolated static func loadSnapshotOffMainActor(route: AppleModelParametersRoute) throws -> LoadedSnapshot {
-        if route.isLocal, let profile = MacLocalModelProfile.resolve(route.modelName) { return .local(try MacLocalModelConfigurationStore.loadParameterSnapshot(for: profile)) }
-        let port = MacApplicationPort.shared
-        let profile: MacCanonicalModelProfile? = try port.modelProfile(route.modelName) ?? {
-            let matches = try port.listModelProfiles().filter { $0.modelName == route.modelName && $0.deletedAtMs == nil }
-            guard matches.count == 1 else { throw MacApplicationServiceError.invalidResponse }
-            return matches.first
-        }()
-        guard let profile, profile.deletedAtMs == nil, profile.revision >= 0, let data = profile.parametersJSON.data(using: .utf8) else { throw MacApplicationServiceError.invalidResponse }
-        return .remote(.init(parameters: try AppleJSONCodec.decoder.decode(ModelParameters.self, from: data), profile: profile, revision: UInt64(profile.revision)))
-    }
-
-    private nonisolated static func saveRemoteParametersOffMainActor(_ params: ModelParameters, snapshot: RemoteParameterSnapshot) throws -> RemoteParameterSnapshot {
-        let p = snapshot.profile
-        let input = MacCanonicalModelProfile(
-            id: p.id, displayName: p.displayName, provider: p.provider, modelName: p.modelName, runtime: p.runtime, sourceJSON: p.sourceJSON,
-            parametersJSON: String(decoding: try AppleJSONCodec.encoder.encode(params), as: UTF8.self), selected: false, enabled: true, revision: 0,
-            createdAtMs: p.createdAtMs, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000), deletedAtMs: nil
-        )
-        return .init(parameters: params, profile: input, revision: try MacApplicationPort.shared.configureModelParameters(input, expectedRevision: snapshot.revision))
+    private nonisolated enum LoadedSnapshot: Sendable {
+        case local(MacLocalModelConfigurationStore.ParameterSnapshot)
+        case remote(ModelParametersStore.ParameterSnapshot)
     }
     #endif
 
@@ -131,11 +111,15 @@ struct AppleModelParametersView: View {
     @EnvironmentObject private var container: ServiceContainer; @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var editingSnapshot: ModelParametersStore.ParameterSnapshot?; @State private var reasoningPreference: String
     @State private var reasoningEfforts: [String] = []; @State private var initialSignature: ModelParameterDraftFingerprint?
+    @State private var pendingModelRefresh = false
+    @State private var hasSaveConflict = false
+    @State private var actionBarHeight: CGFloat = 0
     #else
     @State private var saved = false; @State private var isLoading = true; @State private var isSaving = false
-    @State private var loadGeneration = 0; @State private var feedbackID = UUID(); @State private var allowsDiscardClose = false
-    @State private var localRevision: UInt64?; @State private var remoteSnapshot: RemoteParameterSnapshot?; @State private var selectedPreset: AppleModelParameterPreset
+    @State private var feedbackID = UUID(); @State private var allowsDiscardClose = false
+    @State private var localRevision: UInt64?; @State private var remoteSnapshot: ModelParametersStore.ParameterSnapshot?; @State private var selectedPreset: AppleModelParameterPreset
     #endif
+    @State private var loadGeneration = 0
     @State private var parameters: ModelParameters; @State private var seedText: String
     @State private var savedParameters: ModelParameters; @State private var savedSeedText: String
     @State private var numericText: [FieldKey: String] = [:]; @State private var invalidNumericFields: Set<FieldKey> = []
@@ -172,14 +156,55 @@ struct AppleModelParametersView: View {
         return route.isLocal ? 65_536...262_144 : ModelParameterLimits.remoteContextTokens
         #endif
     }
+    #if os(iOS)
+    private var normalizedParameters: ModelParameters {
+        var draft = parameters
+        draft.seed = ModelParameterNumberParser.integer(seedText)
+        if reasoningPreference != (editingSnapshot?.parameters.effectiveReasoningDisplayPreference ?? "automatic") {
+            draft.reasoningPreference = reasoningPreference
+            draft.reasoningTier = nil
+        }
+        return draft
+    }
+    #endif
+
     private var validationMessage: String? {
         if !invalidNumericFields.isEmpty { return NSLocalizedString("model.parameters.invalid_values", value: "Check the displayed parameter ranges. Seed must be a whole number.", comment: "Invalid model parameters") }
-        return AppleModelParameterValidation.message(parameters: parameters, seedText: seedText, isLocal: route.isLocal, contextRange: contextRange)
+        if let message = AppleModelParameterValidation.message(parameters: parameters, seedText: seedText, isLocal: route.isLocal, contextRange: contextRange) {
+            return message
+        }
+        #if os(iOS)
+        do { try editingSnapshot?.validateForSave(normalizedParameters) }
+        catch { return error.localizedDescription }
+        #endif
+        return nil
     }
 
     var body: some View {
-        platformShell.task(id: route) { await loadParameters() }
-            .confirmationDialog(NSLocalizedString("model.parameters.discard.title", value: "Discard parameter changes?", comment: ""), isPresented: $showsDiscardConfirmation) {
+        platformShell
+            .task(id: route) {
+                #if os(iOS)
+                await loadParameters(automatic: hasLoadedSnapshot)
+                #else
+                await loadParameters()
+                #endif
+            }
+            .onCoreChange([.models]) {
+                guard acceptsLiveUpdate else {
+                    #if os(iOS)
+                    pendingModelRefresh = true
+                    #endif
+                    return
+                }
+                Task { await loadParameters(automatic: true) }
+            }
+            #if os(iOS)
+            .onChange(of: hasUnsavedChanges) { _, edited in
+                guard !edited, pendingModelRefresh else { return }
+                Task { await loadParameters(automatic: true) }
+            }
+            #endif
+            .alert(NSLocalizedString("model.parameters.discard.title", value: "Discard parameter changes?", comment: ""), isPresented: $showsDiscardConfirmation) {
                 Button(NSLocalizedString("model.parameters.discard.action", value: "Discard Changes", comment: ""), role: .destructive) {
                     if reloadAfterDiscard { reloadParameters() }
                     else {
@@ -201,7 +226,7 @@ struct AppleModelParametersView: View {
             if let saveError {
                 MacInlineNotice(title: String(localized: "Could Not Save Parameters", table: "ModelCenter"), message: saveError, kind: .failure, actionTitle: String(localized: "Reload"), action: requestReload)
                     .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.top, MacDesignTokens.Spacing.md).transition(.opacity.combined(with: .move(edge: .top)))
-            } else if let validationMessage {
+            } else if invalidNumericFields.isEmpty, let validationMessage {
                 MacInlineNotice(title: String(localized: "Review Parameters", table: "ModelCenter"), message: validationMessage, kind: .warning)
                     .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.top, MacDesignTokens.Spacing.md).transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -218,29 +243,36 @@ struct AppleModelParametersView: View {
         .background(MacEditorWindowCloseGuard(shouldPreventClose: { hasUnsavedChanges && !allowsDiscardClose }, onCloseAttempt: requestDismiss).frame(width: 0, height: 0))
         .animation(.easeInOut(duration: 0.2), value: saveError).animation(.easeInOut(duration: 0.2), value: validationMessage)
         #else
-        ScrollView {
-            VStack(alignment: .leading, spacing: DesignTokens.spacing_lg) {
-                iosHeaderCard
-                if let saveError {
-                    Text(saveError).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                    Button(NSLocalizedString("settings.logs.reload", value: "Reload", comment: ""), action: requestReload).accessibilityIdentifier("model-parameters-reload")
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.spacing_lg) {
+                    iosScope
+                    Group {
+                        limitsCard; outputCard
+                        NolaCard {
+                            DisclosureGroup(isExpanded: $showAdvanced) {
+                                VStack(alignment: .leading, spacing: DesignTokens.spacing_lg) { samplingCard; behaviorCard }.padding(.top, DesignTokens.spacing_sm)
+                            } label: { sectionLabel(String(localized: "model.parameters.advanced"), icon: "nola-settings") }
+                            .disclosureGroupStyle(AppleFullRowDisclosureStyle())
+                        }
+                    }.disabled(!hasLoadedSnapshot)
+                }.padding(.horizontal, DesignTokens.spacing_lg).padding(.top, DesignTokens.spacing_lg).padding(.bottom, DesignTokens.spacing_md)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(DesignTokens.backgroundColor.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // A budget warning can change on every digit. Only a taller bar reduces the viewport.
+                iosActionBar.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    let previousHeight = actionBarHeight
+                    actionBarHeight = height
+                    guard height > previousHeight, let focusedField else { return }
+                    reader.scrollTo(focusedField, anchor: .center)
                 }
-                if hasLoadedSnapshot && validationMessage != nil {
-                    Text(NSLocalizedString("model.parameters.invalid_values", value: "Check the displayed parameter ranges. Seed must be a whole number.", comment: ""))
-                        .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("model-parameter-validation")
-                }
-                Group {
-                    limitsCard; outputCard
-                    NolaCard {
-                        DisclosureGroup(isExpanded: $showAdvanced) {
-                            VStack(alignment: .leading, spacing: DesignTokens.spacing_lg) { samplingCard; behaviorCard }.padding(.top, DesignTokens.spacing_sm)
-                        } label: { NolaSectionTitle(icon: "slider.horizontal.3", title: NSLocalizedString("model.parameters.advanced", value: "Advanced", comment: "")) }
-                        .disclosureGroupStyle(AppleFullRowDisclosureStyle())
-                    }
-                }.disabled(!hasLoadedSnapshot)
-            }.padding(.horizontal, DesignTokens.spacing_lg).padding(.top, DesignTokens.spacing_lg).padding(.bottom, DesignTokens.spacing_md)
+            }
+            .onChange(of: focusedField) { _, field in
+                if let field { reader.scrollTo(field, anchor: .center) }
+            }
         }
-        .scrollDismissesKeyboard(.interactively).background(DesignTokens.backgroundColor.ignoresSafeArea()).safeAreaInset(edge: .bottom, spacing: 0) { iosActionBar }
         .navigationTitle(L10n.format("model.parameters.navigation_title_format", route.displayTitle)).navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
         .background { ChatNavigationGestureBridge(isEnabled: !hasUnsavedChanges).frame(width: 0, height: 0) }
         .interactiveDismissDisabled(hasUnsavedChanges).toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close, action: requestDismiss) } }
@@ -271,7 +303,7 @@ struct AppleModelParametersView: View {
     }
 
     private var presetCard: some View {
-        parameterCard(title: String(localized: "Parameter Profile", table: "ModelCenter"), symbol: "dial.medium") {
+        parameterCard(title: String(localized: "Parameter Profile", table: "ModelCenter"), symbol: "nola-sparkle") {
             Picker(String(localized: "Parameter Profile", table: "ModelCenter"), selection: Binding(get: { selectedPreset }, set: { preset in
                 selectedPreset = preset; preset.apply(to: &parameters)
                 if preset != .custom { for k in [FieldKey.temperature, .topP] { numericText.removeValue(forKey: k); invalidNumericFields.remove(k) } }
@@ -281,31 +313,74 @@ struct AppleModelParametersView: View {
         }
     }
     #else
-    private var iosHeaderCard: some View {
-        NolaCard {
-            NolaSectionTitle(icon: route.isLocal ? "iphone" : "cloud.fill", title: route.isLocal ? NSLocalizedString("model.parameters.local_title", value: "Local Model Parameters", comment: "") : NSLocalizedString("model.parameters.cloud_title", value: "Cloud Model Parameters", comment: ""))
-            Text(route.isLocal ? NSLocalizedString("model.parameters.local_hint", value: "These parameters are used directly for local MLX inference; advanced options unsupported by the local engine are preserved in config.", comment: "") : NSLocalizedString("model.parameters.cloud_hint", value: "These parameters are included in OpenAI-compatible requests to tune stability, creativity, and output length.", comment: "")).font(.subheadline).foregroundColor(.secondary)
-            Text(NSLocalizedString("chat.more_settings.model_output.footer", value: "Advanced defaults are saved for the selected model and apply to every conversation using it.", comment: "")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    private var iosScope: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spacing_sm) {
+            sectionLabel(route.isLocal ? String(localized: "model.parameters.local_title") : String(localized: "model.parameters.cloud_title"),
+                         icon: route.isLocal ? "nola-phone" : "nola-cloud")
+            Text("chat.more_settings.model_output.footer")
+                .font(.subheadline).foregroundStyle(.primary)
+            if route.isLocal {
+                Text("model.parameters.local_hint").font(.footnote).foregroundStyle(.secondary)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DesignTokens.spacing_xs)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var iosActionBar: some View {
+        let message = validationMessage
+        return VStack(alignment: .leading, spacing: DesignTokens.spacing_sm) {
+            if let saveError {
+                Text(saveError).font(.callout).foregroundStyle(DesignTokens.dangerColor).fixedSize(horizontal: false, vertical: true)
+                Button(action: requestReload) {
+                    Label(String(localized: "settings.logs.reload"), systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, DesignTokens.spacing_sm)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12, horizontalPadding: 14))
+                .accessibilityIdentifier("model-parameters-reload")
+            }
+            if hasLoadedSnapshot, invalidNumericFields.isEmpty, let message {
+                Text(message).font(.callout).foregroundStyle(DesignTokens.dangerColor)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("model-parameter-validation")
+            }
+            iosActions(canSave: hasLoadedSnapshot && !hasSaveConflict && hasUnsavedChanges && message == nil)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .padding(.vertical, DesignTokens.spacing_sm)
+        .background(DesignTokens.backgroundColor)
+        .overlay(alignment: .top) { NolaDivider() }
+    }
+
+    private func iosActions(canSave: Bool) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: DesignTokens.spacing_sm)) : AnyLayout(HStackLayout(spacing: DesignTokens.spacing_sm))
         return layout {
-            Button(action: save) { Text(L10n.modelParametersSave).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle()) }
-                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12)).disabled(!hasUnsavedChanges || validationMessage != nil || !hasLoadedSnapshot).accessibilityIdentifier("model-parameters-save")
-            Button(action: reset) { Text(L10n.modelParametersResetDefaults).font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle()) }
-                .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12)).disabled(!hasLoadedSnapshot)
-            if focusedField != nil {
-                Button { focusedField = nil } label: { Image(systemName: "keyboard.chevron.compact.down").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
-                    .buttonStyle(NolaSecondaryButtonStyle()).accessibilityLabel(L10n.done).accessibilityIdentifier("model-parameters-dismiss-keyboard")
+            Button(action: save) {
+                Text(L10n.modelParametersSave).font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 44)
             }
-        }.frame(maxWidth: .infinity).padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, DesignTokens.spacing_sm).background(DesignTokens.backgroundColor).overlay(alignment: .top) { NolaDivider() }
+            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12)).disabled(!canSave)
+            .accessibilityIdentifier("model-parameters-save")
+            Button(action: reset) {
+                Text(L10n.modelParametersResetDefaults).font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12)).disabled(!hasLoadedSnapshot || hasSaveConflict)
+            if focusedField != nil {
+                NolaKeyboardDismissButton { focusedField = nil }
+                    .accessibilityIdentifier("model-parameters-dismiss-keyboard")
+            }
+        }.multilineTextAlignment(.center)
     }
     #endif
 
     private var limitsCard: some View {
-        parameterCard(title: NSLocalizedString("model.parameters.limits", value: "Context & Output", comment: ""), symbol: "text.alignleft") {
+        parameterCard(title: NSLocalizedString("model.parameters.limits", value: "Context & Output", comment: ""), symbol: "nola-overview") {
             integerRow(.context, String(localized: "model.parameters.context"), $parameters.maxContextLength, contextRange, tokenUnit, "model-parameter-context")
             #if os(iOS)
             if route.isLocal { Label(NSLocalizedString("model.parameters.local_context_memory_hint", value: "64K is the recommended context target. Memory use also depends on model architecture and KV-cache precision; choose 0.8B for constrained devices and 4B for higher-memory devices.", comment: ""), systemImage: "memorychip").font(.caption).foregroundStyle(.secondary) }
@@ -318,7 +393,7 @@ struct AppleModelParametersView: View {
     }
 
     private var samplingCard: some View {
-        parameterCard(title: String(localized: "model.parameters.sampling"), symbol: "slider.horizontal.3") {
+        parameterCard(title: String(localized: "model.parameters.sampling"), symbol: "nola-tune") {
             decimalRow(.temperature, String(localized: "model.parameters.temperature"), presetTrackingBinding($parameters.temperature), 0...2, NSLocalizedString("chat.more_settings.temperature.hint", value: "Higher values are more varied; lower values are more stable.", comment: ""), "model-parameter-temperature")
             rowDivider
             decimalRow(.topP, String(localized: "model.parameters.top_p"), presetTrackingBinding($parameters.topP), 0...1, NSLocalizedString("chat.more_settings.top_p.hint", value: "Controls the cumulative probability mass of candidate tokens.", comment: ""), "model-parameter-topP")
@@ -329,7 +404,7 @@ struct AppleModelParametersView: View {
     }
 
     private var behaviorCard: some View {
-        parameterCard(title: NSLocalizedString("model.parameters.behavior", value: "Repetition & Penalties", comment: ""), symbol: "dial.low") {
+        parameterCard(title: NSLocalizedString("model.parameters.behavior", value: "Repetition & Penalties", comment: ""), symbol: "nola-activity") {
             decimalRow(.presence, NSLocalizedString("model.parameters.presence_penalty", value: "Presence Penalty", comment: ""), $parameters.presencePenalty, -2...2, NSLocalizedString("model.parameters.presence_penalty.hint", value: "Encourages the model to introduce new topics.", comment: ""), "model-parameter-presence")
             rowDivider
             decimalRow(.frequency, NSLocalizedString("model.parameters.frequency_penalty", value: "Frequency Penalty", comment: ""), $parameters.frequencyPenalty, -2...2, NSLocalizedString("model.parameters.frequency_penalty.hint", value: "Reduces repeated words and phrases.", comment: ""), "model-parameter-frequency")
@@ -347,7 +422,7 @@ struct AppleModelParametersView: View {
     }
 
     private var outputCard: some View {
-        parameterCard(title: NSLocalizedString("model.parameters.output", value: "Output Controls", comment: ""), symbol: "text.bubble") {
+        parameterCard(title: NSLocalizedString("model.parameters.output", value: "Output Controls", comment: ""), symbol: "nola-chat") {
             #if os(macOS)
             if route.isLocal { Label(String(localized: "Parameters apply the next time the model starts.", table: "ModelCenter"), systemImage: "power").font(.caption.weight(.medium)).foregroundStyle(.secondary); rowDivider }
             Toggle(String(localized: "mac.model_parameters.stream"), isOn: $parameters.streamOutput).toggleStyle(.macSwitch)
@@ -370,6 +445,7 @@ struct AppleModelParametersView: View {
                 .frame(minHeight: 100).font(.body).padding(DesignTokens.spacing_sm).scrollContentBackground(.hidden)
                 .background(DesignTokens.elevatedColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
+                .id(FieldKey.systemPrompt)
             Text(NSLocalizedString("model.parameters.custom_system_prompt.hint", value: "可选：追加到内置 system prompt 后。建议写稳定的长期偏好（例如输出格式、语气、优先级）。", comment: "")).font(.caption).foregroundColor(.secondary)
             Toggle(L10n.modelParametersStreamOutput, isOn: $parameters.streamOutput)
             if !route.isLocal && !reasoningEfforts.isEmpty {
@@ -384,11 +460,15 @@ struct AppleModelParametersView: View {
             }
             Toggle(L10n.modelParametersShowThinking, isOn: $parameters.showThinking)
             Text(NSLocalizedString("model.parameters.show_thinking.hint", value: "Shows available reasoning summaries. Turning this off does not change the selected reasoning effort.", comment: "")).font(.caption).foregroundColor(.secondary)
-            TextField(NSLocalizedString("model.parameters.seed.optional", value: "Seed（可选）", comment: ""), text: $seedText)
-                .keyboardType(.numbersAndPunctuation).focused($focusedField, equals: .seed).nolaInputFieldSurface().textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("model-parameter-seed")
-            TextField(NSLocalizedString("model.parameters.stop_sequences", value: "停止词，每行一个", comment: ""), text: $parameters.stopSequences, axis: .vertical)
+            numericFieldRow(field: .seed, title: String(localized: "model.parameters.seed.optional"),
+                            detail: "", placeholder: "", text: $seedText, allowNegative: true,
+                            decimal: false, id: "model-parameter-seed")
+            Text(String(localized: "model.parameters.stop_sequences")).font(.subheadline)
+            TextField("", text: $parameters.stopSequences, axis: .vertical)
                 .focused($focusedField, equals: .stopSequences).lineLimit(2...5).nolaInputFieldSurface().textInputAutocapitalization(.never).autocorrectionDisabled()
-            Text(NSLocalizedString("model.parameters.stop_sequences.hint", value: "停止词最多会取前 8 个；Seed 留空表示不固定随机种子。", comment: "")).font(.caption).foregroundColor(.secondary)
+                .accessibilityLabel(String(localized: "model.parameters.stop_sequences"))
+                .id(FieldKey.stopSequences)
+            Text(String(localized: "model.parameters.stop_sequences.hint")).font(.caption).foregroundColor(.secondary)
             #endif
         }
     }
@@ -421,11 +501,21 @@ struct AppleModelParametersView: View {
         #endif
     }
 
+    private func sectionLabel(_ title: String, icon: String) -> some View {
+        HStack(spacing: 8) {
+            Image(icon).renderingMode(.template).resizable().scaledToFit()
+                .frame(width: 17, height: 17).accessibilityHidden(true)
+            Text(verbatim: title).font(.headline)
+        }
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func parameterCard<Content: View>(title: String, symbol: String, @ViewBuilder content: () -> Content) -> some View {
         #if os(macOS)
-        VStack(alignment: .leading, spacing: 12) { Label(title, systemImage: symbol).font(.headline); content() }.padding(16).macPanel()
+        VStack(alignment: .leading, spacing: 12) { sectionLabel(title, icon: symbol); content() }.padding(16).macPanel()
         #else
-        NolaCard { NolaSectionTitle(icon: symbol, title: title); content() }
+        NolaCard { sectionLabel(title, icon: symbol); content() }
         #endif
     }
 
@@ -468,33 +558,47 @@ struct AppleModelParametersView: View {
         #else
         let danger = DesignTokens.dangerColor
         #endif
-        return responsiveRow(title: title, detail: detail, invalid: invalid) {
+        return responsiveRow(title: title, detail: detail, invalidField: invalid ? field : nil) {
             TextField(placeholder, text: text).focused($focusedField, equals: field).foregroundStyle(invalid ? danger : Color.primary).multilineTextAlignment(.trailing).monospacedDigit()
                 #if os(macOS)
                 .textFieldStyle(.roundedBorder)
                 #else
                 .keyboardType(allowNegative ? .numbersAndPunctuation : (decimal ? .decimalPad : .numberPad))
                 .textInputAutocapitalization(.never).autocorrectionDisabled().nolaInputFieldSurface().frame(width: 112)
+                .id(field)
                 #endif
+                .accessibilityLabel(title)
                 .accessibilityIdentifier(id)
         }
     }
 
-    private func responsiveRow<Control: View>(title: String, detail: String, invalid: Bool = false, @ViewBuilder control: () -> Control) -> some View {
+    private func responsiveRow<Control: View>(title: String, detail: String, invalidField: FieldKey? = nil, @ViewBuilder control: () -> Control) -> some View {
         #if os(macOS)
         let desc = VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.subheadline.weight(.medium))
-            Text(detail).font(.caption).foregroundStyle(invalid ? MacDesignColor.danger : .secondary).fixedSize(horizontal: false, vertical: true)
+            Text(detail).font(.caption).foregroundStyle(invalidField != nil ? MacDesignColor.danger : .secondary).fixedSize(horizontal: false, vertical: true)
         }
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 20) { desc; Spacer(minLength: 12); control().frame(minWidth: 110, idealWidth: 150, maxWidth: 170) }
             VStack(alignment: .leading, spacing: 10) { desc; control().frame(maxWidth: .infinity) }
         }
         #else
-        let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: DesignTokens.spacing_sm)) : AnyLayout(HStackLayout(spacing: DesignTokens.spacing_md))
-        return VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
-            layout { Text(title).font(.subheadline).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading); control() }
-            Text(detail).font(.caption).foregroundStyle(invalid ? DesignTokens.dangerColor : .secondary).fixedSize(horizontal: false, vertical: true)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DesignTokens.spacing_sm))
+            : AnyLayout(HStackLayout(spacing: DesignTokens.spacing_md))
+        return layout {
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_xs) {
+                Text(title).font(.subheadline).foregroundStyle(.primary)
+                let hint = Text(detail).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                if let invalidField {
+                    let first = invalidNumericFields.min { $0.rawValue < $1.rawValue }
+                    hint.foregroundStyle(DesignTokens.dangerColor)
+                        .accessibilityIdentifier(invalidField == first ? "model-parameter-validation" : "model-parameter-validation-\(invalidField.rawValue)")
+                } else if !detail.isEmpty {
+                    hint.foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            control().accessibilityHint(Text(detail))
         }
         #endif
     }
@@ -522,7 +626,10 @@ struct AppleModelParametersView: View {
         return ModelParameterDraftFingerprint(
             values: [String(parameters.maxContextLength), parameters.compactThresholdTokens.map(String.init) ?? "", String(parameters.maxOutputTokens), topK, parameters.topK.map(String.init) ?? "", String(parameters.topP), String(parameters.temperature), String(parameters.presencePenalty), String(parameters.frequencyPenalty), rep, seedText, parameters.stopSequences, reasoningPreference, String(parameters.showThinking), String(parameters.streamOutput), String(describing: parameters.responseStyle), parameters.customSystemPrompt],
             numericInput: Dictionary(uniqueKeysWithValues: numericText.map { ($0.key.rawValue, $0.value) }),
-            displayedNumbers: [FieldKey.context.rawValue: String(parameters.maxContextLength), FieldKey.output.rawValue: String(parameters.maxOutputTokens), FieldKey.topK.rawValue: topK, FieldKey.topP.rawValue: String(parameters.topP), FieldKey.temperature.rawValue: String(parameters.temperature), FieldKey.presence.rawValue: String(parameters.presencePenalty), FieldKey.frequency.rawValue: String(parameters.frequencyPenalty), FieldKey.repetition.rawValue: rep]
+            displayedNumbers: [FieldKey.context.rawValue: String(parameters.maxContextLength), FieldKey.output.rawValue: String(parameters.maxOutputTokens),
+                               FieldKey.compactThreshold.rawValue: parameters.compactThresholdTokens.map(String.init) ?? "",
+                               FieldKey.remoteTopK.rawValue: parameters.topK.map(String.init) ?? "",
+                               FieldKey.topK.rawValue: topK, FieldKey.topP.rawValue: String(parameters.topP), FieldKey.temperature.rawValue: String(parameters.temperature), FieldKey.presence.rawValue: String(parameters.presencePenalty), FieldKey.frequency.rawValue: String(parameters.frequencyPenalty), FieldKey.repetition.rawValue: rep]
         )
     }
     #endif
@@ -543,9 +650,9 @@ struct AppleModelParametersView: View {
     }
 
     private func save() {
+        #if os(macOS)
         guard validationMessage == nil else { saveError = validationMessage; return }
         var normalized = parameters; normalized.seed = Int(seedText.trimmingCharacters(in: .whitespacesAndNewlines))
-        #if os(macOS)
         guard !isSaving, !isLoading else { return }
         normalized.customSystemPrompt = normalized.customSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let capturedSeed = seedText, route = self.route, expLocal = localRevision, capRemote = remoteSnapshot
@@ -558,49 +665,115 @@ struct AppleModelParametersView: View {
                     localRevision = try await Task.detached(priority: .userInitiated) { try MacLocalModelConfigurationStore.persistParameters(normalized, for: profile, expectedRevision: expLocal) }.value
                 } else {
                     guard let capRemote else { throw MacApplicationServiceError.invalidResponse }
-                    remoteSnapshot = try await Task.detached(priority: .userInitiated) { try Self.saveRemoteParametersOffMainActor(normalized, snapshot: capRemote) }.value
+                    let store = ModelParametersStore.shared
+                    remoteSnapshot = try await Task.detached(priority: .userInitiated) {
+                        try store.commitParameters(normalized, snapshot: capRemote)
+                    }.value
                 }
                 parameters = normalized; savedParameters = normalized; numericText = [:]; invalidNumericFields = []
                 seedText = capturedSeed; savedSeedText = capturedSeed; NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
                 saved = true; feedbackID = UUID(); let fid = feedbackID
                 Task { try? await Task.sleep(for: .seconds(1.4)); if feedbackID == fid { saved = false } }
+            } catch MacApplicationServiceError.revisionConflict {
+                saveError = String(localized: "model.parameters.changed_elsewhere")
             } catch { saveError = error.localizedDescription }
         }
         #else
-        if reasoningPreference != (editingSnapshot?.parameters.effectiveReasoningDisplayPreference ?? "automatic") { normalized.reasoningPreference = reasoningPreference; normalized.reasoningTier = nil }
+        guard !hasSaveConflict, hasUnsavedChanges, validationMessage == nil else { return }
         saveError = nil
         do {
             guard let editingSnapshot else { throw IOSApplicationRuntimeError.invalidResponse }
-            try ModelParametersStore.shared.saveParameters(normalized, snapshot: editingSnapshot)
+            try ModelParametersStore.shared.saveParameters(normalizedParameters, snapshot: editingSnapshot)
             container.reconfigureIfPossible(); dismiss()
+        } catch IOSApplicationRuntimeError.revisionConflict {
+            hasSaveConflict = true
+            pendingModelRefresh = true
+            saveError = String(localized: "model.parameters.changed_elsewhere")
         } catch { saveError = error.localizedDescription }
         #endif
     }
 
-    @MainActor private func loadParameters() async {
+    private var acceptsLiveUpdate: Bool {
         #if os(macOS)
-        loadGeneration &+= 1; let gen = loadGeneration, route = self.route; isLoading = true; defer { if loadGeneration == gen { isLoading = false } }
+        guard !isSaving, !isLoading else { return false }
+        #endif
+        return !hasUnsavedChanges
+    }
+
+    @MainActor private func loadParameters(automatic: Bool = false) async {
+        #if os(iOS)
+        // Keep this pending if editing starts while the snapshot is being read.
+        if automatic { pendingModelRefresh = true }
+        let draftAtStart = currentFingerprint
+        #endif
+        guard !automatic || acceptsLiveUpdate else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration, route = self.route, store = ModelParametersStore.shared
+        // Another page can write during a read. Never replace a draft started in the meantime.
+        func isCurrent() -> Bool {
+            guard !Task.isCancelled, loadGeneration == generation else { return false }
+            #if os(iOS)
+            guard acceptsLiveUpdate || (!automatic && currentFingerprint == draftAtStart) else {
+                pendingModelRefresh = true
+                return false
+            }
+            pendingModelRefresh = false
+            return true
+            #else
+            return !automatic || acceptsLiveUpdate
+            #endif
+        }
+        #if os(macOS)
+        if !automatic { isLoading = true }
+        defer { if !automatic, loadGeneration == generation { isLoading = false } }
+        #endif
         do {
-            let loaded = try await Task.detached(priority: .userInitiated) { try Self.loadSnapshotOffMainActor(route: route) }.value
-            guard !Task.isCancelled, loadGeneration == gen else { return }
+            #if os(macOS)
+            let loaded = try await Task.detached(priority: .userInitiated) { () -> LoadedSnapshot in
+                if route.isLocal, let profile = MacLocalModelProfile.resolve(route.modelName) {
+                    return .local(try MacLocalModelConfigurationStore.loadParameterSnapshot(for: profile))
+                }
+                return .remote(try store.parameterSnapshot(for: route.modelName))
+            }.value
+            guard isCurrent() else { return }
             let refreshed: ModelParameters
             switch loaded {
-            case .local(let s): refreshed = s.parameters; localRevision = s.revision; remoteSnapshot = nil
-            case .remote(let s): refreshed = s.parameters; remoteSnapshot = s; localRevision = nil
+            case .local(let snapshot):
+                refreshed = snapshot.parameters
+                localRevision = snapshot.revision
+                remoteSnapshot = nil
+            case .remote(let snapshot):
+                refreshed = snapshot.parameters
+                remoteSnapshot = snapshot
+                localRevision = nil
             }
-            parameters = refreshed; savedParameters = refreshed; seedText = refreshed.seed.map(String.init) ?? ""; savedSeedText = seedText
-            numericText = [:]; invalidNumericFields = []; selectedPreset = AppleModelParameterPreset.matching(refreshed); saveError = nil; saved = false
-        } catch { if !Task.isCancelled, loadGeneration == gen { saveError = error.localizedDescription } }
-        #else
-        let targetID = route.modelName, store = ModelParametersStore.shared
-        do {
-            let loaded = try await Task.detached(priority: .userInitiated) { let s = try store.parameterSnapshot(for: targetID); return (s, try store.reasoningEfforts(for: s)) }.value
-            guard !Task.isCancelled else { return }
-            editingSnapshot = loaded.0; reasoningEfforts = loaded.1; parameters = loaded.0.parameters; savedParameters = loaded.0.parameters
-            seedText = loaded.0.parameters.seed.map(String.init) ?? ""; savedSeedText = seedText
-            reasoningPreference = loaded.0.parameters.effectiveReasoningDisplayPreference
-            numericText = [:]; invalidNumericFields = []; initialSignature = currentFingerprint; saveError = nil
-        } catch { if !Task.isCancelled { saveError = error.localizedDescription } }
-        #endif
+            if automatic && refreshed == savedParameters && saveError == nil { return }
+            selectedPreset = AppleModelParameterPreset.matching(refreshed)
+            saved = false
+            #else
+            let loaded = try await Task.detached(priority: .userInitiated) {
+                let snapshot = try store.parameterSnapshot(for: route.modelName)
+                return (snapshot, try store.reasoningEfforts(for: snapshot))
+            }.value
+            guard isCurrent() else { return }
+            editingSnapshot = loaded.0
+            hasSaveConflict = false
+            reasoningEfforts = loaded.1
+            let refreshed = loaded.0.parameters
+            reasoningPreference = refreshed.effectiveReasoningDisplayPreference
+            #endif
+            parameters = refreshed
+            savedParameters = refreshed
+            seedText = refreshed.seed.map(String.init) ?? ""
+            savedSeedText = seedText
+            numericText = [:]
+            invalidNumericFields = []
+            saveError = nil
+            #if os(iOS)
+            initialSignature = currentFingerprint
+            #endif
+        } catch {
+            if isCurrent() { saveError = error.localizedDescription }
+        }
     }
 }
