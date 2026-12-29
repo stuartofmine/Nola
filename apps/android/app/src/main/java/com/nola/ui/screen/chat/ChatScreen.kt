@@ -2823,6 +2823,9 @@ internal fun ChatTranscript(
         }
     }
 
+    fun rowsBelow(layout: androidx.compose.foundation.lazy.LazyListLayoutInfo) =
+        layout.totalItemsCount - 1 - (layout.visibleItemsInfo.lastOrNull()?.index ?: -1)
+
     suspend fun scrollToLatestContent(animated: Boolean) {
         val lastIndex = listState.layoutInfo.totalItemsCount - 1
         if (lastIndex < 0) return
@@ -2839,7 +2842,8 @@ internal fun ChatTranscript(
             followsLatest = true
             userScrollSession = false
             reviewingPermission = false
-            scrollToLatestContent(animated = true)
+            // A reader at the end glides on to the new question below. From further away the view goes there first.
+            if (rowsBelow(listState.layoutInfo) > NEW_ROWS) scrollToLatestContent(animated = true)
         }
     }
 
@@ -2979,9 +2983,10 @@ internal fun ChatTranscript(
                         holdReply(current)
                         if (!shouldFollow()) break
                         val last = current.visibleItemsInfo.lastOrNull()
-                        // A new line pushes the small rows below the reply out of view. Their size is not known then.
-                        val hidden = current.totalItemsCount - 1 - (last?.index ?: -1)
-                        if (last == null || hidden > 2) {
+                        // A new line pushes the small rows below the reply out of view, and a new question
+                        // stands with its reply below the last row. Their size is not known then.
+                        val hidden = rowsBelow(current)
+                        if (last == null || hidden > NEW_ROWS) {
                             scrollToLatestContent(animated = false)
                             break
                         }
@@ -3380,6 +3385,9 @@ internal fun PendingPermissionNavigation(count: Int, toolName: String, onReview:
         )
     }
 }
+
+/** A question, its reply and the small rows at the end. */
+private const val NEW_ROWS = 4
 
 @Composable
 private fun HostConnectionNotice(

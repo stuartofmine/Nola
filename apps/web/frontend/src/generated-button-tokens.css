@@ -17,6 +17,7 @@
     --reply-active-opacity: 0.68;
     --reply-detail-fraction: 0.5;
     --reply-hold: 400ms;
+    --reply-step: 34ms;
     --reply-hold-from-fraction: 0.1;
     --reply-hold-to-fraction: 0.78;
     --btn-primary-fill: #18181B;

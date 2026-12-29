@@ -65,7 +65,8 @@ internal class ReplyHold {
 /**
  * How far a view that follows the end of a transcript moves in one frame. A new line must not
  * move the text by its whole height at once. Settles about 98% in one handoff, whatever the
- * refresh rate. The same curve as on the web and on Apple devices.
+ * refresh rate. A late frame moves it no further than two frames would. The same curve as on the
+ * web and on Apple devices.
  */
 internal fun followGlideStep(gapPx: Int, elapsedMs: Float): Float =
-    (gapPx * (1f - exp(-4f * elapsedMs.coerceAtLeast(0f) / NolaReplyMotion.handoffMs))).coerceIn(minOf(1f, gapPx.toFloat()), gapPx.toFloat())
+    (gapPx * (1f - exp(-4f * elapsedMs.coerceIn(0f, NolaReplyMotion.stepMs.toFloat()) / NolaReplyMotion.handoffMs))).coerceIn(minOf(1f, gapPx.toFloat()), gapPx.toFloat())

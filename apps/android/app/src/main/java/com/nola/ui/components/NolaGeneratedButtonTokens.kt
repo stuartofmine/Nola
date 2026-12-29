@@ -22,6 +22,7 @@ internal object NolaReplyMotion {
     const val activeOpacity = 0.68f
     const val detailFraction = 0.5f
     const val holdMs = 400
+    const val stepMs = 34
     const val holdFromFraction = 0.1f
     const val holdToFraction = 0.78f
 }

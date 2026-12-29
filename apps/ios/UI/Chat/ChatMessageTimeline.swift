@@ -772,8 +772,12 @@ struct ChatMessageTimeline: View {
             followState.followsLatest = true
             cancelFollow()
             let generation = followGeneration
-            DispatchQueue.main.async {
-                guard generation == followGeneration, followState.followsLatest, !userScrolling else { return }
+            // A reader at the end glides on to the new question with `ChatTimelineFollower`.
+            // From elsewhere the view goes there at once, and so it does if the glide did not arrive.
+            let glides = followState.isAtLatest && activeAssistantMessageID != nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + (glides ? 0.6 : 0)) {
+                guard generation == followGeneration, followState.followsLatest, !userScrolling,
+                      !glides || !followState.isAtLatest else { return }
                 scrollToLatest(with: proxy)
             }
         }

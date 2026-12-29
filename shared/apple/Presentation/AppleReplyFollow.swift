@@ -50,9 +50,10 @@ final class AppleReplyHold {
 
 /// How far a view that follows the end of a transcript moves in one frame. A new line must not
 /// move the text by its whole height at once. Settles about 98% in one handoff, whatever the
-/// refresh rate. The same curve as on the web and on Android.
+/// refresh rate. A late frame moves it no further than two frames would. The same curve as on the
+/// web and on Android.
 nonisolated enum AppleFollowGlide {
     static func step(_ gap: CGFloat, elapsed: TimeInterval) -> CGFloat {
-        min(gap, max(1, gap * -expm1(-4 * max(0, elapsed) / NolaReplyMotion.handoff)))
+        min(gap, max(1, gap * -expm1(-4 * min(max(0, elapsed), NolaReplyMotion.step) / NolaReplyMotion.handoff)))
     }
 }

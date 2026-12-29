@@ -1874,7 +1874,9 @@
             && clientHeight === lastObservedClientHeight && gap > 2 && gap < clientHeight;
         pendingForceScroll = false;
         if (glide) {
-            const fraction = -Math.expm1(-4 * Math.max(0, now - previous) / replyMotion.handoffMs);
+            // A late frame moves the text no further than two frames would. It catches up over the next ones.
+            const elapsed = Math.min(Math.max(0, now - previous), replyMotion.stepMs);
+            const fraction = -Math.expm1(-4 * elapsed / replyMotion.handoffMs);
             const next = scrollTop + Math.max(1, gap * fraction);
             setProgrammaticScrollTop(viewport, next, scrollHeight, clientHeight);
             scrollRafId = requestAnimationFrame(time => followLatestFrame(time, now));
@@ -3514,8 +3516,10 @@
             let streamErrored = false;
             let sawTerminalEvent = false;
             let acceptedByHost = false;
+            // A reader at the end glides on to the new question. From elsewhere the view goes there at once.
+            const glides = isPinnedToBottom && preSendMessageCount > 0 && transcriptRevealed;
             isPinnedToBottom = true;
-            pendingForceScroll = true;
+            pendingForceScroll = !glides;
             if (!preserveDraft) {
                 draft = '';
                 if (draftKeyBeforeSend === NEW_DRAFT_KEY) {
@@ -3557,7 +3561,8 @@
                 createdAtMs: nowMs,
             };
             messages = [...messages, userMsg, assistantMsg];
-            await scrollToBottom(true);
+            if (glides) settleAtEnd();
+            else await scrollToBottom(true);
             if (serial !== generation) return;
 
             const controller = new AbortController();
