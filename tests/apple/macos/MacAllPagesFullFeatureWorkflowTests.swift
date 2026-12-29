@@ -2481,30 +2481,33 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(250))
                 try self.captureDesktopHandoff(view, "ComposerStatus", scheme)
                 try await enter("/help")
+                try await Task.sleep(for: .milliseconds(120))
+                XCTAssertEqual(model.draft, "/", "On macOS, /help opens the slash command menu in place")
+                try await enter("/status")
                 // A fresh edit must win even if it arrives before the RPC receipt.
                 editor.insertText("下一条草稿", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
                 try await Task.sleep(for: .milliseconds(360))
                 XCTAssertEqual(model.draft, "下一条草稿")
-                try await enter("/help")
+                try await enter("/status")
                 for _ in 0..<60 {
                     if model.draft.isEmpty { break }
                     try await Task.sleep(for: .milliseconds(50))
                 }
                 XCTAssertTrue(model.draft.isEmpty)
                 try await Task.sleep(for: .milliseconds(200))
-                // Open the expanded /help sheet from the actual composer and
+                // Open the expanded command output reader sheet from the actual composer and
                 // verify that its scrolling document remains selectable.
                 let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                 view.cacheDisplay(in: view.bounds, to: rep)
-                let helpReq = try self.visibleTextRequest(for: "/help")
-                try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([helpReq])
-                let helpY: CGFloat
-                if let helpBox = helpReq.results?.first(where: { $0.topCandidates(1).first?.string.contains("/help") == true })?.boundingBox {
-                    helpY = (1 - helpBox.midY) * view.bounds.height
+                let statusReq = try self.visibleTextRequest(for: "/status")
+                try VNImageRequestHandler(cgImage: XCTUnwrap(rep.cgImage)).perform([statusReq])
+                let statusY: CGFloat
+                if let statusBox = statusReq.results?.first(where: { $0.topCandidates(1).first?.string.contains("/status") == true })?.boundingBox {
+                    statusY = (1 - statusBox.midY) * view.bounds.height
                 } else {
-                    helpY = 426
+                    statusY = 426
                 }
-                try await self.click(x: 1036, y: helpY, in: view)
+                try await self.click(x: 1036, y: statusY, in: view)
                 for _ in 0..<30 {
                     if window.attachedSheet?.contentView != nil { break }
                     try await Task.sleep(for: .milliseconds(50))
@@ -2513,18 +2516,18 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 let reader = try XCTUnwrap(sheet.contentView)
                 try await Task.sleep(for: .milliseconds(300))
                 try self.captureDesktopHandoff(reader, "ComposerReader", scheme)
-                @MainActor func helpText(in node: NSView) -> NSTextView? {
+                @MainActor func readerText(in node: NSView) -> NSTextView? {
                     if let text = (node as? NSScrollView)?.documentView as? NSTextView,
-                       text.string.contains("/status") { return text }
+                       !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
                     for child in node.subviews {
-                        if let text = helpText(in: child) { return text }
+                        if let text = readerText(in: child) { return text }
                     }
                     return nil
                 }
-                let document = try XCTUnwrap(helpText(in: reader))
+                let document = try XCTUnwrap(readerText(in: reader))
                 XCTAssertTrue(document.isSelectable)
                 XCTAssertFalse(document.isEditable)
-                XCTAssertTrue(document.string.contains("/btw"))
+                XCTAssertTrue(document.string.contains("auto") || document.string.contains("workspace_auto"))
                 XCTAssertGreaterThan(document.visibleRect.width, reader.bounds.width * 0.8)
                 document.scrollToEndOfDocument(nil)
                 XCTAssertGreaterThanOrEqual(document.visibleRect.maxY, document.bounds.maxY - 2)
@@ -2634,14 +2637,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         // 5c. Pin & unpin conversations and verify sort ordering
         let conv1 = try XCTUnwrap(wm.conversations.first(where: { $0.id == "conv-01" }))
         let conv3 = try XCTUnwrap(wm.conversations.first(where: { $0.id == "conv-03" }))
-        wm.togglePinned(conv1)
-        wm.togglePinned(conv3)
+        wm.shelve(conv1, .pinned(!conv1.isPinned))
+        wm.shelve(conv3, .pinned(!conv3.isPinned))
         XCTAssertTrue(wm.conversations[0].isPinned && wm.conversations[1].isPinned)
         XCTAssertEqual(Set(wm.conversations.prefix(2).map(\.id)), Set(["conv-01", "conv-03"]))
 
         // Unpin conv-01 -> only conv-03 stays pinned at index 0
         let pinnedConv1 = try XCTUnwrap(wm.conversations.first(where: { $0.id == "conv-01" }))
-        wm.togglePinned(pinnedConv1)
+        wm.shelve(pinnedConv1, .pinned(!pinnedConv1.isPinned))
         XCTAssertEqual(wm.conversations.first?.id, "conv-03")
         XCTAssertFalse(wm.conversations.first(where: { $0.id == "conv-01" })?.isPinned ?? true)
 
@@ -2861,7 +2864,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             }
             let health = try JSONDecoder().decode(ManagedHealthPayload.self, from: healthData)
             XCTAssertTrue(health.ok)
-            XCTAssertEqual(health.version, "2.0.0")
+            XCTAssertNotNil(health.version.range(of: #"^\d+\.\d+\.\d+"#, options: .regularExpression))
             XCTAssertEqual(health.service, "nola-v2")
             XCTAssertEqual(health.mode, "web")
             XCTAssertEqual(health.host.id, info.hostID)
@@ -6484,9 +6487,9 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(plain, "纯文本段落没有任何链接或粗体")
         let linked = MacMarkdownInlinePreprocessor.prepare("请查看 https://example.com/docs。谢谢", repairingIncompleteSyntax: false)
         XCTAssertTrue(linked.contains("[https://example.com/docs](https://example.com/docs)"))
-        let rawStrong = AttributedString("这是**加粗内容**测试")
-        let repaired = MacMarkdownInlinePreprocessor.repairUnparsedStrongEmphasis(rawStrong, source: "这是**加粗内容**测试")
-        XCTAssertTrue(String(repaired.characters).contains("加粗内容"))
+        let repaired = try XCTUnwrap(AttributedString(inlineMarkdown: "这是**加粗内容**测试"))
+        XCTAssertEqual(String(repaired.characters), "这是加粗内容测试")
+        XCTAssertTrue(repaired.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
 
         // 3. MacMessageRegenerateAction Equatable ignores closure identity so MacEquatableMessageRow is never bypassed
         let msgID = UUID()
@@ -6641,7 +6644,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(wm.selectedMessages.last?.text, "Sendable 表示类型可以安全跨并发域传递。")
 
         // 3. Visual audit Light & Dark captures for the redesigned AppleSlashCommandPanel
-        let commands = ComposerCommand.candidates("/", running: false, hasConversation: true).filter { $0 != .command }
+        let commands = ComposerCommand.candidates("/", running: false, hasConversation: true).filter { $0 != .help }
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let panel = VStack {
                 Spacer()

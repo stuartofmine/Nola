@@ -2303,11 +2303,11 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let initialPins = try await pinClient.conversationPins([remoteConvID])
         let initial = try XCTUnwrap(initialPins[remoteConvID])
         XCTAssertFalse(initial.isPinned)
-        try await pinClient.setConversationPin(remoteConvID, pinned: true, expectedRevision: initial.configurationRevision)
+        try await pinClient.setConversationShelf(remoteConvID, .pinned(true), expectedRevision: initial.configurationRevision)
         let pinnedRows = try await pinClient.conversationPins([remoteConvID])
         let pinned = try XCTUnwrap(pinnedRows[remoteConvID])
         XCTAssertTrue(pinned.isPinned)
-        try await pinClient.setConversationPin(remoteConvID, pinned: false, expectedRevision: pinned.configurationRevision)
+        try await pinClient.setConversationShelf(remoteConvID, .pinned(false), expectedRevision: pinned.configurationRevision)
         let finalPins = try await pinClient.conversationPins([remoteConvID])
         XCTAssertEqual(finalPins[remoteConvID]?.isPinned, false)
 
@@ -2587,12 +2587,12 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             createdAtMs: 1000, updatedAtMs: 1000)
         let localRow = try XCTUnwrap(IOSWorkspaceReadFacts.conversationDirectory(runtime: localRuntime)
             .first { $0.canonicalID == localID })
-        XCTAssertFalse(localRow.isPinned)
+        XCTAssertFalse(localRow.shelf.isPinned)
         let receipt = try localRuntime.patchConversationConfiguration(id: localID,
             expectedRevision: XCTUnwrap(localRow.configurationRevision), patchJSON: #"{"isPinned":true}"#, updatedAtMs: 2000)
         try receipt.requireCommitted()
         let refreshed = try IOSWorkspaceReadFacts.conversationDirectory(runtime: localRuntime)
-        XCTAssertEqual(refreshed.first { $0.canonicalID == localID }?.isPinned, true)
+        XCTAssertEqual(refreshed.first { $0.canonicalID == localID }?.shelf.isPinned, true)
         let initialMemories = try localRuntime.listMemories(limit: 100)
         XCTAssertNotNil(initialMemories)
 

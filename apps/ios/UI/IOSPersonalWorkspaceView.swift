@@ -1688,7 +1688,7 @@ struct IOSConversationActivityView: View {
                     } label: {
                         Text(IOSHubL10n.reviewButton)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyleDesignTokens.onActionColor
+                            .foregroundStyle(DesignTokens.onActionColor)
                             .padding(.horizontal, 18)
                             .frame(minHeight: 36)
                             .background(Capsule().fill(DesignTokens.actionColor))

@@ -137,6 +137,19 @@ nola_rust_build_jobs_init() {
     export CARGO_BUILD_JOBS
 }
 
+# If an earlier mbx session left a symlink to an evicted mbx cache directory,
+# direct Cargo / sccache fails with ENOTDIR when creating CARGO_TARGET_DIR.
+nola_heal_dangling_mbx_target_symlink() {
+    for nola_target_candidate in "${CARGO_TARGET_DIR:-}" "./target"; do
+        [ -n "$nola_target_candidate" ] || continue
+        if [ -L "$nola_target_candidate" ] && [ ! -e "$nola_target_candidate" ]; then
+            case "$(readlink "$nola_target_candidate" 2>/dev/null || true)" in
+                */mbx/targets/*) rm -f "$nola_target_candidate" ;;
+            esac
+        fi
+    done
+}
+
 nola_rust_build_cache_init() {
     NOLA_RUST_CARGO_COMMAND=$(nola_rust_command_path "${1:-${CARGO:-cargo}}") || {
         printf '%s\n' 'error: Cargo executable unavailable; set CARGO to an executable path.' >&2
@@ -152,6 +165,7 @@ nola_rust_build_cache_init() {
         *) printf 'error: invalid NOLA_RUST_BUILD_CACHE=%s (auto, off, mbx, required, sccache).\n' "$NOLA_RUST_CACHE_MODE" >&2; return 2 ;;
     esac
     if [ "$NOLA_RUST_CACHE_MODE" = off ]; then
+        nola_heal_dangling_mbx_target_symlink
         printf '%s\n' 'Nola Rust cache: direct Cargo (repository cache integration disabled).' >&2
         return 0
     fi
@@ -162,6 +176,7 @@ nola_rust_build_cache_init() {
             printf '%s\n' 'error: required Rust cache conflicts with an explicitly configured Rust compiler wrapper.' >&2
             return 2
         fi
+        nola_heal_dangling_mbx_target_symlink
         printf '%s\n' 'Nola Rust cache: direct Cargo (preserving explicit Rust compiler wrapper).' >&2
         return 0
     fi
@@ -187,6 +202,7 @@ nola_rust_build_cache_init() {
         fi
         if [ -n "$NOLA_RUST_CACHE_SCCACHE" ]; then
             NOLA_RUST_CACHE_BACKEND=sccache
+            nola_heal_dangling_mbx_target_symlink
             printf 'Nola Rust cache: sccache selected (%s).\n' "$NOLA_RUST_CACHE_SCCACHE" >&2
             return 0
         elif [ "$NOLA_RUST_CACHE_MODE" = sccache ]; then
@@ -194,6 +210,7 @@ nola_rust_build_cache_init() {
             return 127
         fi
         if [ "${2:-}" = dev ]; then
+            nola_heal_dangling_mbx_target_symlink
             printf '%s\n' 'Nola Rust cache: direct Cargo for incremental development builds.' >&2
             return 0
         fi

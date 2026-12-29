@@ -2807,7 +2807,7 @@ struct ChatView: View {
             if commandsVisible {
                 let rawCommands = availableCommands
                 let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let commands = trimmed == "/" ? rawCommands.filter { $0 != .command } : rawCommands
+                let commands = trimmed == "/" ? rawCommands.filter { $0 != .help } : rawCommands
                 AppleSlashCommandPanel(
                     commands: commands,
                     highlightedID: highlightedCommandID ?? commands.first?.rawValue,
