@@ -150,6 +150,7 @@ export const verifyNodes = readable<Status>(empty, set => {
             }
         },
         interval: () => failures ? Math.min(30_000, 4000 * failures) : watching || active ? 3000 : 12_000,
+        topics: ['devices', 'activity', 'conversations'],
     });
     return () => {
         poll?.stop();

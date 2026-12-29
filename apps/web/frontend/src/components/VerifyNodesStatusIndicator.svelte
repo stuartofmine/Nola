@@ -6,13 +6,7 @@
     import { locale, t } from '../lib/i18n';
     import { workspaceNavigationEvent } from '../lib/workspaceNavigation';
 
-    let {
-        conversationId = null,
-        conversationActive = false,
-    }: {
-        conversationId?: string | null;
-        conversationActive?: boolean;
-    } = $props();
+    let { conversationId = null }: { conversationId?: string | null } = $props();
 
     const host = $derived($verifyNodes.host);
     const nodes = $derived($verifyNodes.nodes);

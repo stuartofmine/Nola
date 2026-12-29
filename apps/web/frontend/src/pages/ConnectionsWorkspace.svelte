@@ -319,6 +319,7 @@
                 if (includeLan) lanFailed = true;
             },
             interval: () => isWaiting ? 3500 : relayFailed || includeLan && lanFailed ? 8000 : 30_000,
+            topics: ['devices'],
         });
         return () => { poll?.stop(); poll = undefined; };
     });

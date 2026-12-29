@@ -254,6 +254,7 @@
             },
             failed() { invite.phase = 'offline'; },
             interval: () => 3500,
+            topics: ['devices'],
         });
         return () => poll.stop();
     });
@@ -530,6 +531,7 @@
             },
             failed() { pairingsUnavailable = true; },
             interval: () => paired || pairingsUnavailable ? 5000 : 30_000,
+            topics: ['devices'],
         });
         return () => {
             pairPoll?.stop();
@@ -878,6 +880,7 @@
                 failed() { runsUnavailable = true; },
                 interval: () => runs.some(({run}) => ['VERIFYING', 'FIXING'].includes(run.phase))
                     || hostInfo?.invoked ? 3000 : 10_000,
+                topics: ['devices'],
             });
         }
         return () => {

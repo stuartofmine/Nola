@@ -60,6 +60,7 @@
                 const next = current?.wake ? current.wake - Date.now() : 0;
                 return next > 0 ? Math.max(1_000, Math.min(next + 250, 15_000)) : 15_000;
             },
+            topics: ['goals'],
         });
         poll = source;
         return () => {

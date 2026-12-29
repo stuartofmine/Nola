@@ -83,7 +83,7 @@ private data class VerifyAction(val run: VerifyRun, val decision: VerifyDecision
 @Composable
 internal fun VerifyNodesStatusIndicator(
     target: ChatViewModel.HostConversationTarget, viewModel: ChatViewModel,
-    chooseConversation: () -> Unit, conversationActive: Boolean,
+    chooseConversation: () -> Unit, replyRunning: Boolean,
     chooseComputer: (() -> Unit)? = null, chooseProject: () -> Unit,
 ) {
     val draft = remember(target) { WorkerTaskDraft() }
@@ -107,9 +107,10 @@ internal fun VerifyNodesStatusIndicator(
 
     // Observe the page even during submission. The sheet and its polling effect
     // must switch back to the run list together when a receipt arrives.
+    // A reply here changes what the computer reports, so its start and end read again.
     val currentPage = page
     val polling = currentPage == VerifyPage.Runs && !actionBusy && confirming == null
-    LaunchedEffect(target, expanded, refresh, polling, lifecycle) {
+    LaunchedEffect(target, expanded, refresh, polling, replyRunning, lifecycle) {
         if (!polling) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var failures = 0
@@ -142,7 +143,7 @@ internal fun VerifyNodesStatusIndicator(
                 failures = if (nodeFailed || runsFailed) (failures + 1).coerceAtMost(4) else 0
                 delay(when {
                     failures > 0 -> (2_000L shl failures).coerceAtMost(30_000L)
-                    status?.host?.active == true -> 3_000L
+                    replyRunning || status?.host?.active == true -> 3_000L
                     expanded -> 6_000L
                     else -> 12_000L
                 })

@@ -120,6 +120,7 @@ struct MacVerifyWorkspace: View {
                 try? await Task.sleep(for: .seconds(active ? 3 : 15))
             }
         }
+        .onCoreChange([.devices]) { Task { await session.refresh() } }
         .onChange(of: session.showingHistory) { _, _ in fileIssue = nil }
         .onChange(of: session.fileText) { _, _ in fileIssue = nil }
     }

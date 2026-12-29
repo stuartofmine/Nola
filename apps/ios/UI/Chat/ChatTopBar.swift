@@ -161,7 +161,7 @@ struct ChatTopBar: View {
     var onSelectReasoning: (String) -> Void = { _ in }
     var onShowHostModels: (() -> Void)? = nil
     var verifyHostEndpoint: IOSVerifyHostEndpoint? = nil
-    var verifyConversationActive = false
+    var verifyReplyRunning = false
     var verifyConversationID: String? = nil
     var onChooseHostProject: (() -> Void)? = nil
     var botIdentity: AppleBotReplyIdentity? = nil
@@ -175,7 +175,7 @@ struct ChatTopBar: View {
         if hostConnectionPhase == .connected, let verifyHostEndpoint {
             IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint,
                                           conversationID: verifyConversationID,
-                                          conversationActive: verifyConversationActive,
+                                          replyRunning: verifyReplyRunning,
                                           onChooseProject: onChooseHostProject)
         }
     }

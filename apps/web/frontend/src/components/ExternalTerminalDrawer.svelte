@@ -227,6 +227,7 @@
             },
             failed() { connectionLost = true; },
             interval: () => connectionLost ? 5000 : isPty ? 450 : snapshot?.running ? 900 : 2600,
+            topics: [], // Terminal output is not announced.
         });
         return () => {
             disposed = true;

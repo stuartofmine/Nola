@@ -27,12 +27,13 @@ private func iosVerifyOSAccent(_ os: String, dark: Bool) -> Color {
 struct IOSVerifyNodesStatusIndicator: View {
     let endpoint: IOSVerifyHostEndpoint
     let conversationID: String?
-    var conversationActive = false
+    /// A reply here changes what the computer reports, so it is read again when one starts or ends.
+    var replyRunning = false
     var onChooseProject: (() -> Void)? = nil
     @State private var showingSheet = false
 
     var body: some View {
-        IOSVerifyPanel(client: endpoint.client, owner: conversationID ?? "", conversationActive: conversationActive, showingSheet: $showingSheet,
+        IOSVerifyPanel(client: endpoint.client, owner: conversationID ?? "", replyRunning: replyRunning, showingSheet: $showingSheet,
                        onChooseProject: onChooseProject)
             .id(endpoint.id)
             .id(conversationID)
@@ -44,7 +45,7 @@ struct IOSVerifyNodesStatusIndicator: View {
 struct IOSVerifyPanel: View {
     let client: AppleRemoteHostEndpoint
     let owner: String
-    var conversationActive = false
+    var replyRunning = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @State private var status: AppleVerifyNodesPayload?
@@ -71,12 +72,13 @@ struct IOSVerifyPanel: View {
     private struct PollKey: Equatable {
         let active: Bool
         let expanded: Bool
+        let replyRunning: Bool
         let revision: Int
     }
 
     private var key: PollKey {
         PollKey(active: scenePhase == .active && !actionBusy && !showingPairing && !showingHostConversations && !composing && decision == nil,
-                expanded: showingSheet, revision: revision)
+                expanded: showingSheet, replyRunning: replyRunning, revision: revision)
     }
 
     private var isDark: Bool { colorScheme == .dark }
@@ -318,7 +320,7 @@ struct IOSVerifyPanel: View {
                 }
                 Text(host.invoked
                      ? String.localizedStringWithFormat(String(localized: "verify.active"), host.active_runs)
-                     : host.hasActivity || conversationActive ? workerLabel("activity") : String(localized: "verify.host_idle"))
+                     : host.hasActivity ? workerLabel("activity") : String(localized: "verify.host_idle"))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
@@ -469,7 +471,7 @@ struct IOSVerifyPanel: View {
             if request.expanded { refreshingDecision = false }
             failures = nodeFailed || runsFailed ? min(failures + 1, 4) : 0
             let seconds = failures > 0 ? min(30, 2 << failures) :
-                (status?.host.hasActivity == true ? 3 : (request.expanded ? 6 : 12))
+                (request.replyRunning || status?.host.hasActivity == true ? 3 : (request.expanded ? 6 : 12))
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
         }
     }

@@ -3101,12 +3101,12 @@ struct MacDeviceActivityButton: View {
     let server: MacManagedNolaServer
     let session: AppleVerifySession?
     let selected: Bool
-    var conversationActive: Bool = false
     let open: (Bool) -> Void
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scene
     @State private var lastHost: AppleVerifyHostInfo?
     @State private var worker: MacWorkerInfo.Activity?
+    @State private var changes = 0
 
     private var info: MacManagedNolaServerInfo? {
         if case .ready(let value) = server.state { return value }
@@ -3117,10 +3117,11 @@ struct MacDeviceActivityButton: View {
         let visible: Bool
         let info: MacManagedNolaServerInfo?
         let session: UUID?
+        let changes: Int
     }
 
     var body: some View {
-        let key = ObservationKey(visible: scene == .active, info: info, session: session?.id)
+        let key = ObservationKey(visible: scene == .active, info: info, session: session?.id, changes: changes)
         let host = session == nil ? lastHost : session?.nodesFailed == false ? session?.nodes?.host : nil
         let receiving = info == nil && worker?.connected == true
         let shared = receiving || (info != nil && (host?.isSharing == true || info?.canConnectDirectly == true || info?.tailcatIngressActive == true))
@@ -3157,5 +3158,6 @@ struct MacDeviceActivityButton: View {
                 do { try await Task.sleep(for: .seconds(active ? 3 : 12)) } catch { return }
             }
         }
+        .onCoreChange([.activity, .devices, .conversations]) { changes &+= 1 }
     }
 }

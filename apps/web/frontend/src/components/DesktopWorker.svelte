@@ -128,6 +128,7 @@
             },
             failed: () => { readFailed = true; },
             interval: () => readFailed ? 5000 : !status?.enabled ? 30000 : status.connected ? 10000 : 3000,
+            topics: ['devices', 'agents'],
         });
         poll = current;
         return () => { current.stop(); poll = undefined; };

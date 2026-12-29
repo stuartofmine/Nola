@@ -2307,7 +2307,7 @@ struct ChatView: View {
             onSelectReasoning: selectComposerReasoning,
             onShowHostModels: { openHostWorkspacePicker(.models) },
             verifyHostEndpoint: selectedModel?.isWebBackend == true ? currentVerifyHostEndpoint : nil,
-            verifyConversationActive: false,
+            verifyReplyRunning: processingState.blocksInput,
             verifyConversationID: currentHostOwner,
             onChooseHostProject: { openHostWorkspacePicker(.workspace) },
             botIdentity: activeBotIdentity,

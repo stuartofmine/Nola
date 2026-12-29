@@ -15,7 +15,6 @@
         pageTitles = {},
         ownerKey,
         conversationId = null,
-        conversationActive = false,
         canRename = false,
         onselect,
         onclose,
@@ -27,7 +26,6 @@
         pageTitles?: Record<string, string>;
         ownerKey: string;
         conversationId?: string | null;
-        conversationActive?: boolean;
         canRename?: boolean;
         onselect?: (key: string) => void;
         onclose?: (key: string) => void | Promise<void>;
@@ -251,7 +249,7 @@
         </div>
     {/if}
     <div class="topbar-nodes-trailing">
-        <VerifyNodesStatusIndicator {conversationId} {conversationActive} />
+        <VerifyNodesStatusIndicator {conversationId} />
     </div>
 </div>
 

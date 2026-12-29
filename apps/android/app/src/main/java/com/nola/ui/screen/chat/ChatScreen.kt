@@ -1792,7 +1792,7 @@ internal fun ChatScreen(
                             chooseComputerConversation()
                             preferredComputer = hostTarget.hostId
                         }) else null,
-                        conversationActive = false) {
+                        replyRunning = state.processingState.isGenerating) {
                         hostSheetInitialTab = 0
                         showHostWorkspaceSheet = true
                     }
