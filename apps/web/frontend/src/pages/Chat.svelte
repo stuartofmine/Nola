@@ -36,6 +36,7 @@
     import { fade, fly, slide } from 'svelte/transition';
     import { SvelteMap } from 'svelte/reactivity';
     import { createAdaptiveStreamPacer } from '../lib/streamingText';
+    import { createReplyHold } from '../lib/replyFollow';
     import { replyMotion } from '../lib/replyMotion';
     import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
     import { isHandoffClient, type HandoffSource } from '../lib/handoffDirectory';
@@ -818,7 +819,6 @@
     // Smart scroll anchor
     let isPinnedToBottom = $state(true);
     let transcriptHasMoreBelow = $state(false);
-    let explicitLiveFollow = false;
 
     // Model, external agent runtime, 3-tier permission profile, and reasoning effort
     let modelChoices = $state<V2ModelChoice[]>([]);
@@ -1571,6 +1571,7 @@
 
     let expectedProgrammaticTop: number | null = null;
     let followLockUntil = 0;
+    let settlesUntil = 0;
     let lastObservedScrollHeight = 0;
     let lastObservedClientHeight = 0;
 
@@ -1625,62 +1626,19 @@
         }
     }
 
-    let streamingGrowthSamples: Array<{ t: number; h: number }> = [];
-    let streamingGrowthRow: HTMLElement | null = null;
+    const replyHolds = createReplyHold();
+    /** The reply that stays at its beginning. The view stops once it is there. */
+    let heldReply: HTMLElement | null = null;
 
-    function exceedsStreamingReadingPace(row: HTMLElement, height: number): boolean {
-        if (row !== streamingGrowthRow) {
-            streamingGrowthRow = row;
-            streamingGrowthSamples = [];
-        }
-        if (!Number.isFinite(height) || height <= 0) return false;
-        const now = performance.now();
-        streamingGrowthSamples.push({ t: now, h: height });
-        const cutoff = now - 1200;
-        while (streamingGrowthSamples.length > 2 && streamingGrowthSamples[0]!.t < cutoff) {
-            streamingGrowthSamples.shift();
-        }
-        const oldest = streamingGrowthSamples[0];
-        const newest = streamingGrowthSamples[streamingGrowthSamples.length - 1];
-        if (!oldest || !newest) return false;
-        const spanSec = (newest.t - oldest.t) / 1000;
-        if (spanSec < 0.45) return false;
-        const growthPx = newest.h - oldest.h;
-        if (growthPx <= 44) return false;
-        return growthPx / spanSec > 190;
-    }
-
-    function applyStreamingReadingCeiling(viewport: HTMLElement): boolean {
-        if (!streaming || explicitLiveFollow) {
-            if (!streaming && streamingGrowthSamples.length > 0) {
-                streamingGrowthSamples = [];
-                streamingGrowthRow = null;
-            }
-            return false;
-        }
-        // A pinned reader needs the question and its actions together. Keep the heading
-        // in view for long prompts. For normal prose, only pause auto-follow when output
-        // arrives faster than human reading pace; slow/normal output stays pinned smoothly.
-        const lastRow = interactionCard ?? viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
-        if (!lastRow) return false;
-        const vRect = viewport.getBoundingClientRect();
-        const rRect = lastRow.getBoundingClientRect();
-        const exceedsPace = interactionCard !== null || exceedsStreamingReadingPace(lastRow, rRect.height);
-        if (!exceedsPace) return false;
-        const assistantTopInContent = viewport.scrollTop + (rRect.top - vRect.top);
-        const topMargin = interactionCard ? 10 : Math.min(140, viewport.clientHeight * 0.22);
-        const readingCeilingTop = Math.max(0, assistantTopInContent - topMargin);
-        const bottomTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-        if (bottomTop > readingCeilingTop + 4) {
-            if (viewport.scrollTop < readingCeilingTop - 1) {
-                setProgrammaticScrollTop(viewport, readingCeilingTop, viewport.scrollHeight, viewport.clientHeight);
-            }
-            followLockUntil = 0;
-            isPinnedToBottom = false;
-            cancelPendingScroll();
-            return true;
-        }
-        return false;
+    /** Where a pinned view stops: at the question that needs an answer, at a held reply, or nowhere. */
+    function readingStop(viewport: HTMLElement, clientHeight: number): number | null {
+        const reply = viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
+        if (reply && replyHolds(reply, reply.getBoundingClientRect().height, clientHeight, performance.now())) heldReply = reply;
+        const row = interactionCard ?? (heldReply?.isConnected ? heldReply : null);
+        if (!row) return null;
+        // A question shows together with its actions. A long one shows its heading.
+        const margin = interactionCard ? 10 : Math.min(140, clientHeight * (1 - replyMotion.holdToFraction));
+        return Math.max(0, viewport.scrollTop + row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - margin);
     }
 
     // Both delayed content (images, code, tools) and the composer can resize
@@ -1693,6 +1651,12 @@
         const observer = new ResizeObserver(() => {
             if (viewport !== transcriptEl || !list.isConnected) return;
             if (isPinnedToBottom) {
+                // Content that got shorter moves the view up by itself. Note it now, before new
+                // text hides the difference and it looks like the reader scrolled.
+                const { scrollTop, scrollHeight, clientHeight } = viewport;
+                if (scrollTop < lastScrollTop && scrollHeight - clientHeight - scrollTop <= 1) {
+                    recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
+                }
                 // A Markdown reflow and a stream update can land in the same
                 // frame. Both must move the viewport through the same writer.
                 void scrollToBottom();
@@ -1742,7 +1706,6 @@
         historyAnchor = null;
         followLockUntil = 0;
         expectedProgrammaticTop = null;
-        explicitLiveFollow = false;
         isPinnedToBottom = false;
         cancelPendingScroll();
     }
@@ -1785,9 +1748,7 @@
                 // (reasoning auto-collapse, completion settle, canonical refresh) or follow-lock
                 // window for an explicit upward scroll by the user.
                 recordViewportMetrics(top, scrollHeight, clientHeight);
-                if (!applyStreamingReadingCeiling(transcriptEl)) {
-                    void scrollToBottom(false);
-                }
+                void scrollToBottom(false);
                 return;
             } else if (top < lastScrollTop - 1) {
                 isPinnedToBottom = false;
@@ -1862,25 +1823,35 @@
         }
     }
 
+    /** Sources and actions appear below a finished reply. The view moves to them as smoothly as before. */
+    function settleAtEnd() {
+        if (!isPinnedToBottom) return;
+        const now = performance.now();
+        followLockUntil = Math.max(followLockUntil, now + 260);
+        settlesUntil = now + 500;
+        void scrollToBottom(false);
+    }
+
     function followLatestFrame(now: number, previous: number) {
         scrollRafId = 0;
         const viewport = transcriptEl;
         if (!isPinnedToBottom || !viewport || !viewport.isConnected) return;
         const { scrollHeight, clientHeight, scrollTop } = viewport;
         const bottom = Math.max(0, scrollHeight - clientHeight);
-        const gap = bottom - scrollTop;
         // A scrollbar drag can arrive before the scheduled scroll event.
         // Never write over that movement, even if another line just appeared or shrank.
         const shrink = Math.max(0, lastObservedScrollHeight - scrollHeight);
-        if (!pendingForceScroll && scrollTop < lastScrollTop - shrink - 2 && gap > 8) {
+        if (!pendingForceScroll && scrollTop < lastScrollTop - shrink - 2 && bottom - scrollTop > 8) {
             disengageFollowForUserScroll();
             recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
             return;
         }
-        if (applyStreamingReadingCeiling(viewport)) return;
+        const stop = readingStop(viewport, clientHeight);
+        const stops = stop !== null && bottom > stop + 4;
+        const target = stops ? stop : bottom, gap = target - scrollTop;
         // Follow a moving endpoint instead of restarting a smooth scroll on
         // every token. Settle about 98% in one handoff, independent of Hz.
-        const glide = streaming && transcriptRevealed && !interactionCard && !pendingForceScroll
+        const glide = (streaming || now < settlesUntil) && transcriptRevealed && !pendingForceScroll
             && clientHeight === lastObservedClientHeight && gap > 2 && gap < clientHeight;
         pendingForceScroll = false;
         if (glide) {
@@ -1888,8 +1859,17 @@
             const next = scrollTop + Math.max(1, gap * fraction);
             setProgrammaticScrollTop(viewport, next, scrollHeight, clientHeight);
             scrollRafId = requestAnimationFrame(time => followLatestFrame(time, now));
+            return;
+        }
+        if (stops) {
+            // Never move back to a place the reader has already passed.
+            if (gap > 0.5) setProgrammaticScrollTop(viewport, target, scrollHeight, clientHeight);
+            else recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
+            followLockUntil = 0;
+            heldReply = null;
+            isPinnedToBottom = false;
         } else if (Math.abs(gap) > 0.5) {
-            setProgrammaticScrollTop(viewport, bottom, scrollHeight, clientHeight);
+            setProgrammaticScrollTop(viewport, target, scrollHeight, clientHeight);
         } else {
             recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
         }
@@ -1901,7 +1881,6 @@
             interactionCard.scrollIntoView({ block: 'start' });
             return;
         }
-        if (streaming) explicitLiveFollow = true;
         void scrollToBottom(true);
         // The button goes away. A touch screen would open its keyboard here.
         if (!window.matchMedia('(pointer: coarse)').matches) composerEl?.focus({ preventScroll: true });
@@ -2418,7 +2397,7 @@
                         if (outcome || turnAttachments?.length) {
                             liveStream.updateMessage(m => ({ ...m, ...(outcome ? { outcome } : {}), ...(turnAttachments?.length ? { attachments: turnAttachments } : {}) }));
                         }
-                        if (isPinnedToBottom) { followLockUntil = Math.max(followLockUntil, performance.now() + 260); void scrollToBottom(false); }
+                        settleAtEnd();
                     },
                     onError: msg => {
                         if (serial !== generation) return;
@@ -2871,7 +2850,6 @@
         }
         if (!conv || conv.conversationId !== active?.conversationId || reloadFromHost) reasoningOpenByMessage = {};
         leaveConversation();
-        explicitLiveFollow = false;
         active = conv;
         handoff.bind(conv?.conversationId, conv?.handoff?.active, created);
         sideQuestion = null;
@@ -3304,16 +3282,12 @@
     }
 
     function applyCanonicalMessages(nextMessages: V2Message[]): void {
-        const wasPinned = isPinnedToBottom;
         const reconciled = reconcileCanonicalMessages(messages, nextMessages, reasoningOpenByMessage);
         messages = reconciled.messages;
         if (reconciled.reasoningOpenByMessage !== reasoningOpenByMessage) {
             reasoningOpenByMessage = reconciled.reasoningOpenByMessage;
         }
-        if (wasPinned) {
-            followLockUntil = Math.max(followLockUntil, performance.now() + 260);
-            void scrollToBottom(false);
-        }
+        settleAtEnd();
     }
 
     async function reloadActiveConversation(conversationId: string, serial = generation, signal?: AbortSignal): Promise<void> {
@@ -3517,7 +3491,6 @@
             let streamErrored = false;
             let sawTerminalEvent = false;
             let acceptedByHost = false;
-            explicitLiveFollow = false;
             isPinnedToBottom = true;
             pendingForceScroll = true;
             if (!preserveDraft) {
@@ -3657,10 +3630,7 @@
                                 }));
                             }
                             streaming = false;
-                            if (isPinnedToBottom) {
-                                followLockUntil = Math.max(followLockUntil, performance.now() + 260);
-                                void scrollToBottom(false);
-                            }
+                            settleAtEnd();
                         },
                         onError: (msg, canonical) => {
                             if (serial !== generation) return;
@@ -4006,10 +3976,14 @@
         if (kind === 'permission') permissionSubmitting = true;
         else questionSubmitting = true;
         error = '';
-        const dequeue = () => resolvePrompt(requestId);
         try {
             await sendFn(convId);
-            if (isCurrentConversation(convId, serial)) dequeue();
+            if (isCurrentConversation(convId, serial)) {
+                // A long question stops the view at its heading. The answer sends it on.
+                if (interactionVisible) isPinnedToBottom = true;
+                resolvePrompt(requestId);
+                settleAtEnd();
+            }
         } catch (cause) {
             if (isCurrentConversation(convId, serial)) {
                 if (cause instanceof ApiError && [404, 409, 410].includes(cause.status)) {

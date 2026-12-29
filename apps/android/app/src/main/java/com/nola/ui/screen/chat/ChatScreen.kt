@@ -2,6 +2,7 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaReplyMotion
 import com.nola.ui.components.NolaTextField
 import com.nola.data.local.OnCoreChange
 import com.nola.data.local.QueuedMessageItem
@@ -23,6 +24,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
@@ -35,6 +37,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -226,6 +229,7 @@ import com.nola.ui.screen.intelligence.IntelligenceViewModel
 import com.nola.ui.screen.models.HostPairingSheet
 import com.nola.util.DiagnosticLog as Log
 import java.util.UUID
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
@@ -2740,10 +2744,10 @@ internal fun ChatTranscript(
         }
     }
     var followsLatest by rememberSaveable(state.conversationId) { mutableStateOf(true) }
-    var explicitLiveFollow by remember(state.conversationId, state.activeResponseId) { mutableStateOf(false) }
+    val replyHold = remember(state.conversationId) { ReplyHold() }
     var reviewingPermission by remember(listState) { mutableStateOf(false) }
     var userScrollSession by remember(listState) { mutableStateOf(false) }
-    val density = LocalDensity.current.density
+    val density = LocalDensity.current
     val permissionNavigation = rows.permission
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
     val permissionScope = rememberCoroutineScope()
@@ -2808,7 +2812,7 @@ internal fun ChatTranscript(
 
     LaunchedEffect(scrollToBottomNonce) {
         if (scrollToBottomNonce > 0) {
-            explicitLiveFollow = false
+            replyHold.expectReply()
             followsLatest = true
             userScrollSession = false
             reviewingPermission = false
@@ -2835,7 +2839,6 @@ internal fun ChatTranscript(
             if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
                 userScrollSession = true
                 pendingAnchor = null
-                explicitLiveFollow = false
                 followsLatest = false
                 reviewingPermission = false
             } else if (interaction is androidx.compose.foundation.interaction.DragInteraction.Cancel ||
@@ -2854,10 +2857,7 @@ internal fun ChatTranscript(
                     userScrollSession = true
                     reviewingPermission = false
                     towardLatest = available.y < 0f
-                    if (!towardLatest) {
-                        explicitLiveFollow = false
-                        followsLatest = false
-                    }
+                    if (!towardLatest) followsLatest = false
                 }
                 return androidx.compose.ui.geometry.Offset.Zero
             }
@@ -2865,12 +2865,8 @@ internal fun ChatTranscript(
                                       available: androidx.compose.ui.geometry.Offset,
                                       source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
                 if (userScrollSession && consumed.y != 0f) {
-                    val nextFollow = followAfterViewportChange(followsLatest, true,
+                    followsLatest = followAfterViewportChange(followsLatest, true,
                         consumed.y > 0f, !listState.canScrollForward, reviewingPermission)
-                    followsLatest = nextFollow
-                    if (nextFollow && !listState.canScrollForward && (state.processingState.isGenerating || state.activeResponseId != null)) {
-                        explicitLiveFollow = true
-                    }
                 }
                 return androidx.compose.ui.geometry.Offset.Zero
             }
@@ -2880,9 +2876,6 @@ internal fun ChatTranscript(
                 // final pointer delta and stop are coalesced into one frame.
                 if (userScrollSession && towardLatest && !listState.canScrollForward && !reviewingPermission) {
                     followsLatest = true
-                    if (state.processingState.isGenerating || state.activeResponseId != null) {
-                        explicitLiveFollow = true
-                    }
                 }
                 userScrollSession = false
                 return androidx.compose.ui.unit.Velocity.Zero
@@ -2904,59 +2897,68 @@ internal fun ChatTranscript(
         onCompactionSourceConsumed(state.compactionSourceRequest)
     }
 
-    // Follow measured overflow with ChatGPT-grade reading-pace intelligence:
-    // - Slow/normal streaming (<= 170 dp/s, where reading speed >= output speed) keeps
-    //   smoothly gliding down via O(1) pixel delta so the user never has to swipe manually.
-    // - Fast floods (> 170 dp/s sustained after filling ~78% of viewport) gracefully pause
-    //   follow so the top of the reply stays readable; scrolling to bottom re-engages live follow.
-    LaunchedEffect(listState, state.compactionSourceStatus, state.activeResponseId, state.processingState.isGenerating, rows.endsWithQuestion, density) {
+    // The view moves with a reply, and for a moment after it for the sources and actions below.
+    val live = state.processingState.isGenerating || state.activeResponseId != null
+    var moves by remember(listState) { mutableStateOf(false) }
+    LaunchedEffect(listState, live) {
+        if (live) moves = true
+        else if (moves) {
+            delay(500)
+            moves = false
+        }
+    }
+    val reply = timelineMessages.lastOrNull()?.takeIf { it.role == ChatRole.assistant }
+        ?.let { ChatTimelineMotionPolicy.itemKey(state.conversationId, it.presentationId) }
+    val currentReply by rememberUpdatedState(reply.takeUnless { rows.endsWithQuestion })
+    fun holdReply(layout: androidx.compose.foundation.lazy.LazyListLayoutInfo) {
+        if (!moves || !followsLatest) return
+        val row = layout.visibleItemsInfo.firstOrNull { it.key == currentReply } ?: return
+        val viewport = layout.viewportEndOffset - layout.viewportStartOffset
+        if (!replyHold.holds(row.key, row.size, viewport, android.os.SystemClock.uptimeMillis())) return
+        followsLatest = false
+        // The beginning moves up to where there is room to read. It never moves back.
+        val margin = minOf(with(density) { 140.dp.toPx() }, viewport * (1 - NolaReplyMotion.holdToFraction))
+        val distance = row.offset - margin
+        if (distance > 1f) permissionScope.launch {
+            listState.animateScrollBy(distance, tween(NolaReplyMotion.handoffMs, easing = LinearOutSlowInEasing))
+        }
+    }
+    // The first part of a reply needs no scrolling. Its growth counts all the same.
+    LaunchedEffect(listState) { snapshotFlow { listState.layoutInfo }.collect { holdReply(it) } }
+
+    // Follow measured overflow frame by frame.
+    LaunchedEffect(listState, state.compactionSourceStatus, live, rows.endsWithQuestion) {
         if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
-        val growthSamples = ArrayDeque<Pair<Long, Int>>()
         fun shouldFollow() = followsLatest && !userScrollSession && !reviewingPermission &&
             !listState.isScrollInProgress && listState.canScrollForward &&
-            (state.processingState.isGenerating || state.activeResponseId != null ||
-                rows.endsWithQuestion || state.hostPermissionQueue.isNotEmpty() || state.agentPermissionAction != null)
+            (moves || rows.endsWithQuestion || state.hostPermissionQueue.isNotEmpty() || state.agentPermissionAction != null)
 
         snapshotFlow { if (shouldFollow()) listState.layoutInfo else null }
             .conflate()
             .collect { layout ->
                 if (layout == null) return@collect
-                val activeId = state.activeResponseId
-                if (!rows.endsWithQuestion && !explicitLiveFollow && (state.processingState.isGenerating || activeId != null)) {
-                    val activeKey = activeId?.let { ChatTimelineMotionPolicy.itemKey(state.conversationId, it) }
-                    val activeItem = activeKey?.let { key -> layout.visibleItemsInfo.firstOrNull { it.key == key } }
-                    val viewportHeight = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(1)
-                    if (activeItem != null && activeItem.size > 0) {
-                        val nowMs = android.os.SystemClock.uptimeMillis()
-                        growthSamples.addLast(nowMs to activeItem.size)
-                        val cutoff = nowMs - 1200L
-                        while (growthSamples.size > 2 && growthSamples.first().first < cutoff) {
-                            growthSamples.removeFirst()
-                        }
-                        val oldest = growthSamples.first()
-                        val spanMs = nowMs - oldest.first
-                        val growthDp = (activeItem.size - oldest.second) / density.coerceAtLeast(1f)
-                        val dpPerSec = if (spanMs >= 450L && growthDp > 40f) growthDp * 1000f / spanMs else 0f
-                        if (activeItem.size >= (viewportHeight * 0.78f).toInt() && dpPerSec > 170f) {
-                            followsLatest = false
-                            return@collect
-                        }
-                    }
-                }
-                androidx.compose.runtime.withFrameNanos { }
-                if (!shouldFollow()) return@collect
                 try {
-                    val currentLayout = listState.layoutInfo
-                    val lastIdx = currentLayout.totalItemsCount - 1
-                    val lastVisible = currentLayout.visibleItemsInfo.lastOrNull()
-                    if (lastVisible != null && lastVisible.index == lastIdx) {
-                        val overflowPx = (lastVisible.offset + lastVisible.size) -
-                            (currentLayout.viewportEndOffset - currentLayout.afterContentPadding)
-                        if (overflowPx > 1) {
-                            listState.dispatchRawDelta(overflowPx.toFloat())
+                    var previous = System.nanoTime()
+                    while (true) {
+                        val now = androidx.compose.runtime.withFrameNanos { it }
+                        val current = listState.layoutInfo
+                        holdReply(current)
+                        if (!shouldFollow()) break
+                        val last = current.visibleItemsInfo.lastOrNull()
+                        // A new line pushes the small rows below the reply out of view. Their size is not known then.
+                        val hidden = current.totalItemsCount - 1 - (last?.index ?: -1)
+                        if (last == null || hidden > 2) {
+                            scrollToLatestContent(animated = false)
+                            break
                         }
-                    } else if (lastIdx >= 0) {
-                        scrollToLatestContent(animated = false)
+                        val gap = last.offset + last.size - (current.viewportEndOffset - current.afterContentPadding) +
+                            if (hidden > 0) current.mainAxisItemSpacing + 2 else 0
+                        if (gap <= 1) break
+                        val step = if (gap < current.viewportEndOffset - current.viewportStartOffset) {
+                            followGlideStep(gap, (now - previous) / 1_000_000f)
+                        } else gap.toFloat()
+                        previous = now
+                        if (listState.dispatchRawDelta(step) == 0f) break
                     }
                 } catch (_: kotlinx.coroutines.CancellationException) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -3269,7 +3271,6 @@ internal fun ChatTranscript(
                 onClick = {
                     fabHaptics.selection()
                     reviewingPermission = false
-                    if (state.processingState.isGenerating || state.activeResponseId != null) explicitLiveFollow = true
                     followsLatest = true
                     userScrollSession = false
                     permissionScope.launch { scrollToLatestContent(animated = true) }

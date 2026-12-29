@@ -18,6 +18,9 @@ nonisolated enum NolaReplyMotion {
     static let bandFraction = 0.72
     static let activeOpacity = 0.68
     static let detailFraction = 0.5
+    static let hold = 0.4
+    static let holdFromFraction = 0.1
+    static let holdToFraction = 0.78
 }
 
 public struct AppleButtonVariantTokens: Sendable {

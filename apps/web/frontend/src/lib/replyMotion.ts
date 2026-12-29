@@ -12,5 +12,8 @@ export const replyMotion = {
     "pulseOpacity": 0.56,
     "bandFraction": 0.72,
     "activeOpacity": 0.68,
-    "detailFraction": 0.5
+    "detailFraction": 0.5,
+    "holdMs": 400,
+    "holdFromFraction": 0.1,
+    "holdToFraction": 0.78
 } as const;

@@ -295,6 +295,9 @@
     .markdown :global(a.markdown-image-link) { display: inline-block; max-width: 100%; text-decoration: none; }
     .markdown :global(img.markdown-image) { display: block; max-width: 100%; max-height: 480px; width: auto; height: auto; border-radius: 10px; border: 1px solid var(--border); margin: 6px 0; object-fit: contain; }
     .markdown :global(ul), .markdown :global(ol) { padding-inline-start: 1.65em; margin: .65em 0; } .markdown :global(li) { margin: .3em 0; padding-inline-start: .15em; }
+    /* A list inside an item keeps the rhythm of the items around it. */
+    .markdown :global(li :is(ul, ol)), .markdown :global(li > div > p:has(+ :is(ul, ol))) { margin-block: .3em; }
+    .markdown :global(li > div > p:first-child) { margin-top: 0; }
     .markdown:not(.streamed) :global(li) { text-wrap: pretty; }
     li.task { list-style: none; display: flex; align-items: baseline; gap: .55em; } .task input { width: auto; margin: 0; }
     blockquote { position: relative; margin: 14px 0; padding: 10px 14px 10px 17px; border-radius: 8px; border: none; background: color-mix(in srgb, var(--content) 3%, transparent); color: var(--muted); }

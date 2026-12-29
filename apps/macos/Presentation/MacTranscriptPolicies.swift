@@ -53,31 +53,17 @@ enum MacTranscriptScrollActivity {
     }
 }
 
-@MainActor
-private final class MacStreamingGrowthVelocityTracker {
-    private var samples: [(time: TimeInterval, height: CGFloat)] = []
-    private let windowSeconds: TimeInterval = 1.2
-    private let minSustainedSeconds: TimeInterval = 0.45
-    private let readingPaceCeilingPtPerSec: CGFloat = 190
+/// A display link keeps its target alive. This one lets the controller go.
+private final class MacTranscriptFrameTarget: NSObject {
+    private weak var controller: MacTranscriptScrollController?
+    private var previous: CFTimeInterval?
+    init(_ controller: MacTranscriptScrollController) { self.controller = controller }
 
-    func reset() { samples.removeAll(keepingCapacity: true) }
-
-    func record(height: CGFloat, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard height.isFinite, height > 0 else { return }
-        samples.append((now, height))
-        let cutoff = now - windowSeconds
-        while samples.count > 2, let first = samples.first, first.time < cutoff {
-            samples.removeFirst()
-        }
-    }
-
-    func exceedsReadingPace(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        guard let oldest = samples.first, let newest = samples.last else { return false }
-        let span = newest.time - oldest.time
-        guard span >= minSustainedSeconds, now - newest.time <= 0.6 else { return false }
-        let growth = newest.height - oldest.height
-        guard growth > 44 else { return false }
-        return (growth / CGFloat(span)) > readingPaceCeilingPtPerSec
+    @objc func frame(_ link: CADisplayLink) {
+        guard let controller else { link.invalidate(); return }
+        let elapsed = previous.map { link.timestamp - $0 } ?? link.duration
+        previous = link.timestamp
+        controller.glide(for: elapsed)
     }
 }
 
@@ -110,10 +96,13 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private var settlesWithoutAnimation = true
     @ObservationIgnored private var isProgrammaticScroll = false
     @ObservationIgnored private var programmaticAnimationGeneration: UInt64?
-    @ObservationIgnored private var isRunActive = false
-    @ObservationIgnored private var activeAssistantMessageID: UUID?
-    @ObservationIgnored private var explicitLiveFollow = false
-    @ObservationIgnored private let velocityTracker = MacStreamingGrowthVelocityTracker()
+    @ObservationIgnored private var glideLink: CADisplayLink?
+    /// The reply that is arriving and when it stops counting as one.
+    @ObservationIgnored private var liveReplyID: UUID?
+    @ObservationIgnored private var liveReplyEnds: TimeInterval = 0
+    @ObservationIgnored private let replyHold = AppleReplyHold()
+    /// The reply that stays at its beginning. The view stops once it is there.
+    @ObservationIgnored private var heldReplyID: UUID?
 
     var followsLatest: Bool { intent == .latest }
     var isScrolling: Bool { isActivelyScrolling }
@@ -145,10 +134,9 @@ final class MacTranscriptScrollController {
         let snapshot = viewportStore?.snapshot(for: conversationID)
         setIntent(snapshot?.followsLatest == false ? .reading : .latest)
         userInteracting = false
-        explicitLiveFollow = false
-        isRunActive = false
-        activeAssistantMessageID = nil
-        velocityTracker.reset()
+        liveReplyID = nil
+        liveReplyEnds = 0
+        heldReplyID = nil
         animatesNextReconcile = false
         settlesWithoutAnimation = true
         programmaticAnimationGeneration = nil
@@ -224,7 +212,6 @@ final class MacTranscriptScrollController {
     func userBeganScrolling() {
         generation &+= 1
         userInteracting = true
-        explicitLiveFollow = false
         setScrolling(true)
         observedUserScroll = false
         followLockUntil = 0
@@ -271,18 +258,18 @@ final class MacTranscriptScrollController {
     }
 
     func updateRunContext(isRunning: Bool, activeAssistantID: UUID?) {
-        let nextAssistantID = isRunning ? activeAssistantID : nil
-        if !isRunning || nextAssistantID != activeAssistantMessageID {
-            explicitLiveFollow = false
-            velocityTracker.reset()
+        if isRunning {
+            liveReplyID = activeAssistantID
+            liveReplyEnds = .infinity
+        } else if liveReplyEnds == .infinity {
+            // Sources and actions appear below a finished reply. The view moves to them as smoothly.
+            liveReplyEnds = ProcessInfo.processInfo.systemUptime + 0.5
         }
-        isRunActive = isRunning
-        activeAssistantMessageID = nextAssistantID
     }
 
     func revealSubmittedUserTurn() {
         generation &+= 1
-        explicitLiveFollow = false
+        replyHold.expectReply()
         setIntent(.latest)
         userInteracting = false
         setScrolling(false)
@@ -296,7 +283,6 @@ final class MacTranscriptScrollController {
 
     func returnToLatest() {
         generation &+= 1
-        if isRunActive { explicitLiveFollow = true }
         setIntent(.latest)
         userInteracting = false
         setScrolling(false)
@@ -456,7 +442,6 @@ final class MacTranscriptScrollController {
                 : (bounds.origin.y > previousOrigin.y + 0.5)
             if movedAwayFromLatest && distance > 4 {
                 generation &+= 1
-                explicitLiveFollow = false
                 animatesNextReconcile = false
                 programmaticAnimationGeneration = nil
                 setIntent(.reading)
@@ -490,72 +475,12 @@ final class MacTranscriptScrollController {
         let minimumY = document.bounds.minY
         let maximumY = max(minimumY, document.bounds.maxY - clip.bounds.height)
         let targetY: CGFloat
+        var stops = false
         switch intent {
         case .latest:
-            if let latestAnchor, latestAnchor.isDescendant(of: document) {
-                // The eager footer is the actual transcript end. A lazy history
-                // can leave a temporarily larger document extent after terminal
-                // reflow; following that estimate would display empty space.
-                let frame = latestAnchor.convert(latestAnchor.bounds, to: document)
-                guard frame.width > 0, frame.minY.isFinite, frame.maxY.isFinite else { return }
-                targetY = min(maximumY, max(minimumY,
-                    document.isFlipped ? frame.maxY - clip.bounds.height : frame.minY))
-            } else {
-                // Once a transcript has a measured end, a transient remount
-                // must not send the viewport to a stale document estimate.
-                guard !requiresLatestAnchor else { return }
-                targetY = document.isFlipped ? maximumY : minimumY
-            }
-            if isRunActive && !explicitLiveFollow,
-               let assistantID = activeAssistantMessageID,
-               let assistantView = markers[assistantID]?.view,
-               assistantView.isDescendant(of: document) {
-                let assistantFrame = assistantView.convert(assistantView.bounds, to: document)
-                if assistantFrame.minY.isFinite && assistantFrame.maxY.isFinite && clip.bounds.height > 0 {
-                    velocityTracker.record(height: assistantFrame.height)
-                    let topMargin = min(140, clip.bounds.height * 0.22)
-                    let exceedsPace = velocityTracker.exceedsReadingPace()
-                    if document.isFlipped {
-                        let readingCeilingY = max(minimumY, min(maximumY, assistantFrame.minY - topMargin))
-                        if exceedsPace && targetY > readingCeilingY + 2 {
-                            let cappedY = max(clip.bounds.origin.y, readingCeilingY)
-                            if cappedY > clip.bounds.origin.y + 0.5 {
-                                isProgrammaticScroll = true
-                                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: cappedY))
-                                scrollView.reflectScrolledClipView(clip)
-                                lastObservedOrigin = clip.bounds.origin
-                                lastObservedDocumentHeight = document.bounds.height
-                                isProgrammaticScroll = false
-                            }
-                            animatesNextReconcile = false
-                            followLockUntil = 0
-                            captureReadingAnchor()
-                            setIntent(.reading)
-                            scheduleViewportSave()
-                            return
-                        }
-                    } else {
-                        let readingCeilingY = max(minimumY, min(maximumY, assistantFrame.maxY + topMargin - clip.bounds.height))
-                        if exceedsPace && targetY < readingCeilingY - 2 {
-                            let cappedY = min(clip.bounds.origin.y, readingCeilingY)
-                            if cappedY < clip.bounds.origin.y - 0.5 {
-                                isProgrammaticScroll = true
-                                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: cappedY))
-                                scrollView.reflectScrolledClipView(clip)
-                                lastObservedOrigin = clip.bounds.origin
-                                lastObservedDocumentHeight = document.bounds.height
-                                isProgrammaticScroll = false
-                            }
-                            animatesNextReconcile = false
-                            followLockUntil = 0
-                            captureReadingAnchor()
-                            setIntent(.reading)
-                            scheduleViewportSave()
-                            return
-                        }
-                    }
-                }
-            }
+            guard let latest = latestTarget(in: document, clip: clip) else { return }
+            targetY = latest.y
+            stops = latest.stops
         case .reading:
             if document.isFlipped && clip.bounds.origin.y > maximumY + 1 {
                 targetY = maximumY
@@ -575,9 +500,25 @@ final class MacTranscriptScrollController {
             && intent == .latest
             && scrollView.window != nil
         animatesNextReconcile = false
-        guard abs(clip.bounds.origin.y - targetY) > 0.5 else { return }
-        let targetPoint = NSPoint(x: clip.bounds.origin.x, y: targetY)
+        let ahead = distance(to: targetY, in: document, clip: clip)
+        if intent == .latest, !shouldAnimate, !settlesWithoutAnimation, ahead > 2, ahead < clip.bounds.height,
+           ProcessInfo.processInfo.systemUptime < liveReplyEnds, scrollView.window != nil {
+            startGlide(in: scrollView)
+            return
+        }
+        if stops, !shouldAnimate {
+            // Never move back to a place the reader has already passed.
+            if ahead > 0.5 { scroll(to: targetY, in: scrollView) }
+            followLockUntil = 0
+            heldReplyID = nil
+            captureReadingAnchor()
+            setIntent(.reading)
+            scheduleViewportSave()
+            return
+        }
+        guard abs(ahead) > 0.5 else { return }
         if shouldAnimate {
+            let targetPoint = NSPoint(x: clip.bounds.origin.x, y: targetY)
             let animationGeneration = generation
             programmaticAnimationGeneration = animationGeneration
             isProgrammaticScroll = true
@@ -605,18 +546,88 @@ final class MacTranscriptScrollController {
             lastObservedDocumentHeight = document.bounds.height
             isProgrammaticScroll = false
         } else {
-            isProgrammaticScroll = true
-            defer {
-                lastObservedOrigin = clip.bounds.origin
-                lastObservedDocumentHeight = document.bounds.height
-                isProgrammaticScroll = false
-            }
-            clip.scroll(to: targetPoint)
-            scrollView.reflectScrolledClipView(clip)
+            scroll(to: targetY, in: scrollView)
         }
     }
 
+    /// Where a view that follows the transcript belongs, and whether it stops there.
+    private func latestTarget(in document: NSView, clip: NSClipView) -> (y: CGFloat, stops: Bool)? {
+        let height = clip.bounds.height
+        let minimumY = document.bounds.minY
+        let maximumY = max(minimumY, document.bounds.maxY - height)
+        let end: CGFloat
+        if let latestAnchor, latestAnchor.isDescendant(of: document) {
+            // The eager footer is the actual transcript end. A lazy history
+            // can leave a temporarily larger document extent after terminal
+            // reflow; following that estimate would display empty space.
+            let frame = latestAnchor.convert(latestAnchor.bounds, to: document)
+            guard frame.width > 0, frame.minY.isFinite, frame.maxY.isFinite else { return nil }
+            end = min(maximumY, max(minimumY, document.isFlipped ? frame.maxY - height : frame.minY))
+        } else {
+            // Once a transcript has a measured end, a transient remount
+            // must not send the viewport to a stale document estimate.
+            guard !requiresLatestAnchor else { return nil }
+            end = document.isFlipped ? maximumY : minimumY
+        }
+        guard let liveReplyID, let view = markers[liveReplyID]?.view, view.isDescendant(of: document) else { return (end, false) }
+        let frame = view.convert(view.bounds, to: document)
+        if ProcessInfo.processInfo.systemUptime < liveReplyEnds,
+           replyHold.holds(liveReplyID, height: frame.height, viewport: height) {
+            heldReplyID = liveReplyID
+        }
+        guard heldReplyID == liveReplyID, frame.minY.isFinite, frame.maxY.isFinite else { return (end, false) }
+        let margin = min(140, height * (1 - NolaReplyMotion.holdToFraction))
+        let start = document.isFlipped ? frame.minY - margin : frame.maxY + margin - height
+        let stop = max(minimumY, min(maximumY, start))
+        let fits = document.isFlipped ? end <= stop + 4 : end >= stop - 4
+        return fits ? (end, false) : (stop, true)
+    }
+
+    /// Positive toward the end of the transcript.
+    private func distance(to targetY: CGFloat, in document: NSView, clip: NSClipView) -> CGFloat {
+        document.isFlipped ? targetY - clip.bounds.origin.y : clip.bounds.origin.y - targetY
+    }
+
+    private func scroll(to targetY: CGFloat, in scrollView: NSScrollView) {
+        let clip = scrollView.contentView
+        isProgrammaticScroll = true
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: targetY))
+        scrollView.reflectScrolledClipView(clip)
+        lastObservedOrigin = clip.bounds.origin
+        lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? lastObservedDocumentHeight
+        isProgrammaticScroll = false
+    }
+
+    /// Follow a moving end frame by frame.
+    private func startGlide(in scrollView: NSScrollView) {
+        guard glideLink == nil else { return }
+        let link = scrollView.displayLink(target: MacTranscriptFrameTarget(self),
+                                          selector: #selector(MacTranscriptFrameTarget.frame(_:)))
+        link.add(to: .main, forMode: .common)
+        glideLink = link
+    }
+
+    private func endGlide() {
+        glideLink?.invalidate()
+        glideLink = nil
+    }
+
+    fileprivate func glide(for elapsed: TimeInterval) {
+        guard intent == .latest, !userInteracting, let scrollView, let document = scrollView.documentView,
+              let target = latestTarget(in: document, clip: scrollView.contentView) else { endGlide(); return }
+        let clip = scrollView.contentView
+        let ahead = distance(to: target.y, in: document, clip: clip)
+        guard ahead > 2, ahead < clip.bounds.height else {
+            endGlide()
+            reconcileLayout()
+            return
+        }
+        let step = AppleFollowGlide.step(ahead, elapsed: elapsed)
+        scroll(to: clip.bounds.origin.y + (document.isFlipped ? step : -step), in: scrollView)
+    }
+
     private func invalidateLayout() {
+        endGlide()
         pendingLayout?.cancel()
         pendingLayout = nil
     }

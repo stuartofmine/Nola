@@ -7,14 +7,23 @@ import Observation
 
 /// Prevents SwiftUI `LazyVStack` height re-estimation from leaving `UIScrollView.contentOffset.y`
 /// stranded in blank space below `maxOffsetY` when not actively dragged or rubber-banding.
+/// While `follows` is set, it also moves the view with content that grows at the end.
 struct ChatScrollViewOvershootClamp: UIViewRepresentable {
+    var follows = false
+
     func makeUIView(context: Context) -> ClampProbeView { ClampProbeView() }
-    func updateUIView(_ uiView: ClampProbeView, context: Context) { uiView.attachIfNeeded() }
+    func updateUIView(_ uiView: ClampProbeView, context: Context) {
+        uiView.attachIfNeeded()
+        if uiView.follows != follows { uiView.follows = follows }
+    }
+    static func dismantleUIView(_ uiView: ClampProbeView, coordinator: ()) { uiView.follows = false }
 
     final class ClampProbeView: UIView {
         private weak var observedScrollView: UIScrollView?
         private var observations: [NSKeyValueObservation] = []
         private var clampScheduled = false
+        private var glideLink: CADisplayLink?
+        var follows = false { didSet { if follows { startGlide() } else { endGlide() } } }
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -29,6 +38,7 @@ struct ChatScrollViewOvershootClamp: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil {
+                endGlide()
                 observations.removeAll()
                 observedScrollView = nil
             } else {
@@ -56,16 +66,44 @@ struct ChatScrollViewOvershootClamp: UIViewRepresentable {
             observedScrollView = scrollView
             observations = [
                 scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
-                    MainActor.assumeIsolated { self?.scheduleClampCheck() }
+                    MainActor.assumeIsolated { self?.scheduleClampCheck(); self?.startGlide() }
                 },
                 scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
                     MainActor.assumeIsolated { self?.scheduleClampCheck() }
                 },
                 scrollView.observe(\.bounds, options: [.new]) { [weak self] _, _ in
-                    MainActor.assumeIsolated { self?.scheduleClampCheck() }
+                    MainActor.assumeIsolated { self?.scheduleClampCheck(); self?.startGlide() }
                 }
             ]
             scheduleClampCheck()
+            startGlide()
+        }
+
+        /// How far the end of the content is below the visible area. Nothing while a finger moves the view.
+        private var distanceToEnd: CGFloat {
+            guard let sv = observedScrollView, sv.window != nil,
+                  !sv.isTracking, !sv.isDragging, !sv.isDecelerating,
+                  sv.bounds.height > 0, sv.contentSize.height > 0 else { return 0 }
+            let inset = sv.adjustedContentInset
+            return max(-inset.top, sv.contentSize.height + inset.bottom - sv.bounds.height) - sv.contentOffset.y
+        }
+
+        private func startGlide() {
+            guard follows, glideLink == nil, distanceToEnd > 0.5 else { return }
+            let link = CADisplayLink(target: ChatFollowFrameTarget(self), selector: #selector(ChatFollowFrameTarget.frame(_:)))
+            link.add(to: .main, forMode: .common)
+            glideLink = link
+        }
+
+        private func endGlide() {
+            glideLink?.invalidate()
+            glideLink = nil
+        }
+
+        fileprivate func glide(for elapsed: TimeInterval) {
+            let gap = distanceToEnd
+            guard follows, gap > 0.5, let sv = observedScrollView else { endGlide(); return }
+            sv.contentOffset.y += gap < sv.bounds.height ? AppleFollowGlide.step(gap, elapsed: elapsed) : gap
         }
 
         private func scheduleClampCheck() {
@@ -90,6 +128,20 @@ struct ChatScrollViewOvershootClamp: UIViewRepresentable {
                 }
             }
         }
+    }
+}
+
+/// A display link keeps its target alive. This one lets the view go.
+private final class ChatFollowFrameTarget: NSObject {
+    private weak var view: ChatScrollViewOvershootClamp.ClampProbeView?
+    private var previous: CFTimeInterval?
+    init(_ view: ChatScrollViewOvershootClamp.ClampProbeView) { self.view = view }
+
+    @objc func frame(_ link: CADisplayLink) {
+        guard let view else { link.invalidate(); return }
+        let elapsed = previous.map { link.timestamp - $0 } ?? link.duration
+        previous = link.timestamp
+        view.glide(for: elapsed)
     }
 }
 
@@ -290,6 +342,24 @@ private final class ChatTimelineFollowButtonState {
     var isAtLatest = true
 }
 
+/// Moves the transcript with a reply that is arriving, and for a moment after it for the sources
+/// and actions below. Only this view depends on the follow state, not the rows.
+private struct ChatTimelineFollower: View {
+    let state: ChatTimelineFollowButtonState
+    let isLive: Bool
+    @State private var moves = false
+
+    var body: some View {
+        ChatScrollViewOvershootClamp(follows: moves && state.followsLatest)
+            .task(id: isLive) {
+                if isLive { moves = true; return }
+                guard moves else { return }
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { moves = false }
+            }
+    }
+}
+
 private struct ChatLatestMessageFloatingButton: View {
     @Environment(\.colorScheme) private var colorScheme
     let state: ChatTimelineFollowButtonState
@@ -372,50 +442,18 @@ final class ChatReadingPositions {
     var conversations: [UUID: Bookmark] = [:]
 }
 
-@MainActor
-private final class StreamingGrowthVelocityTracker {
-    private var samples: [(time: TimeInterval, height: CGFloat)] = []
-    private let windowSeconds: TimeInterval = 1.2
-    private let minSustainedSeconds: TimeInterval = 0.45
-    /// ~6 lines/sec on mobile (170 pt/s): slow/normal output stays below this and auto-follows;
-    /// fast walls of text exceed it and pause at one screenful so the user can read from the top.
-    private let readingPaceCeilingPtPerSec: CGFloat = 170
-
-    func reset() { samples.removeAll(keepingCapacity: true) }
-
-    func record(height: CGFloat, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard height.isFinite, height > 0 else { return }
-        samples.append((now, height))
-        let cutoff = now - windowSeconds
-        while samples.count > 2, let first = samples.first, first.time < cutoff {
-            samples.removeFirst()
-        }
-    }
-
-    func exceedsReadingPace(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
-        guard let oldest = samples.first, let newest = samples.last else { return false }
-        let span = newest.time - oldest.time
-        guard span >= minSustainedSeconds, now - newest.time <= 0.6 else { return false }
-        let growth = newest.height - oldest.height
-        guard growth > 40 else { return false }
-        return (growth / CGFloat(span)) > readingPaceCeilingPtPerSec
-    }
-}
-
 struct ChatMessageTimeline: View {
     @EnvironmentObject var container: ServiceContainer
     private let bottomAnchorID = "chat.timeline.end"
     @StateObject private var geometryUpdates = ChatTimelineGeometryUpdates()
     @State private var followState = ChatTimelineFollowButtonState()
-    @State private var velocityTracker = StreamingGrowthVelocityTracker()
+    @State private var replyHold = AppleReplyHold()
     @State private var restoredReadingPosition = false
     @State private var learningMessage: ChatMessage?
     @State private var followGeneration: UInt64 = 0
     @State private var userScrolling = false
     @State private var reengageFollowAtLatestOnDeceleration = false
-    @State private var explicitLiveFollow = false
     @State private var viewportHeight: CGFloat = 0
-    @State private var activeAssistantHeight: CGFloat = 0
     @State private var sourceLookupMessage: String?
     @State private var sourceLookupInProgress = false
     @State private var sourceLookupTask: Task<Void, Never>?
@@ -520,8 +558,11 @@ struct ChatMessageTimeline: View {
         let timeline = ChatTimelineIndex(conversationID: conversationID, ids: messages.map(\.id))
         return ScrollViewReader { proxy in
             ScrollView {
-                timelineContent(for: timeline)
-                    .background(ChatScrollViewOvershootClamp())
+                timelineContent(for: timeline, with: proxy)
+                    .background(ChatTimelineFollower(
+                        state: followState,
+                        isLive: (activeAssistantMessageID != nil || ownerIsRunning) && pendingHostPermissionRequest == nil
+                    ))
                     .containerRelativeFrame(.horizontal, alignment: .leading)
                     .modifier(ChatContentGeometryObserver(
                         onLegacyBottomChange: { bottom in
@@ -568,9 +609,6 @@ struct ChatMessageTimeline: View {
                     // live follow so slow tail output keeps flowing into view without manual swipes.
                     if isAtBottom && !userScrolling && reengageFollowAtLatestOnDeceleration {
                         reengageFollowAtLatestOnDeceleration = false
-                        if activeAssistantMessageID != nil || ownerIsRunning {
-                            explicitLiveFollow = true
-                        }
                         followState.followsLatest = true
                     }
                 },
@@ -596,13 +634,9 @@ struct ChatMessageTimeline: View {
                     userScrolling = false
                     if followState.isAtLatest {
                         reengageFollowAtLatestOnDeceleration = false
-                        if activeAssistantMessageID != nil || ownerIsRunning {
-                            explicitLiveFollow = true
-                        }
                         followState.followsLatest = true
                         followMeasuredContent(with: proxy)
                     } else {
-                        explicitLiveFollow = false
                         followState.followsLatest = false
                         if earlierControlVisible && hasEarlierHistory {
                             triggerLoadEarlier(cancelFollowFirst: false)
@@ -619,7 +653,6 @@ struct ChatMessageTimeline: View {
                 cancelFollow()
                 userScrolling = false
                 reengageFollowAtLatestOnDeceleration = false
-                explicitLiveFollow = true
                 followState.followsLatest = true
                 withAnimation(DesignTokens.responsiveAnimation) {
                     scrollToLatest(with: proxy)
@@ -639,9 +672,6 @@ struct ChatMessageTimeline: View {
                 scheduleRevealIfNeeded()
             }
             .onChange(of: activeAssistantMessageID) { _, nextID in
-                explicitLiveFollow = false
-                activeAssistantHeight = 0
-                velocityTracker.reset()
                 if nextID == nil && !ownerIsRunning {
                     // Cancel any 32ms-delayed streaming follow task as soon as streaming ends
                     // so late layout adjustments never fight user touch scrolling.
@@ -660,9 +690,6 @@ struct ChatMessageTimeline: View {
                     NolaHaptics.selection()
                     cancelFollow()
                     userScrolling = false
-                    if activeAssistantMessageID != nil || ownerIsRunning {
-                        explicitLiveFollow = true
-                    }
                     followState.followsLatest = true
                     followState.isAtLatest = true
                     withAnimation(DesignTokens.responsiveAnimation) {
@@ -689,9 +716,6 @@ struct ChatMessageTimeline: View {
         sourceLookupMessage = nil
         userScrolling = false
         reengageFollowAtLatestOnDeceleration = false
-        explicitLiveFollow = false
-        activeAssistantHeight = 0
-        velocityTracker.reset()
         geometryUpdates.visibleMessageID = nil
         restoredReadingPosition = false
         mountedWithEmptyMessages = messages.isEmpty
@@ -742,10 +766,8 @@ struct ChatMessageTimeline: View {
         knownMessageConversationID = conversationID
         if !ids.isEmpty { scheduleRevealIfNeeded() }
         if appendedUserMessage {
+            replyHold.expectReply()
             reengageFollowAtLatestOnDeceleration = false
-            explicitLiveFollow = false
-            activeAssistantHeight = 0
-            velocityTracker.reset()
             userScrolling = false
             followState.followsLatest = true
             cancelFollow()
@@ -855,7 +877,7 @@ struct ChatMessageTimeline: View {
     }
 
     @ViewBuilder
-    private func timelineContent(for timeline: ChatTimelineIndex) -> some View {
+    private func timelineContent(for timeline: ChatTimelineIndex, with proxy: ScrollViewProxy) -> some View {
         let enteringIDs = activeAssistantMessageID == nil ? Set<UUID>() : ChatTimelineMessageMotionPolicy.appendedIDs(
             previousConversationID: knownMessageConversationID, conversationID: conversationID, previous: knownMessageIDs, current: timeline.ids
         )
@@ -933,13 +955,16 @@ struct ChatMessageTimeline: View {
                         }
                         .accessibilityElement(children: .contain)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            if isActiveAssistant && height.isFinite {
-                                activeAssistantHeight = height
-                                velocityTracker.record(height: height)
-                                if shouldDisengageAutoFollowForReadingCeiling() && followState.followsLatest {
-                                    followState.followsLatest = false
-                                    reengageFollowAtLatestOnDeceleration = false
-                                    cancelFollow()
+                            if isActiveAssistant || isLatestAssistant, followState.followsLatest,
+                               replyHold.holds(message.id, height: height, viewport: viewportHeight) {
+                                followState.followsLatest = false
+                                reengageFollowAtLatestOnDeceleration = false
+                                cancelFollow()
+                                if height > viewportHeight {
+                                    // It appeared whole, below the question. Its beginning moves up to be read.
+                                    withAnimation(DesignTokens.responsiveAnimation) {
+                                        proxy.scrollTo(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: message.id), anchor: .top)
+                                    }
                                 }
                             }
                         }
@@ -983,36 +1008,17 @@ struct ChatMessageTimeline: View {
         return ChatLearningFeedbackDraft.didPersist(response)
     }
 
-    private func shouldDisengageAutoFollowForReadingCeiling() -> Bool {
-        guard (activeAssistantMessageID != nil || ownerIsRunning), !explicitLiveFollow, viewportHeight > 0 else { return false }
-        guard activeAssistantHeight >= max(220, viewportHeight * 0.78) else { return false }
-        // Only auto-pause when output arrives significantly faster than human reading pace.
-        // Slow/normal output keeps auto-following smoothly so the user never has to swipe manually.
-        return velocityTracker.exceedsReadingPace()
-    }
-
     private func updateFollowState(with proxy: ScrollViewProxy) {
         let latest = geometryUpdates.distance <= 44
         if followState.isAtLatest != latest { followState.isAtLatest = latest }
         if latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
             reengageFollowAtLatestOnDeceleration = false
-            if activeAssistantMessageID != nil || ownerIsRunning {
-                explicitLiveFollow = true
-            }
             followState.followsLatest = true
         }
         followMeasuredContent(with: proxy)
     }
 
     private func scheduleMeasuredFollow(with proxy: ScrollViewProxy) {
-        if shouldDisengageAutoFollowForReadingCeiling() {
-            if followState.followsLatest {
-                followState.followsLatest = false
-                reengageFollowAtLatestOnDeceleration = false
-                cancelFollow()
-            }
-            return
-        }
         guard followState.followsLatest, !userScrolling else { return }
         let generation = followGeneration
         geometryUpdates.schedule {
@@ -1022,17 +1028,9 @@ struct ChatMessageTimeline: View {
     }
 
     private func followMeasuredContent(with proxy: ScrollViewProxy) {
-        guard activeAssistantMessageID != nil || ownerIsRunning || pendingHostPermissionRequest != nil else { return }
-        if shouldDisengageAutoFollowForReadingCeiling() {
-            if followState.followsLatest {
-                followState.followsLatest = false
-                reengageFollowAtLatestOnDeceleration = false
-                cancelFollow()
-            }
-            return
-        }
+        // `ChatTimelineFollower` moves with a reply. A request that needs an answer shows from its top.
+        guard pendingHostPermissionRequest != nil else { return }
         guard followState.followsLatest, !userScrolling, !messages.isEmpty else { return }
-        if #unavailable(iOS 18.0) { guard geometryUpdates.distance > 1 else { return } }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) { scrollToLatest(with: proxy) }

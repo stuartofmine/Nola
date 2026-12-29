@@ -21,6 +21,9 @@ internal object NolaReplyMotion {
     const val bandFraction = 0.72f
     const val activeOpacity = 0.68f
     const val detailFraction = 0.5f
+    const val holdMs = 400
+    const val holdFromFraction = 0.1f
+    const val holdToFraction = 0.78f
 }
 
 @Immutable

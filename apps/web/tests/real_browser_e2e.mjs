@@ -8647,6 +8647,75 @@ test('Real Chrome E2E: a streaming reply shows no Markdown syntax and never move
     }
 });
 
+test('Real Chrome E2E: the view follows a reply to its end, and stays at the beginning of one that appears at once', { timeout: 120000 }, async t => {
+    // Short lines grow a page much faster than prose. That alone must not stop the view.
+    const text = [
+        '普通段落，说明这次检查的范围和做法，'.repeat(6),
+        Array.from({ length: 24 }, (_, i) => `- 第 ${i + 1} 项`).join('\n'),
+        `\`\`\`rust\n${Array.from({ length: 24 }, (_, i) => `let a${i} = ${i};`).join('\n')}\n\`\`\``,
+        '结束语。',
+    ].join('\n\n');
+    const steady = await startLoopbackOpenAiSseServer(text, { chunkSize: 4, chunkDelayMs: 32 });
+    const atOnce = await startLoopbackOpenAiSseServer(text, { chunkSize: 4000, chunkDelayMs: 0 });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click, viewport } = pageActions(cdp);
+            const view = `(() => { const view = document.querySelector('.transcript'), reply = [...view.querySelectorAll('.message.assistant')].at(-1);
+                return { left: view.scrollHeight - view.clientHeight - view.scrollTop, height: view.clientHeight,
+                    top: reply ? reply.getBoundingClientRect().top - view.getBoundingClientRect().top : null }; })()`;
+            for (const [name, llm] of [['steady', steady], ['at-once', atOnce]]) {
+                const saved = await fetch(`${baseUrl}/api/models/config`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                    body: JSON.stringify({
+                        connection_id: name, endpoint: llm.baseUrl, protocol: 'chat_completions',
+                        model: `nola-e2e-${name}`, api_key: 'e2e-local-api-key',
+                    }),
+                });
+                assert.equal(saved.status, 200, await saved.clone().text());
+                for (const [device, width, height, mobile] of [['desktop', 1280, 820, false], ['phone', 390, 844, true]]) {
+                    await viewport(width, height, mobile);
+                    await cdp.navigate(`${baseUrl}/chat?new=1`);
+                    await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+                    await fill('#chat-composer', '检查跟随');
+                    await cdp.evalJson(`(() => {
+                        const seen = window.follow = { behind: 0, step: 0, done: false };
+                        let last = null, after = 0, started = false;
+                        const sample = () => {
+                            const now = ${view}, top = document.querySelector('.transcript').scrollTop;
+                            if (now.top !== null) {
+                                started = true;
+                                seen.behind = Math.max(seen.behind, now.left);
+                                if (last !== null) seen.step = Math.max(seen.step, Math.abs(top - last));
+                                last = top;
+                            }
+                            if (started && !document.querySelector('.composer-stop-btn') && ++after > 45) { seen.done = true; return; }
+                            requestAnimationFrame(sample);
+                        };
+                        requestAnimationFrame(sample);
+                        return true;
+                    })()`);
+                    await click('.composer-send-btn');
+                    await ready('window.follow.done', 45000);
+                    const seen = await cdp.evalJson('window.follow'), end = await cdp.evalJson(view);
+                    if (name === 'steady') {
+                        assert.ok(end.left <= 2, `${device}: the end of the reply is ${end.left}px below the view`);
+                        assert.ok(seen.behind < 200, `${device}: the view fell ${seen.behind}px behind`);
+                        assert.ok(seen.step < 80, `${device}: the view jumped by ${seen.step}px`);
+                    } else {
+                        assert.ok(end.left > 100, `${device}: the view left the beginning`);
+                        assert.ok(end.top >= 0 && end.top < end.height * 0.4, `${device}: the reply begins at ${end.top}px`);
+                        await click('.scroll-latest-btn');
+                        await ready(`${view}.left <= 2`);
+                    }
+                }
+            }
+        });
+    } finally {
+        await steady.close();
+        await atOnce.close();
+    }
+});
+
 test('Real Chrome E2E: the command palette finds chats and pages from the keyboard', { timeout: 60000 }, async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { ready, viewport } = pageActions(cdp);
