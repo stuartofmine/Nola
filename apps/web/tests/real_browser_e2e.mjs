@@ -36,6 +36,7 @@ delete process.env.DEEPSEEK_API_KEY;
 if (useOpenAI) assert.ok(apiKey, 'NOLA_E2E_OPENAI=1 requires OPENAI_API_KEY');
 if (useDeepSeek) assert.ok(deepSeekKey, 'NOLA_E2E_DEEPSEEK=1 requires DEEPSEEK_API_KEY');
 if (useOpenAI || useDeepSeek) delete process.env.NOLA_E2E_LLAMA_PORT;
+const scripted = !useOpenAI && !useDeepSeek && !process.env.NOLA_E2E_LLAMA_PORT;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const CHROME_BIN = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -244,9 +245,15 @@ function pageActions(cdp) {
     };
     const tap = async selector => {
         await ready(query(selector) + ' && !' + query(selector) + '.disabled');
-        const point = await cdp.evalJson(`(() => {
+        const point = await cdp.evalJson(`(async () => {
             const button = ${query(selector)};
-            const box = button.getBoundingClientRect();
+            // A reader taps what has come to rest, not a card that is still moving in.
+            let box, last;
+            do {
+                last = box;
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                box = button.getBoundingClientRect();
+            } while (last?.y !== box.y || last.x !== box.x);
             const x = box.x + box.width / 2, y = box.y + box.height / 2;
             return button.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
         })()`);
@@ -2406,11 +2413,11 @@ async function createToolChat(baseUrl, title, name, tool, workspaceRoot, { confi
     return id;
 }
 
-if (useDeepSeek) test('Real Chrome E2E for DeepSeek reasoning, tools and final text', { timeout: 130000 }, async t => {
+if (useDeepSeek || scripted) test('Real Chrome E2E for reasoning, tools and final text', { timeout: 130000 }, async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
         fs.writeFileSync(path.join(wsDir, '发货清单.md'), '# 发货清单\n\n现有 120 套。\n- 东城店 42 套\n- 西城店 51 套\n- 南城店 36 套\n');
-        const id = await createToolChat(baseUrl, '核对发货清单', '只读文件', 'read_file', wsDir, { configured: true });
+        const id = await createToolChat(baseUrl, '核对发货清单', '只读文件', 'read_file', wsDir, { configured: useDeepSeek });
         const page = baseUrl + '/chat?conversation=' + id;
         await viewport(414, 874, true);
         await cdp.navigate(baseUrl + '/api/health');
@@ -2443,14 +2450,14 @@ if (useDeepSeek) test('Real Chrome E2E for DeepSeek reasoning, tools and final t
         const trigger = '.message.assistant .process-trigger[aria-expanded]';
         await ready(query('.composer-stop-btn') + ' || ' + query('.message.assistant'));
         await ready('!' + query('.composer-stop-btn'), 95000);
-        await screenshot(cdp, 'deepseek-answer-light');
+        await screenshot(cdp, 'reasoning-answer-light');
         const trace = await cdp.evalJson('cancelAnimationFrame(window.progressRaf);window.processSample');
         const history = await (await fetch(baseUrl + '/api/chat/conversations/' + id + '/messages?window_only=true')).json();
         const reply = history.messages.findLast(m => m.role === 'assistant');
         const end = reply?.reply_progress?.text_before_tools_utf16 ?? 0;
         t.diagnostic(JSON.stringify({ ...trace, preface: end, reasoning: Boolean(reply?.reasoning?.trim()),
             tools: reply?.toolCalls?.length, status: reply?.status }));
-        assert.ok(reply?.reasoning?.trim(), 'DeepSeek must return visible reasoning');
+        assert.ok(reply?.reasoning?.trim(), 'The model must return visible reasoning');
         assert.ok(reply.toolCalls?.some(call => call.name === 'read_file'), 'The fixture must be read by the real tool');
         assert.ok(trace.opened && trace.entered && trace.folded && !trace.duplicate);
         await ready(query(trigger) + "?.getAttribute('aria-expanded') === 'false' && !" + query('.process-history'));
@@ -2464,10 +2471,10 @@ if (useDeepSeek) test('Real Chrome E2E for DeepSeek reasoning, tools and final t
         await ready(query('.reasoning-prose') + '?.textContent.trim()');
         if (end) await ready(query('.process-preface') + '?.textContent.trim()');
         await appearance('dark');
-        await screenshot(cdp, 'deepseek-details-dark');
+        await screenshot(cdp, 'reasoning-details-dark');
         await click(trigger);
         await ready('!' + query('.process-history'));
-        await screenshot(cdp, 'deepseek-answer-dark');
+        await screenshot(cdp, 'reasoning-answer-dark');
         const markdown = reply.content.slice(end).trim();
         const toggleRaw = '.message.assistant button.msg-action[aria-pressed]';
         await click(toggleRaw);
@@ -2485,14 +2492,14 @@ if (useDeepSeek) test('Real Chrome E2E for DeepSeek reasoning, tools and final t
         await ready(query('.reasoning-prose') + '?.textContent.trim()');
         if (end) await ready(query('.process-preface') + '?.textContent.trim()');
         await appearance('light');
-        await screenshot(cdp, 'deepseek-details-light');
-    }, { deepSeek: true });
+        await screenshot(cdp, 'reasoning-details-light');
+    }, { deepSeek: useDeepSeek });
 });
 
-if (useDeepSeek) test('Real Chrome E2E for DeepSeek manual reasoning choice and ordinary prose', { timeout: 110000 }, async t => {
+if (useDeepSeek || scripted) test('Real Chrome E2E for a manual reasoning choice and ordinary prose', { timeout: 110000 }, async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, fill, click, viewport, appearance } = pageActions(cdp);
-        const id = await createToolChat(baseUrl, '安排发货', '只读文件', 'read_file', wsDir, { configured: true });
+        const id = await createToolChat(baseUrl, '安排发货', '只读文件', 'read_file', wsDir, { configured: useDeepSeek });
         const page = baseUrl + '/chat?conversation=' + id;
         await viewport(1024, 730);
         await cdp.navigate(baseUrl + '/api/health');
@@ -2532,7 +2539,7 @@ if (useDeepSeek) test('Real Chrome E2E for DeepSeek manual reasoning choice and 
         const header = '.message.assistant .process-trigger[aria-expanded]';
         const answer = '.message.assistant .message-body';
         await ready(query(answer) + '?.textContent.trim() && !' + query('.composer-stop-btn'), 80000);
-        await screenshot(cdp, 'deepseek-manual-dark');
+        await screenshot(cdp, 'reasoning-manual-dark');
         const result = await cdp.evalJson('cancelAnimationFrame(window.manualFrame);window.manualCheck');
         t.diagnostic(JSON.stringify(result));
         assert.ok(result.closed && result.reopened, 'The live preview must accept manual changes');
@@ -2542,19 +2549,19 @@ if (useDeepSeek) test('Real Chrome E2E for DeepSeek manual reasoning choice and 
         await ready('!' + query('.process-history'));
         const prose = await cdp.evalJson(query(answer) + '.innerText');
         assert.match(prose, /先[\s\S]*再/);
-        await screenshot(cdp, 'deepseek-prose-dark');
+        await screenshot(cdp, 'reasoning-prose-dark');
         await cdp.navigate(page);
         await ready(query(header) + "?.ariaExpanded === 'false' && " + query(answer));
         assert.equal(await cdp.evalJson(query(answer) + '.innerText'), prose);
         await appearance('light');
-        await screenshot(cdp, 'deepseek-prose-light');
-    }, { deepSeek: true });
+        await screenshot(cdp, 'reasoning-prose-light');
+    }, { deepSeek: useDeepSeek });
 });
 
-if (useDeepSeek) test('Real Chrome E2E for stopping DeepSeek during reasoning', { timeout: 100000 }, async t => {
+if (useDeepSeek || scripted) test('Real Chrome E2E for stopping during reasoning', { timeout: 100000 }, async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
-        const id = await createToolChat(baseUrl, '运输方案', '只读文件', 'read_file', wsDir, { configured: true });
+        const id = await createToolChat(baseUrl, '运输方案', '只读文件', 'read_file', wsDir, { configured: useDeepSeek });
         await viewport(390, 844, true);
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
@@ -2570,19 +2577,19 @@ if (useDeepSeek) test('Real Chrome E2E for stopping DeepSeek during reasoning', 
         await ready('!' + query('.composer-stop-btn, .process-history') + ' && ' +
             query('.process-disclosure[data-status=cancelled], .turn-outcome[data-status=cancelled]'), 18000);
         assert.equal(await cdp.evalJson(query(header) + '.ariaExpanded'), 'false');
-        await screenshot(cdp, 'deepseek-stopped-dark');
+        await screenshot(cdp, 'reasoning-stopped-dark');
         await click(header);
         await ready(query(reasoning) + '?.textContent.trim()');
         await cdp.navigate(page);
         await ready(query(header) + "?.ariaExpanded === 'false'");
         await appearance('light');
-        await screenshot(cdp, 'deepseek-stopped-light');
+        await screenshot(cdp, 'reasoning-stopped-light');
         await click(header);
         await ready(query(reasoning) + '?.textContent.trim()');
         const state = await (await fetch(baseUrl + '/api/chat/conversations/' + id + '/runtime-snapshot')).json();
         assert.equal(state.phase, 'idle');
         assert.ok(!state.live_turn);
-    }, { deepSeek: true });
+    }, { deepSeek: useDeepSeek });
 });
 
 test('Real Chrome E2E for adding a missing API model from the test page', async t => {
@@ -2602,14 +2609,22 @@ test('Real Chrome E2E for adding a missing API model from the test page', async 
     });
 });
 
-if (useOpenAI) test('Real Chrome E2E for a single model test action and a complete mobile reply', { timeout: 90000 }, async t => {
+if (useOpenAI || scripted) test('Real Chrome E2E for a single model test action and a complete mobile reply', { timeout: 90000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { ready, viewport, tap, fill, capturePage } = pageActions(cdp);
+        const { endpoint, model } = await chatToolModel();
+        if (!useOpenAI) {
+            const response = await fetch(baseUrl + '/api/models/config', {
+                method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ connection_id: 'local-chat', endpoint, protocol: 'chat_completions', model }),
+            });
+            assert.ok(response.ok);
+        }
         await viewport(390, 844, true);
         await cdp.navigate(baseUrl + '/api/health');
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         await cdp.navigate(baseUrl + '/model-test?target=cloud');
-        await ready("document.querySelector('.model-test-page .model-select select')?.selectedOptions[0]?.textContent.includes('gpt-4.1-mini')");
+        await ready("document.querySelector('.model-test-page .model-select select')?.selectedOptions[0]?.textContent.includes(" + JSON.stringify(model) + ')');
         const run = '[data-testid=model-test-run-inline]';
         await fill('.model-test-page textarea', 'Reply only with NOLA_TEST_724. No punctuation, markup or explanation.');
         assert.equal(await cdp.evalJson("document.querySelectorAll('.model-test-page button.primary').length"), 1);
@@ -2623,7 +2638,7 @@ if (useOpenAI) test('Real Chrome E2E for a single model test action and a comple
         assert.equal(await cdp.evalJson("document.querySelector('.model-test-grid').dataset.activePane"), 'output');
         assert.ok(await cdp.evalJson("document.querySelector('.output .metrics')?.getBoundingClientRect().width > 0"));
         assert.equal(await cdp.evalJson("Number(document.querySelectorAll('.output .metrics strong')[2]?.textContent)"), Array.from(reply).length);
-        assert.match(await cdp.evalJson("document.querySelector('.output .metrics h3 span').textContent"), /gpt-4\.1-mini/);
+        assert.ok((await cdp.evalJson("document.querySelector('.output .metrics h3 span').textContent")).includes(model));
         await capturePage('model-test-reply');
         await viewport(1280, 900);
         await ready("document.querySelector('.model-test-page .metrics')?.getBoundingClientRect().width > 0");
@@ -2634,7 +2649,7 @@ if (useOpenAI) test('Real Chrome E2E for a single model test action and a comple
     });
 });
 
-if (useOpenAI) test('Real Chrome E2E for the first reply frame on a phone', { timeout: 90000 }, async t => {
+if (useOpenAI || scripted) test('Real Chrome E2E for the first reply frame on a phone', { timeout: 90000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
         const id = await createToolChat(baseUrl, '约个时间', '只读文件', 'read_file', wsDir);
@@ -2692,7 +2707,7 @@ if (useOpenAI) test('Real Chrome E2E for the first reply frame on a phone', { ti
     });
 });
 
-if (useOpenAI) test('Real Chrome E2E for reading earlier lines during a long mobile reply', { timeout: 100000 }, async t => {
+if (useOpenAI || scripted) test('Real Chrome E2E for reading earlier lines during a long mobile reply', { timeout: 100000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
         const id = await createToolChat(baseUrl, '城市漫步', '只读文件', 'read_file', wsDir);
@@ -2708,11 +2723,8 @@ if (useOpenAI) test('Real Chrome E2E for reading earlier lines during a long mob
         await click('.composer-send-btn');
         await ready(body + ' && ' + pane + '.scrollHeight > ' + pane + '.clientHeight + 180 && ' + query('.composer-stop-btn'), 45000);
         const length = await cdp.evalJson(body + '.textContent.length');
-        // Rejoin the live tail, then interrupt it while new lines are still
+        // Follow the live tail, then interrupt it while new lines are still
         // arriving. A pending animation must not pull the reader back down.
-        await ready(query(jump));
-        await click(jump);
-        await ready('!' + query(jump));
         await cdp.evalJson('(' + (() => {
             const pane = document.querySelector('.transcript');
             const trace = window.liveFollow = { steps: 0, largest: 0, reverse: 0, jumpFrames: 0 };
@@ -2779,7 +2791,7 @@ if (useOpenAI) test('Real Chrome E2E for reading earlier lines during a long mob
     });
 });
 
-if (useOpenAI) test('Real Chrome E2E for expanding a table during a mobile reply', { timeout: 95000 }, async t => {
+if (useOpenAI || scripted) test('Real Chrome E2E for expanding a table during a mobile reply', { timeout: 95000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, viewport, escape } = pageActions(cdp);
         const id = await createToolChat(baseUrl, '城市漫步', '只读文件', 'read_file', wsDir);
@@ -3093,7 +3105,7 @@ async function requestTestCommand(cdp, baseUrl, command = 'sleep 4 && echo NOLA_
     return { id, command, card, activity, snapshot };
 }
 
-if (useOpenAI) test('Real Chrome E2E for reviewing a command beyond the short target preview', { timeout: 100000 }, async t => {
+if (useOpenAI || scripted) test('Real Chrome E2E for reviewing a command beyond the short target preview', { timeout: 100000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { viewport, query, ready, tap, appearance } = pageActions(cdp);
         const text = Array.from({ length: 27 }, (_, index) => 'section-' + (index + 1)).join(' ');
