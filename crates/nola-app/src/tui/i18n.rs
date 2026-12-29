@@ -343,6 +343,9 @@ impl TuiLocale {
 
     pub(super) fn format_tools_count(self, count: usize) -> String {
         let c = count.to_string();
+        if count == 1 {
+            return self.pick(["1 tool", "1 个工具", "1 個工具", "1 個のツール", "도구 1개", "1 Werkzeug", "1 herramienta", "1 outil", "1 инстр."]).into();
+        }
         self.fmt([
             "{0} tools", "{0} 个工具", "{0} 個工具", "{0} 個のツール",
             "도구 {0}개", "{0} Werkzeuge", "{0} herramientas", "{0} outils", "{0} инстр.",

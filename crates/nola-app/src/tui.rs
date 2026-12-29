@@ -1249,7 +1249,7 @@ impl Drop for TuiTurnSlot {
 }
 
 /// Stays above the editor after a turn, so the conversation does not move when the turn ends.
-struct TurnSummary { seconds: f32, tools: usize, failed: bool, cancelled: bool }
+struct TurnSummary { seconds: f32, tools: usize, outcome: &'static str }
 
 /// The lines of a conversation. Entries that did not change share their lines between frames.
 #[derive(Default)]
@@ -2413,14 +2413,7 @@ impl TuiApp {
 
     fn finish_turn(&mut self, result: Result<AgentRunResult, String>, tools: Vec<ToolCallRecord>) {
         self.running = false;
-        if let Some(started) = self.turn_started_at.take() {
-            self.last_turn = Some(TurnSummary {
-                seconds: started.elapsed().as_secs_f32(),
-                tools: tools.len(),
-                failed: result.is_err(),
-                cancelled: self.cancel.load(Ordering::Acquire) || result.as_ref().is_ok_and(|res| res.cancelled),
-            });
-        }
+        let started = self.turn_started_at.take();
         // An interrupted worker may miss a finish event. Only Core can tell
         // whether a started call failed or was cancelled.
         while let Some(active) = self.active_tools.pop() {
@@ -2431,10 +2424,18 @@ impl TuiApp {
         self.flush_streaming_reasoning();
         let streamed_text = self.take_streaming_text();
         let cancelled = result.as_ref().is_ok_and(|res| res.cancelled && res.stop_reason.is_none());
-        let completed = !self.cancel.load(Ordering::Acquire) && result.as_ref().is_ok_and(|res| {
-            let visible = if streamed_text.trim().is_empty() { &res.final_text } else { &streamed_text };
-            nola_engine::runtime::turn_completion_status(res.cancelled, res.stop_reason.as_deref(), visible, false) == "completed"
-        });
+        let outcome = match &result {
+            _ if self.cancel.load(Ordering::Acquire) => "cancelled",
+            Err(_) => "failed",
+            Ok(res) => {
+                let visible = if streamed_text.trim().is_empty() { &res.final_text } else { &streamed_text };
+                nola_engine::runtime::turn_completion_status(res.cancelled, res.stop_reason.as_deref(), visible, false)
+            }
+        };
+        let completed = outcome == "completed";
+        if let Some(started) = started {
+            self.last_turn = Some(TurnSummary { seconds: started.elapsed().as_secs_f32(), tools: tools.len(), outcome });
+        }
 
         match result {
             Ok(res) => {
@@ -4462,9 +4463,13 @@ impl TuiApp {
             }).unwrap_or_default();
             let sub_suffix = if active_subagents > 0 { format!(" · {active_subagents} {}", self.locale.t("agents", "子任务")) } else { String::new() };
             let status_left = if let Some(turn) = self.last_turn.as_ref().filter(|_| !self.running && !is_compacting && active_subagents == 0) {
-                let (mark, label) = if turn.cancelled { ("\x1b[38;5;246m◼", self.locale.pick(["Stopped", "已停止", "已停止", "停止しました", "중지됨", "Gestoppt", "Detenido", "Arrêté", "Остановлено"])) }
-                    else if turn.failed { ("\x1b[38;5;203m✗", self.locale.pick(["Failed", "失败", "失敗", "失敗しました", "실패", "Fehlgeschlagen", "Error", "Échec", "Ошибка"])) }
-                    else { ("\x1b[38;5;78m✓", self.locale.pick(["Done", "已完成", "已完成", "完了", "완료", "Fertig", "Listo", "Terminé", "Готово"])) };
+                let (mark, label) = match turn.outcome {
+                    "cancelled" => ("\x1b[38;5;246m◼", ["Stopped", "已停止", "已停止", "停止しました", "중지됨", "Gestoppt", "Detenido", "Arrêté", "Остановлено"]),
+                    "failed" => ("\x1b[38;5;203m✗", ["Failed", "失败", "失敗", "失敗しました", "실패", "Fehlgeschlagen", "Error", "Échec", "Ошибка"]),
+                    "completed" => ("\x1b[38;5;78m✓", ["Done", "已完成", "已完成", "完了", "완료", "Fertig", "Listo", "Terminé", "Готово"]),
+                    _ => ("\x1b[38;5;179m◼", ["Not finished", "未完成", "未完成", "未完了", "미완료", "Nicht fertig", "Sin terminar", "Inachevé", "Не завершено"]),
+                };
+                let label = self.locale.pick(label);
                 let tools = if turn.tools > 0 { format!(" · {}", self.locale.format_tools_count(turn.tools)) } else { String::new() };
                 format!("  {mark}\x1b[0m \x1b[38;5;246m{label} · {:.1}s{tools}\x1b[0m", turn.seconds)
             } else if self.running || is_compacting {
