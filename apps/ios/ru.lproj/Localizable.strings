@@ -3132,12 +3132,6 @@
 "hub.sectionBriefings" = "Регулярные сводки";
 "hub.manageRules" = "Правила";
 "hub.itemCount" = "%d";
-"hub.tagBriefing" = "Сводка";
-"hub.tagDigest" = "Отчёт";
-"hub.tagFocus" = "Важно";
-"hub.runningFallbackSubtitle" = "Выполнение задачи";
-"hub.detailsButton" = "Подробнее";
-"hub.reviewButton" = "Проверить";
 "hub.upcomingPlans" = "Ближайшие задачи";
 "hub.justNow" = "Сейчас";
 "hub.yesterday" = "Вчера";

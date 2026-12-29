@@ -3268,12 +3268,6 @@
 "hub.sectionBriefings" = "Routine Briefings";
 "hub.manageRules" = "Manage Rules";
 "hub.itemCount" = "%d";
-"hub.tagBriefing" = "Brief";
-"hub.tagDigest" = "Report";
-"hub.tagFocus" = "Focus";
-"hub.runningFallbackSubtitle" = "Running task";
-"hub.detailsButton" = "Details";
-"hub.reviewButton" = "Review";
 "hub.upcomingPlans" = "Upcoming Schedules";
 "hub.justNow" = "Now";
 "hub.yesterday" = "Yesterday";

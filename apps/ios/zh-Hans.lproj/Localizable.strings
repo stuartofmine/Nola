@@ -3262,12 +3262,6 @@
 "hub.sectionBriefings" = "例行汇报";
 "hub.manageRules" = "管理规则";
 "hub.itemCount" = "%d 项";
-"hub.tagBriefing" = "早报";
-"hub.tagDigest" = "汇报";
-"hub.tagFocus" = "关注";
-"hub.runningFallbackSubtitle" = "正在执行任务";
-"hub.detailsButton" = "查看详情";
-"hub.reviewButton" = "立即处理";
 "hub.upcomingPlans" = "即将执行的计划";
 "hub.justNow" = "刚刚";
 "hub.yesterday" = "昨天";

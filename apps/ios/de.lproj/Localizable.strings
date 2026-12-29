@@ -3131,12 +3131,6 @@
 "hub.sectionBriefings" = "Routineberichte";
 "hub.manageRules" = "Regeln verwalten";
 "hub.itemCount" = "%d";
-"hub.tagBriefing" = "Bericht";
-"hub.tagDigest" = "Report";
-"hub.tagFocus" = "Fokus";
-"hub.runningFallbackSubtitle" = "Aufgabe läuft";
-"hub.detailsButton" = "Details";
-"hub.reviewButton" = "Prüfen";
 "hub.upcomingPlans" = "Anstehende Pläne";
 "hub.justNow" = "Jetzt";
 "hub.yesterday" = "Gestern";

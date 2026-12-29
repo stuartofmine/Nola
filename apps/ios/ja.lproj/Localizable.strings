@@ -3118,12 +3118,6 @@
 "hub.sectionBriefings" = "定期レポート";
 "hub.manageRules" = "ルール管理";
 "hub.itemCount" = "%d 件";
-"hub.tagBriefing" = "早報";
-"hub.tagDigest" = "報告";
-"hub.tagFocus" = "注目";
-"hub.runningFallbackSubtitle" = "タスクを実行中";
-"hub.detailsButton" = "詳細";
-"hub.reviewButton" = "確認する";
 "hub.upcomingPlans" = "今後のスケジュール";
 "hub.justNow" = "たった今";
 "hub.yesterday" = "昨日";

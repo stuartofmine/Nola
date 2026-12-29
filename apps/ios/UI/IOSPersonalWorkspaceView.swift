@@ -323,24 +323,6 @@ private enum IOSHubL10n {
     static func itemCount(_ n: Int) -> String {
         String(format: String(localized: "hub.itemCount"), n)
     }
-    static var tagBriefing: String {
-        String(localized: "hub.tagBriefing")
-    }
-    static var tagDigest: String {
-        String(localized: "hub.tagDigest")
-    }
-    static var tagFocus: String {
-        String(localized: "hub.tagFocus")
-    }
-    static var runningFallbackSubtitle: String {
-        String(localized: "hub.runningFallbackSubtitle")
-    }
-    static var detailsButton: String {
-        String(localized: "hub.detailsButton")
-    }
-    static var reviewButton: String {
-        String(localized: "hub.reviewButton")
-    }
     static var upcomingPlans: String {
         String(localized: "hub.upcomingPlans")
     }
@@ -371,20 +353,6 @@ private enum IOSHubTimeFormat {
         return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
     }
 
-    static func briefingTime(from date: Date, now: Date = Date()) -> String {
-        if Calendar.current.isDate(date, inSameDayAs: now), now.timeIntervalSince(date) >= 3 * 3600 {
-            return date.formatted(date: .omitted, time: .shortened)
-        }
-        return compact(from: date, now: now)
-    }
-
-    static func elapsed(since date: Date, now: Date = Date()) -> String {
-        let total = max(0, Int(now.timeIntervalSince(date)))
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
-    }
 }
 
 private struct IOSInformationSummary: Sendable {
@@ -1439,9 +1407,15 @@ struct IOSConversationActivityView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     if selectedSegment == .automation { upcomingPlans }
-                    if !attentionEntries.isEmpty { attentionSection(attentionEntries) }
-                    if !runningEntries.isEmpty { runningSection(runningEntries) }
-                    if !briefingEntries.isEmpty { briefingsSection(briefingEntries) }
+                    if !attentionEntries.isEmpty {
+                        activitySection(IOSHubL10n.sectionNeedsAttention, attentionEntries) { sectionCount(attentionEntries.count) }
+                    }
+                    if !runningEntries.isEmpty {
+                        activitySection(IOSHubL10n.sectionRunning, runningEntries) { sectionCount(runningEntries.count) }
+                    }
+                    if !briefingEntries.isEmpty {
+                        activitySection(IOSHubL10n.sectionBriefings, briefingEntries) { manageRulesButton }
+                    }
                     if loadedAt != nil, !isLoading, loadError == nil, entries.isEmpty,
                        selectedSegment != .automation || queuedPlans.isEmpty {
                         AppleActivityEmptyState(
@@ -1581,291 +1555,40 @@ struct IOSConversationActivityView: View {
         )
     }
 
-    // MARK: Priority 1 — Needs Your Attention
+    // MARK: Sections
 
-    private func attentionSection(_ items: [AppleActivityEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Circle().fill(DesignTokens.warningColor).frame(width: 7, height: 7)
-                Text(IOSHubL10n.sectionNeedsAttention)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                Spacer()
-                Text(IOSHubL10n.itemCount(items.count))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-            }
-            .padding(.horizontal, 2)
-
-            ForEach(items) { entry in
-                attentionCard(entry)
-            }
-        }
-    }
-
-    private func attentionCard(_ entry: AppleActivityEntry) -> some View {
-        let canJump = canOpenConversation(entry.conversation_id)
-        let isFailed = entry.status == "failed" || entry.status == "error"
-        let borderColor = isFailed ? DesignTokens.dangerColor.opacity(0.40) : IOSHubPalette.amberBorder(colorScheme)
-        return VStack(alignment: .leading, spacing: 12) {
-            Button { selectedEntry = entry } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 8)
-                        Text(IOSHubTimeFormat.compact(from: entry.date))
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(DesignTokens.secondaryContentColor)
-                    }
-                    let subtitle = attentionSubtitle(for: entry)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.footnote)
-                            .foregroundStyle(DesignTokens.secondaryContentColor)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            HStack(spacing: 10) {
-                if let actions = entry.actions, !actions.isEmpty {
-                    ForEach(actions) { action in
-                        let isPrimary = action.style == "primary"
-                        let isDestructive = action.style == "destructive"
-                        if action.id == "open_conversation" ? canJump : true {
-                            Button {
-                                if action.id == "open_conversation" {
-                                    openConversation(entry.conversation_id)
-                                } else if action.confirm != nil {
-                                    confirming = action
-                                } else {
-                                    Task { await executeAction(action) }
-                                }
-                            } label: {
-                                Text(action.label)
-                                    .font(.subheadline.weight(isPrimary ? .semibold : .medium))
-                                    .foregroundStyle(
-                                        isPrimary
-                                            ? DesignTokens.onActionColor
-                                            : (isDestructive ? DesignTokens.dangerColor : DesignTokens.contentColor)
-                                    )
-                                    .padding(.horizontal, isPrimary ? 18 : 14)
-                                    .frame(minHeight: 36)
-                                    .background {
-                                        if isPrimary {
-                                            Capsule().fill(DesignTokens.actionColor)
-                                        } else {
-                                            Capsule()
-                                                .fill(IOSHubPalette.tagFill(colorScheme))
-                                                .overlay { Capsule().strokeBorder(IOSHubPalette.hairline(colorScheme), lineWidth: 0.6) }
-                                        }
-                                    }
-                            }
-                            .buttonStyle(NolaPressableButtonStyle())
-                        }
-                    }
-                } else {
-                    Button {
-                        if canJump { openConversation(entry.conversation_id) }
-                        else { selectedEntry = entry }
-                    } label: {
-                        Text(IOSHubL10n.reviewButton)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DesignTokens.onActionColor)
-                            .padding(.horizontal, 18)
-                            .frame(minHeight: 36)
-                            .background(Capsule().fill(DesignTokens.actionColor))
-                    }
-                    .buttonStyle(NolaPressableButtonStyle())
-
-                    Button { selectedEntry = entry } label: {
-                        Text(IOSHubL10n.detailsButton)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(
-                                Capsule()
-                                    .fill(IOSHubPalette.tagFill(colorScheme))
-                                    .overlay { Capsule().strokeBorder(IOSHubPalette.hairline(colorScheme), lineWidth: 0.6) }
-                            )
-                    }
-                    .buttonStyle(NolaPressableButtonStyle())
-                }
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(16)
-        .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous), accentBorder: borderColor)
-        .accessibilityIdentifier("activity.run.\(entry.run_id)")
-    }
-
-    private func attentionSubtitle(for entry: AppleActivityEntry) -> String {
-        var parts: [String] = []
-        if let routing = entry.routingPillText, !routing.isEmpty { parts.append(routing) }
-        if let branch = entry.branch, !branch.isEmpty { parts.append(branch) }
-        if !entry.displaySummary.isEmpty { parts.append(entry.displaySummary) }
-        return parts.joined(separator: " · ")
-    }
-
-    // MARK: Priority 2 — Running
-
-    private func runningSection(_ items: [AppleActivityEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 7) {
-                Circle().fill(DesignTokens.successColor).frame(width: 7, height: 7)
-                Text(IOSHubL10n.sectionRunning)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                Spacer()
-                Text(IOSHubL10n.itemCount(items.count))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-            }
-            .padding(.horizontal, 2)
-
-            ForEach(items) { entry in
-                let canJump = canOpenConversation(entry.conversation_id)
-                Button {
-                    if canJump { openConversation(entry.conversation_id) }
-                    else { selectedEntry = entry }
-                } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle().fill(DesignTokens.successColor.opacity(0.22)).frame(width: 18, height: 18)
-                            Circle().fill(DesignTokens.successColor).frame(width: 8, height: 8)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .lineLimit(1)
-                            Text(entry.displaySummary.isEmpty ? (entry.routingPillText ?? IOSHubL10n.runningFallbackSubtitle) : entry.displaySummary)
-                                .font(.caption)
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 8)
-                        TimelineView(.periodic(from: .now, by: 1.0)) { _ in
-                            Text(IOSHubTimeFormat.elapsed(since: entry.date))
-                                .font(.caption.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(DesignTokens.mutedContentColor)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 14)
-                    .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(NolaPressableButtonStyle())
-                .accessibilityIdentifier("activity.run.\(entry.run_id)")
-            }
-        }
-    }
-
-    // MARK: Priority 3 — Routine Briefings
-
-    private func briefingsSection(_ items: [AppleActivityEntry]) -> some View {
+    private func activitySection(_ title: String, _ items: [AppleActivityEntry], @ViewBuilder trailing: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(IOSHubL10n.sectionBriefings)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button { showScheduledActions = true } label: {
-                    HStack(spacing: 3) {
-                        Text(IOSHubL10n.manageRules)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DesignTokens.secondaryContentColor)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(DesignTokens.mutedContentColor)
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("activity.manageRules")
+                trailing()
             }
-            .padding(.horizontal, 2)
-
-            VStack(spacing: 0) {
-                ForEach(items) { entry in
-                    Button { selectedEntry = entry } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            Text(briefingTag(for: entry))
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(DesignTokens.secondaryContentColor)
-                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(IOSHubPalette.tagFill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_xs, style: .continuous))
-                                .padding(.top, 1)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(DesignTokens.contentColor)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Text(IOSHubTimeFormat.briefingTime(from: entry.date))
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(DesignTokens.mutedContentColor)
-                                }
-                                if !entry.displaySummary.isEmpty {
-                                    Text(entry.displaySummary)
-                                        .font(.caption)
-                                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 13)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(NolaPressableButtonStyle())
-                    .accessibilityIdentifier("activity.run.\(entry.run_id)")
-
-                    if entry.id != items.last?.id {
-                        Rectangle()
-                            .fill(IOSHubPalette.hairline(colorScheme))
-                            .frame(height: 0.5)
-                            .padding(.leading, 14)
-                            .accessibilityHidden(true)
-                    }
-                }
-            }
-            .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous))
+            .padding(.horizontal, 4)
+            AppleActivityRows(entries: items, canOpenSource: canOpenConversation, openSource: openConversation,
+                openDetail: { selectedEntry = $0 }, perform: { action in
+                    if action.confirm != nil { confirming = action } else { Task { await executeAction(action) } }
+                })
+                .hubGlass(in: RoundedRectangle(cornerRadius: DesignTokens.radius_xl, style: .continuous))
         }
     }
 
-    private func briefingTag(for entry: AppleActivityEntry) -> String {
-        let src = entry.source.lowercased()
-        let kind = (entry.action_kind ?? "").lowercased()
-        if src == "scheduled" || kind.contains("brief") || kind.contains("morning") {
-            return IOSHubL10n.tagBriefing
+    private func sectionCount(_ count: Int) -> some View {
+        Text(IOSHubL10n.itemCount(count)).font(.caption).monospacedDigit().foregroundStyle(DesignTokens.secondaryContentColor)
+    }
+
+    private var manageRulesButton: some View {
+        Button { showScheduledActions = true } label: {
+            HStack(spacing: 3) {
+                Text(IOSHubL10n.manageRules).font(.caption.weight(.medium)).foregroundStyle(DesignTokens.secondaryContentColor)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(DesignTokens.mutedContentColor)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
-        if src == "background" || src == "automation" {
-            return IOSHubL10n.tagDigest
-        }
-        return IOSHubL10n.tagFocus
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("activity.manageRules")
     }
 
     // MARK: Automation Segment

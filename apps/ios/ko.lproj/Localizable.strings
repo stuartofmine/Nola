@@ -2906,12 +2906,6 @@
 "hub.sectionBriefings" = "정기 브리핑";
 "hub.manageRules" = "규칙 관리";
 "hub.itemCount" = "%d건";
-"hub.tagBriefing" = "브리핑";
-"hub.tagDigest" = "보고";
-"hub.tagFocus" = "관심";
-"hub.runningFallbackSubtitle" = "작업 실행 중";
-"hub.detailsButton" = "상세";
-"hub.reviewButton" = "검토";
 "hub.upcomingPlans" = "예정된 일정";
 "hub.justNow" = "방금";
 "hub.yesterday" = "어제";

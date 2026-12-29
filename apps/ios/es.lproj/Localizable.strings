@@ -3130,12 +3130,6 @@
 "hub.sectionBriefings" = "Informes periódicos";
 "hub.manageRules" = "Gestionar reglas";
 "hub.itemCount" = "%d";
-"hub.tagBriefing" = "Resumen";
-"hub.tagDigest" = "Informe";
-"hub.tagFocus" = "Interés";
-"hub.runningFallbackSubtitle" = "Ejecutando tarea";
-"hub.detailsButton" = "Detalles";
-"hub.reviewButton" = "Revisar";
 "hub.upcomingPlans" = "Próximas tareas";
 "hub.justNow" = "Ahora";
 "hub.yesterday" = "Ayer";

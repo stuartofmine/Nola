@@ -112,7 +112,7 @@ private extension View {
     func activityLiquidGlass<S: InsettableShape>(in shape: S, accentBorder: Color? = nil, showShadow: Bool = true, interactive: Bool = false) -> some View {
         modifier(AppleActivityLiquidGlassModifier(shape: shape, accentBorder: accentBorder, showShadow: showShadow, interactive: interactive))
     }
-    func activityCardSurface(accentBorder: Color?, colorScheme: ColorScheme) -> some View {
+    func activityCardSurface(colorScheme: ColorScheme) -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return self
             .background {
@@ -122,16 +122,11 @@ private extension View {
                 shape.fill(DesignTokens.surfaceColor)
                 #endif
             }
+            #if os(macOS)
             .overlay {
-                #if os(macOS)
-                shape.strokeBorder(
-                    accentBorder?.opacity(colorScheme == .dark ? 0.44 : 0.36) ?? Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
-                    lineWidth: 1
-                ).allowsHitTesting(false)
-                #else
-                if let accentBorder { shape.strokeBorder(accentBorder.opacity(0.4), lineWidth: 1).allowsHitTesting(false) }
-                #endif
+                shape.strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 1).allowsHitTesting(false)
             }
+            #endif
     }
 }
 
@@ -219,6 +214,112 @@ struct AppleActivityEmptyState: View {
     }
 }
 
+/// The rows of one activity section, the same on Mac and iPhone.
+struct AppleActivityRows: View {
+    let entries: [AppleActivityEntry]
+    let canOpenSource: (String) -> Bool
+    let openSource: (String) -> Void
+    let openDetail: (AppleActivityEntry) -> Void
+    /// Does what Core offers. Without it only the conversation can be opened.
+    let perform: ((AppleCoreAction) -> Void)?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(entries) { entry in
+                if entry.id != entries.first?.id { Divider().padding(.leading, AppleActivityRow.textInset) }
+                AppleActivityRow(entry: entry, canOpenSource: canOpenSource(entry.conversation_id),
+                    openSource: { openSource(entry.conversation_id) }, openDetail: { openDetail(entry) }, perform: perform)
+            }
+        }
+    }
+}
+
+/// What it is, what it says, where and when it ran, and what Core offers to do.
+private struct AppleActivityRow: View {
+    static let textInset: CGFloat = 32
+    let entry: AppleActivityEntry
+    let canOpenSource: Bool
+    let openSource: () -> Void
+    let openDetail: () -> Void
+    let perform: ((AppleCoreAction) -> Void)?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+
+    private var failed: Bool { entry.status == "failed" || entry.status == "error" }
+    private var running: Bool { entry.section == "running" }
+    private var opensConversation: Bool { canOpenSource && !entry.conversation_id.isEmpty }
+    private var actions: [AppleCoreAction] {
+        (entry.actions ?? []).filter { $0.id == "open_conversation" ? opensConversation : perform != nil }
+    }
+    private var dotColor: Color {
+        if failed { return Color("NolaDanger") }
+        if running { return Color("NolaSuccess") }
+        return entry.section == "attention" ? Color("NolaWarning") : Color.primary.opacity(0.18)
+    }
+    private var origin: String {
+        var facts = [entry.routingPillText, entry.branch].compactMap { $0 }.filter { !$0.isEmpty }
+        if let count = entry.count, count > 1 { facts.append("×\(count)") }
+        if !running { facts.append(entry.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale))) }
+        return facts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { if running && opensConversation { openSource() } else { openDetail() } } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
+                            .font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+                        if !entry.displaySummary.isEmpty {
+                            Text(entry.displaySummary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        HStack(spacing: 6) {
+                            if !origin.isEmpty { Text(origin).lineLimit(1) }
+                            if running { Text(entry.date, style: .timer).monospacedDigit() }
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .topLeading) {
+                        Circle().fill(dotColor).frame(width: 7, height: 7).offset(x: -17, y: 7).accessibilityHidden(true)
+                    }
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if running {
+                ProgressView().progressViewStyle(.linear).tint(Color("AccentColor")).accessibilityHidden(true)
+            } else if !actions.isEmpty {
+                HStack(spacing: 8) { ForEach(actions) { actionButton($0) } }
+            }
+        }
+        .padding(.leading, Self.textInset).padding(.trailing, 16).padding(.vertical, 13)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("activity.run.\(entry.run_id)")
+    }
+
+    private func actionButton(_ action: AppleCoreAction) -> some View {
+        #if os(macOS)
+        let font = Font.caption, height: CGFloat = 26, inset: CGFloat = 12
+        #else
+        let font = Font.subheadline, height: CGFloat = 36, inset: CGFloat = 15
+        #endif
+        // One offer alone needs no emphasis: a list of filled buttons has none.
+        let primary = action.style == "primary" && actions.count > 1
+        let label = primary ? Color("NolaOnAccent") : action.style == "destructive" ? Color("NolaDanger") : Color.primary
+        return Button { if action.id == "open_conversation" { openSource() } else { perform?(action) } } label: {
+            Text(action.label).font(font.weight(primary ? .semibold : .medium)).foregroundStyle(label).lineLimit(1)
+                .padding(.horizontal, inset).frame(minHeight: height)
+                .background(primary ? Color("AccentColor") : Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct AppleActivityView: View {
     private enum InboxTab: String, CaseIterable { case all, attention, background }
     @Environment(\.colorScheme) private var colorScheme
@@ -265,8 +366,6 @@ struct AppleActivityView: View {
     private var errorForCurrentQuery: String? { errorRequestKey == requestKey ? error : nil }
     private var waitingForCurrentQuery: Bool { loadedRequestKey != requestKey }
     private var displayEntries: [AppleActivityEntry] { waitingForCurrentQuery ? [] : entries }
-    private var neutralLabelColor: Color { colorScheme == .dark ? Color.white : Color.black.opacity(0.86) }
-    private var neutralPillFill: Color { Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06) }
     init(
         source: String = "all", horizontalInset: CGFloat = 16,
         load: @escaping @MainActor (AppleActivityQuery) async throws -> AppleActivityPage,
@@ -348,13 +447,13 @@ struct AppleActivityView: View {
                         emptyStateCard
                     } else {
                         if !partitioned.attention.isEmpty {
-                            activitySectionContent(titleKey: "activity.section.attention", dotColor: Color("NolaWarning"), entries: partitioned.attention, topSpacing: 0)
+                            activitySectionContent(titleKey: "activity.section.attention", entries: partitioned.attention, topSpacing: 0)
                         }
                         if !partitioned.running.isEmpty {
-                            activitySectionContent(titleKey: "activity.section.running", dotColor: Color("AccentColor"), entries: partitioned.running, topSpacing: partitioned.attention.isEmpty ? 0 : 8)
+                            activitySectionContent(titleKey: "activity.section.running", entries: partitioned.running, topSpacing: partitioned.attention.isEmpty ? 0 : 8)
                         }
                         if !partitioned.outcomes.isEmpty {
-                            activitySectionContent(titleKey: "activity.section.outcomes", dotColor: Color("NolaSuccess"), entries: partitioned.outcomes, topSpacing: (partitioned.attention.isEmpty && partitioned.running.isEmpty) ? 0 : 8)
+                            activitySectionContent(titleKey: "activity.section.outcomes", entries: partitioned.outcomes, topSpacing: (partitioned.attention.isEmpty && partitioned.running.isEmpty) ? 0 : 8)
                         }
                         if cursor != nil && !waitingForCurrentQuery && errorForCurrentQuery == nil {
                             Button { requestReload(more: true) } label: {
@@ -413,100 +512,15 @@ struct AppleActivityView: View {
         .onDisappear { loadGeneration &+= 1; activeRequestKey = nil; busy = false; isLoadingMore = false }
     }
     @ViewBuilder
-    private func activitySectionContent(titleKey: LocalizedStringKey, dotColor: Color, entries: [AppleActivityEntry], topSpacing: CGFloat) -> some View {
-        HStack(spacing: 7) {
-            Circle().fill(dotColor).frame(width: 8, height: 8)
-            Text(titleKey).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-        }.padding(.horizontal, 2).padding(.top, topSpacing)
-        ForEach(entries) { activityCard($0) }
-    }
-    private func secondaryPillButton(_ titleKey: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(titleKey).font(.caption.weight(.medium)).foregroundStyle(neutralLabelColor)
-                .padding(.horizontal, 11).padding(.vertical, 5.5).background(neutralPillFill, in: Capsule())
-        }.buttonStyle(.plain)
-    }
-    private func activityCard(_ entry: AppleActivityEntry) -> some View {
-        let sec = entry.section
-        let isFailed = entry.status == "failed" || entry.status == "error"
-        let dotColor = isFailed ? Color("NolaDanger") : (sec == "attention" ? Color("NolaWarning") : (sec == "running" ? Color("AccentColor") : Color("NolaSuccess")))
-        let accentBorder: Color? = isFailed ? Color("NolaDanger") : (sec == "attention" ? Color("NolaWarning") : nil)
-        let canJump = !entry.conversation_id.isEmpty && canOpenSource(entry.conversation_id)
-        return VStack(alignment: .leading, spacing: 10) {
-            Button { if let openDetail { openDetail(entry) } else { selected = entry } } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(dotColor).frame(width: 7, height: 7)
-                        Text(entry.title.isEmpty ? String(localized: "chat.conversation.default_title") : entry.title)
-                            .font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
-                        Spacer(minLength: 6)
-                        Text(entry.date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                    if !entry.displaySummary.isEmpty {
-                        Text(entry.displaySummary).font(.subheadline).foregroundStyle(.secondary).lineSpacing(3).lineLimit(2)
-                            .multilineTextAlignment(.leading).padding(.leading, 15)
-                    }
-                    if entry.routingPillText != nil || entry.branch != nil || (entry.count ?? 1) > 1 {
-                        HStack(spacing: 6) {
-                            if let routing = entry.routingPillText {
-                                Text(routing).font(.caption2.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(Color("AccentColor").opacity(0.12), in: Capsule()).foregroundStyle(Color("AccentColor"))
-                            }
-                            if let count = entry.count, count > 1 {
-                                Text("×\(count)").font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(Color.primary.opacity(0.08), in: Capsule()).foregroundStyle(.secondary)
-                            }
-                            if let branch = entry.branch, !branch.isEmpty {
-                                Text(branch).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }.padding(.leading, 15)
-                    }
-                    if sec == "running" {
-                        ProgressView().progressViewStyle(.linear).tint(Color("AccentColor")).padding(.leading, 15).padding(.top, 2)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                if let actions = entry.actions, !actions.isEmpty {
-                    ForEach(actions) { action in
-                        let isPrimary = action.style == "primary", isDestructive = action.style == "destructive"
-                        if action.id == "open_conversation" ? canJump : (executeAction != nil) {
-                            Button {
-                                if action.id == "open_conversation" { openSource(entry.conversation_id) }
-                                else if action.confirm != nil { confirming = action }
-                                else { perform(action) }
-                            } label: {
-                                Text(action.label)
-                                    .font(.caption.weight(isPrimary ? .semibold : .medium))
-                                    .foregroundStyle(isPrimary ? Color("NolaOnAccent") : (isDestructive ? Color("NolaDanger") : neutralLabelColor))
-                                    .padding(.horizontal, isPrimary ? 14 : 11).padding(.vertical, isPrimary ? 7 : 5.5)
-                                    .background(isPrimary ? AnyShapeStyle(Color("AccentColor")) : AnyShapeStyle(neutralPillFill), in: Capsule())
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                } else if sec == "attention" {
-                    Button {
-                        if canJump { openSource(entry.conversation_id) }
-                        else if let openDetail { openDetail(entry) }
-                        else { selected = entry }
-                    } label: {
-                        Text(LocalizedStringKey(isFailed ? "common.retry" : "activity.reviewSource"))
-                            .font(.caption.weight(.semibold)).foregroundStyle(isFailed ? Color.white : Color("NolaOnAccent"))
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(isFailed ? (colorScheme == .dark ? Color(red: 0.84, green: 0.27, blue: 0.29) : Color("NolaDanger")) : Color("AccentColor"), in: Capsule())
-                            .contentShape(Capsule())
-                    }.buttonStyle(.plain)
-                } else if sec == "running" && canJump {
-                    secondaryPillButton("activity.action.viewProgress") { openSource(entry.conversation_id) }
-                } else if canJump {
-                    secondaryPillButton("activity.action.open") { openSource(entry.conversation_id) }
-                }
-            }
-        }
-        .padding(14).activityCardSurface(accentBorder: accentBorder, colorScheme: colorScheme)
-        .accessibilityIdentifier("activity.run.\(entry.run_id)")
+    private func activitySectionContent(titleKey: LocalizedStringKey, entries: [AppleActivityEntry], topSpacing: CGFloat) -> some View {
+        Text(titleKey).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 4).padding(.top, topSpacing).accessibilityAddTraits(.isHeader)
+        AppleActivityRows(entries: entries, canOpenSource: canOpenSource, openSource: openSource, openDetail: { entry in
+            if let openDetail { openDetail(entry) } else { selected = entry }
+        }, perform: executeAction == nil ? nil : { action in
+            if action.confirm != nil { confirming = action } else { perform(action) }
+        })
+        .activityCardSurface(colorScheme: colorScheme)
     }
     private func perform(_ action: AppleCoreAction) {
         guard let executeAction else { return }
