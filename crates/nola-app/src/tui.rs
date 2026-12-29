@@ -8,6 +8,7 @@
 //! - File/image attachments (`/attach`, `@<path>`, `/paste`), Tab completion,
 //!   command history, EN/ZH-Hans i18n, and full 35+ slash command parity.
 
+use crate::reply_order::{reply_pieces, ReplyPiece};
 use crate::json_args::JsonValueExt;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -6530,10 +6531,21 @@ fn reconstruct_session_transcript(
                 continue;
             }
             if row["role"] != "assistant" { continue; }
-            if let Some(reasoning) = row.str_non_empty(&["reasoning"]) {
-                push_entry(&mut entries, TranscriptKind::Reasoning, "reasoning", clip_restore_body(reasoning));
-            }
-            for tool in row["toolCalls"].as_array().into_iter().flatten() {
+            let error = row.str_non_empty(&["error"]);
+            let said = if error == Some(text) { "" } else { text };
+            let calls = row["toolCalls"].as_array().map(Vec::as_slice).unwrap_or_default();
+            for piece in reply_pieces(row.str_or(&["reasoning"], ""), said, calls) {
+                let tool = match piece {
+                    ReplyPiece::Reasoning(_, words) => {
+                        push_entry(&mut entries, TranscriptKind::Reasoning, "reasoning", clip_restore_body(words.trim()));
+                        continue;
+                    }
+                    ReplyPiece::Text(_, words) => {
+                        push_entry(&mut entries, TranscriptKind::Assistant, row.str_or(&["model_id"], model_label), clip_restore_body(words.trim()));
+                        continue;
+                    }
+                    ReplyPiece::Tool(call) => call,
+                };
                 let Some(name) = tool.str_non_empty(&["name"]) else { continue };
                 let args = &tool["arguments"];
                 if name == "context.compacted" {
@@ -6553,13 +6565,11 @@ fn reconstruct_session_transcript(
                 };
                 let arguments = (!args.is_null()).then(|| clip_restore_body(&PrivacyRedactor::redact_text(&args.to_string())));
                 let summary = locale.tool_summary(name, tool.str_or(&["summary"], ""));
-                let display = truncate_with_ellipsis(&PrivacyRedactor::redact_text(&summary), 800);
+                // The first line says what was done. Only a failure needs its details here.
+                let shown = if status == Some(ToolCallStatus::Completed) { summary.lines().find(|line| !line.trim().is_empty()).unwrap_or("") } else { &summary };
+                let display = truncate_with_ellipsis(&PrivacyRedactor::redact_text(shown), 800);
                 let body = format_tool_result_body(&summarize_tool_args(name, args), &display, status == Some(ToolCallStatus::Failed), "");
                 push_entry(&mut entries, TranscriptKind::Tool { status, cancelled, arguments }, name, body);
-            }
-            let error = row.str_non_empty(&["error"]);
-            if !text.trim().is_empty() && error != Some(text) {
-                push_entry(&mut entries, TranscriptKind::Assistant, row.str_or(&["model_id"], model_label), clip_restore_body(text));
             }
             if row["status"] == "cancelled" {
                 push_entry(&mut entries, TranscriptKind::System, "", locale.t("Turn cancelled.", "当前轮次已中断。").into());

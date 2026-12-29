@@ -30,6 +30,7 @@ mod automation_definition;
 mod automation_schedule;
 pub mod relay;
 pub mod remote_host_client;
+mod reply_order;
 pub mod runtime_state;
 pub mod security_policy;
 pub mod slash_commands;

@@ -12,6 +12,7 @@ use super::extract_sub_command;
 use super::projection::{latest_projection_sequence, projection_event_scope_key};
 
 use crate::context_preparation::{ephemeral, prepare, Limits};
+use crate::reply_order::{reply_pieces, ReplyPiece};
 
 type ContextResult<T> = Result<T, (&'static str, String)>;
 
@@ -577,28 +578,6 @@ pub(crate) fn context_usage_with_preloaded_state(
     val
 }
 
-/// The part of a reply's text or reasoning that no projected part holds yet.
-struct Unshown<'a> { rest: &'a str, at_utf16: usize, count: usize }
-
-impl<'a> Unshown<'a> {
-    fn new(text: &'a str) -> Self { Self { rest: text, at_utf16: 0, count: 0 } }
-
-    /// What was written before `end`, and its number. White space alone waits for the next piece.
-    fn until(&mut self, end: usize) -> Option<(usize, &'a str)> {
-        let mut at = self.at_utf16;
-        let cut = self.rest.char_indices().find(|(_, c)| {
-            if at >= end { return true; }
-            at += c.len_utf16();
-            false
-        }).map_or(self.rest.len(), |(byte, _)| byte);
-        let (piece, rest) = self.rest.split_at(cut);
-        if piece.trim().is_empty() { return None; }
-        (self.rest, self.at_utf16) = (rest, at);
-        self.count += 1;
-        Some((self.count - 1, piece))
-    }
-}
-
 /// The live journal's part names: `id:text`, `id:text:1`, `id:text:2`.
 fn numbered(message_id: &str, kind: &str, n: usize) -> String {
     if n == 0 { format!("{message_id}:{kind}") } else { format!("{message_id}:{kind}:{n}") }
@@ -836,31 +815,31 @@ fn projection_response(
                         // The same order and part names as the live journal, so a
                         // reply keeps its layout when it is committed.
                         let failed_only = failure.as_deref() == Some(content.as_str());
-                        let (mut thoughts, mut prose) = (Unshown::new(&reasoning), Unshown::new(if failed_only { "" } else { &content }));
-                        let mut said = |parts: &mut Vec<Value>, reasoning_end: usize, text_end: usize| {
-                            if let Some((n, summary)) = thoughts.until(reasoning_end) {
-                                parts.push(json!({
-                                    "kind": "reasoning", "part_id": numbered(&msg_id, "reasoning", n), "revision": 1,
-                                    "state": "completed", "title": "Thinking", "summary": summary.trim()
-                                }));
-                            }
-                            if let Some((n, markdown)) = prose.until(text_end) {
-                                parts.push(json!({
-                                    "kind": "text", "part_id": numbered(&msg_id, "text", n), "revision": 1,
-                                    "markdown": markdown, "is_final": true
-                                }));
-                            }
-                        };
-                        // Replies saved before calls had positions: all reasoning came first.
-                        if tool_calls.first().is_none_or(|call| call["reasoning_end_utf16"].is_null()) { said(&mut parts, usize::MAX, 0); }
-                        for (tidx, tc) in tool_calls.iter().enumerate() {
+                        let mut tidx = 0;
+                        for piece in reply_pieces(&reasoning, if failed_only { "" } else { &content }, &tool_calls) {
+                            let tc = match piece {
+                                ReplyPiece::Reasoning(n, summary) => {
+                                    parts.push(json!({
+                                        "kind": "reasoning", "part_id": numbered(&msg_id, "reasoning", n), "revision": 1,
+                                        "state": "completed", "title": "Thinking", "summary": summary.trim()
+                                    }));
+                                    continue;
+                                }
+                                ReplyPiece::Text(n, markdown) => {
+                                    parts.push(json!({
+                                        "kind": "text", "part_id": numbered(&msg_id, "text", n), "revision": 1,
+                                        "markdown": markdown, "is_final": true
+                                    }));
+                                    continue;
+                                }
+                                ReplyPiece::Tool(call) => call,
+                            };
+                            tidx += 1;
                             // Runtime chat history uses callId, while journal and CLI
                             // events use call_id. A reload must keep the same disclosure.
                             let call_id = tc.str_non_empty(&["call_id", "callId", "id"])
                                 .map(ToString::to_string)
-                                .unwrap_or_else(|| format!("{msg_id}:call:{}", tidx + 1));
-                            let end = |key: &str| tc[key].as_u64().unwrap_or(0) as usize;
-                            said(&mut parts, end("reasoning_end_utf16"), end("text_end_utf16"));
+                                .unwrap_or_else(|| format!("{msg_id}:call:{tidx}"));
                             let name = tc.str_any(&["name", "tool"])
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or("tool");
@@ -913,7 +892,6 @@ fn projection_response(
                                 "affected_resources": []
                             }));
                         }
-                        said(&mut parts, usize::MAX, usize::MAX);
                         if !failed_only && !parts.iter().any(|part| part["kind"] == "text") {
                             parts.push(json!({
                                 "kind": "text", "part_id": numbered(&msg_id, "text", 0), "revision": 1,
