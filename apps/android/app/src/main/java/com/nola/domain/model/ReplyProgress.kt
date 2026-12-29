@@ -12,23 +12,34 @@ import kotlinx.serialization.json.intOrNull
 data class ReplyProgress(
     val activeReasoningStartUtf16: Int?,
     val textBeforeToolsUtf16: Int,
+    val lastTextStartUtf16: Int = 0,
 ) {
     fun activeReasoning(reasoning: String): String? {
         val start = activeReasoningStartUtf16 ?: return null
         return if (reasoning.hasBoundary(start)) reasoning.substring(start).takeIf { it.isNotBlank() } else null
     }
 
+    /** The last words are the answer, also while a tool runs after them. */
     fun answerOffset(content: String): Int? {
-        val start = textBeforeToolsUtf16
-        if (start <= 0 || !content.hasBoundary(start)) return null
-        return start.takeIf {
-            (start until content.length).any { !content[it].isWhitespace() } &&
-                (0 until start).any { !content[it].isWhitespace() }
+        if (textBeforeToolsUtf16 <= 0 || !content.hasBoundary(textBeforeToolsUtf16)) return null
+        return lastTextStart(content).takeIf { start ->
+            content.hasBoundary(start) && (0 until start).any { !content[it].isWhitespace() }
         }
     }
 
-    private fun String.hasBoundary(offset: Int): Boolean = offset in indices &&
-        !(offset > 0 && this[offset - 1].isHighSurrogate() && this[offset].isLowSurrogate())
+    /** A tool has run and no words have followed it yet. */
+    fun betweenSteps(content: String): Boolean =
+        textBeforeToolsUtf16 > 0 && (textBeforeToolsUtf16 until content.length).all { content[it].isWhitespace() }
+
+    /** The boundaries once a tool starts after these words. */
+    fun atTool(content: String) = ReplyProgress(null, content.length, lastTextStart(content))
+
+    private fun lastTextStart(content: String): Int =
+        if ((textBeforeToolsUtf16 until content.length).any { !content[it].isWhitespace() }) textBeforeToolsUtf16
+        else lastTextStartUtf16
+
+    private fun String.hasBoundary(offset: Int): Boolean = offset in 0..length &&
+        !(offset in 1 until length && this[offset - 1].isHighSurrogate() && this[offset].isLowSurrogate())
 
     companion object {
         fun decode(raw: JsonElement?): ReplyProgress? {
@@ -37,7 +48,7 @@ data class ReplyProgress(
                 ?.intOrNull?.takeIf { it >= 0 }
             val active = if (obj["active_reasoning_start_utf16"] == JsonNull) null
                 else offset("active_reasoning_start_utf16") ?: return null
-            return ReplyProgress(active, offset("text_before_tools_utf16") ?: return null)
+            return ReplyProgress(active, offset("text_before_tools_utf16") ?: return null, offset("last_text_start_utf16") ?: 0)
         }
     }
 }

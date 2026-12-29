@@ -46,7 +46,7 @@ struct MacThinkingProcessRow: View {
 
     var body: some View {
         MacJournalProcessView(partIDs: traces.map { $0.externalID ?? $0.id.uuidString },
-                              summary: .init(traces: traces, answerFollows: answerFollows), delivery: delivery) { previewOnly in
+                              summary: .init(traces: traces, answerFollows: answerFollows), delivery: delivery, answered: answerFollows) { previewOnly in
             if previewOnly {
                 liveCompactPreview
             } else { history }

@@ -367,14 +367,15 @@ export interface V2GitWorktree { id: string; path: string; branch: string; head?
 export interface V2ReplyProgress {
     active_reasoning_start_utf16: number | null;
     text_before_tools_utf16: number;
+    last_text_start_utf16: number;
 }
 
 function parseReplyProgress(raw: unknown): V2ReplyProgress | undefined {
     const value = asObj(raw);
-    const start = value?.active_reasoning_start_utf16, before = value?.text_before_tools_utf16;
+    const start = value?.active_reasoning_start_utf16, before = value?.text_before_tools_utf16, last = value?.last_text_start_utf16;
     const offset = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
     if (!offset(before) || (start !== null && !offset(start))) return;
-    return { active_reasoning_start_utf16: start, text_before_tools_utf16: before };
+    return { active_reasoning_start_utf16: start, text_before_tools_utf16: before, last_text_start_utf16: offset(last) ? last : 0 };
 }
 
 export interface V2TurnObservation {

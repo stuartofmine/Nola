@@ -137,6 +137,7 @@ def reply_activity_bindings(source):
     """Emit the ordered one-fact match. Fail closed on unfamiliar Rust patterns."""
     fields = re.findall(r'pub (\w+): bool,', source.split("pub struct ReplyFacts {")[1].split("}")[0])
     body = source.split("impl ReplyFacts {")[1].split("match self {")[1].split("\n        }")[0].strip()
+    body = re.sub(r"//[^\n]*", "", body)
     # rustfmt can wrap a single struct pattern across several lines.
     body = " ".join(body.split())
     arm = re.compile(r'(?:Self \{ (\w+): (true|false), \.\. \}|_) => ReplyActivity::(\w+),')
@@ -159,14 +160,19 @@ def reply_activity_bindings(source):
         swift.append(f"        if {condition} {{ return .{name} }}" if field else f"        return .{name}")
         kotlin.append(f"        {condition or 'else'} -> ReplyActivity.{case}")
         web.append("    " + (f"if ({condition}) " if field else "") + f"return '{name}';")
-    reveal = re.search(r"pub const AUTO_REVEAL_ACTIVITY: ReplyActivity = ReplyActivity::(\w+);", source)[1]
-    tag = names[cases.index(reveal)]
-    swift += ["    }", "    static func replyDetailsOpen(activity: ReplyActivity, hasReasoning: Bool, choice: Bool?) -> Bool {",
-              f"        choice ?? (hasReasoning && activity == .{tag})", "    }"]
-    kotlin += ["    }", "    fun replyDetailsOpen(activity: ReplyActivity, hasReasoning: Boolean, choice: Boolean?): Boolean =",
-               f"        choice ?: (hasReasoning && activity == ReplyActivity.{reveal})"]
-    web += ["}", "export function replyDetailsOpen(activity: ReplyActivity, hasReasoning: boolean, choice?: boolean): boolean {",
-            f"    return choice ?? (hasReasoning && activity === '{tag}');", "}"]
+    facts = re.findall(r"pub (\w+): (bool|usize),", source.split("pub struct ReplyDetails {")[1].split("}")[0])
+    rule = re.search(r"choice\.unwrap_or\((.+)\)\n", source)[1]
+    # These operators are the same in every language.
+    if set(re.findall(r"[a-z]+", rule)) != {name for name, _ in facts} or re.search(r"[^\w\s!&|()>]", rule):
+        raise SystemExit("Unsupported Core ReplyDetails rule")
+    typed = lambda kinds: ", ".join(f"{name}: {kinds[kind]}" for name, kind in facts)
+    swift += ["    }", f"    static func replyDetailsOpen({typed({'bool': 'Bool', 'usize': 'Int'})}, choice: Bool?) -> Bool {{",
+              f"        choice ?? ({rule})", "    }"]
+    kotlin += ["    }", f"    fun replyDetailsOpen({typed({'bool': 'Boolean', 'usize': 'Int'})}, choice: Boolean?): Boolean =",
+               f"        choice ?: ({rule})"]
+    names = ", ".join(name for name, _ in facts)
+    web += ["}", f"export function replyDetailsOpen({{ {names} }}: {{", "    " + " ".join(f"{name}: {'boolean' if kind == 'bool' else 'number'};" for name, kind in facts),
+            "}, choice?: boolean): boolean {", f"    return choice ?? ({rule});", "}"]
     return ("\n".join(lines) for lines in (swift, kotlin, web))
 
 

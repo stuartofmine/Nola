@@ -12,17 +12,6 @@ nonisolated struct AppleMessagePartFlowSegment<Part>: Identifiable {
 }
 
 nonisolated enum AppleMessagePartFlow {
-    /// A single call already has a live heading. Only preview a drawer when
-    /// there's additional content, and keep a user's decision across updates.
-    static func detailsOpen(
-        activity: CorePresentationPolicy.ReplyActivity, choice: Bool?,
-        beforeAnswer: Bool, hasReasoning: Bool, multipleTools: Bool
-    ) -> Bool {
-        if let choice { return choice }
-        if beforeAnswer && (hasReasoning || multipleTools) { return true }
-        return CorePresentationPolicy.replyDetailsOpen(activity: activity, hasReasoning: hasReasoning, choice: nil)
-    }
-
     /// Resolve message-owned Part choices after a segment regroup. An explicit
     /// collapse wins; native transient state never becomes a Core Run fact.
     static func expansionChoice<Choices: Sequence>(_ choices: Choices) -> Bool? where Choices.Element == Bool {
@@ -44,8 +33,13 @@ nonisolated enum AppleMessagePartFlow {
         return false
     }
 
-    /// Only text before a tool with a subsequent visible answer is progress.
-    /// If the last tool has no answer, leave every text part visible.
+    /// Words of the reply are on screen, also from before the current step.
+    static func hasWords<Part>(_ parts: [Part], kind: (Part) -> AppleMessagePartFlowKind?) -> Bool {
+        parts.contains { kind($0) == .content }
+    }
+
+    /// The last words are the answer, also while a tool runs after them. Text
+    /// before an earlier tool is progress.
     static func progressIDs<Part>(in parts: [Part], id: (Part) -> String,
                                   kind: (Part) -> AppleMessagePartFlowKind?) -> Set<String> {
         var ids = Set<String>()
@@ -53,9 +47,7 @@ nonisolated enum AppleMessagePartFlow {
         var beforeTool = false
         for part in parts.reversed() {
             switch kind(part) {
-            case .tool:
-                guard hasAnswer else { return [] }
-                beforeTool = true
+            case .tool: beforeTool = hasAnswer
             case .content:
                 if beforeTool { ids.insert(id(part)) } else { hasAnswer = true }
             default: continue

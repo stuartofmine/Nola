@@ -4341,7 +4341,7 @@ fun MessageBubble(
     }
     val messageState = message.meta?.get(com.nola.domain.projection.CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY)
     val presentation = remember(message.role, message.canonicalParts, message.historicalParts, message.text,
-        message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY), messageState, message.replyProgress?.textBeforeToolsUtf16, isStreaming) {
+        message.meta?.get(MESSAGE_DISPLAY_TEXT_META_KEY), messageState, message.replyProgress, isStreaming) {
         messagePresentation(message, isStreaming)
     }
     val visibleText = presentation.answer
@@ -4373,11 +4373,6 @@ fun MessageBubble(
     ) {
         val replyAttribution = if (!isUser) message.replyAttribution?.takeUnless { it.isNola } else null
         val showsHeaderActivity = !isUser && isStreaming && !readOnlyHistory
-        val hasProcessBelow = showsHeaderActivity && visibleText.isBlank() && (
-            thinking.isNotBlank() ||
-                visibleHostToolEvents.isNotEmpty() ||
-                message.canonicalParts.any { it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Reasoning }
-            )
         if (readOnlyHistory && historyAuthor != null) {
             Text(historyAuthor, Modifier.testTag("chat.history.author.${message.id}").padding(bottom = 4.dp),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4390,10 +4385,7 @@ fun MessageBubble(
                     botAvatarImage = botAvatarImage,
                 )
                 if (showsHeaderActivity) {
-                    AndroidAssistantHeaderActivityBadge(
-                        hasResponseText = visibleText.isNotBlank(),
-                        compactDotOnly = hasProcessBelow,
-                    )
+                    ReplyLiveDot(responding = visibleText.isNotBlank())
                 }
             }
         } else if (!isUser && assistantContainerColor == null) {
@@ -4420,10 +4412,7 @@ fun MessageBubble(
                     Text("Nola", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (showsHeaderActivity) {
-                    AndroidAssistantHeaderActivityBadge(
-                        hasResponseText = visibleText.isNotBlank(),
-                        compactDotOnly = hasProcessBelow,
-                    )
+                    ReplyLiveDot(responding = visibleText.isNotBlank())
                 }
             }
         }
@@ -4502,7 +4491,8 @@ fun MessageBubble(
                     CanonicalActivityCards(
                         parts = activity?.parts.orEmpty(), isLive = isStreaming,
                         choices = activityChoices, onChoicesChanged = { activityChoices = it }, onReadText = onReadText,
-                        thinkingEnabled = thinkingEnabled, hasStreamingText = activity?.hasAnswer ?: started, interaction = toolInteraction,
+                        thinkingEnabled = thinkingEnabled, hasStreamingText = activity?.hasAnswer ?: (started && progress?.betweenSteps(message.text) != true),
+                        answered = started, interaction = toolInteraction,
                         hostEvents = visibleHostToolEvents, fallbackThinking = thinking, thinkingFinished = thinkingFinished,
                         replyProgress = progress, hostPreamble = presentation.preamble,
                         retryingModel = isRetryingModel, compacting = isCompactingContext, allowWaiting = taskHandles.isEmpty(),

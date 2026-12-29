@@ -26,13 +26,23 @@ pub enum ReplyActivity {
     Waiting,
 }
 
-/// Only live public reasoning follows the stream automatically. A reader's
-/// explicit choice lasts for the message, including the final handoff.
-pub const AUTO_REVEAL_ACTIVITY: ReplyActivity = ReplyActivity::Thinking;
+/// Whether the steps of a reply are open below their title. They open on their
+/// own until the first words arrive. Later steps only change the title, so the
+/// words that someone is reading stay in place. A single call has its title
+/// already. A reader's explicit choice lasts for the message.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReplyDetails {
+    pub live: bool,
+    /// Words of the reply are on screen, also from before the current step.
+    pub answered: bool,
+    pub reasoning: bool,
+    pub calls: usize,
+}
 
-impl ReplyActivity {
-    pub fn details_open(self, has_reasoning: bool, choice: Option<bool>) -> bool {
-        choice.unwrap_or(has_reasoning && self == AUTO_REVEAL_ACTIVITY)
+impl ReplyDetails {
+    pub fn open(self, choice: Option<bool>) -> bool {
+        let Self { live, answered, reasoning, calls } = self;
+        choice.unwrap_or(live && !answered && (reasoning || calls > 1))
     }
 }
 
@@ -46,7 +56,8 @@ impl ReplyFacts {
             } => ReplyActivity::Executing,
             Self { answer: true, .. } => ReplyActivity::Answer,
             Self { thinking: true, .. } => ReplyActivity::Thinking,
-            Self { history: true, .. } => ReplyActivity::Settled,
+            // Between two steps the model decides what to do next.
+            Self { history: true, .. } => ReplyActivity::Thinking,
             _ => ReplyActivity::Waiting,
         }
     }

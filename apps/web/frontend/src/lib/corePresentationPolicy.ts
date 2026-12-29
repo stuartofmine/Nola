@@ -9,11 +9,13 @@ export function replyActivity({ live, input, executing, answer, thinking, histor
     if (executing) return 'executing';
     if (answer) return 'answer';
     if (thinking) return 'thinking';
-    if (history) return 'settled';
+    if (history) return 'thinking';
     return 'waiting';
 }
-export function replyDetailsOpen(activity: ReplyActivity, hasReasoning: boolean, choice?: boolean): boolean {
-    return choice ?? (hasReasoning && activity === 'thinking');
+export function replyDetailsOpen({ live, answered, reasoning, calls }: {
+    live: boolean; answered: boolean; reasoning: boolean; calls: number;
+}, choice?: boolean): boolean {
+    return choice ?? (live && !answered && (reasoning || calls > 1));
 }
 // Manual model IDs use the same defaults as Core's discovery catalog.
 const reasoningIDs = ["o1", "o3", "o4"];

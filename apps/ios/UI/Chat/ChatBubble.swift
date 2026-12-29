@@ -145,15 +145,10 @@ struct ChatBubble: View {
                     awaitingInteraction: hasPendingUserQuestion || awaitingApproval
                 )
                 let showsHeaderActivity = livePresentation.active && !hasPendingUserQuestion && !awaitingApproval
-                let hasProcessBelow = !livePresentation.hasStartedText
-                    && livePresentation.segments.contains(where: { $0.kind == .process })
-                    && (livePresentation.activeReasoning != nil
-                        || !message.hostToolEvents.isEmpty
-                        || message.canonicalParts.contains {
-                            if case .tool = $0 { return true }
-                            if case .reasoning = $0 { return true }
-                            return false
-                        })
+                // From the first step or word on, the reply itself says what is happening.
+                let hasStarted = livePresentation.hasStartedText || livePresentation.hasThoughts
+                    || !message.hostToolEvents.isEmpty
+                    || message.canonicalParts.contains { if case .tool = $0 { true } else { false } }
                 AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 8) {
@@ -165,7 +160,7 @@ struct ChatBubble: View {
                             if showsHeaderActivity {
                                 IOSAssistantHeaderActivityBadge(
                                     hasResponseText: livePresentation.hasStartedText,
-                                    compactDotOnly: hasProcessBelow
+                                    compactDotOnly: hasStarted
                                 )
                             }
                             Spacer(minLength: 0)
@@ -783,15 +778,11 @@ struct ChatBubble: View {
         let choice = processChoice.flatMap { $0.owner == owner ? $0 : nil }
         let preview = choice?.preview ?? true
         let activity = presentation.activity
-        let hasReasoning = presentation.activeReasoning != nil
-        let multipleTools = message.hostToolEvents.count > 1 || parts.lazy.filter {
-            if case .tool = $0 { return true }
-            return false
-        }.dropFirst().first != nil
+        let calls = max(message.hostToolEvents.count, parts.filter { if case .tool = $0 { true } else { false } }.count)
         let expanded = Binding<Bool>(get: {
-            AppleMessagePartFlow.detailsOpen(
-                activity: activity, choice: choice?.open, beforeAnswer: presentation.active && !presentation.hasStartedText,
-                hasReasoning: hasReasoning, multipleTools: multipleTools
+            CorePresentationPolicy.replyDetailsOpen(
+                live: presentation.active, answered: presentation.hasStartedText,
+                reasoning: presentation.hasThoughts, calls: calls, choice: choice?.open
             )
         }, set: { open in
             processChoice = (owner, open, !open && preview)

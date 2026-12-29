@@ -182,7 +182,8 @@ fun ThinkingBlock(thinking: String, finished: Boolean, modifier: Modifier = Modi
     )
     val label = if (phase == CorePresentationPolicy.ReplyActivity.Waiting) pendingReplyLabel()
         else reasoningReplyLabel(phase != CorePresentationPolicy.ReplyActivity.Thinking)
-    val expanded = CorePresentationPolicy.replyDetailsOpen(phase, expandable, choice)
+    val expanded = CorePresentationPolicy.replyDetailsOpen(
+        live = !finished, answered = false, reasoning = expandable, calls = 0, choice = choice)
     Column(modifier.fillMaxWidth().testTag("assistant.reasoning.block")
         .semantics { this[ThinkingBodyVisibleCharactersKey] = if (expanded) thinking.length else 0 }) {
         ReplyActivityLine(label, expanded = expanded, onToggle = if (!expandable) null else {

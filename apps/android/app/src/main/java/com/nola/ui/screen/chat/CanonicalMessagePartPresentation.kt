@@ -63,15 +63,16 @@ internal fun canonicalMessageBlocks(
 ): List<CanonicalMessageBlock> = buildList {
     // Keep a single disclosure at the first activity. The relative order of the
     // prose, attachments, sources and UI surfaces, and of the activities, is unchanged.
-    val lastTool = if (foldProgress) parts.indexOfLast {
-        it is ConversationProjectionV1.Part.Tool && !it.isCompactionStatus()
-    } else -1
-    val foldEarlier = lastTool > 0 && parts.subList(lastTool + 1, parts.size).any {
+    // The last words are the answer, also while a tool runs after them.
+    val answer = if (foldProgress) parts.indexOfLast {
         it is ConversationProjectionV1.Part.Text && it.disclosedMarkdown.isNotBlank()
+    } else -1
+    val lastTool = parts.subList(0, answer.coerceAtLeast(0)).indexOfLast {
+        it is ConversationProjectionV1.Part.Tool && !it.isCompactionStatus()
     }
     fun isActivity(index: Int, part: ConversationProjectionV1.Part): Boolean =
         part is ConversationProjectionV1.Part.Reasoning || part is ConversationProjectionV1.Part.Tool ||
-            (foldEarlier && index < lastTool && part is ConversationProjectionV1.Part.Text && part.disclosedMarkdown.isNotBlank())
+            (index < lastTool && part is ConversationProjectionV1.Part.Text && part.disclosedMarkdown.isNotBlank())
     val activity = parts.filterIndexed(::isActivity)
     // A text part is sealed before a new reasoning step, so isFinal alone
     // cannot distinguish an earlier preamble from the current answer.

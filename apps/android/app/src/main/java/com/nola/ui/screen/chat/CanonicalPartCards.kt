@@ -69,6 +69,7 @@ internal fun CanonicalActivityCards(
     onReadText: (CanonicalPartTextSnapshot) -> Unit,
     thinkingEnabled: Boolean = true,
     hasStreamingText: Boolean = false,
+    answered: Boolean = hasStreamingText,
     interaction: ConversationProjectionV1.ActivityState? = null,
     hostEvents: List<HostAgentToolEvent> = emptyList(),
     fallbackThinking: String = "",
@@ -127,8 +128,10 @@ internal fun CanonicalActivityCards(
         thinking = thinking,
         history = canExpand || !allowWaiting || visible.isNotEmpty() || hostEvents.isNotEmpty(),
     )
-    val isLivePreAnswerPhase = isLive && !hasStreamingText && (hasReasoning || tools.isNotEmpty() || calls.isNotEmpty())
-    val expanded = choices.choice ?: (isLivePreAnswerPhase || CorePresentationPolicy.replyDetailsOpen(phase, latestSummary != null, null))
+    val expanded = CorePresentationPolicy.replyDetailsOpen(
+        live = isLive, answered = answered,
+        reasoning = fallback != null || visible.any { it is ConversationProjectionV1.Part.Reasoning && !it.summary.isNullOrBlank() },
+        calls = if (tools.isNotEmpty()) tools.size else calls.size, choice = choices.choice)
     val label = when (phase) {
         ReplyActivity.Waiting -> if (allowWaiting) pendingReplyLabel() else return
         ReplyActivity.Thinking -> reasoningReplyLabel(finished = false)
@@ -204,13 +207,12 @@ internal fun CanonicalActivityCards(
                             }
                         }
                     }
-                    // The answer frame clears the live offset. Retain only the
-                    // outgoing offset while closing, never a copy of its text.
-                    var exiting by remember { mutableStateOf(replyProgress) }
-                    if (expanded) SideEffect { exiting = replyProgress }
-                    val paragraph = if (expanded || reasoning != null || exiting == null) latestSummary
-                        else exiting?.activeReasoning(fallback.orEmpty())
-                    if (paragraph != null && (phase == ReplyActivity.Thinking || (tools.isEmpty() && calls.isEmpty()))) key(reasoning?.partId) {
+                    // The latest thoughts stay while the tool they led to runs and
+                    // while the panel closes. Keep their offset, not their text.
+                    var last by remember { mutableStateOf(replyProgress) }
+                    if (replyProgress?.activeReasoningStartUtf16 != null) SideEffect { last = replyProgress }
+                    val paragraph = latestSummary ?: last?.activeReasoning(fallback.orEmpty())
+                    if (paragraph != null) key(reasoning?.partId) {
                         ReasoningDetail(paragraph, finished = false, preview = true)
                     }
                     return@details
@@ -950,11 +952,9 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
     }
 }
 
+/** Shows that the reply is still being written. The line below it says what is happening. */
 @Composable
-internal fun AndroidAssistantHeaderActivityBadge(
-    hasResponseText: Boolean,
-    compactDotOnly: Boolean = false,
-) {
+internal fun ReplyLiveDot(responding: Boolean) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "assistantHeaderPulse")
     val pulse by transition.animateFloat(
         initialValue = 0.55f,
@@ -965,46 +965,10 @@ internal fun AndroidAssistantHeaderActivityBadge(
         ),
         label = "dotAlpha",
     )
-    val labelText = stringResource(if (hasResponseText) R.string.settings_generating else R.string.chat_thinking)
-    if (compactDotOnly) {
-        Box(
-            Modifier
-                .size(12.dp)
-                .testTag("chat.assistant.processing")
-                .semantics { contentDescription = labelText },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = pulse))
-            )
-        }
-    } else {
-        Row(
-            Modifier
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-                .testTag("chat.assistant.processing"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = pulse))
-            )
-            Text(
-                labelText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    val label = stringResource(if (responding) R.string.settings_generating else R.string.chat_thinking)
+    Box(Modifier.size(12.dp).testTag("chat.assistant.processing").semantics { contentDescription = label },
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = pulse)))
     }
 }
 

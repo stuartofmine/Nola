@@ -2131,7 +2131,8 @@
             ?? (seededTarget?.toolCalls?.length ? seededLiveText.length : 0);
         let committedReasoningLen = seededTarget?.replyProgress?.active_reasoning_start_utf16
             ?? (seededTarget?.toolCalls?.length ? seededLiveReasoning.length : 0);
-        const progress = (start: number | null) => ({ active_reasoning_start_utf16: start, text_before_tools_utf16: committedTextLen });
+        let lastTextStart = seededTarget?.replyProgress?.last_text_start_utf16 ?? 0;
+        const progress = (start: number | null) => ({ active_reasoning_start_utf16: start, text_before_tools_utf16: committedTextLen, last_text_start_utf16: lastTextStart });
         let needsTextBreakAfterTool = false;
         const frames = createAdaptiveStreamPacer((textChunk, reasoningChunk) => {
             if (serial !== generation || (!textChunk && !reasoningChunk)) return;
@@ -2173,6 +2174,7 @@
         };
         const syncCommittedLens = () => {
             const t = resolveTarget();
+            if (t?.content.slice(committedTextLen).trim()) lastTextStart = committedTextLen;
             committedTextLen = t?.content.length ?? committedTextLen;
             committedReasoningLen = (t?.reasoning ?? '').length;
         };
@@ -2284,6 +2286,7 @@
                 if (reasoning !== undefined) seededLiveReasoning = reasoning;
                 if (replyProgress) {
                     committedTextLen = replyProgress.text_before_tools_utf16;
+                    lastTextStart = replyProgress.last_text_start_utf16;
                     committedReasoningLen = replyProgress.active_reasoning_start_utf16 ?? (toolCalls?.length ? seededLiveReasoning.length : 0);
                 }
             },

@@ -11,6 +11,17 @@
         };
     }
 
+    // A short new thought does not pull up what is below the preview.
+    function holdHeight(node: HTMLElement) {
+        let width = 0, height = 0;
+        const observer = new ResizeObserver(() => {
+            if (node.offsetWidth !== width) { width = node.offsetWidth; height = 0; node.style.minHeight = ''; }
+            if (node.offsetHeight > height) node.style.minHeight = `${height = node.offsetHeight}px`;
+        });
+        observer.observe(node);
+        return { destroy: () => observer.disconnect() };
+    }
+
     function textBoundary(text: string, at: number) {
         return at >= 0 && at <= text.length && !(at > 0 && at < text.length
             && text.charCodeAt(at - 1) >= 0xd800 && text.charCodeAt(at - 1) <= 0xdbff
@@ -83,13 +94,14 @@
     $effect(() => { if (msg.uiSurfaces?.length && !SurfaceComponentRef) void loadSurfaceComponent().then(c => (SurfaceComponentRef = c)); });
     const hasBody = $derived(Boolean(msg.content?.trim()));
     const showBody = $derived(hasBody && shouldShowMessageBody(msg));
-    // Fold only when Core identified a boundary and both sides have text.
+    // The last words are the answer, also while a tool runs after them. What
+    // was said before earlier tools belongs to the process.
     // Incomplete turns keep every visible fragment in the main reply.
     const beforeTools = $derived.by(() => {
-        const end = msg.replyProgress?.text_before_tools_utf16;
-        if (msg.role !== 'assistant' || !end || msg.outcome || !showBody
-            || !textBoundary(msg.content, end) || !msg.content.slice(end).trim()) return '';
-        const prefix = msg.content.slice(0, end);
+        const progress = msg.replyProgress, tools = progress?.text_before_tools_utf16;
+        if (msg.role !== 'assistant' || !tools || msg.outcome || !showBody || !textBoundary(msg.content, tools)) return '';
+        const end = msg.content.slice(tools).trim() ? tools : progress.last_text_start_utf16;
+        const prefix = textBoundary(msg.content, end) ? msg.content.slice(0, end) : '';
         return prefix.trim() ? prefix : '';
     });
     const answerText = $derived(beforeTools ? msg.content.slice(beforeTools.length).replace(/^[\r\n]+/, '') : msg.content);
@@ -119,26 +131,28 @@
         return start !== null && textBoundary(msg.reasoning, start) ? msg.reasoning.slice(start) : '';
     });
     const hasLiveReasoning = $derived(Boolean(liveReasoning.trim()));
+    const live = $derived(isStreamingMessage && !msg.outcome);
+    // Words from before the last tool are still shown, but nothing is being said.
+    const betweenSteps = $derived(toolCalls.length > 0 && !!msg.replyProgress
+        && !msg.content.slice(msg.replyProgress.text_before_tools_utf16).trim());
     const activity = $derived(replyActivity({
-        live: isStreamingMessage && !msg.outcome,
+        live,
         input: !!interactionLabel,
         executing: running.length > 0,
-        answer: hasReply && !hasLiveReasoning,
+        answer: hasReply && !hasLiveReasoning && !betweenSteps,
         thinking: hasLiveReasoning || !!backendStage,
         history: hasProcess,
     }));
     const isProcessLive = $derived(activity !== 'settled' && activity !== 'answer');
-    const isLivePreAnswerReasoning = $derived(isProcessLive && !showBody && hasReasoning && !cancelled);
-    const reasoningOpen = $derived(
-        hasProcess && (reasoningChoice ?? (isLivePreAnswerReasoning || replyDetailsOpen(activity, hasLiveReasoning, undefined)))
-    );
+    const reasoningOpen = $derived(hasProcess && replyDetailsOpen(
+        { live, answered: hasReply, reasoning: hasReasoning, calls: toolCalls.length }, reasoningChoice));
     type ProcessStep = { key: string; text?: string; reasoning?: string; calls?: V2ToolCall[]; last?: boolean };
     // Thoughts, words and tools in the order in which they happened. Core notes
     // where each call stood; older replies without it keep one block of each.
     const steps = $derived.by((): ProcessStep[] => {
         const reasoning = msg.reasoning ?? '', ordered: ProcessStep[] = [];
         const placed = records.every((call, i) => call.reasoningEnd !== undefined && call.textEnd !== undefined
-            && textBoundary(reasoning, call.reasoningEnd) && (!beforeTools || textBoundary(beforeTools, call.textEnd))
+            && textBoundary(reasoning, call.reasoningEnd) && textBoundary(beforeTools, Math.min(call.textEnd, beforeTools.length))
             && call.reasoningEnd >= (records[i - 1]?.reasoningEnd ?? 0) && call.textEnd >= (records[i - 1]?.textEnd ?? 0));
         if (!placed) {
             if (beforeTools) ordered.push({ key: 'text', text: beforeTools });
@@ -162,6 +176,8 @@
         advance(records.length, reasoning.length, beforeTools.length, true);
         return ordered;
     });
+    // The latest thoughts stay in the preview while the tool they led to runs.
+    const latestThoughts = $derived(isStreamingMessage && !reasoningChoice ? steps.filter(step => step.reasoning).at(-1) : undefined);
     const anchor = $derived(running.at(-1));
     // Keep one row in place. Only the transient caption waits for a sustained call.
     const captionTarget = $derived(isProcessLive ? anchor?.callId : undefined);
@@ -184,16 +200,9 @@
     const currentCall = $derived(isProcessLive && (interactionLabel || captionId === anchor?.callId) ? anchor : undefined);
     const singleCall = $derived(toolCalls.length === 1 ? toolCalls[0] : undefined);
     const allCommands = $derived(completed.length > 0 && completed.every(tc => !!toolCommand(tc) || classifyToolCallStage(tc) === 'command'));
-    // Hold the preceding receipt during the brief debounce of a new call.
-    const showResult = $derived(!isProcessLive || (activity === 'executing' && !currentCall && completed.length > 0));
-    const preparing = $derived(!compacted && (activity === 'waiting' || (activity === 'executing' && !showResult && !currentCall)));
+    const showResult = $derived(!isProcessLive);
+    const preparing = $derived(!compacted && activity === 'waiting');
     const showsHeaderActivity = $derived(msg.role === 'assistant' && isStreamingMessage && !msg.outcome && activity !== 'input');
-    const headerActivityCompactDot = $derived(showsHeaderActivity && isProcessLive && !preparing && !showBody);
-    const headerActivityTitle = $derived(
-        showBody
-            ? t($locale, 'chatPage.working')
-            : t($locale, 'chatPage.thinkingLive')
-    );
     const activityTitle = $derived.by(() => {
         if (activity === 'input') return interactionLabel;
         if (cancelled && !stoppedAfterWork) return t($locale, 'chatPage.toolCancelled');
@@ -219,10 +228,11 @@
         if (activity === 'thinking' && hasLiveReasoning) return t($locale, 'chatPage.thinkingLive');
         if (compacted && !anchor) return t($locale, 'chatPage.execStageDone_compacting');
         if (backendStage && backendStage !== 'analyzing') return t($locale, `chatPage.execStageLive_${backendStage}`);
-        if (activity === 'thinking') return t($locale, 'chatPage.thinkingLive');
+        // A brief call does not replace the title.
+        if (activity === 'thinking' || activity === 'executing') return t($locale, 'chatPage.thinkingLive');
         return t($locale, hasReply ? 'chatPage.working' : 'chatPage.preparingReply');
     });
-    const activeInk = $derived(activity === 'thinking' || (activity === 'executing' && !!currentCall));
+    const activeInk = $derived(activity === 'thinking' || activity === 'executing');
     const activityDetail = $derived.by(() => {
         if (currentCall) return formatToolInlinePreview(currentCall);
         if (compacted && isProcessLive && !anchor && !interactionLabel) {
@@ -233,6 +243,9 @@
                     before: before.toLocaleString($locale), after: after.toLocaleString($locale),
                 });
             }
+        }
+        if (activity === 'thinking' || activity === 'executing') {
+            return completed.length ? t($locale, 'chatPage.stepsDone', { count: completed.length }) : '';
         }
         if (!showResult || cancelled) return '';
         if (singleCall) return formatToolInlinePreview(singleCall);
@@ -304,14 +317,7 @@
                 <div class="attribution-header attribution-hybrid">{@render expertPill()}{#if attribution.backend_name || attribution.backend_id}<span class="attribution-via-pill">{t($locale, 'chatInspector.attributionViaBackend', { backend: attribution.backend_name ?? attribution.backend_id ?? '' })}</span>{/if}{#if attribution.model_id}<code class="attribution-model-mono">{attribution.model_id}</code>{/if}</div>
             {:else}{@render nolaRoleMark()}{/if}
             {#if showsHeaderActivity}
-                {#if headerActivityCompactDot}
-                    <span class="assistant-header-dot" aria-hidden="true"></span>
-                {:else}
-                    <span class="assistant-header-badge" role="status" aria-live="polite">
-                        <span class="assistant-header-dot" aria-hidden="true"></span>
-                        <span class="assistant-header-text">{headerActivityTitle}</span>
-                    </span>
-                {/if}
+                <span class="assistant-header-dot" aria-hidden="true"></span>
             {/if}
         </div></div>
     {/if}
@@ -384,20 +390,22 @@
                                             {@render thoughts(step.reasoning, !!step.last && activity === 'thinking')}
                                         {/if}
                                     {/each}
-                                {:else if toolCalls.length > 0 && isProcessLive && !showBody}
-                                    <div class="live-tool-rows">
-                                        {#each toolCalls.slice(-6) as tc (tc.callId)}
-                                            <div class="live-tool-row" data-status={tc.status}>
-                                                <span class="live-tool-status" aria-hidden="true"></span>
-                                                <span class="live-tool-name">{localizedToolName($locale, tc.name)}</span>
-                                                {#if formatToolInlinePreview(tc)}
-                                                    <span class="live-tool-target">{formatToolInlinePreview(tc)}</span>
-                                                {/if}
-                                            </div>
-                                        {/each}
-                                    </div>
-                                {/if}
-                                {#if !reasoningChoice && liveReasoning}{@render thoughts(liveReasoning, activity === 'thinking')}{/if}
+                                {:else}<div class="process-preview" use:holdHeight>
+                                    {#if toolCalls.length > 0}
+                                        <div class="live-tool-rows">
+                                            {#each toolCalls.slice(-6) as tc (tc.callId)}
+                                                <div class="live-tool-row" data-status={tc.status}>
+                                                    <span class="live-tool-status" aria-hidden="true"></span>
+                                                    <span class="live-tool-name">{localizedToolName($locale, tc.name)}</span>
+                                                    {#if formatToolInlinePreview(tc)}
+                                                        <span class="live-tool-target">{formatToolInlinePreview(tc)}</span>
+                                                    {/if}
+                                                </div>
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                    {#if latestThoughts?.reasoning}{#key latestThoughts.key}{@render thoughts(latestThoughts.reasoning, hasLiveReasoning && activity === 'thinking')}{/key}{/if}
+                                </div>{/if}
                             </div>
                         </div>
                     </div>
@@ -478,9 +486,7 @@
     .attribution-model { font-size: var(--text-caption); font-weight: 500; color: var(--muted); }
     .attribution-model-mono { font-family: var(--font-code); font-size: var(--text-micro); font-weight: 500; color: var(--muted); padding: 2px 7px; border-radius: 999px; background: var(--composer-pill-bg); border: 1px solid var(--hairline); }
     .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; } .message-role { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--text-caption); font-weight: 600; color: var(--muted); }
-    .assistant-header-badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent, var(--info)) 10%, transparent); color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1; }
     .assistant-header-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent, var(--info)); flex: none; animation: reply-pulse 1.56s ease-in-out infinite; }
-    .assistant-header-text { white-space: nowrap; }
     .live-tool-rows { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px 4px; padding-left: 10px; border-left: 2px solid var(--hairline); }
     .live-tool-row { display: flex; align-items: center; gap: 6px; min-height: 20px; font-size: var(--text-caption); color: var(--muted); }
     .live-tool-row[data-status='running'] { color: var(--content); font-weight: 500; }
@@ -565,7 +571,7 @@
         }
     }
     @media (forced-colors: active) { .live .process-ink { color: ButtonText; } }
-    .process-target { flex: 0 1 auto; max-width: 52%; font-size: var(--text-detail); font-weight: 400; }
+    .process-target { flex: 0 1 auto; max-width: 52%; color: var(--muted); font-size: var(--text-detail); font-weight: 400; }
     .process-target.command { font-family: var(--font-code, monospace); }
     .process-meta { flex: none; white-space: nowrap; font-size: var(--text-detail); font-variant-numeric: tabular-nums; }
     .disclosure-chevron { color: var(--muted); flex: none; }
@@ -583,6 +589,9 @@
     }
     .reasoning-prose, .process-preface { --text-prose: 0.8125rem; --prose-leading: 1.58; --prose-weight: 400; margin: 6px 0 8px 4px; padding: 2px 6px 2px 12px; border-left: 2px solid var(--hairline); max-block-size: var(--reply-detail-limit); overflow-y: auto; font-size: 0.8125rem; line-height: 1.58; color: var(--content); }
     .reasoning-prose { color: color-mix(in srgb, var(--content) 72%, var(--canvas)); } .process-preface { margin-inline-start: 0; padding-inline-start: 2px; border: 0; max-block-size: none; }
+    .process-preview { display: flow-root; }
+    .process-preview .reasoning-prose { max-block-size: min(6.5lh, var(--reply-detail-limit)); scrollbar-width: none; }
+    .process-preview .reasoning-prose:global([data-scrolled]) { mask-image: linear-gradient(transparent, #000 1.5lh); }
     .reasoning-prose :global(p) { margin: 0 0 0.55em; } .reasoning-prose :global(p:last-child) { margin-bottom: 0; }
     .reasoning-prose :global(strong) { color: color-mix(in srgb, var(--content) 82%, var(--muted)); font-weight: 600; }
     .ui-surfaces { display: flex; flex-direction: column; gap: 8px; } .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; text-wrap: pretty; }

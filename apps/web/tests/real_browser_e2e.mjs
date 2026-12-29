@@ -3640,7 +3640,8 @@ test('Real Chrome E2E for live command activity and retained history', { timeout
         await screenshot(cdp, 'activity-command-open-light');
         await ready(query(card + '[data-status=completed]'), 15000);
         if (!await cdp.evalJson('!!' + query('.permission-card'))) {
-            assert.equal(await cdp.evalJson(heading + '.textContent'), '已运行命令');
+            // The model decides what to do next, unless the reply has ended already.
+            assert.match(await cdp.evalJson(heading + '.textContent'), /^(思考中|已运行命令)$/);
         }
         assert.equal(await cdp.evalJson(query(activity) + '.ariaExpanded'), 'true');
         assert.equal(await cdp.evalJson('document.activeElement === ' + copy), true);

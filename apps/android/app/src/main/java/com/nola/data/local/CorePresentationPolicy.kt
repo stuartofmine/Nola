@@ -10,11 +10,11 @@ internal object CorePresentationPolicy {
         executing -> ReplyActivity.Executing
         answer -> ReplyActivity.Answer
         thinking -> ReplyActivity.Thinking
-        history -> ReplyActivity.Settled
+        history -> ReplyActivity.Thinking
         else -> ReplyActivity.Waiting
     }
-    fun replyDetailsOpen(activity: ReplyActivity, hasReasoning: Boolean, choice: Boolean?): Boolean =
-        choice ?: (hasReasoning && activity == ReplyActivity.Thinking)
+    fun replyDetailsOpen(live: Boolean, answered: Boolean, reasoning: Boolean, calls: Int, choice: Boolean?): Boolean =
+        choice ?: (live && !answered && (reasoning || calls > 1))
     const val autoArchiveDefault = 7
     val autoArchiveRange = 0..365
     val autoArchivePresets = listOf(0, 3, 7, 14, 30, 90)

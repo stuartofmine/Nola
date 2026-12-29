@@ -464,7 +464,6 @@ struct ChatCanonicalExecutionProcess: View {
     private var liveCompactPreview: some View {
         let recentEvents = Array(events.suffix(6))
         let summary = activeReasoning ?? latestReasoning?.summary ?? additionalReasoning
-        let showReasoning = !summary.isEmpty && (activity == .thinking || recentEvents.isEmpty)
         VStack(alignment: .leading, spacing: 6) {
             if !recentEvents.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -473,7 +472,8 @@ struct ChatCanonicalExecutionProcess: View {
                     }
                 }
             }
-            if showReasoning {
+            // The latest thoughts stay while the tool they led to runs.
+            if !summary.isEmpty {
                 reasoningText(summary, live: activity == .thinking)
             }
         }

@@ -746,6 +746,10 @@ impl ToolCallRecord {
 pub struct ReplyProgress {
     pub active_reasoning_start_utf16: Option<usize>,
     pub text_before_tools_utf16: usize,
+    /// Where the last words before the tools begin. They stay the visible
+    /// answer until the next words arrive; everything earlier is history.
+    #[serde(default)]
+    pub last_text_start_utf16: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1685,6 +1689,9 @@ impl ConversationRuntime {
                 // Checkpoint both the retry boundary and the display boundary
                 // once per tool batch. Parallel siblings do not rescan text.
                 if let Some(suffix) = turn.text.get(entry.committed_text_len..) {
+                    if !suffix.trim().is_empty() {
+                        turn.reply_progress.last_text_start_utf16 = turn.reply_progress.text_before_tools_utf16;
+                    }
                     turn.reply_progress.text_before_tools_utf16 += suffix.encode_utf16().count();
                 } else {
                     turn.reply_progress.text_before_tools_utf16 = turn.text.encode_utf16().count();
@@ -1766,7 +1773,8 @@ impl ConversationRuntime {
             // A provider may replace the complete stream on commit. Only
             // fold a preamble when the persisted content has that exact prefix.
             let reply_progress = (!cancelled && !is_err && !prefix.trim().is_empty()
-                && final_text.unwrap_or(&turn.text).strip_prefix(prefix).is_some_and(|s| !s.trim().is_empty()))
+                && final_text.unwrap_or(&turn.text).strip_prefix(prefix)
+                    .is_some_and(|s| turn.reply_progress.last_text_start_utf16 > 0 || !s.trim().is_empty()))
                 .then_some(ReplyProgress { active_reasoning_start_utf16: None, ..turn.reply_progress });
             let text = final_text.map(ToString::to_string).unwrap_or(turn.text);
             entry.phase = if is_err { ConversationPhase::Failed } else { ConversationPhase::Idle };

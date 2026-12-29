@@ -332,12 +332,13 @@ struct MacMessageView: View {
                                 }
                                 if showsHeaderActivity {
                                     let hasVisibleProse = hasAssistantResponse && !showsInitialProgress
-                                    let hasActiveProcessBelow = !hasVisibleProse
-                                        && !MacAssistantArtifactPresentationPolicy.visibleProcessTraces(uncoveredTraceItems).isEmpty
+                                    // From the first step or word on, the reply itself says what is happening.
+                                    let hasStarted = hasVisibleProse
+                                        || !MacAssistantArtifactPresentationPolicy.visibleProcessTraces(uncoveredTraceItems).isEmpty
                                     MacAssistantHeaderActivityBadge(
                                         activities: liveActivities,
                                         hasResponseText: hasVisibleProse,
-                                        compactDotOnly: hasActiveProcessBelow,
+                                        compactDotOnly: hasStarted,
                                         showsAnimatedStatusLight: showsAnimatedStatusLight
                                     )
                                 }
@@ -1207,7 +1208,8 @@ private struct MacCanonicalPartFlowView: View {
             ForEach(flow) { segment in
                 if segment.kind == .process {
                     MacJournalProcessView(partIDs: segment.parts.map(\.partID),
-                                          summary: .init(canonical: segment.parts, answerFollows: answerFollows), delivery: delivery) { previewOnly in
+                                          summary: .init(canonical: segment.parts, answerFollows: answerFollows), delivery: delivery,
+                                          answered: AppleMessagePartFlow.hasWords(renderableParts, kind: MacCanonicalPartFlow.activityKind)) { previewOnly in
                         if previewOnly {
                             let recentTools = segment.parts.filter { MacCanonicalPartFlow.activityKind($0) == .tool }.suffix(5)
                             ForEach(Array(recentTools), id: \.partID) { part in

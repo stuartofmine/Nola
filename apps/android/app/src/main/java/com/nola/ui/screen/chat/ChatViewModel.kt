@@ -6163,7 +6163,7 @@ class ChatViewModel @Inject constructor(
                     state.copy(
                         toolEvents = upsertHostToolEvent(state.toolEvents, toolEvent),
                         processingState = ProcessingState.Streaming,
-                        replyProgress = ReplyProgress(null, state.currentResponse.length),
+                        replyProgress = (state.replyProgress ?: ReplyProgress(null, 0)).atTool(state.currentResponse),
                         thinkingFinished = true,
                     )
                 }
@@ -6213,12 +6213,12 @@ class ChatViewModel @Inject constructor(
                 // Keep both strings at the same tool boundary, even off-screen.
                 val reasoningLength = executionSession.v2DeltaCoalescer.resetForRetry()
                 _uiState.update { state ->
-                    val checkpoint = state.replyProgress?.textBeforeToolsUtf16 ?: 0
+                    val checkpoint = state.replyProgress ?: ReplyProgress(null, 0)
                     state.copy(
-                        currentResponse = state.currentResponse.take(checkpoint),
+                        currentResponse = state.currentResponse.take(checkpoint.textBeforeToolsUtf16),
                         thinking = state.thinking.take(reasoningLength),
                         thinkingFinished = true,
-                        replyProgress = ReplyProgress(null, checkpoint),
+                        replyProgress = checkpoint.copy(activeReasoningStartUtf16 = null),
                     )
                 }
                 if (isDisplayed()) syncDisplayedStreamingState(_uiState.value)
@@ -7533,42 +7533,6 @@ internal class V2StreamDeltaCoalescer(
             if (streamingFlow != null) flushStreaming(scope, stateFlow, streamingFlow, isDisplayed)
             else flush(stateFlow)
         }
-    }
-
-    private fun takePacedStreamingSlice(buffer: StringBuilder): String {
-        val len = buffer.length
-        if (len <= 14) {
-            val all = buffer.toString()
-            buffer.setLength(0)
-            return all
-        }
-        val minStep = when {
-            len > 180 -> 32
-            len > 80 -> 20
-            else -> 12
-        }
-        val maxStep = when {
-            len > 180 -> 60
-            len > 80 -> 34
-            else -> 22
-        }
-        var cut = (len / 4).coerceIn(minStep, maxStep).coerceAtMost(len)
-        val searchEnd = (cut + 8).coerceAtMost(len)
-        for (i in cut until searchEnd) {
-            val ch = buffer[i]
-            if (ch == ' ' || ch == '\n' || ch == ',' || ch == '.' || ch == ';' || ch == ':' ||
-                ch == '。' || ch == '，' || ch == '、' || ch == '；' || ch == '：' || ch == '！' || ch == '？'
-            ) {
-                cut = i + 1
-                break
-            }
-        }
-        if (cut < len && Character.isHighSurrogate(buffer[cut - 1])) {
-            cut += 1
-        }
-        val slice = buffer.substring(0, cut)
-        buffer.delete(0, cut)
-        return slice
     }
 
     private fun flushStreaming(

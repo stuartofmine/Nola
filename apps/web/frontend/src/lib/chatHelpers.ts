@@ -99,6 +99,7 @@ export function stickReasoningToBottom(node: HTMLElement, value: string) {
             if (top < lastScrollTop) unpin();
             else pinned = node.scrollHeight - top - node.clientHeight <= 40;
             lastScrollTop = top;
+            node.toggleAttribute('data-scrolled', top > 0);
         }],
     ];
     for (const [ev, fn] of listeners) node.addEventListener(ev, fn, { passive: true });

@@ -194,10 +194,12 @@ nonisolated struct AppleLiveTurnUsage: Codable, Equatable, Sendable {
 nonisolated struct AppleReplyProgress: Codable, Equatable, Sendable {
     let activeReasoningStartUTF16: Int?
     let textBeforeToolsUTF16: Int
+    let lastTextStartUTF16: Int?
 
     enum CodingKeys: String, CodingKey {
         case activeReasoningStartUTF16 = "active_reasoning_start_utf16"
         case textBeforeToolsUTF16 = "text_before_tools_utf16"
+        case lastTextStartUTF16 = "last_text_start_utf16"
     }
 
     private func boundary(_ offset: Int, in text: String) -> String.Index? {
@@ -212,10 +214,17 @@ nonisolated struct AppleReplyProgress: Codable, Equatable, Sendable {
         return String(reasoning[index...])
     }
 
+    /// A tool has run and no words have followed it yet.
+    func betweenSteps(in text: String) -> Bool {
+        guard textBeforeToolsUTF16 > 0, let tools = boundary(textBeforeToolsUTF16, in: text) else { return false }
+        return !text[tools...].contains { !$0.isWhitespace }
+    }
+
+    /// The last words are the answer, also while a tool runs after them.
     func split(_ text: String) -> (progress: String, answer: String)? {
-        guard textBeforeToolsUTF16 > 0, let index = boundary(textBeforeToolsUTF16, in: text),
-              text[..<index].contains(where: { !$0.isWhitespace }),
-              text[index...].contains(where: { !$0.isWhitespace }) else { return nil }
+        guard textBeforeToolsUTF16 > 0, let tools = boundary(textBeforeToolsUTF16, in: text),
+              let index = text[tools...].contains(where: { !$0.isWhitespace }) ? tools : boundary(lastTextStartUTF16 ?? 0, in: text),
+              text[..<index].contains(where: { !$0.isWhitespace }) else { return nil }
         return (String(text[..<index]), String(text[index...]))
     }
 }

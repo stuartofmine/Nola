@@ -184,6 +184,7 @@ struct ChatAssistantPresentation {
     let active: Bool
     let activity: CorePresentationPolicy.ReplyActivity
     let activityTitle: String?
+    let hasThoughts: Bool
     var hasStartedText: Bool { firstTextID != nil || !fallbackText.isEmpty }
 
     var leadingProcessSegment: AppleMessagePartFlowSegment<Part>? {
@@ -285,8 +286,9 @@ struct ChatAssistantPresentation {
             }
         }
         activeReasoning = liveSummary
+        hasThoughts = hasReasoning || hasExtraReasoning
         let hasProcess = split != nil || !events.isEmpty || hasExtraReasoning || hasReasoning
-        let answering = hasFallbackText ? liveSummary == nil :
+        let answering = hasFallbackText ? liveSummary == nil && message.replyProgress?.betweenSteps(in: message.content) != true :
             AppleMessagePartFlow.answerFollowsActivity(visible, kind: flowKind)
         // Trace carries explicit Core phase IDs. Never classify a tool by its
         // display string or treat a finished question as an outstanding input.

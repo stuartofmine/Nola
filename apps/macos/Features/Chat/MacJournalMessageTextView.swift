@@ -725,6 +725,7 @@ nonisolated struct MacTurnActivitySummary {
     private(set) var answerFollows = false
     private(set) var reasoningActive = false
     private(set) var hasReasoning = false
+    private(set) var hasThoughts = false
     private(set) var toolCount = 0
     private var firstCapabilityID: String?
     private var hasCompaction = false
@@ -796,6 +797,7 @@ nonisolated struct MacTurnActivitySummary {
 
     private mutating func addReasoning(running: Bool, hasText: Bool) {
         hasReasoning = true
+        hasThoughts = hasThoughts || hasText
         // A newer step supersedes an earlier reasoning indicator, even when
         // an upstream provider has not separately sealed that reasoning part.
         reasoningActive = running && hasText
@@ -1304,7 +1306,8 @@ struct MacJournalMessageTextView: View {
                     if segment.kind == .process {
                         let summary = MacTurnActivitySummary(journal: segment.parts, answerFollows: answerFollows)
                         MacJournalProcessView(partIDs: segment.parts.map(\.part_id), summary: summary,
-                                              delivery: effectiveDelivery, reference: loadedReference) { previewOnly in
+                                              delivery: effectiveDelivery, reference: loadedReference,
+                                              answered: AppleMessagePartFlow.hasWords(renderable, kind: MacJournalPartFlow.activityKind)) { previewOnly in
                             if previewOnly {
                                 journalCompactLivePreview(parts: segment.parts, reference: loadedReference)
                             } else {
@@ -2261,6 +2264,7 @@ struct MacJournalProcessView<Content: View>: View {
     let summary: MacTurnActivitySummary
     let delivery: MacChatMessage.DeliveryState?
     var reference: MacJournalMessageReference? = nil
+    var answered = false
     @Environment(\.macActivityWait) private var wait
     @State private var preview: (source: MacTurnActivitySummary.JournalInput, name: String)?
     @ViewBuilder var content: (_ previewOnly: Bool) -> Content
@@ -2279,18 +2283,15 @@ struct MacJournalProcessView<Content: View>: View {
         let choices = owner?.processChoices ?? localChoices
         return AppleMessagePartFlow.expansionChoice(partIDs.lazy.compactMap { choices[$0] })
     }
-    private var isLivePreAnswerPhase: Bool {
-        delivery == .running && !summary.answerFollows && (summary.hasReasoning || summary.toolCount > 0)
-    }
     private var expanded: Bool {
-        AppleMessagePartFlow.detailsOpen(
-            activity: activity, choice: manualChoice, beforeAnswer: isLivePreAnswerPhase,
-            hasReasoning: summary.hasReasoning, multipleTools: summary.toolCount > 1
+        CorePresentationPolicy.replyDetailsOpen(
+            live: delivery == .running, answered: answered, reasoning: summary.hasThoughts,
+            calls: summary.toolCount, choice: manualChoice
         )
     }
 
     private var activity: CorePresentationPolicy.ReplyActivity { summary.activity(delivery, input: wait != nil) }
-    private var active: Bool { activity == .executing || activity == .thinking || isLivePreAnswerPhase }
+    private var active: Bool { activity == .executing || activity == .thinking }
     private var requiresAttention: Bool { activity == .input }
     private var commandInput: MacTurnActivitySummary.JournalInput? {
         active && summary.runningCount == 1 ? summary.journalInput : nil

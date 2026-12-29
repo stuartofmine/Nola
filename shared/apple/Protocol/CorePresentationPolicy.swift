@@ -8,11 +8,11 @@ nonisolated enum CorePresentationPolicy {
         if executing { return .executing }
         if answer { return .answer }
         if thinking { return .thinking }
-        if history { return .settled }
+        if history { return .thinking }
         return .waiting
     }
-    static func replyDetailsOpen(activity: ReplyActivity, hasReasoning: Bool, choice: Bool?) -> Bool {
-        choice ?? (hasReasoning && activity == .thinking)
+    static func replyDetailsOpen(live: Bool, answered: Bool, reasoning: Bool, calls: Int, choice: Bool?) -> Bool {
+        choice ?? (live && !answered && (reasoning || calls > 1))
     }
     static let autoArchiveDefault = 7
     static let autoArchiveRange = 0...365
