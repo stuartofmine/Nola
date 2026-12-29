@@ -1280,8 +1280,9 @@
         const card = interactionCard;
         interactionVisible = false;
         if (!card || !transcriptEl || typeof IntersectionObserver === 'undefined') return;
-        const observer = new IntersectionObserver(([entry]) => {
-            if (interactionCard === card) interactionVisible = entry.isIntersecting;
+        const observer = new IntersectionObserver(entries => {
+            // One call can bring several changes. The last one is how it is now.
+            if (interactionCard === card) interactionVisible = entries.at(-1)?.isIntersecting ?? false;
         }, { root: transcriptEl, rootMargin: '0px 0px -48px' });
         observer.observe(card);
         return () => observer.disconnect();
@@ -1576,12 +1577,22 @@
     let settlesUntil = 0;
     let lastObservedScrollHeight = 0;
     let lastObservedClientHeight = 0;
+    let lastObservedClientWidth = 0;
+
+    /** Whether the reader moved the view up. When the view gets another size, as with a turned
+        phone or its keyboard, the browser moves it. */
+    function readerScrolledUp(viewport: HTMLElement, top: number, scrollHeight: number, clientHeight: number) {
+        if (viewport.clientWidth !== lastObservedClientWidth || Math.abs(clientHeight - lastObservedClientHeight) > 0.5) return false;
+        const shrink = Math.max(0, lastObservedScrollHeight - scrollHeight);
+        return top < lastScrollTop - shrink - 2 && scrollHeight - clientHeight - top > 8;
+    }
 
     function recordViewportMetrics(top: number, scrollHeight: number, clientHeight: number) {
         transcriptHasMoreBelow = scrollHeight - top - clientHeight > 8;
         lastScrollTop = top;
         lastObservedScrollHeight = scrollHeight;
         lastObservedClientHeight = clientHeight;
+        lastObservedClientWidth = transcriptEl?.clientWidth ?? 0;
     }
 
     function syncViewportMetrics(viewport: HTMLElement) {
@@ -1742,8 +1753,7 @@
         } else if (isPinnedToBottom) {
             // Explicit upward user scroll (scrollbar thumb drag, PageUp/ArrowUp) must disengage
             // follow immediately even if document height grew or shrank slightly on the same frame.
-            const shrink = Math.max(0, lastObservedScrollHeight - scrollHeight);
-            if (top < lastScrollTop - shrink - 2 && distanceFromBottom > 8) {
+            if (readerScrolledUp(transcriptEl, top, scrollHeight, clientHeight)) {
                 disengageFollowForUserScroll();
             } else if (layoutChanged || now < followLockUntil) {
                 // Mirror macOS MacTranscriptScrollController: never mistake document growth/shrink
@@ -1842,8 +1852,7 @@
         const bottom = Math.max(0, scrollHeight - clientHeight);
         // A scrollbar drag can arrive before the scheduled scroll event.
         // Never write over that movement, even if another line just appeared or shrank.
-        const shrink = Math.max(0, lastObservedScrollHeight - scrollHeight);
-        if (!pendingForceScroll && scrollTop < lastScrollTop - shrink - 2 && bottom - scrollTop > 8) {
+        if (!pendingForceScroll && readerScrolledUp(viewport, scrollTop, scrollHeight, clientHeight)) {
             disengageFollowForUserScroll();
             recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
             return;
@@ -4723,7 +4732,6 @@
                 pageTitles={pluginPageTitles}
                 {ownerKey}
                 conversationId={active?.conversationId ?? null}
-                conversationActive={false}
                 canRename={!!active && !shielded}
                 onselect={handleSelectContentTab}
                 onclose={handleCloseContentTab}
@@ -4970,6 +4978,7 @@
                                     <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} interactionLabel={isStreamingMsg ? interactionLabel : ''} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningChoice={reasoningChoice(msg.id)} searchHighlighted={activeSearchMatchId === msg.id} {expertColor} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
+                                {#key active?.conversationId}
                                 {#if interactionLabel}
                                     {#key prompts[0].requestId}
                                         {@const requestId = prompts[0].requestId}
@@ -4982,6 +4991,7 @@
                                         </div>
                                     {/key}
                                 {/if}
+                                {/key}
                             </div>
                         {/if}
                     </div>
@@ -5009,11 +5019,13 @@
                         {#if !$hostDisconnected && selectedExecutionBackend === 'nola' && needsModelConfig && messages.length > 0}
                             <div class="notice" role="status"><a href="/models" onclick={e => { e.preventDefault(); openManagementTab('/models'); }}>{t($locale, 'chatSession.configureModel')}</a></div>
                         {/if}
+                        {#key active?.conversationId}
                         {#if showPlanBanner}
                             <div transition:slide={{ duration: 180 }}>
                                 <ChatPlanBanner plan={conversationPlan} busy={planBusy} ondecision={action => void handlePlanDecision(action)} />
                             </div>
                         {/if}
+                        {/key}
                         {#if queueHint && !$hostDisconnected}
                             <p class="notice queue-hint" role="status">{t($locale, queueHint)}</p>
                         {/if}
@@ -5049,6 +5061,7 @@
                         {/if}
 
                         <div class="composer-anchor">
+                            {#key active?.conversationId}
                             {#if slashCommandResult}
                                 <div class="slash-result-card" role="status" transition:fly={{ y: 6, duration: 160 }}>
                                     <div class="slash-result-head">
@@ -5071,6 +5084,7 @@
                                     <pre class="slash-result-body">{slashCommandResult.output}</pre>
                                 </div>
                             {/if}
+                            {/key}
                             {#if slashPickerOpen && filteredSlashCommands.length > 0}
                                 <div bind:this={slashPopupEl} class="slash-picker-popup" role="listbox" aria-label={t($locale, 'chatPage.slashCommands')} transition:fly={{ y: 6, duration: 150 }}>
                                     <div class="slash-picker-header">
@@ -5128,13 +5142,13 @@
                                         {/each}
                                     </div>
                                 {/if}
+                                <!-- What a conversation shows here must not close inside the next one. -->
                                 {#key active?.conversationId}
                                 {#if queuedMessages.length > 0}
                                     <ChatMessageQueue items={queuedMessages} {streaming} busy={queueBusy}
                                         steerDisabled={permissionBlocked || hydratingControls || cancelling}
                                         onSteer={steerQueuedNow} onRemove={removeQueuedItem} />
                                 {/if}
-                                {/key}
                                 {#if quotedMessage}
                                     <div class="composer-quote-bar" data-testid="composer-quote-bar" transition:slide={{ duration: 150 }}>
                                         <span class="composer-quote-accent" aria-hidden="true"></span>
@@ -5145,6 +5159,7 @@
                                         <button type="button" class="chip-remove" title={t($locale, 'chatPage.removeQuote')} aria-label={t($locale, 'chatPage.removeQuote')} onclick={clearQuotedMessage}><PrototypeIcon name="close" size={11} /></button>
                                     </div>
                                 {/if}
+                                {/key}
                                 <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading || shielded || handoff.checking} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
                                 <div class="composer-footer">
                                     <input bind:this={fileInputEl} type="file" multiple hidden onchange={handleFileSelect} />
@@ -5632,7 +5647,7 @@
     .opening-loader-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent, var(--info)); animation: nola-opening-pulse 1.1s ease-in-out infinite; }
     @keyframes nola-opening-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }
 
-    .composer-quote-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--surface-subtle, var(--canvas)); border: 1px solid var(--hairline); font-size: var(--text-caption); }
+    .composer-quote-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; margin-bottom: 6px; border-radius: 12px; background: var(--surface-subtle); font-size: var(--text-caption); }
     .composer-quote-accent { width: 3px; align-self: stretch; border-radius: 999px; background: var(--accent, var(--info)); flex: none; }
     .composer-quote-copy { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
     .composer-quote-label { font-size: var(--text-micro); font-weight: 600; color: var(--muted); }
