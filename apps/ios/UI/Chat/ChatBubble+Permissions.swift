@@ -131,6 +131,14 @@ struct HostPermissionDecisionCard: View {
                     display: HostAgentToolEvent.redactSensitiveContent
                 )
                 .accessibilityIdentifier("chat.permission.review")
+            } else if let summary = ApplePermissionSummary.lines(targetPreview, tool: request.toolName) {
+                ScrollView {
+                    Text(verbatim: summary).font(.subheadline).foregroundStyle(DesignTokens.contentColor)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220).fixedSize(horizontal: false, vertical: true)
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("chat.permission.review")
             } else if let targetPreview {
                 ApplePermissionTargetPreviewBox(
                     prefix: isHighRisk ? "!" : "→",

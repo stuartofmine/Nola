@@ -576,6 +576,9 @@ fun PermissionDialog(
         ?: message.trim().takeIf { it.isNotEmpty() && it != rawReasonText && it != localizedReason }
     val command = remember(toolName, review) { reviewedCommand(toolName, review) }
     val previewText = command?.command ?: review
+    // Core writes some reviews for people, such as the tasks for other agents. The rest is a command,
+    // a path or the tool and its arguments.
+    val prose = command == null && review?.contains('\n') == true && !review.startsWith("$toolName ")
     val guidance = if (permissionInstructions.isEmpty()) null else stringResource(R.string.permission_guidance_recorded) +
         "\n" + permissionInstructions.joinToString("\n") { it.instruction }
     val detailsBody = listOfNotNull(
@@ -652,9 +655,10 @@ fun PermissionDialog(
                     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Top) {
                         val reviewScroll = rememberScrollState()
                         LaunchedEffect(permissionIdentity) { reviewScroll.scrollTo(0) }
-                        Box(Modifier.weight(1f).heightIn(max = replyDetailLimit()).verticalScroll(reviewScroll).padding(vertical = 2.dp)) {
+                        // The heading and the choices have to stay in view with it.
+                        Box(Modifier.weight(1f).heightIn(max = replyDetailLimit() - 24.dp).verticalScroll(reviewScroll).padding(vertical = 2.dp)) {
                             SelectionContainer {
-                                Text(previewText, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                Text(previewText, style = MaterialTheme.typography.bodyMedium.let { if (prose) it else it.copy(fontFamily = FontFamily.Monospace) },
                                     color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.testTag("permission.review"))
                             }
                         }
@@ -672,17 +676,15 @@ fun PermissionDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (guidance != null) Text(guidance, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(6.dp))
-            Text("${stringResource(R.string.permission_detail_location)}: $executionLocation", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            @OptIn(ExperimentalLayoutApi::class)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${stringResource(R.string.permission_detail_location)}: $executionLocation", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = { showingDetails = true }, modifier = Modifier.testTag("permission.details.$permissionIdentity")) {
                     Text(stringResource(R.string.canonical_details))
                 }
-                if (onProvideInstruction != null) {
-                    TextButton(onClick = { editingInstruction = !editingInstruction }, enabled = !historyFull) { Text(stringResource(R.string.permission_add_instruction)) }
-                }
+            }
+            if (onProvideInstruction != null) TextButton(onClick = { editingInstruction = !editingInstruction }, enabled = !historyFull) {
+                Text(stringResource(R.string.permission_add_instruction))
             }
             if (!allowEnabled) Text(stringResource(R.string.permission_review_unavailable), style = MaterialTheme.typography.bodyMedium)
             if (onProvideInstruction != null) {
@@ -699,46 +701,63 @@ fun PermissionDialog(
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            val config = LocalConfiguration.current
-            val stackPrimaryButtons = config.screenWidthDp < 500 || config.fontScale > 1.2f
-            val hasConversationAllow = conversationAllowLabel != null && onAllowConversation != null
-            val hasAlwaysAllow = alwaysAllowLabel != null && onAllowAlways != null
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.height(4.dp))
+            PermissionActions(Modifier.testTag("permission.actions"), firstKeepsWidth = true) {
+                PermissionTactileButton(
+                    label = stringResource(R.string.common_deny), enabled = true, shape = NolaDialogTokens.optionShape,
+                    colors = nolaDestructiveButtonColors(), border = nolaDestructiveButtonBorder(), minHeight = 44.dp,
+                    modifier = Modifier.testTag("permission.deny.$permissionIdentity"), onClick = { haptics.warning(); onDeny() },
+                )
                 PermissionTactileButton(
                     label = allowLabel, enabled = allowEnabled, shape = NolaDialogTokens.buttonShape,
                     colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(allowEnabled), minHeight = 44.dp,
-                    modifier = Modifier.fillMaxWidth().testTag("permission.allow-once.$permissionIdentity"),
+                    modifier = Modifier.testTag("permission.allow-once.$permissionIdentity"),
                     onClick = { haptics.primaryAction(); onAllow() },
                 )
-                if (hasConversationAllow) {
-                    PermissionTactileButton(
+            }
+            val hasConversationAllow = conversationAllowLabel != null && onAllowConversation != null
+            val hasAlwaysAllow = alwaysAllowLabel != null && onAllowAlways != null
+            if (hasConversationAllow || hasAlwaysAllow) {
+                Spacer(Modifier.height(8.dp))
+                PermissionActions {
+                    if (hasConversationAllow) PermissionTactileButton(
                         label = conversationAllowLabel!!, enabled = allowEnabled, shape = NolaDialogTokens.optionShape,
-                        colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(), minHeight = 42.dp,
-                        modifier = Modifier.fillMaxWidth().testTag("permission.allow-conversation.$permissionIdentity"),
+                        colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(), minHeight = 44.dp,
+                        modifier = Modifier.testTag("permission.allow-conversation.$permissionIdentity"),
                         onClick = { haptics.success(); onAllowConversation!!() },
                     )
-                }
-                val renderSecondary: @Composable (Modifier) -> Unit = { btnMod ->
-                    if (hasAlwaysAllow) {
-                        PermissionTactileButton(
-                            label = alwaysAllowLabel!!, enabled = allowEnabled, shape = NolaDialogTokens.optionShape,
-                            colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(), minHeight = 42.dp,
-                            modifier = btnMod.testTag("permission.allow-always.$permissionIdentity"),
-                            onClick = { haptics.success(); onAllowAlways!!() },
-                        )
-                    }
-                    PermissionTactileButton(
-                        label = stringResource(R.string.common_deny), enabled = true, shape = NolaDialogTokens.optionShape,
-                        colors = nolaDestructiveButtonColors(), border = nolaDestructiveButtonBorder(), minHeight = 42.dp,
-                        modifier = btnMod.testTag("permission.deny.$permissionIdentity"), onClick = { haptics.warning(); onDeny() },
+                    if (hasAlwaysAllow) PermissionTactileButton(
+                        label = alwaysAllowLabel!!, enabled = allowEnabled, shape = NolaDialogTokens.optionShape,
+                        colors = nolaOptionButtonColors(), border = nolaOptionButtonBorder(), minHeight = 44.dp,
+                        modifier = Modifier.testTag("permission.allow-always.$permissionIdentity"),
+                        onClick = { haptics.success(); onAllowAlways!!() },
                     )
                 }
-                if (hasAlwaysAllow && !stackPrimaryButtons) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { renderSecondary(Modifier.weight(1f)) }
-                } else {
-                    renderSecondary(Modifier.fillMaxWidth())
-                }
+            }
+        }
+    }
+}
+
+/** One line while every label fits. Otherwise the buttons stand below each other, the last one first. */
+@Composable
+private fun PermissionActions(modifier: Modifier = Modifier, firstKeepsWidth: Boolean = false, content: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(content, modifier.fillMaxWidth()) { buttons, constraints ->
+        val gap = 8.dp.roundToPx()
+        val width = constraints.maxWidth
+        val natural = buttons.map { it.maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity) }
+        val spare = width - natural.sum() - gap * (buttons.size - 1)
+        val inLine = spare >= 0
+        val growing = if (firstKeepsWidth) 1 else 0
+        val placed = buttons.mapIndexed { index, button ->
+            val own = if (!inLine) width else natural[index] + if (index < growing) 0 else spare / (buttons.size - growing)
+            button.measure(androidx.compose.ui.unit.Constraints(minWidth = own, maxWidth = own))
+        }
+        val height = if (inLine) placed.maxOf { it.height } else placed.sumOf { it.height } + gap * (placed.size - 1)
+        layout(width, height) {
+            var at = 0
+            for (button in if (inLine) placed else placed.reversed()) {
+                if (inLine) { button.placeRelative(at, 0); at += button.width + gap }
+                else { button.placeRelative(0, at); at += button.height + gap }
             }
         }
     }

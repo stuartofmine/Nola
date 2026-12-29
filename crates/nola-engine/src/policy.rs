@@ -3715,6 +3715,12 @@ pub fn dispatched_work_text(tool_name: &str, args: &Value, full: bool) -> Option
     }
 }
 
+/// What a paired device shows for review: work for other agents in words, any other call as the
+/// tool and its arguments.
+pub fn approval_review_text(tool_name: &str, args: &Value) -> String {
+    dispatched_work_text(tool_name, args, true).unwrap_or_else(|| format!("{tool_name} {args}"))
+}
+
 /// Classify an approval request's risk level, session-grant eligibility, and primary target preview.
 pub fn classify_approval_metadata(
     tool_name: &str,

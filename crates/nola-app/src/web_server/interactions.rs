@@ -156,7 +156,7 @@ pub(super) fn pending_prompts(items: &[PendingInteractionView]) -> (bool, Value,
                 "suggested_prefix": suggested_prefix,
                 "allow_session_grant": allow_session_grant,
                 "supports_intervention": false,
-                "safe_review_text": format!("{tool_name} {arguments}"),
+                "safe_review_text": nola_engine::approval_review_text(&tool_name, &arguments),
                 "tool": tool_name,
                 "reason": reason,
                 "arguments": arguments
@@ -213,7 +213,7 @@ pub(super) fn pending_permissions_list(
                 "risk_level": risk_level, "target_preview": target_preview,
                 "suggested_prefix": suggested_prefix,
                 "allow_session_grant": allow_session_grant,
-                "supports_intervention": false, "safe_review_text": format!("{tool_name} {arguments}"),
+                "supports_intervention": false, "safe_review_text": nola_engine::approval_review_text(&tool_name, &arguments),
                 "tool": tool_name, "tool_name": tool_name,
                 "reason": reason, "match": target_key,
                 "arguments": arguments, "args": arguments

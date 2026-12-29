@@ -149,9 +149,9 @@ struct ApplePermissionCommandReview: View {
 
 enum ApplePermissionSummary {
     /// A preview of several lines is written for people. One line is only a path or an address,
-    /// and a command has its own view.
+    /// a command has its own view, and the rest is the tool and its arguments.
     nonisolated static func lines(_ preview: String?, tool: String) -> String? {
-        guard let preview, preview.contains("\n"), !AppleToolDisplayName.isCommand(tool) else { return nil }
+        guard let preview, preview.contains("\n"), !AppleToolDisplayName.isCommand(tool), !preview.hasPrefix(tool + " ") else { return nil }
         return preview
     }
 }

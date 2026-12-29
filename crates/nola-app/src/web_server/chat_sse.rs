@@ -717,7 +717,7 @@ pub(super) fn handle_sse_chat_turn(
             "type": "permission_requested", "request_id": p.request_id, "tool": p.tool_name,
             "reason": p.reason, "risk_level": p.meta.risk_level, "allow_session_grant": p.meta.allow_session_grant,
             "target_preview": p.meta.target_preview, "suggested_prefix": p.meta.suggested_prefix,
-            "safe_review_text": format!("{} {}", p.tool_name, p.review_args),
+            "safe_review_text": nola_engine::approval_review_text(p.tool_name, p.review_args),
             "supports_intervention": false, "arguments": p.review_args
         }), crypto_ap_req.as_deref())).is_ok(),
         move |req_id, tool_name, decision, timed_out_or_cancelled| {
