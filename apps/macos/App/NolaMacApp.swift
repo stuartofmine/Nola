@@ -130,9 +130,25 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         Self.shared = self
         AppleAppearancePreference.applyToApplication()
+        if MacProcessRuntimePolicy.isRunningTests
+            || !MacProcessRuntimePolicy.isStableInstalledApplication(Bundle.main.bundleURL)
+        {
+            // Never allow macOS loginwindow TAL ("Reopen windows when logging back in")
+            // to snapshot XCTest hosts or ephemeral DerivedData build products across reboots.
+            NSApp.disableRelaunchOnLogin()
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let environment = ProcessInfo.processInfo.environment
+        let suppressTestHostWindow = MacProcessRuntimePolicy.isRunningTests
+            && environment["NOLA_CAPTURE_UI"] == nil
+            && environment["NOLA_MAC_RUNTIME_ACCEPTANCE"] == nil
+        if suppressTestHostWindow {
+            for window in NSApp.windows where !(window is NSPanel) {
+                window.orderOut(nil)
+            }
+        }
         if !MacProcessRuntimePolicy.isRunningTests {
             Task { await MacRunNotificationService.shared.startCoreNotificationPoller() }
         }
@@ -360,7 +376,35 @@ enum NolaMacEntryPoint {
             }
             RunLoop.main.run(); exit(1)
         }
+        if MacProcessRuntimePolicy.isOrphanedTestHostLaunch {
+            MacLaunchAtLoginService.unregisterOrphanedTestHostIfNeeded()
+            handoffOrphanedTestHostToInstalledApplicationIfPresent()
+            exit(0)
+        }
         NolaMacApp.main()
+    }
+
+    private static func handoffOrphanedTestHostToInstalledApplicationIfPresent() {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.gaojc.Nola.mac").isEmpty else {
+            return
+        }
+        let candidates = [
+            URL(fileURLWithPath: "/Applications/Nola.app", isDirectory: true),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Nola.app", isDirectory: true),
+        ]
+        for candidate in candidates {
+            guard MacProcessRuntimePolicy.isStableInstalledApplication(candidate),
+                  let bundle = Bundle(url: candidate),
+                  bundle.bundleIdentifier == "com.gaojc.Nola.mac"
+            else {
+                continue
+            }
+            let openProcess = Process()
+            openProcess.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            openProcess.arguments = ["-a", candidate.path]
+            try? openProcess.run()
+            return
+        }
     }
 }
 
@@ -370,18 +414,20 @@ struct NolaMacApp: App {
     private let conversationRepository: MacCanonicalConversationRepository
     private let localAgentRuntime: any MacLocalAgentRuntime
     private let remoteHost: MacRemoteHostService
-    private let inspectorDependencies: MacInspectorDependencies
 
-    init() {
-        conversationRepository = MacCanonicalConversationRepository(store: MacApplicationPort.shared)
-        localAgentRuntime = MacAgentHostRuntime.shared
-        remoteHost = MacRemoteHostService.shared
-        inspectorDependencies = MacInspectorDependencies(
+    private var inspectorDependencies: MacInspectorDependencies {
+        MacInspectorDependencies(
             dataRegistry: MacDataSourceRegistry.shared,
             platformData: MacPlatformDataService.shared,
             webSources: MacWebSourceStore.shared,
             chromeMessaging: MacChromeMessagingService.shared
         )
+    }
+
+    init() {
+        conversationRepository = MacCanonicalConversationRepository(store: MacApplicationPort.shared)
+        localAgentRuntime = MacAgentHostRuntime.shared
+        remoteHost = MacRemoteHostService.shared
         MacDebugLoggingConfiguration.apply()
         if !MacProcessRuntimePolicy.isRunningTests,
            UserDefaults.standard.bool(forKey: MacManagedNolaServer.enabledKey),
@@ -444,6 +490,8 @@ struct NolaMacApp: App {
             .fontDesign(uiFontDesign)
         }
         .defaultSize(defaultSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
     }
 
     @AppStorage(AppleUIFontPreference.storageKey) private var uiFontRaw = AppleUIFontPreference.system.rawValue
@@ -459,7 +507,7 @@ struct NolaMacApp: App {
         let suppressProductWindow = MacProcessRuntimePolicy.isRunningTests && !isVisualSnapshot && !isRuntimeAcceptance
         WindowGroup(id: "chat") {
             if isVisualSnapshot || suppressProductWindow {
-                Color.clear.frame(minWidth: 620, minHeight: 520)
+                MacSuppressedPlaceholderWindowContent(orderOutOnAttach: suppressProductWindow)
             } else {
                 MacApplicationStartupGate {
                     MacOnboardingRootView {
@@ -473,6 +521,7 @@ struct NolaMacApp: App {
         }
         .defaultSize(width: 1280, height: 820)
         .windowStyle(.hiddenTitleBar)
+        .restorationBehavior(MacProcessRuntimePolicy.isRunningTests ? .disabled : .automatic)
         .commands { NolaMacCommands() }
 
         WindowGroup("mac.window.conversation", for: String.self) { $conversationID in
@@ -485,6 +534,7 @@ struct NolaMacApp: App {
         }
         .defaultSize(width: 1180, height: 780)
         .windowStyle(.hiddenTitleBar)
+        .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(MacProcessRuntimePolicy.isRunningTests ? .disabled : .automatic)
 
         Window("mac.welcome.title", id: "welcome") {
@@ -503,9 +553,15 @@ struct NolaMacApp: App {
         standardWindow("mac.window.model_center", id: "model-center") { MacModelCenterView(remoteHost: remoteHost, navigation: .shared) }
 
         WindowGroup("mac.window.workspace_changes", for: MacWorkspaceReviewRoute.self) { $route in
-            if let route { MacApplicationStartupGate { MacWorkspaceReviewView(route: route) }.frame(minWidth: 900, minHeight: 620) }
+            if let route {
+                MacApplicationStartupGate { MacWorkspaceReviewView(route: route) }.frame(minWidth: 900, minHeight: 620)
+            } else {
+                MacOrphanRouteWindowDismissView()
+            }
         }
         .defaultSize(width: 1180, height: 760)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
 
         standardWindow("mac.window.extensions", id: "extensions-center") { MacExtensionsCenterView(remoteHost: remoteHost) }
         standardWindow("mac.window.diagnostics", id: "diagnostics-center", gated: false) { MacDiagnosticsCenterView() }
@@ -515,9 +571,15 @@ struct NolaMacApp: App {
         standardWindow("mac.window.model_test", id: "model-test") { MacModelTestView() }
 
         WindowGroup("mac.window.model_parameters", for: MacModelParametersRoute.self) { $route in
-            if let route { MacApplicationStartupGate { MacModelParametersView(route: route) }.frame(minWidth: 680, minHeight: 620) }
+            if let route {
+                MacApplicationStartupGate { MacModelParametersView(route: route) }.frame(minWidth: 680, minHeight: 620)
+            } else {
+                MacOrphanRouteWindowDismissView()
+            }
         }
         .defaultSize(width: 760, height: 760)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
 
         Settings { MacSettingsView().frame(minWidth: 860, minHeight: 600).fontDesign(uiFontDesign) }
             .defaultSize(width: 980, height: 700)
@@ -3061,6 +3123,138 @@ private struct MacSettingsSidebarRow: View {
     }
 }
 
+struct MacSuppressedPlaceholderWindowContent: View {
+    let orderOutOnAttach: Bool
+
+    var body: some View {
+        MacPageBackground()
+            .frame(minWidth: 1, minHeight: 1)
+            .background(MacWindowLifecycleAttachment(action: orderOutOnAttach ? .orderOut : .synchronizeCanvasBackground))
+    }
+}
+
+struct MacOrphanRouteWindowDismissView: View {
+    var body: some View {
+        MacPageBackground()
+            .frame(minWidth: 320, minHeight: 240)
+            .background(MacWindowLifecycleAttachment(action: .close))
+    }
+}
+
+private struct MacWindowLifecycleAttachment: NSViewRepresentable {
+    enum Action {
+        case synchronizeCanvasBackground
+        case orderOut
+        case close
+    }
+
+    let action: Action
+
+    final class AttachmentView: NSView {
+        var action: Action = .synchronizeCanvasBackground
+        private var didPerformTerminalAction = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply(to: window)
+        }
+
+        func apply(to window: NSWindow?) {
+            guard let window else { return }
+            window.backgroundColor = NSColor(named: "NolaCanvas") ?? .windowBackgroundColor
+            switch action {
+            case .synchronizeCanvasBackground:
+                break
+            case .orderOut:
+                guard !didPerformTerminalAction else { return }
+                didPerformTerminalAction = true
+                DispatchQueue.main.async { [weak window] in
+                    window?.orderOut(nil)
+                }
+            case .close:
+                guard !didPerformTerminalAction else { return }
+                didPerformTerminalAction = true
+                DispatchQueue.main.async { [weak window] in
+                    window?.close()
+                }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> AttachmentView {
+        let view = AttachmentView(frame: .zero)
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ nsView: AttachmentView, context: Context) {
+        nsView.action = action
+        nsView.apply(to: nsView.window)
+    }
+}
+
+struct MacApplicationStartupLoadingView: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            if let appIcon = NSApplication.shared.applicationIconImage {
+                Image(nsImage: appIcon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 56, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                    }
+                    .accessibilityHidden(true)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(MacDesignColor.brand)
+                    Text(verbatim: "æ")
+                        .font(.system(size: 26, weight: .bold, design: .serif))
+                        .foregroundStyle(MacDesignColor.onAccent)
+                }
+                .frame(width: 56, height: 56)
+                .accessibilityHidden(true)
+            }
+            Text(verbatim: "Nola")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.primary)
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(
+                    macL9([
+                        "正在启动本地工作区…",
+                        "正在啟動本機工作區…",
+                        "Starting local workspace…",
+                        "ローカルワークスペースを起動中…",
+                        "로컬 작업 공간 시작 중…",
+                        "Lokaler Arbeitsbereich wird gestartet…",
+                        "Iniciando espacio de trabajo local…",
+                        "Démarrage de l’espace de travail local…",
+                        "Запуск локального рабочего пространства…",
+                    ])
+                )
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 36)
+        .padding(.vertical, 28)
+        .frame(minWidth: 320)
+        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("mac.startup.loading")
+    }
+}
+
 struct MacApplicationStartupGate<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme; @Environment(\.openWindow) private var openWindow
     @State private var ready = false; @State private var failure: MacApplicationServiceError?
@@ -3107,21 +3301,32 @@ struct MacApplicationStartupGate<Content: View>: View {
                         }
                     }
                 }.padding(32).frame(maxWidth: 640).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else { ProgressView().accessibilityLabel("Nola").frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else {
+                MacApplicationStartupLoadingView()
+            }
         }
-        .background(MacPageBackground())
+        .background {
+            MacPageBackground()
+                .background(MacWindowLifecycleAttachment(action: .synchronizeCanvasBackground))
+        }
         .onAppear { NolaMacApplicationDelegate.shared?.registerOpenChatWindow { openWindow(id: "chat") } }
         .task(id: attempt) {
             let port = applicationPort, shouldRecover = recoveryRequested; recoveryRequested = false
             let startupFailure = await Task.detached(priority: .userInitiated) { () -> MacApplicationServiceError? in
                 do {
                     if shouldRecover { _ = try port.archiveIncompatibleStoreAndPrepare() } else { try port.prepare() }
-                    try MacBuiltInSkillRegistry.synchronizeCatalog(store: port); return nil
+                    return nil
                 } catch let error as MacApplicationServiceError { return error }
                 catch { return .launchFailed(error.localizedDescription) }
             }.value
             guard !Task.isCancelled else { return }
-            failure = startupFailure; ready = startupFailure == nil
+            failure = startupFailure
+            ready = startupFailure == nil
+            if startupFailure == nil {
+                Task.detached(priority: .utility) {
+                    try? MacBuiltInSkillRegistry.synchronizeCatalog(store: port)
+                }
+            }
         }
     }
     private var recoveryArchiveRoot: URL { applicationPort.databaseURL.deletingLastPathComponent().appendingPathComponent("Recovered Stores", isDirectory: true) }

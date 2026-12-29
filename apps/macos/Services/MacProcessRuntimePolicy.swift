@@ -21,17 +21,56 @@ nonisolated enum MacProcessRuntimePolicy {
     private static let systemPermissionTestKey = "NOLA_REQUIRE_MAC_SYSTEM_PERMISSIONS"
     private static let realKeychainTestKey = "NOLA_USE_REAL_KEYCHAIN_IN_TESTS"
 
-    static var isRunningTests: Bool {
+    static var isActivelyExecutingXCTest: Bool {
         let environment = ProcessInfo.processInfo.environment
-        return isTestHostBundle(Bundle.main.bundleIdentifier)
-            || environment[explicitTestModeKey] == "1"
+        return environment[explicitTestModeKey] == "1"
             || environment["XCTestConfigurationFilePath"] != nil
             || environment["XCTestBundlePath"] != nil
+            || environment["XCTestSessionIdentifier"] != nil
+            || environment["XCInjectBundle"] != nil
+            || (environment["DYLD_INSERT_LIBRARIES"]?.contains("XCTest") == true)
             || NSClassFromString("XCTestCase") != nil
     }
 
+    static var isRunningTests: Bool {
+        isTestHostBundle(Bundle.main.bundleIdentifier) || isActivelyExecutingXCTest
+    }
+
+    /// True when macOS `loginwindow` TAL ("Reopen windows when logging back in"),
+    /// LaunchServices, or a stale Login Item accidentally relaunches Xcode's ephemeral
+    /// `-configuration Test` host (`com.gaojc.Nola.mac.tests-host`) outside `xctest`.
+    static var isOrphanedTestHostLaunch: Bool {
+        isOrphanedTestHostLaunch(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            environment: ProcessInfo.processInfo.environment,
+            hasLoadedXCTestRuntime: NSClassFromString("XCTestCase") != nil
+        )
+    }
+
+    static func isOrphanedTestHostLaunch(
+        bundleIdentifier: String?,
+        environment: [String: String],
+        hasLoadedXCTestRuntime: Bool
+    ) -> Bool {
+        guard isTestHostBundle(bundleIdentifier) else { return false }
+        if hasLoadedXCTestRuntime { return false }
+        if environment[explicitTestModeKey] == "1"
+            || environment["XCTestConfigurationFilePath"] != nil
+            || environment["XCTestBundlePath"] != nil
+            || environment["XCTestSessionIdentifier"] != nil
+            || environment["XCInjectBundle"] != nil
+            || (environment["DYLD_INSERT_LIBRARIES"]?.contains("XCTest") == true)
+            || environment["NOLA_CAPTURE_UI"] != nil
+            || environment["NOLA_MAC_RUNTIME_ACCEPTANCE"] != nil
+        {
+            return false
+        }
+        return true
+    }
+
     static func isTestHostBundle(_ identifier: String?) -> Bool {
-        identifier == "com.gaojc.Nola.mac.tests-host" || identifier == "com.gaojc.Nola.mac.tests-host.helper"
+        guard let lower = identifier?.lowercased() else { return false }
+        return lower == "com.gaojc.nola.mac.tests-host" || lower == "com.gaojc.nola.mac.tests-host.helper"
     }
 
     static var allowsSystemPermissionPrompts: Bool {
@@ -50,11 +89,13 @@ nonisolated enum MacProcessRuntimePolicy {
 
     /// A login item must only point at an application bundle whose location is
     /// expected to survive restarts. Xcode regularly deletes DerivedData build
-    /// products, while launchd keeps retrying the registered bundle forever.
-    /// Installed applications keep the persistent scheduler; ephemeral build
-    /// products use the app's in-process refresh path instead.
-    static var allowsPersistentBackgroundSchedulerRegistration: Bool {
+    /// products, while launchd / loginwindow keeps retrying the registered bundle.
+    static var allowsPersistentLoginItemRegistration: Bool {
         allowsStartupIntegrations && isStableInstalledApplication(Bundle.main.bundleURL)
+    }
+
+    static var allowsPersistentBackgroundSchedulerRegistration: Bool {
+        allowsPersistentLoginItemRegistration
     }
 
     static func isStableInstalledApplication(_ bundleURL: URL) -> Bool {

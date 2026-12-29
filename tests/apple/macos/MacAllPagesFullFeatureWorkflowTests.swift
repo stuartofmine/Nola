@@ -6668,4 +6668,100 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             )
         }
     }
+
+    func testRebootLoginLaunchAndStartupWindowNeverRendersEmptyBlackRectangle() async throws {
+        // 1. Ephemeral DerivedData / test-host bundles must never register as persistent login items.
+        XCTAssertFalse(MacProcessRuntimePolicy.allowsPersistentLoginItemRegistration)
+        XCTAssertFalse(MacLaunchAtLoginService.isEnabled)
+        XCTAssertThrowsError(try MacLaunchAtLoginService.setEnabled(true)) { error in
+            XCTAssertEqual(error as? MacLaunchAtLoginError, .requiresInstalledApplication)
+            XCTAssertFalse((error.localizedDescription).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+
+        // 2. Real subprocess execution of the built Nola binary under a clean post-reboot loginwindow/TAL
+        // environment (minimal GUI PATH, isolated HOME, zero XCTest* / DYLD_INSERT_LIBRARIES variables)
+        // must exit cleanly with code 0 instead of opening an empty black 1280x820 Color.clear window.
+        let isolatedHome = try makeTempDirectory("reboot-login-launch-home")
+        let executableURL = try XCTUnwrap(Bundle.main.executableURL)
+        let exitStatus = try await Task.detached(priority: .userInitiated) { () throws -> Int32 in
+            let process = Process()
+            process.executableURL = executableURL
+            process.currentDirectoryURL = isolatedHome
+            process.environment = [
+                "HOME": isolatedHome.path,
+                "TMPDIR": isolatedHome.appendingPathComponent("tmp", isDirectory: true).path,
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "USER": NSUserName(),
+                "LANG": "zh_CN.UTF-8",
+            ]
+            try FileManager.default.createDirectory(
+                at: isolatedHome.appendingPathComponent("tmp", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let deadline = Date().addingTimeInterval(5.0)
+            while process.isRunning && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if process.isRunning {
+                process.terminate()
+                return -999
+            }
+            return process.terminationStatus
+        }.value
+        XCTAssertEqual(
+            exitStatus,
+            0,
+            "Orphaned test-host relaunch at login must exit(0) immediately without leaving an empty black window"
+        )
+
+        // 3. Real NSWindow hosting MacOrphanRouteWindowDismissView (nil-route restored WindowGroup)
+        // must synchronize its canvas background and close itself immediately on the next runloop turn.
+        let orphanWindow = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 420, height: 300),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        orphanWindow.isReleasedWhenClosed = false
+        orphanWindow.contentView = NSHostingView(rootView: MacOrphanRouteWindowDismissView())
+        orphanWindow.orderFrontRegardless()
+        for _ in 0..<20 where orphanWindow.isVisible {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(orphanWindow.isVisible, "Nil-route restored window must close automatically instead of showing EmptyView()")
+
+        // 4. Both the cold-boot loading card AND the post-prepare MacApplicationStartupGate
+        // must render non-empty, high-contrast themed UI in Light & Dark modes (never an empty black frame).
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            _ = try await renderHostedView(
+                MacApplicationStartupLoadingView().background(MacPageBackground()),
+                label: "MacStartupLoadingCard.\(scheme == .dark ? "dark" : "light")",
+                size: NSSize(width: 960, height: 680),
+                colorScheme: scheme
+            )
+        }
+        let startupRoot = try makeTempDirectory("startup-gate-cold-boot")
+        let startupPort = MacApplicationPort(deferredDatabaseURL: startupRoot.appendingPathComponent("cold-boot.db"))
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            var contentMounted = false
+            _ = try await renderHostedView(
+                MacApplicationStartupGate(applicationPort: startupPort) {
+                    MacOnboardingView(isHelpWindow: false, onComplete: {})
+                        .onAppear { contentMounted = true }
+                },
+                label: "MacStartupColdBoot.\(scheme == .dark ? "dark" : "light")",
+                size: NSSize(width: 960, height: 680),
+                colorScheme: scheme
+            ) { _ in
+                for _ in 0..<80 where !contentMounted {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTAssertTrue(contentMounted, "MacApplicationStartupGate must finish preparing Core and mount workspace content")
+            }
+        }
+    }
 }

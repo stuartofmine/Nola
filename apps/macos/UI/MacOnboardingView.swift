@@ -86,15 +86,25 @@ struct MacOnboardingView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(MacDesignColor.brand)
-                            Text(verbatim: "n")
-                                .font(.system(size: 24, weight: .bold, design: .rounded))
-                                .foregroundStyle(MacDesignColor.onAccent)
-                                .offset(y: -1)
+                        Group {
+                            if let appIcon = NSApplication.shared.applicationIconImage {
+                                Image(nsImage: appIcon)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .scaledToFit()
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            } else {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(MacDesignColor.brand)
+                                    Text(verbatim: "æ")
+                                        .font(.system(size: 24, weight: .bold, design: .serif))
+                                        .foregroundStyle(MacDesignColor.onAccent)
+                                }
+                                .frame(width: 44, height: 44)
+                            }
                         }
-                        .frame(width: 44, height: 44)
                         .accessibilityHidden(true)
 
                         Text("mac.welcome.title")
