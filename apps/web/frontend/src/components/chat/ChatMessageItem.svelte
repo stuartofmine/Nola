@@ -53,7 +53,7 @@
     import { resolveReplyAttribution } from '../../lib/replyAttribution';
     import { avatarInitial } from '../../lib/avatarInitial';
     import { identityAccent, identitySolid } from '../../lib/identityColors';
-    import type { V2Attachment, V2LiveTurnSnapshot, V2Message } from '../../lib/v2Chat';
+    import type { V2ToolCall, V2Attachment, V2LiveTurnSnapshot, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
     import ChatExpertReplies from './ChatExpertReplies.svelte';
     import ChatMessageToolCalls from './ChatMessageToolCalls.svelte';
@@ -132,7 +132,36 @@
     const reasoningOpen = $derived(
         hasProcess && (reasoningChoice ?? (isLivePreAnswerReasoning || replyDetailsOpen(activity, hasLiveReasoning, undefined)))
     );
-    const visibleReasoning = $derived(reasoningChoice ? msg.reasoning ?? '' : liveReasoning);
+    type ProcessStep = { key: string; text?: string; reasoning?: string; calls?: V2ToolCall[]; last?: boolean };
+    // Thoughts, words and tools in the order in which they happened. Core notes
+    // where each call stood; older replies without it keep one block of each.
+    const steps = $derived.by((): ProcessStep[] => {
+        const reasoning = msg.reasoning ?? '', ordered: ProcessStep[] = [];
+        const placed = records.every((call, i) => call.reasoningEnd !== undefined && call.textEnd !== undefined
+            && textBoundary(reasoning, call.reasoningEnd) && (!beforeTools || textBoundary(beforeTools, call.textEnd))
+            && call.reasoningEnd >= (records[i - 1]?.reasoningEnd ?? 0) && call.textEnd >= (records[i - 1]?.textEnd ?? 0));
+        if (!placed) {
+            if (beforeTools) ordered.push({ key: 'text', text: beforeTools });
+            if (records.length) ordered.push({ key: 'calls', calls: records });
+            if (reasoning.trim()) ordered.push({ key: 'reasoning', reasoning, last: true });
+            return ordered;
+        }
+        let thought = 0, said = 0;
+        const advance = (index: number, reasoningEnd: number, textEnd: number, last = false) => {
+            const nextThought = reasoning.slice(thought, reasoningEnd), nextText = beforeTools.slice(said, textEnd);
+            if (nextThought.trim()) ordered.push({ key: 'r' + index, reasoning: nextThought, last });
+            if (nextText.trim()) ordered.push({ key: 't' + index, text: nextText });
+            thought = reasoningEnd; said = textEnd;
+        };
+        records.forEach((call, index) => {
+            advance(index, call.reasoningEnd!, call.textEnd!);
+            const current = ordered.at(-1);
+            if (current?.calls) current.calls.push(call);
+            else ordered.push({ key: 'c' + index, calls: [call] });
+        });
+        advance(records.length, reasoning.length, beforeTools.length, true);
+        return ordered;
+    });
     const anchor = $derived(running.at(-1));
     // Keep one row in place. Only the transient caption waits for a sustained call.
     const captionTarget = $derived(isProcessLive ? anchor?.callId : undefined);
@@ -234,6 +263,12 @@
         rendered: 'M2 12Q12-3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0', regenerate: 'M20 10a8 8 0 1 0 0 5M20 4v6h-6',
     };
 </script>
+
+{#snippet thoughts(source: string, live: boolean)}
+    <div class="reasoning-prose" use:stickReasoningToBottom={live ? source : ''}>
+        <Markdown prose {source} initialText={source} streaming={live} />
+    </div>
+{/snippet}
 
 {#snippet nolaRoleMark()}{#if botIdentity}<span class="nola-role-mark"><span class="nola-role-glyph bot-role-glyph" style:background={resolvedBotColor} aria-hidden="true">{#if botIdentity.avatarImage}<img class="bot-role-avatar-img" src={botIdentity.avatarImage} alt="" />{:else}{resolvedBotInitial}{/if}</span><span class="nola-role-name">{botIdentity.name}</span></span>{:else}<span class="nola-role-mark"><span class="nola-role-glyph" aria-hidden="true">n</span><span class="nola-role-name">Nola</span></span>{/if}{/snippet}
 {#snippet expertPill()}
@@ -340,8 +375,15 @@
                         <div class="process-clip">
                             <div class="process-content">
                                 {#if reasoningChoice}
-                                    {#if beforeTools}<div class="process-preface"><Markdown prose source={beforeTools} /></div>{/if}
-                                    <ChatMessageToolCalls toolCalls={records} {singleCall} onreveal={trigger => ontoggleReasoning(msg.id, true, trigger)} />
+                                    {#each steps as step (step.key)}
+                                        {#if step.calls}
+                                            <ChatMessageToolCalls toolCalls={step.calls} {singleCall} onreveal={trigger => ontoggleReasoning(msg.id, true, trigger)} />
+                                        {:else if step.text}
+                                            <div class="process-preface"><Markdown prose source={step.text} /></div>
+                                        {:else if step.reasoning}
+                                            {@render thoughts(step.reasoning, !!step.last && activity === 'thinking')}
+                                        {/if}
+                                    {/each}
                                 {:else if toolCalls.length > 0 && isProcessLive && !showBody}
                                     <div class="live-tool-rows">
                                         {#each toolCalls.slice(-6) as tc (tc.callId)}
@@ -355,11 +397,7 @@
                                         {/each}
                                     </div>
                                 {/if}
-                                {#if visibleReasoning}
-                                    <div class="reasoning-prose" use:stickReasoningToBottom={activity === 'thinking' ? visibleReasoning : ''}>
-                                        <Markdown prose source={visibleReasoning} initialText={visibleReasoning} streaming={activity === 'thinking'} />
-                                    </div>
-                                {/if}
+                                {#if !reasoningChoice && liveReasoning}{@render thoughts(liveReasoning, activity === 'thinking')}{/if}
                             </div>
                         </div>
                     </div>
@@ -501,7 +539,7 @@
         color: var(--content); text-align: start; font-size: var(--text-panel); line-height: 1.4; font-weight: 500;
     }
     .process-trigger:disabled { opacity: 1; cursor: default; }
-    .process-trigger:hover:not(:disabled) { background: var(--row-hover); }
+    @media (hover: hover) { .process-trigger:hover:not(:disabled) { background: var(--row-hover); } }
     .process-trigger.preparing { animation: process-appear var(--reply-leave) var(--reply-delay) ease-out both; }
     .preparing .process-title { position: absolute; inline-size: 0; clip-path: inset(50%); }
     .preparing::before {
@@ -544,6 +582,7 @@
         .process-target { max-width: 44%; }
     }
     .reasoning-prose, .process-preface { --text-prose: 0.8125rem; --prose-leading: 1.58; --prose-weight: 400; margin: 6px 0 8px 4px; padding: 2px 6px 2px 12px; border-left: 2px solid var(--hairline); max-block-size: var(--reply-detail-limit); overflow-y: auto; font-size: 0.8125rem; line-height: 1.58; color: var(--content); }
+    .reasoning-prose { color: color-mix(in srgb, var(--content) 72%, var(--canvas)); } .process-preface { margin-inline-start: 0; padding-inline-start: 2px; border: 0; max-block-size: none; }
     .reasoning-prose :global(p) { margin: 0 0 0.55em; } .reasoning-prose :global(p:last-child) { margin-bottom: 0; }
     .reasoning-prose :global(strong) { color: color-mix(in srgb, var(--content) 82%, var(--muted)); font-weight: 600; }
     .ui-surfaces { display: flex; flex-direction: column; gap: 8px; } .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; text-wrap: pretty; }

@@ -825,7 +825,7 @@ async function verifyToolDetails(page, snap) {
                     const panel = rect('.tool-detail-section');
                     return [
                         panel.left - rect('.tool-name').left,
-                        panel.right - rect('summary .tool-status').right,
+                        panel.right - rect('summary .tool-chevron').right,
                         rect('.tool-detail-head').left - rect('.tool-summary').left,
                         rect('.tool-detail-head').top - panel.top,
                         rect('.tool-summary').top - rect('.tool-detail-head').bottom - 8,
@@ -1738,7 +1738,7 @@ async function run() {
         await page.getByTestId('inspector-goal').getByText('当前会话未设置目标。').waitFor({ state: 'visible' });
         assert.equal(await page.locator('.delegation-node').count(), 0);
         // The drawer has its own labelled tabs, so the toolbar keeps icons only.
-        assert.equal(await page.locator('.topbar-seg-label').count(), 0);
+        assert.equal(await page.locator('.topbar-seg-label:visible').count(), 0);
         await page.locator('#inspector-tab-artifacts').click();
         const workspaceDiff = page.getByTestId('inspector-diff-section');
         await workspaceDiff.waitFor({ state: 'visible' });

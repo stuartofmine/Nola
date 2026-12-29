@@ -132,6 +132,8 @@ export interface V2ToolCall {
     callId: string; name: string; arguments?: unknown;
     status: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
     summary?: string; startedAtMs?: number; finishedAtMs?: number; stage?: string; title?: string;
+    /** How much of the reply's text and reasoning came before this call. */
+    textEnd?: number; reasoningEnd?: number;
 }
 
 function reconcileToolCall(previous: V2ToolCall | undefined, incoming: V2ToolCall): V2ToolCall {
@@ -147,6 +149,8 @@ function reconcileToolCall(previous: V2ToolCall | undefined, incoming: V2ToolCal
         summary: incoming.summary || previous.summary,
         startedAtMs: incoming.startedAtMs ?? previous.startedAtMs,
         finishedAtMs: incoming.finishedAtMs ?? previous.finishedAtMs,
+        textEnd: previous.textEnd ?? incoming.textEnd,
+        reasoningEnd: previous.reasoningEnd ?? incoming.reasoningEnd,
     };
 }
 
@@ -180,6 +184,8 @@ export function parseV2ToolCalls(raw: unknown, prefix: string): V2ToolCall[] {
             title: pickTrim(item, 'title'),
             startedAtMs: readOptionalMs(item.started_at_ms ?? item.startedAtMs),
             finishedAtMs: readOptionalMs(item.finished_at_ms ?? item.finishedAtMs),
+            textEnd: Number.isSafeInteger(item.text_end_utf16) ? item.text_end_utf16 : undefined,
+            reasoningEnd: Number.isSafeInteger(item.reasoning_end_utf16) ? item.reasoning_end_utf16 : undefined,
         }));
     });
     return [...calls.values()];

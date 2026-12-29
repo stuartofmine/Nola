@@ -574,8 +574,11 @@ struct HostToolEventCard: View {
                     HStack(spacing: 6) {
                         Text(name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                         Spacer(minLength: 6)
-                        Text(shortStatusBadgeText).font(.footnote.weight(.medium)).foregroundColor(tint)
-                            .lineLimit(2).multilineTextAlignment(.trailing).layoutPriority(1)
+                        // The check already says that it worked, as on the Mac.
+                        if semanticStatusIconName != "checkmark.circle.fill" {
+                            Text(shortStatusBadgeText).font(.footnote.weight(.medium)).foregroundColor(tint)
+                                .lineLimit(2).multilineTextAlignment(.trailing).layoutPriority(1)
+                        }
                     }
                     if let command = event.commandPreview(canonicalTool) {
                         Text(verbatim: command).font(.subheadline.monospaced()).foregroundStyle(.primary)
@@ -591,7 +594,8 @@ struct HostToolEventCard: View {
                     }
                 }
             }
-            .accessibilityElement(children: .combine).accessibilityIdentifier("chat.assistant.tool.\(event.id)")
+            .accessibilityElement(children: .combine).accessibilityValue(shortStatusBadgeText)
+            .accessibilityIdentifier("chat.assistant.tool.\(event.id)")
         }
         .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true,
             toggleIdentifier: "chat.assistant.tool.toggle.\(event.id)", showsToggle: showsOwnHeader))

@@ -2187,13 +2187,13 @@
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
                 if (breakTextAfterTool) needsTextBreakAfterTool = true;
-                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
+                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { ...call, textEnd: committedTextLen, reasoningEnd: committedReasoningLen }) }));
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
             onToolFinished: call => {
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
-                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], call) }));
+                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { ...call, textEnd: committedTextLen, reasoningEnd: committedReasoningLen }) }));
                 if (call.status === 'completed' && call.name === 'propose_agent_plan') {
                     void getV2ConversationPlan(convId).then(plan => { if (isCurrentConversation(convId, serial)) conversationPlan = plan; }).catch(() => {});
                 }
@@ -4843,9 +4843,7 @@
                                 {@const regionLabel = t($locale, region.labelKey)}
                                 <button type="button" id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined} class={compact ? "topbar-pill topbar-icon-pill" : "topbar-inspector-seg"} class:active={activeRegion} data-testid={`inspector-toggle-${region.id}`} title={regionLabel} aria-label={regionLabel} aria-pressed={activeRegion} onclick={() => { if (compact) moreActions?.close(); toggleInspectorRegion(region.id); }}>
                                     <PrototypeIcon name={inspectorIcons[region.id]} size={compact ? 14 : 16} />
-                                    {#if compact || (inspectorOpen && !inspectorOverlay)}
-                                        <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
-                                    {/if}
+                                    <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
                                 </button>
                             {/each}
                         </div>
@@ -5477,7 +5475,9 @@
     .handoff-action { color: var(--content); font-weight: 550; }
     .handoff-action.owned, .handoff-action.owned:hover { background: var(--content); border-color: transparent; color: var(--canvas); }
     @media (max-width: 480px) {
-        .handoff-action { padding-inline: 10px; gap: 0; }
+        .handoff-action, .handoff-action.owned, .handoff-action.owned:hover { position: relative; z-index: 0; padding-inline: 13px; gap: 0; border-color: transparent; background: transparent; }
+        .handoff-action::before { content: ''; position: absolute; z-index: -1; inset: 4px 0; border: 1px solid var(--glass-rim); border-radius: inherit; background: var(--glass-bg); }
+        .handoff-action.owned::before { border-color: transparent; background: var(--content); }
         .handoff-action :global(.prototype-icon) { display: none; }
     }
     .handoff-note { animation: reveal-handoff var(--motion-base) ease-out; }
@@ -5612,8 +5612,10 @@
         background: transparent; color: var(--muted); font-size: var(--text-caption); font-weight: 500; cursor: pointer; white-space: nowrap;
         transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     }
+    /* The words depend on the window only, so a button never moves under the pointer when the panel opens. */
+    @media (max-width: 1180px) { .topbar-seg-label { display: none; } }
     .topbar-inspector-seg:hover { background: var(--sidebar-hover-bg); color: var(--content); }
-    .topbar-inspector-seg.active { background: var(--row-selected); border-color: var(--hairline); color: var(--content); font-weight: 600; }
+    .topbar-inspector-seg.active { background: var(--row-selected); border-color: var(--hairline); color: var(--content); }
 
     .transcript-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none; }
     .transcript-search-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--canvas); color: var(--content); font-size: var(--text-detail); }

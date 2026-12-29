@@ -1363,9 +1363,6 @@
         id={`inspector-panel-${activeTab}`}
         aria-labelledby={`inspector-tab-${activeTab}`}
     >
-        {#if !overlay && conversationId && activeTab !== 'artifacts'}
-            <div class="inspector-header-actions inspector-docked-actions">{@render refreshBtn(true)}</div>
-        {/if}
         {#if !conversationId}
             {#if activeTab === 'tasks'}
                 {@render focusSpotlight(true)}
@@ -1884,7 +1881,6 @@
     }
     .inspector-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--hairline); gap: 8px; }
     .inspector-header:has(+ .inspector-tabs-wrap) { border-bottom: 0; padding-bottom: 4px; }
-    .inspector-docked-actions { justify-content: flex-end; padding-bottom: 4px; }
     .inspector-docked-refresh,
     .inspector-docked-refresh:not(:disabled) { width: 26px; height: 26px; min-width: 26px; min-height: 26px; }
     .inspector-empty-card { padding: 14px; border-radius: 14px; border: 1px solid var(--hairline); background: var(--surface); }

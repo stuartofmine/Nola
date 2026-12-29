@@ -530,6 +530,11 @@ internal fun ActivityStateBadge(state: ConversationProjectionV1.ActivityState) {
     })
     val visualKind = resolveToolStatusVisualKind(state)
     val color = visualKind.tintColor()
+    // The check already says that it worked, as on the Mac.
+    if (visualKind == ToolStatusVisualKind.Completed) {
+        Icon(NolaIcons.CheckCircle, contentDescription = label, modifier = Modifier.size(16.dp), tint = color)
+        return
+    }
     Row(
         Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(NolaRadius.xs)).background(color.copy(alpha = 0.14f))
             .padding(horizontal = 7.dp, vertical = 3.dp),

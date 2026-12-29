@@ -6435,7 +6435,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await cdp.waitFor(`!document.querySelector('.slash-picker-popup')`, (v) => v === true, 3000);
 
         // Layout check: Permission/Toolset pill sits in 2nd position above composer (after workspace folder, before @ experts);
-        // Inspector buttons are icon-only when closed and show text labels when open.
+        // The words on the inspector buttons depend on the window, never on whether the panel is open.
         const layoutParity = await cdp.evalJson(`(() => {
             const runtimeBtn = document.querySelector('.composer-footer .runtime-pill-trigger');
             const composerBox = document.querySelector('.composer-box');
@@ -6445,7 +6445,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             const expertBtn = document.querySelector('.composer-context-bar [aria-expanded]');
             const allContextBtns = Array.from(document.querySelectorAll('.composer-context-bar > button, .composer-context-bar > .composer-permission-anchor'));
             const inspectorSegs = document.querySelector('.workspace-topbar .topbar-inspector-segments');
-            const closedSegLabels = document.querySelectorAll('.workspace-topbar .topbar-inspector-seg .topbar-seg-label').length;
+            const inspectorButtons = [...document.querySelectorAll('.workspace-topbar .topbar-inspector-seg')].map(b => Math.round(b.getBoundingClientRect().left));
             if (!runtimeBtn || !composerBox || !wsBtn || !permBtn || !inspectorSegs) return null;
             const rRect = runtimeBtn.getBoundingClientRect();
             const cRect = composerBox.getBoundingClientRect();
@@ -6456,14 +6456,13 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 permIsSecond: allContextBtns.indexOf(permBtn.parentElement) === 1,
                 permRightOfWorkspace: pRect.left >= wRect.right - 2,
                 runtimeRightAligned: rRect.left > cRect.left + cRect.width * 0.4,
-                closedSegLabels,
+                inspectorButtons,
             };
         })()`);
         assert.ok(layoutParity, 'Composer must render workspace + permission pill and topbar must render inspector icons + runtime picker');
         assert.equal(layoutParity.hasTopbarPerm, false, 'Permission/toolset pill must be removed from topbar');
         assert.equal(layoutParity.permIsSecond, true, `Permission pill must sit 2nd above composer: ${JSON.stringify(layoutParity)}`);
         assert.equal(layoutParity.permRightOfWorkspace, true, `Permission pill must sit right of workspace folder: ${JSON.stringify(layoutParity)}`);
-        assert.equal(layoutParity.closedSegLabels, 0, 'Inspector buttons must be icon-only (no text) when right sidebar is closed');
         assert.equal(layoutParity.runtimeRightAligned, true, `Runtime picker must sit compact & right-aligned in composer footer: ${JSON.stringify(layoutParity)}`);
 
         // Interactive Modal 4: Workspace Picker modal opens inside viewport and closes cleanly.
@@ -6499,11 +6498,9 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             if (btn && btn.getAttribute('aria-pressed') !== 'true') btn.click();
             return !!btn;
         })()`);
-        const openSegLabels = await cdp.waitFor(
-            `document.querySelectorAll('.workspace-topbar .topbar-inspector-seg .topbar-seg-label').length`,
-            (n) => n === 3,
-        );
-        assert.equal(openSegLabels, 3, 'Inspector buttons must display text labels when right sidebar is open');
+        await cdp.waitFor(`document.querySelector('[data-testid="inspector-toggle-context"]').getAttribute('aria-pressed') === 'true'`, open => open === true);
+        assert.deepEqual(await cdp.evalJson(`[...document.querySelectorAll('.workspace-topbar .topbar-inspector-seg')].map(b => Math.round(b.getBoundingClientRect().left))`),
+            layoutParity.inspectorButtons, 'Opening the panel must not move its buttons under the pointer');
         await cdp.waitFor(
             `!!document.querySelector('[data-testid="conversation-inspector"]')`,
             (v) => v === true,
@@ -7742,6 +7739,18 @@ async function startLoopbackOpenAiSseServer(replyText, options = {}) {
                         choices: [{ index: 0, delta, finish_reason: finishReason }],
                     })}\n\n`);
                 };
+                // Each round thinks, speaks and calls tools; the text of the reply ends the turn.
+                const asked = (body.messages ?? []).findLastIndex(m => m.role === 'user');
+                const round = body.tools && options.rounds?.[(body.messages ?? []).slice(asked).filter(m => m.role === 'assistant').length];
+                if (round) {
+                    writeChunk({ role: 'assistant', reasoning_content: round.reasoning });
+                    writeChunk({ content: round.text });
+                    writeChunk({ tool_calls: round.calls.map(([name, args], index) => ({
+                        index, id: `call_${requests.length}_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) },
+                    })) }, 'tool_calls');
+                    res.end('data: [DONE]\n\n');
+                    return;
+                }
                 if (chunkSize > 0) {
                     const parts = [];
                     for (let i = 0; i < replyText.length; i += chunkSize) {
@@ -8713,6 +8722,42 @@ test('Real Chrome E2E: the view follows a reply to its end, and stays at the beg
     } finally {
         await steady.close();
         await atOnce.close();
+    }
+});
+
+test('Real Chrome E2E: an opened process reads in the order in which the work happened', { timeout: 60000 }, async t => {
+    const llm = await startLoopbackOpenAiSseServer('两步都做完了。', { rounds: [
+        { reasoning: '先看目录。', text: '我先看一下目录。', calls: [['list_dir', { path: '.' }], ['read_file', { path: 'missing.txt' }]] },
+        { reasoning: '再写记录。', text: '再写一份记录。', calls: [['write_file', { path: 'order.md', content: '# 记录\n' }]] },
+    ] });
+    try {
+        await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+            const { ready, fill, click } = pageActions(cdp);
+            const saved = await fetch(`${baseUrl}/api/models/config`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify({ connection_id: 'order', endpoint: llm.baseUrl, protocol: 'chat_completions', model: 'nola-e2e-order', api_key: 'e2e-local-api-key' }),
+            });
+            assert.equal(saved.status, 200, await saved.clone().text());
+            await cdp.navigate(`${baseUrl}/chat?new=1`);
+            await ready('document.querySelector("#chat-composer") && !document.querySelector("#chat-composer").disabled');
+            await fill('#chat-composer', '看看目录，再写一份记录');
+            await click('.composer-send-btn');
+            const trigger = '.message.assistant .process-trigger.history';
+            const order = `[...document.querySelectorAll('.message.assistant .process-content :is(.reasoning-prose, .process-preface, .tool-card)')]
+                .map(e => e.dataset.toolName ?? e.textContent.trim())`;
+            const expected = ['先看目录。', '我先看一下目录。', 'list_dir', 'read_file', '再写记录。', '再写一份记录。', 'write_file'];
+            const read = async () => {
+                await ready(`document.querySelector('.message.assistant .message-body')?.textContent.trim() === '两步都做完了。' && !document.querySelector('.composer-stop-btn')`, 30000);
+                await click(trigger);
+                await ready(`${order}.length >= ${expected.length}`);
+                assert.deepEqual(await cdp.evalJson(order), expected);
+            };
+            await read();
+            await cdp.send('Page.reload');
+            await read();
+        });
+    } finally {
+        await llm.close();
     }
 });
 

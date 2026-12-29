@@ -87,7 +87,9 @@
                     <span class="tool-name" title={tc.name}>{localizedToolName($locale, tc.name)}</span>
                     {#if preview}<span class="tool-inline-preview" class:command={!!command} title={preview}>{preview}</span>{/if}
                     {#if duration}<span class="tool-duration">{duration}</span>{/if}
-                    <span class="tool-status">{t($locale, statusLabels[tc.status])}</span>
+                    <!-- The check already says that it worked, as on the Mac. -->
+                    <span class="tool-status" class:sr-only={tc.status === 'completed'}>{t($locale, statusLabels[tc.status])}</span>
+                    <svg class="nola-chevron tool-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
                 </summary>
                 {#if pane}
                     {@const { available, note } = toolDetails(tc, command, summary)}
@@ -136,7 +138,7 @@
     .tool-card[data-status='running'] .status-mark { stroke-dasharray: 27 11; animation: tool-turn 900ms linear infinite; }
     @keyframes tool-turn { to { transform: rotate(1turn); } }
     .tool-card summary { width: 100%; list-style: none; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: var(--tool-gap); min-height: 39px; padding-inline: var(--tool-inset) var(--tool-end); border-radius: 8px; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
-    .tool-card summary::-webkit-details-marker { display: none; } .tool-card summary:hover { background: var(--surface-subtle); }
+    .tool-card summary::-webkit-details-marker { display: none; } @media (hover: hover) { .tool-card summary:hover { background: var(--surface-subtle); } }
     .tool-detail-section { margin-block: 0 var(--tool-after); margin-inline: calc(var(--tool-inset) + var(--tool-icon) + var(--tool-gap)) var(--tool-end); min-width: 0; background: var(--surface-subtle); border-radius: 10px; padding: 0 12px var(--tool-body-inset); }
     .tool-detail-head { display: flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--hairline); }
     .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: var(--text-detail); }
@@ -151,7 +153,9 @@
     .tool-name { max-width: 38%; font-weight: 550; color: var(--content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tool-inline-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-detail); line-height: 1.35; color: var(--content); }
     .tool-duration, .tool-status { font-size: var(--text-detail); font-variant-numeric: tabular-nums; flex: none; }
-    .tool-duration, .tool-name + .tool-status { margin-inline-start: auto; } .tool-status { color: var(--state-color); font-weight: 500; }
+    .tool-duration { color: var(--muted); } .tool-status { color: var(--state-color); font-weight: 500; }
+    .tool-name:not(:has(~ .tool-inline-preview)) { margin-inline-end: auto; }
+    .tool-chevron { width: 12px; height: 12px; opacity: .55; } .tool-card[open] .tool-chevron { transform: rotate(180deg); }
     .tool-detail-section { animation: reveal-detail 140ms ease-out; }
     @keyframes reveal-detail { from { opacity: 0; } }
     @media (pointer: coarse), (max-width: 760px) { .tool-card { --tool-gap: 6px; } .tool-card summary { min-height: 44px; } .tool-detail-section { padding-inline: 10px; } .tool-detail-head { gap: 0 10px; } .tool-detail-head button { min-height: 44px; } .tool-duration { display: none; } }

@@ -684,6 +684,12 @@ pub struct ToolCallRecord {
     pub stage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// How much of the turn's text and reasoning came before this call. The
+    /// same units as [`ReplyProgress`], so a client can show the order of work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_end_utf16: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_end_utf16: Option<usize>,
 }
 
 impl ToolCallRecord {
@@ -704,6 +710,8 @@ impl ToolCallRecord {
             finished_at_ms: finished.then_some(now),
             stage,
             title: title_opt,
+            text_end_utf16: None,
+            reasoning_end_utf16: None,
         };
         (rec, title)
     }
@@ -722,6 +730,8 @@ impl ToolCallRecord {
         if let Some(ref s) = self.stage { record["stage"] = json!(s); }
         if let Some(ref t) = self.title { record["title"] = json!(t); }
         if self.cancelled { record["cancelled"] = json!(true); }
+        if let Some(end) = self.text_end_utf16 { record["text_end_utf16"] = json!(end); }
+        if let Some(end) = self.reasoning_end_utf16 { record["reasoning_end_utf16"] = json!(end); }
         if self.status != ToolCallStatus::Running {
             record["ok"] = json!(self.status == ToolCallStatus::Completed && !self.is_error);
         }
@@ -1681,6 +1691,11 @@ impl ConversationRuntime {
                 }
                 entry.committed_text_len = turn.text.len();
                 entry.committed_reasoning_len = turn.reasoning.len();
+                // A call keeps the place where it was first seen.
+                if let Some(call) = turn.tool_calls.last_mut().filter(|call| call.text_end_utf16.is_none()) {
+                    call.text_end_utf16 = Some(turn.reply_progress.text_before_tools_utf16);
+                    call.reasoning_end_utf16 = Some(entry.reasoning_utf16_len);
+                }
             }
             turn.updated_at_ms = now;
         }
