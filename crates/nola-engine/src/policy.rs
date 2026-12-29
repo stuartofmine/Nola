@@ -3689,6 +3689,32 @@ pub struct ApprovalMetadata {
     pub suggested_prefix: Option<String>,
 }
 
+/// The tasks a call hands to other agents, as people read them: who gets which task and
+/// what runs afterwards. `full` adds what each agent is told.
+pub fn dispatched_work_text(tool_name: &str, args: &Value, full: bool) -> Option<String> {
+    match tool_name {
+        "send_external_followup" => arg_str(args, "prompt").map(ToOwned::to_owned),
+        "dispatch_external_work" => {
+            let items = args.get("items")?.as_array()?;
+            let mut lines: Vec<String> = arg_str(args, "title").map(ToOwned::to_owned).into_iter().collect();
+            for (index, item) in items.iter().enumerate() {
+                let prompt = arg_str(item, "prompt").unwrap_or_default();
+                let title = arg_str(item, "title").or_else(|| prompt.lines().next()).unwrap_or_default();
+                let agent = match arg_str(item, "backend").filter(|backend| !backend.eq_ignore_ascii_case("auto")) {
+                    Some(backend) => nola_types::display_execution_backend_name(backend),
+                    None => arg_str(item, "expert_id").unwrap_or("Nola").to_owned(),
+                };
+                lines.push(format!("{}. {title} · {agent}", index + 1));
+                if full { lines.extend(prompt.lines().map(|line| format!("   {line}"))); }
+                lines.extend(arg_str(item, "verify_cmd").map(|command| format!("   $ {command}")));
+            }
+            lines.extend(arg_str(args, "merge_policy").filter(|policy| *policy != "cautious").map(|policy| format!("merge_policy: {policy}")));
+            (!items.is_empty()).then(|| lines.join("\n"))
+        }
+        _ => None,
+    }
+}
+
 /// Classify an approval request's risk level, session-grant eligibility, and primary target preview.
 pub fn classify_approval_metadata(
     tool_name: &str,
@@ -3794,7 +3820,7 @@ pub fn classify_approval_metadata_for_profile(
         parts.extend(target_preview);
         Some(parts.join(" · ").chars().take(240).collect::<String>())
     } else {
-        target_preview
+        dispatched_work_text(&tool_lc, args, false).map(|text| text.chars().take(2_000).collect()).or(target_preview)
     };
     ApprovalMetadata {
         risk_level: if is_sensitive || is_destructive_or_outbound {

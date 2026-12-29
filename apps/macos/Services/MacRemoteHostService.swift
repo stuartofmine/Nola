@@ -403,6 +403,8 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
     let id, nonce, hostID, clientID, sessionID, toolName, arguments, reason, message: String
     let allowConversation, allowsIntervention: Bool
     let safeReviewText, callID, policyDigest, manifestDigest, taskID, subagentName, suggestedPrefix: String?
+    /// Several lines written by Core for people, such as the tasks handed to other agents.
+    let summary: String?
     let protocolVersion: Int?
     let expiresAt, manifestValidUntilMs: Int64?
     let permissionInstructions: [MacPermissionInstruction]
@@ -415,7 +417,8 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         supportsIntervention: Bool? = nil, callID: String? = nil, reason: String, message: String, expiresAt: Int64?,
         policyDigest: String? = nil, manifestDigest: String? = nil, manifestValidUntilMs: Int64? = nil,
         toolCatalogEvidence: MacRemotePermissionToolEvidence? = nil, safeReviewText: String? = nil,
-        mcpDescriptorData: Data? = nil, taskID: String? = nil, subagentName: String? = nil, suggestedPrefix: String? = nil
+        mcpDescriptorData: Data? = nil, taskID: String? = nil, subagentName: String? = nil, suggestedPrefix: String? = nil,
+        targetPreview: String? = nil
     ) {
         self.id = id; self.allowConversation = allowConversation; self.safeReviewText = safeReviewText
         self.protocolVersion = protocolVersion; self.nonce = nonce; self.hostID = hostID; self.clientID = clientID
@@ -425,6 +428,7 @@ nonisolated struct MacRemotePermissionRequest: Identifiable, Hashable, Sendable 
         self.policyDigest = policyDigest; self.manifestDigest = manifestDigest; self.manifestValidUntilMs = manifestValidUntilMs
         self.toolCatalogEvidence = toolCatalogEvidence; self.mcpDescriptorData = mcpDescriptorData
         self.taskID = taskID; self.subagentName = subagentName; self.suggestedPrefix = suggestedPrefix
+        summary = ApplePermissionSummary.lines(targetPreview, tool: toolName)
     }
 
     func decision(allow: Bool, scope: MacPermissionGrantScope = .once) -> MacRemotePermissionDecision {
@@ -3030,7 +3034,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             safeReviewText: review,
             taskID: (object["task_id"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             subagentName: ((object["subagent_name"] as? String) ?? (object["agent_name"] as? String)).flatMap { $0.isEmpty ? nil : $0 },
-            suggestedPrefix: suggestedPrefix
+            suggestedPrefix: suggestedPrefix,
+            targetPreview: object["target_preview"] as? String
         )
     }
 

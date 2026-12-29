@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
     import ConversationGoalPanel from './ConversationGoalPanel.svelte';
+    import DispatchPanel from './DispatchPanel.svelte';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
@@ -300,7 +301,8 @@
     let selectedFocusTaskId = $state<string | null>(null);
 
     const realSubagentTasks = $derived.by(() =>
-        displayedTasks.filter(task => (task.kind ?? '').toLowerCase() !== 'todo').map(task =>
+        // Work handed to other agents has its own panel, which reads its state and choices from Core.
+        displayedTasks.filter(task => (task.kind ?? '').toLowerCase() !== 'todo' && !task.parentId?.startsWith('orch_')).map(task =>
             task.verifyCheckNumber && !task.assignment?.name
                 ? { ...task, title: t($locale, 'verifyRuntime.numberedCheck', { number: task.verifyCheckNumber }) } : task),
     );
@@ -1035,24 +1037,18 @@
     {/if}
     {#if remote && task.agent}
         {@const [os, ...cap] = task.agent.split(':')}
-        <span class="focus-agent-pill">{verifyOsName(os, $locale)}{cap.length ? ' · ' + verifyCapabilityName(cap.join(':'), $locale) : ''}</span>
+        <span>{verifyOsName(os, $locale)}{cap.length ? ' · ' + verifyCapabilityName(cap.join(':'), $locale) : ''}</span>
     {:else if showAgent && !task.assignment && task.agent}
-        <span class="focus-agent-pill">@{task.agent}</span>
+        <span class="task-agent">{task.agent}</span>
     {/if}
     {#if targetBadge}
-        <span class="task-meta-badge task-target-badge" title={targetBadge}>{targetBadge}</span>
+        <span>{targetBadge}</span>
     {/if}
     {#if task.activeTool && !(remote && (task.claimedByNodeId || task.assignment))}
-        <span class="task-meta-badge task-tool-badge" title={task.activeTool}>{remote ? task.activeTool : localizedToolName($locale, task.activeTool)}</span>
+        <span title={task.activeTool}>{remote ? task.activeTool : localizedToolName($locale, task.activeTool)}</span>
     {/if}
     {#if !remote && typeof task.steps === 'number' && task.steps > 0}
-        <span class="task-meta-badge task-steps-badge">#{task.steps}</span>
-    {/if}
-    {#if task.branch}
-        <span class="task-meta-badge task-branch-badge">
-            <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
-            {task.branch}
-        </span>
+        <span>{t($locale, 'chatPage.stepsDone', { count: task.steps })}</span>
     {/if}
 {/snippet}
 
@@ -1096,9 +1092,9 @@
         {#if idle}
             <p class="focus-sub">{t($locale, 'chatInspector.noConversationSelected')}</p>
         {:else}
-            {#if focusedTask && (focusedTask.assignment || focusedTask.claimedByNodeId || focusedTask.agent || formatTaskExecutionTarget(focusedTask) || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
+            {#if focusedTask && (focusedTask.assignment || focusedTask.claimedByNodeId || focusedTask.agent || formatTaskExecutionTarget(focusedTask) || focusedTask.activeTool || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
                 <div class="focus-meta-row">
-                    {@render taskMetaBadges(focusedTask)}
+                    <span class="task-facts">{@render taskMetaBadges(focusedTask)}</span>
                     {#if selectedFocusTaskId}
                         <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>{t($locale, 'chatInspector.autoFollow')}</button>
                     {/if}
@@ -1166,10 +1162,10 @@
                                             <span class="task-label">{item.title}</span>
                                             <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale, item.waitingForCoordinator)}</span>
                                         </span>
-                                        <span class="node-meta-row">
+                                        <span class="task-facts">
                                             {@render taskMetaBadges(item)}
-                                            <span class="node-edge-tag">{parent ? t($locale, 'chatInspector.taskParent', { name: parent })
-                                                : t($locale, verificationRun(item) ? 'verifyRuntime.title' : 'chatInspector.delegatedFromMain')}</span>
+                                            {#if parent}<span>{t($locale, 'chatInspector.taskParent', { name: parent })}</span>
+                                            {:else if verificationRun(item)}<span>{t($locale, 'verifyRuntime.title')}</span>{/if}
                                         </span>
                                         {#if detail}
                                             <small class="inspector-muted">{detail.slice(0, 140)}</small>
@@ -1438,6 +1434,7 @@
                     </ol>
                 </section>
             {/if}
+            <DispatchPanel {conversationId} active={activeTab === 'tasks' && !activePreview} open />
             {#if taskRows.length > 0 || streaming || taskError}
                 {@render delegationTree(false)}
             {/if}
@@ -1893,8 +1890,6 @@
     }
     .inspector-icon-btn:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
     .inspector-icon-btn.copied { color: var(--success); }
-    .meta-inline-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
-    .meta-inline-icon { width: 12px; height: 12px; flex: none; stroke-width: 1.75; }
 
     .inspector-tabs-wrap { padding: 8px 10px; border-bottom: 1px solid var(--hairline); background: var(--panel); }
     .inspector-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
@@ -2019,18 +2014,10 @@
     .focus-dot.live { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent); }
     .focus-eyebrow { font-size: var(--text-micro); font-weight: 700; letter-spacing: 0.04em; color: var(--muted); margin-inline-end: auto; }
     .focus-title { font-size: var(--text-panel); line-height: 1.35; color: var(--content); word-break: break-word; }
-    .focus-meta-row,
-    .node-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-    .focus-agent-pill { padding: 1px 7px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; background: var(--accent-subtle); color: var(--content); border: 1px solid var(--border); }
-    .task-meta-badge {
-        display: inline-flex; align-items: center; gap: 4px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        padding: 2px 8px; border-radius: 999px; font-size: var(--text-micro); font-weight: 500;
-        font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        background: color-mix(in srgb, var(--content) 6%, transparent); color: var(--muted); border: 1px solid var(--glass-rim);
-    }
-    .task-tool-badge { color: var(--content); }
-    .task-target-badge { max-width: 220px; color: var(--muted); }
-    .node-edge-tag { font-size: var(--text-micro); color: var(--muted); }
+    .focus-meta-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+    .task-facts { display: flex; flex-wrap: wrap; min-width: 0; color: var(--muted); font-size: var(--text-caption); line-height: 1.5; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .task-facts > :global(* + *)::before { content: '·'; margin-inline: 6px; color: var(--muted); font-weight: 400; }
+    .task-agent { color: var(--content); }
     .focus-sub { margin: 0; font-size: var(--text-caption); line-height: 1.4; color: var(--muted); }
     .coordinator-hint { margin: 0; font-size: var(--text-detail); line-height: 1.5; color: var(--content); text-wrap: balance; }
     .focus-progress { display: flex; align-items: center; gap: 8px; }
@@ -2061,7 +2048,6 @@
     .delegation-node.assigned .focus-task { flex-basis: 168px; }
     .delegation-node.assigned .task-run-btn { max-width: 100%; }
     .delegation-node.focused { background: var(--row-selected); }
-    .delegation-node.focused .focus-agent-pill { background: var(--surface); }
     @media (hover: hover) { .delegation-node:not(.focused):hover { background: var(--row-hover); } }
     .focus-task {
         display: flex; flex: 1; min-width: 0; gap: 9px; padding: 0; background: none;

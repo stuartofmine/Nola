@@ -178,9 +178,13 @@ struct MacHostPermissionCard: View {
             let command = AppleToolDisplayName.reviewedCommand(request.safeReviewText ?? request.arguments, tool: request.toolName)
             let repeatsTitle = command != nil && !isHighRisk &&
                 MacPermissionReasonLocalizer.repeatsToolTitle(request.reason, toolName: request.toolName)
-            let hasArguments = request.safeReviewText == nil && !request.arguments.isEmpty
+            let hasArguments = (request.safeReviewText == nil || request.summary != nil) && !request.arguments.isEmpty
             if let command {
                 ApplePermissionCommandReview(command: command, isHighRisk: isHighRisk, copied: $copiedTarget)
+            } else if let summary = request.summary {
+                Text(verbatim: summary).font(.body).foregroundStyle(.primary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat.permission.summary")
             } else if let review = request.safeReviewText {
                 Text(verbatim: review).font(.body.monospaced()).foregroundStyle(.primary).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

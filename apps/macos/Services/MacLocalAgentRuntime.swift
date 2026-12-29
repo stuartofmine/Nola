@@ -3072,7 +3072,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             return MacLocalAgentEvent(kind: .status, text: snapshotJSON, title: "ui_surface", detail: phase, v2Event: .uiSurface(snapshotJSON: snapshotJSON))
         case .expertReply(let expertName, let content):
             return MacLocalAgentEvent(kind: .status, text: content, title: expertName, detail: content, v2Event: .expertReply(expertName: expertName, content: content))
-        case .permissionRequested(let rawRequestID, let tool, let reason, let allowSessionGrant, let arguments, _, _, let suggestedPrefix):
+        case .permissionRequested(let rawRequestID, let tool, let reason, let allowSessionGrant, let arguments, _, let target, let suggestedPrefix):
             let requestID = rawRequestID.isEmpty ? UUID().uuidString : rawRequestID
             let argsJSON = jsonString(arguments) ?? ""
             let request = MacRemotePermissionRequest(
@@ -3081,7 +3081,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 nonce: "v2-\(requestID)", hostID: hostID, clientID: clientID,
                 sessionID: conversationID, toolName: tool, arguments: argsJSON,
                 callID: requestID, reason: reason, message: reason.isEmpty ? "Allow \(tool)?" : reason,
-                expiresAt: nil, suggestedPrefix: suggestedPrefix
+                expiresAt: nil, suggestedPrefix: suggestedPrefix, targetPreview: target
             )
             return MacLocalAgentEvent(kind: .permissionRequested, text: reason, title: tool, detail: reason, toolCallID: requestID, permissionRequest: request, v2Event: .permissionRequested(requestID: requestID, tool: tool, reason: reason, argumentsJSON: argsJSON))
         case .userQuestionResolved(let id):
@@ -3262,7 +3262,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             manifestValidUntilMs: (object["manifest_valid_until_ms"] as? NSNumber)?.int64Value,
             toolCatalogEvidence: MacRemotePermissionToolEvidence.decode(object["tool_catalog_evidence"], toolName: toolName),
             mcpDescriptorData: (object["mcp_descriptor"] as? [String: Any]).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) },
-            taskID: taskID, subagentName: subagentName, suggestedPrefix: optionalString(in: object, keys: ["suggested_prefix"])
+            taskID: taskID, subagentName: subagentName, suggestedPrefix: optionalString(in: object, keys: ["suggested_prefix"]),
+            targetPreview: optionalString(in: object, keys: ["target_preview"])
         )
         return MacLocalAgentEvent(
             kind: .permissionRequested, text: "", title: toolName, detail: reason, isError: false,

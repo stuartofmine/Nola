@@ -238,7 +238,7 @@
         min-width: 0; overflow: hidden; border: 1px solid var(--glass-rim); border-radius: var(--radius-panel);
         background: var(--surface); box-shadow: var(--surface-shadow);
     }
-    header { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--row-divider); }
+    header { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 16px; border-bottom: 1px solid var(--row-divider); }
     h3 { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: var(--text-detail); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
     ul { list-style: none; margin: 0; padding: 0 16px; }
     li { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 10px; padding-block: 11px; }
@@ -272,6 +272,7 @@
 
     .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .choices button, header button { min-height: 28px; padding: 3px 12px; border-radius: 999px; font-size: var(--text-caption); }
+    header button { margin-inline-end: -8px; }
     .quiet { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
     form { position: relative; margin-top: 4px; }
     textarea { width: 100%; min-height: 56px; padding: 8px 44px 8px 12px; border-radius: var(--radius-control); font-size: var(--text-detail); resize: none; field-sizing: content; max-height: 200px; }
@@ -288,7 +289,10 @@
     pre { max-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--surface-subtle); font: var(--text-caption)/1.6 var(--font-code, monospace); }
 
     @media (pointer: coarse), (max-width: 760px) {
-        .choices button, header button { min-height: 44px; padding-inline: 16px; }
+        /* The same height with and without the stop button. */
+        header { min-height: 57px; padding-inline: 14px; }
+        .choices { gap: 6px 4px; }
+        .choices button, header button { min-height: 44px; padding-inline: 13px; }
         .send { width: 36px; min-height: 36px; }
         summary { min-height: 44px; align-items: center; }
         ul { padding-inline: 14px; }

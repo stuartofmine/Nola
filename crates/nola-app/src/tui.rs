@@ -6751,7 +6751,7 @@ fn approval_review(tool_name: &str, args: &Value) -> String {
         "write_file" => marked("+", args.str_any(&["content", "text"]).unwrap_or_default()),
         "delete_file" | "move_file" | "web_search" => String::new(),
         "apply_patch" => args.str_any(&["patch", "input"]).unwrap_or_default().to_string(),
-        _ => serde_json::to_string_pretty(args).unwrap_or_default(),
+        _ => nola_engine::dispatched_work_text(tool_name, args, true).unwrap_or_else(|| serde_json::to_string_pretty(args).unwrap_or_default()),
     };
     strip_untrusted_terminal_escapes(&PrivacyRedactor::redact_text(&raw)).into_owned()
 }

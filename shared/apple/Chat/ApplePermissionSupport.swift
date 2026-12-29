@@ -147,6 +147,15 @@ struct ApplePermissionCommandReview: View {
     }
 }
 
+enum ApplePermissionSummary {
+    /// A preview of several lines is written for people. One line is only a path or an address,
+    /// and a command has its own view.
+    nonisolated static func lines(_ preview: String?, tool: String) -> String? {
+        guard let preview, preview.contains("\n"), !AppleToolDisplayName.isCommand(tool) else { return nil }
+        return preview
+    }
+}
+
 struct ApplePermissionTargetPreviewBox: View {
     let prefix: String
     let value: String
@@ -265,6 +274,19 @@ struct AppleHandoffApproval: View {
                     }
                     if let command = AppleToolDisplayName.reviewedCommand(arguments ?? "", tool: tool) {
                         ApplePermissionCommandReview(command: command, isHighRisk: risk, copied: $copied)
+                    } else if let summary = ApplePermissionSummary.lines(pending.targetPreview, tool: tool) {
+                        Text(verbatim: summary).font(.subheadline).textSelection(.enabled)
+                        if let arguments, !arguments.isEmpty {
+                            #if os(iOS)
+                            DisclosureGroup(String(localized: "history.detail.diagnostics", defaultValue: "Technical details")) {
+                                Text(verbatim: arguments).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                            #else
+                            DisclosureGroup(String(localized: "Technical details", table: "Chat")) {
+                                Text(verbatim: arguments).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                            #endif
+                        }
                     } else if let review = arguments ?? pending.targetPreview, !review.isEmpty {
                         Text(verbatim: review).font(.subheadline.monospaced()).textSelection(.enabled)
                     }
