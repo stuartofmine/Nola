@@ -75,16 +75,15 @@ private fun ConnectionRow(
             Box(Modifier.size(NolaSpacing.xl), contentAlignment = Alignment.Center) { icon() }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = tint,
-                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium)
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = tint,
+                fontWeight = if (primary) FontWeight.Medium else null)
             if (!detail.isNullOrBlank()) Text(
-                detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
         if (actionLabel != null) Text(actionLabel, style = MaterialTheme.typography.bodyMedium, color = tint)
-        if (navigation) Icon(NolaIcons.Chevron, null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        if (navigation) NolaPageChevron()
     }
 }
 
@@ -116,7 +115,8 @@ internal fun PairComputerSection(
                     Text(stringResource(R.string.chat_setup_host), style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold)
                 }
-                Text(stringResource(R.string.chat_setup_host_body), style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.chat_setup_host_body), style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 NolaActionButton(onAdd, Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag(MODEL_HOST_CONNECTION_TEST_TAG)) {
                     Icon(NolaIcons.Scan, null, Modifier.size(19.dp))
                     Spacer(Modifier.width(NolaSpacing.sm))
@@ -124,7 +124,7 @@ internal fun PairComputerSection(
                 }
             }
         }
-        HorizontalDivider(Modifier.padding(horizontal = NolaSpacing.lg), color = NolaColors.hairlineBorder)
+        RowDivider()
         ConnectionRow(
             title = stringResource(if (searching) R.string.host_lan_discovering else R.string.host_lan_discover_button),
             icon = {

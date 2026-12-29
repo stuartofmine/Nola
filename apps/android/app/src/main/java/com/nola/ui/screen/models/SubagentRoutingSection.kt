@@ -133,7 +133,7 @@ internal fun SubagentRoutingSection(
                 Text(stringResource(R.string.models_subagent_routing_title), style = MaterialTheme.typography.bodyMedium)
                 Text("$owner · $summary", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            NolaDisclosureChevron(expanded, Modifier.size(14.dp))
+            NolaDisclosureChevron(expanded)
         }
         AnimatedVisibility(
             visible = expanded,

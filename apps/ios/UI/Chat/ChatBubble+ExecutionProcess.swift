@@ -217,30 +217,29 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         return executionStage.flatMap(knownStage) ?? knownStage(CorePresentationPolicy.toolStage(toolName)) ?? .working
     }
 
-    private var meta: (icon: String, active: String, group: String) {
+    private var meta: (active: String, group: String) {
         switch self {
-        case .reading: ("doc.text", "Reading files…", "Reading")
-        case .toolLookup: ("wrench.and.screwdriver", "Finding tools…", "Find tools")
-        case .skill: ("wand.and.stars", "Loading skill…", "Skills")
-        case .desktop: ("macwindow", "Controlling desktop…", "Desktop actions")
-        case .searching: ("magnifyingglass", "Searching codebase…", "Searching")
-        case .editing: ("pencil.line", "Editing files…", "Editing")
-        case .git: ("arrow.triangle.branch", "Checking Git state…", "Git")
-        case .command: ("terminal", "Running commands…", "Commands")
-        case .building: ("hammer", "Building project…", "Build")
-        case .testing: ("checkmark.seal", "Running tests…", "Tests")
-        case .inspectingDevice: ("iphone", "Inspecting device…", "Device inspection")
-        case .web: ("globe", "Searching the web…", "Web lookup")
-        case .memory: ("brain", "Checking memory…", "Memory")
-        case .savingMemory: ("bookmark", "Saving memories…", "Save memories")
-        case .delegating: ("person.2", "Coordinating sub-tasks…", "Delegation")
-        case .compacting: ("rectangle.compress.vertical", "Compacting context…", "Compacted context")
-        case .analyzing: ("sparkles", "Thinking", "Analysis")
-        case .working: ("gearshape", "Working on step…", "Actions")
+        case .reading: ("Reading files…", "Reading")
+        case .toolLookup: ("Finding tools…", "Find tools")
+        case .skill: ("Loading skill…", "Skills")
+        case .desktop: ("Controlling desktop…", "Desktop actions")
+        case .searching: ("Searching codebase…", "Searching")
+        case .editing: ("Editing files…", "Editing")
+        case .git: ("Checking Git state…", "Git")
+        case .command: ("Running commands…", "Commands")
+        case .building: ("Building project…", "Build")
+        case .testing: ("Running tests…", "Tests")
+        case .inspectingDevice: ("Inspecting device…", "Device inspection")
+        case .web: ("Searching the web…", "Web lookup")
+        case .memory: ("Checking memory…", "Memory")
+        case .savingMemory: ("Saving memories…", "Save memories")
+        case .delegating: ("Coordinating sub-tasks…", "Delegation")
+        case .compacting: ("Compacting context…", "Compacted context")
+        case .analyzing: ("Thinking", "Analysis")
+        case .working: ("Working on step…", "Actions")
         }
     }
 
-    var iconName: String { meta.icon }
     var activeNarrativeKey: String { self == .analyzing ? "chat.thinking.active" : "chat.execution.stage.\(rawValue).active" }
     var groupHeaderKey: String { "chat.execution.stage.\(rawValue).group" }
 
@@ -316,12 +315,12 @@ struct ChatCanonicalExecutionProcess: View {
     private enum ExpandedProcessEntry: Identifiable {
         case progress(id: String, text: String)
         case reasoning(IOSConversationProjectionV1.Part, IOSConversationProjectionV1.ReasoningPart)
-        case tool(HostAgentToolEvent, IOSConversationProjectionV1.ToolPart?, IOSExecutionStage, groupCount: Int)
+        case tool(HostAgentToolEvent, IOSConversationProjectionV1.ToolPart?)
         var id: String {
             switch self {
             case .progress(let id, _): "p:\(id)"
             case .reasoning(let part, _): "r:\(part.partID)"
-            case .tool(let event, _, _, _): "t:\(event.id)"
+            case .tool(let event, _): "t:\(event.id)"
             }
         }
     }
@@ -344,45 +343,25 @@ struct ChatCanonicalExecutionProcess: View {
     let technicalExpanded: (String) -> Binding<Bool>
     let reader: (String) -> Binding<HostToolTextSnapshot?>
 
-    // One keyed list for both streaming calls and their journal parts. A
-    // stage refinement or another call must not reset the open payload tab.
+    // One keyed list for both streaming calls and their journal parts, in the
+    // order in which Core sent them. Another call must not reset the open payload tab.
     private var expandedEntries: [ExpandedProcessEntry] {
         var remaining = Dictionary(events.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
         var result: [ExpandedProcessEntry] = []
-        var pendingStage: IOSExecutionStage?
-        var pending: [(HostAgentToolEvent, IOSConversationProjectionV1.ToolPart?)] = []
-        func flushTools() {
-            guard let stage = pendingStage else { return }
-            for (index, item) in pending.enumerated() {
-                result.append(.tool(item.0, item.1, stage, groupCount: index == 0 ? pending.count : 0))
-            }
-            pending.removeAll(keepingCapacity: true)
-            pendingStage = nil
-        }
-        func append(_ event: HostAgentToolEvent, tool: IOSConversationProjectionV1.ToolPart? = nil) {
-            let stage = IOSExecutionStage.classify(toolName: event.name, executionStage: tool?.executionStage)
-            if pendingStage != stage { flushTools(); pendingStage = stage }
-            pending.append((event, tool))
-        }
         for part in parts {
             switch part {
             case .text(let text):
-                guard text.isDisclosed else { continue }
-                flushTools()
-                result.append(.progress(id: text.partID, text: text.markdown))
+                if text.isDisclosed { result.append(.progress(id: text.partID, text: text.markdown)) }
             case .reasoning(let reasoning):
-                guard let summary = reasoning.summary, !summary.isEmpty else { continue }
-                flushTools()
-                result.append(.reasoning(part, reasoning))
+                if reasoning.summary?.isEmpty == false { result.append(.reasoning(part, reasoning)) }
             case .tool(let tool):
-                append(remaining.removeValue(forKey: tool.toolCallID) ?? IOSConversationProjectionPresenter.toolEvent(from: tool), tool: tool)
+                result.append(.tool(remaining.removeValue(forKey: tool.toolCallID) ?? IOSConversationProjectionPresenter.toolEvent(from: tool), tool))
             default: break
             }
         }
         for event in events where !remaining.isEmpty {
-            if let latest = remaining.removeValue(forKey: event.id) { append(latest) }
+            if let latest = remaining.removeValue(forKey: event.id) { result.append(.tool(latest, nil)) }
         }
-        flushTools()
         return result
     }
 
@@ -396,7 +375,7 @@ struct ChatCanonicalExecutionProcess: View {
     }
 
     private func progress(_ text: String) -> some View {
-        Text(verbatim: text).font(.callout).foregroundStyle(.primary)
+        Text(verbatim: text.trimmingCharacters(in: .whitespacesAndNewlines)).font(.callout).foregroundStyle(.primary)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("chat.execution.progress")
@@ -410,32 +389,31 @@ struct ChatCanonicalExecutionProcess: View {
         }
     }
 
+    /// A thought among the steps. The side line sets it apart from what was said.
+    private func thought(_ summary: String, live: Bool) -> some View {
+        reasoningText(summary, live: live)
+            .padding(.leading, 12)
+            .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 2) }
+    }
+
     @ViewBuilder private var expandedActivity: some View {
         let currentReasoningID = latestReasoning?.partID
         let byID = Dictionary(activities.map { ($0.spanId, $0) }, uniquingKeysWith: { _, newer in newer })
         VStack(alignment: .leading, spacing: 10) {
             if !additionalReasoning.isEmpty {
-                reasoningText(additionalReasoning, live: activity == .thinking)
+                thought(additionalReasoning, live: activity == .thinking)
             }
             if !progressText.isEmpty { progress(progressText) }
             ForEach(expandedEntries) { entry in
                 switch entry {
                 case .progress(_, let text): progress(text)
                 case .reasoning(let part, let reasoning):
-                    if let summary = reasoning.summary, !summary.isEmpty {
-                        if part.partID == currentReasoningID {
-                            reasoningText(summary, live: activity == .thinking && reasoning.state == .running)
-                        } else {
-                            DisclosureGroup {
-                                reasoningText(summary, live: false)
-                            } label: {
-                                Text(L10n.chatThinkingProcess).font(.subheadline).foregroundStyle(.primary)
-                            }
-                            .disclosureGroupStyle(NolaRowDisclosureStyle(isPlain: true))
-                        }
-                    }
-                case .tool(let event, let tool, let stage, let count):
-                    toolRow(event, tool: tool, activity: byID[event.id], stage: stage, groupCount: count)
+                    thought(reasoning.summary ?? "", live: activity == .thinking && reasoning.state == .running && part.partID == currentReasoningID)
+                case .tool(let event, let tool):
+                    HostToolEventCard(event: event, activity: byID[event.id], canonicalTool: tool,
+                        hasPendingUserQuestion: hasPendingUserQuestion, isLive: isLive, showsOwnHeader: events.count != 1,
+                        readingExpansion: toolExpanded(event.id), technicalReadingExpansion: technicalExpanded(event.id),
+                        readingSelection: tool.map { reader($0.partID) })
                 }
             }
         }
@@ -501,30 +479,6 @@ struct ChatCanonicalExecutionProcess: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-
-    @ViewBuilder
-    private func toolRow(
-        _ event: HostAgentToolEvent, tool: IOSConversationProjectionV1.ToolPart?, activity: AgentTraceActivity?,
-        stage: IOSExecutionStage, groupCount: Int
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if groupCount > 1 {
-                HStack(spacing: 6) {
-                    Image(systemName: stage.iconName)
-                    Text(stage.groupHeader())
-                    Text(groupCount, format: .number).monospacedDigit()
-                    Spacer(minLength: 0)
-                }
-                .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-                .padding(.top, 2).accessibilityIdentifier("chat.execution.stage.group.\(stage.rawValue)")
-            }
-            HostToolEventCard(event: event, activity: activity, canonicalTool: tool,
-                hasPendingUserQuestion: hasPendingUserQuestion, isLive: isLive, showsOwnHeader: events.count != 1,
-                readingExpansion: toolExpanded(event.id), technicalReadingExpansion: technicalExpanded(event.id),
-                readingSelection: tool.map { reader($0.partID) })
-        }
-    }
-
 }
 
 enum ChatResponseStatusPolicy {

@@ -1273,17 +1273,7 @@
     <string name="chat_cache_hit_rate_title">프롬프트 캐시 적중률</string>
     <string name="chat_cache_hit_ratio_format">적중 %1$s / 입력 %2$s</string>
     <string name="chat_cache_no_data">캐시 데이터가 아직 없습니다</string>
-    <string name="execution_stage_editing_header">편집</string>
     <string name="execution_stage_command_header">명령</string>
-    <string name="execution_stage_web_header">웹</string>
-    <string name="execution_stage_memory_header">메모리</string>
-    <string name="execution_stage_delegating_header">위임</string>
-    <string name="execution_stage_analyzing_header">분석</string>
-    <string name="execution_stage_working_header">작업</string>
-    <string name="execution_stage_reading_header">읽기</string>
-    <string name="execution_stage_searching_header">검색</string>
-    <string name="execution_stage_git_header">Git</string>
-    <string name="execution_stage_compacting_header">컨텍스트 압축</string>
     <string name="policy_reason_sandbox_escalation">작업 공간 샌드박스 내에서 명령 실행에 실패했습니다(%1$s). 샌드박스 밖에서 실행할까요?</string>
     <string name="policy_reason_require_escalated">이 명령은 작업 공간 샌드박스 밖에서 실행하도록 요청했습니다.</string>
     <string name="policy_reason_sensitive_file">민감한 파일 또는 자격 증명(%1$s)에 접근하려면 확인이 필요합니다.</string>
@@ -1404,7 +1394,6 @@
     <string name="personal_intelligence_kind_procedure">절차</string>
     <string name="personal_intelligence_kind_decision">결정</string>
     <string name="personal_intelligence_kind_other">기타</string>
-    <string name="execution_stage_saving_memory_header">기억 저장</string>
     <string name="notifications_cooldown_seconds">%1$d초</string>
     <string name="notifications_rate_limit_per_minute">%1$d회/분</string>
     <string name="chat_artifact_text_truncated">\n\n… [128 KB에서 잘림]</string>
@@ -1433,8 +1422,6 @@
     <string name="chat_error_device_tool_failed">기기 도구 실행에 실패했습니다</string>
     <string name="chat_message_action_raw">원본 출력</string>
     <string name="markdown_wrap_lines">자동 줄 바꿈</string>
-    <string name="execution_stage_skill_header">스킬</string>
-    <string name="execution_stage_desktop_header">데스크톱 작업</string>
     <string name="reading_font_title">본문 글꼴</string>
     <string name="ui_font_title">인터페이스 글꼴</string>
     <string name="reading_font_system">시스템</string>

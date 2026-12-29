@@ -1282,17 +1282,7 @@
     <string name="chat_cache_hit_rate_title">Tasa de aciertos de caché</string>
     <string name="chat_cache_hit_ratio_format">Acierto %1$s / Entrada %2$s</string>
     <string name="chat_cache_no_data">Aún no hay datos de caché</string>
-    <string name="execution_stage_editing_header">Editar</string>
     <string name="execution_stage_command_header">Comando</string>
-    <string name="execution_stage_web_header">Web</string>
-    <string name="execution_stage_memory_header">Memoria</string>
-    <string name="execution_stage_delegating_header">Delegar</string>
-    <string name="execution_stage_analyzing_header">Analizar</string>
-    <string name="execution_stage_working_header">Trabajar</string>
-    <string name="execution_stage_reading_header">Leer</string>
-    <string name="execution_stage_searching_header">Buscar</string>
-    <string name="execution_stage_git_header">Git</string>
-    <string name="execution_stage_compacting_header">Compactación de contexto</string>
     <string name="policy_reason_sandbox_escalation">El comando falló dentro del entorno aislado del espacio de trabajo (%1$s). ¿Ejecutar fuera del entorno aislado?</string>
     <string name="policy_reason_require_escalated">Este comando solicitó ejecutarse fuera del entorno aislado del espacio de trabajo.</string>
     <string name="policy_reason_sensitive_file">El acceso a un archivo sensible o credencial (%1$s) requiere tu confirmación.</string>
@@ -1413,7 +1403,6 @@
     <string name="personal_intelligence_kind_procedure">Procedimiento</string>
     <string name="personal_intelligence_kind_decision">Decisión</string>
     <string name="personal_intelligence_kind_other">Otro</string>
-    <string name="execution_stage_saving_memory_header">Guardar recuerdos</string>
     <string name="notifications_cooldown_seconds">%1$d s</string>
     <string name="notifications_rate_limit_per_minute">%1$d / min</string>
     <string name="chat_artifact_text_truncated">\n\n… [truncado a 128 KB]</string>
@@ -1442,8 +1431,6 @@
     <string name="chat_error_device_tool_failed">Error al ejecutar la herramienta del dispositivo</string>
     <string name="chat_message_action_raw">Salida original</string>
     <string name="markdown_wrap_lines">Ajustar líneas</string>
-    <string name="execution_stage_skill_header">Habilidades</string>
-    <string name="execution_stage_desktop_header">Acciones de escritorio</string>
     <string name="reading_font_title">Fuente de lectura</string>
     <string name="ui_font_title">Fuente de interfaz</string>
     <string name="reading_font_system">Sistema</string>

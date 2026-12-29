@@ -1282,17 +1282,7 @@
     <string name="chat_cache_hit_rate_title">Попадания в кэш промпта</string>
     <string name="chat_cache_hit_ratio_format">Попадания %1$s / Вход %2$s</string>
     <string name="chat_cache_no_data">Данных кэша пока нет</string>
-    <string name="execution_stage_editing_header">Редактирование</string>
     <string name="execution_stage_command_header">Команда</string>
-    <string name="execution_stage_web_header">Веб</string>
-    <string name="execution_stage_memory_header">Память</string>
-    <string name="execution_stage_delegating_header">Делегирование</string>
-    <string name="execution_stage_analyzing_header">Анализ</string>
-    <string name="execution_stage_working_header">Работа</string>
-    <string name="execution_stage_reading_header">Чтение</string>
-    <string name="execution_stage_searching_header">Поиск</string>
-    <string name="execution_stage_git_header">Git</string>
-    <string name="execution_stage_compacting_header">Сжатие контекста</string>
     <string name="policy_reason_sandbox_escalation">Команда завершилась ошибкой в песочнице рабочей области (%1$s). Запустить вне песочницы?</string>
     <string name="policy_reason_require_escalated">Эта команда запросила выполнение вне песочницы рабочей области.</string>
     <string name="policy_reason_sensitive_file">Доступ к конфиденциальному файлу или учётным данным (%1$s) требует подтверждения.</string>
@@ -1413,7 +1403,6 @@
     <string name="personal_intelligence_kind_procedure">Процедура</string>
     <string name="personal_intelligence_kind_decision">Решение</string>
     <string name="personal_intelligence_kind_other">Другое</string>
-    <string name="execution_stage_saving_memory_header">Сохранить воспоминания</string>
     <string name="notifications_cooldown_seconds">%1$d с</string>
     <string name="notifications_rate_limit_per_minute">%1$d / мин</string>
     <string name="chat_artifact_text_truncated">\n\n… [обрезано до 128 КБ]</string>
@@ -1442,8 +1431,6 @@
     <string name="chat_error_device_tool_failed">Ошибка выполнения инструмента устройства</string>
     <string name="chat_message_action_raw">Исходный вывод</string>
     <string name="markdown_wrap_lines">Перенос строк</string>
-    <string name="execution_stage_skill_header">Навыки</string>
-    <string name="execution_stage_desktop_header">Действия на рабочем столе</string>
     <string name="reading_font_title">Шрифт текста</string>
     <string name="ui_font_title">Шрифт интерфейса</string>
     <string name="reading_font_system">Системный</string>

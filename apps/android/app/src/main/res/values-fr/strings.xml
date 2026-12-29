@@ -1282,17 +1282,7 @@
     <string name="chat_cache_hit_rate_title">Taux de succès du cache</string>
     <string name="chat_cache_hit_ratio_format">Succès %1$s / Entrée %2$s</string>
     <string name="chat_cache_no_data">Aucune donnée de cache pour le moment</string>
-    <string name="execution_stage_editing_header">Modifier</string>
     <string name="execution_stage_command_header">Commande</string>
-    <string name="execution_stage_web_header">Web</string>
-    <string name="execution_stage_memory_header">Mémoire</string>
-    <string name="execution_stage_delegating_header">Déléguer</string>
-    <string name="execution_stage_analyzing_header">Analyser</string>
-    <string name="execution_stage_working_header">Exécuter</string>
-    <string name="execution_stage_reading_header">Lecture</string>
-    <string name="execution_stage_searching_header">Recherche</string>
-    <string name="execution_stage_git_header">Git</string>
-    <string name="execution_stage_compacting_header">Compactage du contexte</string>
     <string name="policy_reason_sandbox_escalation">La commande a échoué dans le bac à sable de l’espace de travail (%1$s). Exécuter hors du bac à sable ?</string>
     <string name="policy_reason_require_escalated">Cette commande a demandé une exécution hors du bac à sable de l’espace de travail.</string>
     <string name="policy_reason_sensitive_file">L’accès à un fichier sensible ou à un identifiant (%1$s) nécessite votre confirmation.</string>
@@ -1413,7 +1403,6 @@
     <string name="personal_intelligence_kind_procedure">Procédure</string>
     <string name="personal_intelligence_kind_decision">Décision</string>
     <string name="personal_intelligence_kind_other">Autre</string>
-    <string name="execution_stage_saving_memory_header">Enregistrer les souvenirs</string>
     <string name="notifications_cooldown_seconds">%1$d s</string>
     <string name="notifications_rate_limit_per_minute">%1$d / min</string>
     <string name="chat_artifact_text_truncated">\n\n… [tronqué à 128 Ko]</string>
@@ -1442,8 +1431,6 @@
     <string name="chat_error_device_tool_failed">Échec de l\'exécution de l\'outil de l\'appareil</string>
     <string name="chat_message_action_raw">Sortie brute</string>
     <string name="markdown_wrap_lines">Retour à la ligne</string>
-    <string name="execution_stage_skill_header">Compétences</string>
-    <string name="execution_stage_desktop_header">Actions sur le bureau</string>
     <string name="reading_font_title">Police de lecture</string>
     <string name="ui_font_title">Police d\'interface</string>
     <string name="reading_font_system">Système</string>

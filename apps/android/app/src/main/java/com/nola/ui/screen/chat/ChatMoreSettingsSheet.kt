@@ -455,7 +455,7 @@ private fun SettingsNavigationRow(icon: ImageVector, title: String, detail: Stri
                 Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Icon(NolaIcons.Chevron, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            com.nola.ui.components.NolaPageChevron()
         }
     }
 }

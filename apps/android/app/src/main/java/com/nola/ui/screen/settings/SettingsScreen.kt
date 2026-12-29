@@ -720,8 +720,8 @@ private fun IMSettingsRowContainer(label: String, onClick: () -> Unit, iconConte
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { iconContent() }
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Icon(painterResource(R.drawable.nola_chevron), null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f))
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        NolaPageChevron()
     }
 }
 
@@ -816,7 +816,7 @@ fun SettingsNavRow(
             if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         if (isBusy) CircularProgressIndicator(Modifier.size(24.dp).padding(3.dp), strokeWidth = 2.dp)
-        else Icon(painterResource(R.drawable.nola_chevron), null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        else NolaPageChevron()
     }
 }
 

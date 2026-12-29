@@ -1273,17 +1273,7 @@
     <string name="chat_cache_hit_rate_title">提示詞快取命中率</string>
     <string name="chat_cache_hit_ratio_format">命中 %1$s / 輸入 %2$s</string>
     <string name="chat_cache_no_data">尚無快取資料</string>
-    <string name="execution_stage_editing_header">編輯檔案</string>
     <string name="execution_stage_command_header">執行命令</string>
-    <string name="execution_stage_web_header">網頁檢索</string>
-    <string name="execution_stage_memory_header">記憶檢索</string>
-    <string name="execution_stage_delegating_header">協同任務</string>
-    <string name="execution_stage_analyzing_header">分析規劃</string>
-    <string name="execution_stage_working_header">執行操作</string>
-    <string name="execution_stage_reading_header">讀取檔案</string>
-    <string name="execution_stage_searching_header">搜尋程式碼</string>
-    <string name="execution_stage_git_header">Git 操作</string>
-    <string name="execution_stage_compacting_header">上下文壓縮</string>
     <string name="policy_reason_sandbox_escalation">命令在工作區沙箱內執行失敗（%1$s）。是否允許在沙箱外執行？</string>
     <string name="policy_reason_require_escalated">此命令請求在工作區沙箱外執行，需要你的確認。</string>
     <string name="policy_reason_sensitive_file">存取敏感檔案或憑證（%1$s）需要你的確認。</string>
@@ -1404,7 +1394,6 @@
     <string name="personal_intelligence_kind_procedure">流程</string>
     <string name="personal_intelligence_kind_decision">決策</string>
     <string name="personal_intelligence_kind_other">其他</string>
-    <string name="execution_stage_saving_memory_header">儲存記憶</string>
     <string name="notifications_cooldown_seconds">%1$d 秒</string>
     <string name="notifications_rate_limit_per_minute">%1$d 次/分鐘</string>
     <string name="chat_artifact_text_truncated">\n\n… [已截斷至 128 KB]</string>
@@ -1433,8 +1422,6 @@
     <string name="chat_error_device_tool_failed">裝置工具執行失敗</string>
     <string name="chat_message_action_raw">原始輸出</string>
     <string name="markdown_wrap_lines">自動換行</string>
-    <string name="execution_stage_skill_header">技能</string>
-    <string name="execution_stage_desktop_header">桌面操作</string>
     <string name="reading_font_title">正文字體</string>
     <string name="ui_font_title">介面字體</string>
     <string name="reading_font_system">跟隨系統</string>

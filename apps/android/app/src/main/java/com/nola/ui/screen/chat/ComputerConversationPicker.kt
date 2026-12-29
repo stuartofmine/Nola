@@ -61,7 +61,7 @@ internal fun ComputerChatsEntry(onClick: () -> Unit, modifier: Modifier = Modifi
                 Text(stringResource(R.string.handoff_directory_hint), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Icon(NolaIcons.Chevron, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            com.nola.ui.components.NolaPageChevron()
         }
     }
 }
@@ -391,10 +391,7 @@ private fun ComputerChatRow(
             Text(row.title.ifBlank { stringResource(R.string.handoff_untitled) }, Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (!row.locked) Icon(
-                NolaIcons.Chevron, stringResource(R.string.handoff_available),
-                Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!row.locked) com.nola.ui.components.NolaPageChevron(contentDescription = stringResource(R.string.handoff_available))
         }
         ComputerChatMetadata(row, format, abbreviatedID = duplicate || row.title.isBlank())
         if (row.locked) {

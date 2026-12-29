@@ -115,7 +115,7 @@ internal fun ConversationAccessSheet(
                             contentPadding = PaddingValues(horizontal = 4.dp),
                         ) {
                             Text(stringResource(R.string.chat_manage_host_connection), Modifier.weight(1f))
-                            Icon(NolaIcons.Chevron, contentDescription = null)
+                            com.nola.ui.components.NolaPageChevron()
                         }
                     }
                 }
@@ -244,12 +244,7 @@ internal fun ConversationAccessSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            Icon(
-                                imageVector = NolaIcons.Chevron,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(18.dp),
-                            )
+                            com.nola.ui.components.NolaPageChevron()
                         }
                         if (sources.isNotEmpty()) {
                             Surface(

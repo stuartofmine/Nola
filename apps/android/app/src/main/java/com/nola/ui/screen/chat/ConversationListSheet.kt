@@ -38,7 +38,7 @@ import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.nolaSurface
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.*
-import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.*
 
 @Composable
@@ -128,9 +128,7 @@ internal fun ConversationListScreen(
         catch (_: Exception) { archiveFailed = true }
     }
     val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
-    val activeLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: Locale.getDefault()
-    val timeFmt = remember(activeLocale) { DateFormat.getTimeInstance(DateFormat.SHORT, activeLocale) }
-    val dayFmt = remember(activeLocale) { DateFormat.getDateInstance(DateFormat.SHORT, activeLocale) }
+    val listTime = rememberListTime()
 
     renameTargetId?.let { targetId ->
         NolaAlertDialog(
@@ -280,7 +278,7 @@ internal fun ConversationListScreen(
                         onToggleArchive = { onShelve(conv.id, ConversationShelf.Change.archived(!isArchived)) },
                         onRename = { renameTargetId = conv.id; renameDraft = it }, onDelete = { deleteTargetId = conv.id },
                         live = activity[conv.id], draft = draftFor(conv.id), previewText = preview?.text.orEmpty(), computer = computer,
-                        timeFmt = timeFmt, dayFmt = dayFmt,
+                        listTime = listTime,
                     )
                 }
             }
@@ -439,8 +437,7 @@ internal fun ConversationListScreen(
                                 acquiring = acquiringHostConversationId == row.id,
                                 anyAcquiring = acquiringHostConversationId != null || handoffReleasing,
                                 showDivider = row.id != visibleHostRows.lastOrNull()?.id,
-                                timeFmt = timeFmt,
-                                dayFmt = dayFmt,
+                                listTime = listTime,
                                 onSelect = { onHostConversationSelected(activeDir, row) },
                             )
                         }
@@ -477,6 +474,26 @@ internal fun ConversationListScreen(
     }
 }
 
+/** The time today, then the day, with the year once it is not this one. */
+@Composable
+private fun rememberListTime(): (Long) -> String {
+    val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(context, locale) {
+        fun format(skeleton: String) = SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale)
+        val time = android.text.format.DateFormat.getTimeFormat(context)
+        val day = format("MMMd"); val older = format("yMMMd"); val year = format("y");
+        { at ->
+            val date = Date(at)
+            when {
+                DateUtils.isToday(at) -> time.format(date)
+                year.format(date) == year.format(Date()) -> day.format(date)
+                else -> older.format(date)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationListRow(
@@ -484,7 +501,7 @@ private fun ConversationListRow(
     menuExpanded: Boolean, onOpenMenu: () -> Unit, onDismissMenu: () -> Unit, onSelect: () -> Unit,
     onLoadPreview: suspend (Conversation) -> Unit, onTogglePin: () -> Unit, onToggleArchive: () -> Unit,
     onRename: (String) -> Unit, onDelete: () -> Unit, live: ChatUiState?, draft: String,
-    previewText: String, computer: String?, timeFmt: DateFormat, dayFmt: DateFormat,
+    previewText: String, computer: String?, listTime: (Long) -> String,
 ) {
     LaunchedEffect(conv.id, conv.lastActiveAt, conv.executionHostBinding) { onLoadPreview(conv) }
     val displayedTitle = ConversationTitlePresentationPolicy.displayTitle(conv.title, conv.id, stringResource(R.string.chat_new_chat))
@@ -582,7 +599,7 @@ private fun ConversationListRow(
             Box {
                 Column(Modifier.heightIn(min = 46.dp), horizontalAlignment = Alignment.End) {
                     if (conv.lastActiveAt > 0L) Text(
-                        (if (DateUtils.isToday(conv.lastActiveAt)) timeFmt else dayFmt).format(Date(conv.lastActiveAt)),
+                        listTime(conv.lastActiveAt),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
                         color = NolaColors.inkMuted, maxLines = 1,
                     )
@@ -626,8 +643,7 @@ private fun HostConversationListRow(
     acquiring: Boolean,
     anyAcquiring: Boolean,
     showDivider: Boolean,
-    timeFmt: DateFormat,
-    dayFmt: DateFormat,
+    listTime: (Long) -> String,
     onSelect: () -> Unit,
 ) {
     val gutter = nolaPageGutter()
@@ -672,7 +688,7 @@ private fun HostConversationListRow(
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             } else if (row.updatedAt > 0L) {
                 Text(
-                    (if (DateUtils.isToday(row.updatedAt)) timeFmt else dayFmt).format(Date(row.updatedAt)),
+                    listTime(row.updatedAt),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
                     color = NolaColors.inkMuted,
                     maxLines = 1,

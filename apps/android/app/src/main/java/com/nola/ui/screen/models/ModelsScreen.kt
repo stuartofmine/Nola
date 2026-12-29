@@ -1703,8 +1703,7 @@ private fun ChatGptAccountSection(
             when {
                 loading || busy || stateName == "pending" -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 stateName == "connected" -> Icon(NolaIcons.CheckCircle, null, Modifier.size(18.dp), tint = NolaColors.success)
-                signIn -> Icon(NolaIcons.Chevron, null, Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                signIn -> NolaPageChevron()
             }
         }
         if (!error.isNullOrBlank()) Text(error, Modifier.padding(start = NolaSpacing.lg, end = NolaSpacing.lg, bottom = NolaSpacing.md),

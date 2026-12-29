@@ -1282,17 +1282,7 @@
     <string name="chat_cache_hit_rate_title">提示词缓存命中率</string>
     <string name="chat_cache_hit_ratio_format">命中 %1$s / 输入 %2$s</string>
     <string name="chat_cache_no_data">暂无缓存数据</string>
-    <string name="execution_stage_editing_header">编辑文件</string>
     <string name="execution_stage_command_header">执行命令</string>
-    <string name="execution_stage_web_header">网页检索</string>
-    <string name="execution_stage_memory_header">记忆检索</string>
-    <string name="execution_stage_delegating_header">协同任务</string>
-    <string name="execution_stage_analyzing_header">分析规划</string>
-    <string name="execution_stage_working_header">执行操作</string>
-    <string name="execution_stage_reading_header">读取文件</string>
-    <string name="execution_stage_searching_header">搜索代码</string>
-    <string name="execution_stage_git_header">Git 操作</string>
-    <string name="execution_stage_compacting_header">上下文压缩</string>
     <string name="policy_reason_sandbox_escalation">命令在工作区沙箱内执行失败（%1$s）。是否允许在沙箱外运行？</string>
     <string name="policy_reason_require_escalated">此命令请求在工作区沙箱外执行，需要你的确认。</string>
     <string name="policy_reason_sensitive_file">访问敏感文件或凭据（%1$s）需要你的确认。</string>
@@ -1413,7 +1403,6 @@
     <string name="personal_intelligence_kind_procedure">流程</string>
     <string name="personal_intelligence_kind_decision">决策</string>
     <string name="personal_intelligence_kind_other">其他</string>
-    <string name="execution_stage_saving_memory_header">保存记忆</string>
     <string name="notifications_cooldown_seconds">%1$d 秒</string>
     <string name="notifications_rate_limit_per_minute">%1$d 次/分钟</string>
     <string name="chat_artifact_text_truncated">\n\n… [已截断至 128 KB]</string>
@@ -1442,8 +1431,6 @@
     <string name="chat_error_device_tool_failed">设备工具执行失败</string>
     <string name="chat_message_action_raw">原始输出</string>
     <string name="markdown_wrap_lines">自动换行</string>
-    <string name="execution_stage_skill_header">技能</string>
-    <string name="execution_stage_desktop_header">桌面操作</string>
     <string name="reading_font_title">正文字体</string>
     <string name="ui_font_title">界面字体</string>
     <string name="reading_font_system">跟随系统</string>

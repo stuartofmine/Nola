@@ -8755,6 +8755,16 @@ test('Real Chrome E2E: an opened process reads in the order in which the work ha
             await read();
             await cdp.send('Page.reload');
             await read();
+
+            // The phones draw Core's parts as they come.
+            const id = await cdp.evalJson(`document.querySelector('.conversation-row').dataset.conversationId`);
+            const response = await fetch(`${baseUrl}/api/chat/conversations/${id}/messages`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+                body: JSON.stringify({ operation: 'task_child_window', conversation_id: id }),
+            });
+            const { projection } = (await response.json()).result;
+            assert.deepEqual(projection.messages.at(-1).parts.map(part => part.capability_id ?? (part.markdown ?? part.summary).trim()),
+                [...expected, '两步都做完了。']);
         });
     } finally {
         await llm.close();

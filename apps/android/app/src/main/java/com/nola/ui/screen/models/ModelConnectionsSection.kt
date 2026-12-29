@@ -67,7 +67,7 @@ internal fun ModelConnectionsSection(
         ) {
             Text(stringResource(if (showAccountDetails) R.string.canonical_hide_details else R.string.model_connections_account_details),
                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            NolaDisclosureChevron(showAccountDetails, Modifier.size(14.dp))
+            NolaDisclosureChevron(showAccountDetails)
         }
         AnimatedVisibility(
             visible = showAccountDetails,

@@ -1282,17 +1282,7 @@
     <string name="chat_cache_hit_rate_title">Prompt-Cache-Trefferquote</string>
     <string name="chat_cache_hit_ratio_format">Treffer %1$s / Eingabe %2$s</string>
     <string name="chat_cache_no_data">Noch keine Cache-Daten</string>
-    <string name="execution_stage_editing_header">Bearbeiten</string>
     <string name="execution_stage_command_header">Befehl</string>
-    <string name="execution_stage_web_header">Web</string>
-    <string name="execution_stage_memory_header">Speicher</string>
-    <string name="execution_stage_delegating_header">Delegieren</string>
-    <string name="execution_stage_analyzing_header">Analysieren</string>
-    <string name="execution_stage_working_header">Ausführen</string>
-    <string name="execution_stage_reading_header">Lesen</string>
-    <string name="execution_stage_searching_header">Suchen</string>
-    <string name="execution_stage_git_header">Git</string>
-    <string name="execution_stage_compacting_header">Kontextkomprimierung</string>
     <string name="policy_reason_sandbox_escalation">Befehl ist in der Arbeitsbereich-Sandbox fehlgeschlagen (%1$s). Außerhalb der Sandbox ausführen?</string>
     <string name="policy_reason_require_escalated">Dieser Befehl erfordert die Ausführung außerhalb der Arbeitsbereich-Sandbox.</string>
     <string name="policy_reason_sensitive_file">Der Zugriff auf sensible Dateien oder Zugangsdaten (%1$s) erfordert deine Bestätigung.</string>
@@ -1413,7 +1403,6 @@
     <string name="personal_intelligence_kind_procedure">Ablauf</string>
     <string name="personal_intelligence_kind_decision">Entscheidung</string>
     <string name="personal_intelligence_kind_other">Sonstiges</string>
-    <string name="execution_stage_saving_memory_header">Erinnerungen speichern</string>
     <string name="notifications_cooldown_seconds">%1$d Sek.</string>
     <string name="notifications_rate_limit_per_minute">%1$d / Min.</string>
     <string name="chat_artifact_text_truncated">\n\n… [bei 128 KB gekürzt]</string>
@@ -1442,8 +1431,6 @@
     <string name="chat_error_device_tool_failed">Ausführung des Geräte-Tools fehlgeschlagen</string>
     <string name="chat_message_action_raw">Rohausgabe</string>
     <string name="markdown_wrap_lines">Zeilenumbruch</string>
-    <string name="execution_stage_skill_header">Skills</string>
-    <string name="execution_stage_desktop_header">Desktop-Aktionen</string>
     <string name="reading_font_title">Leseschrift</string>
     <string name="ui_font_title">Oberflächenschrift</string>
     <string name="reading_font_system">System</string>

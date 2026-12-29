@@ -19,7 +19,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -167,7 +169,7 @@ internal fun CanonicalActivityCards(
             // Keep the live preview in place during its exit. Switching to
             // the full history here would flash earlier tools as prose starts.
             val preview = remember { choices.choice == null } && choices.choice != true
-            Column(Modifier.padding(start = 10.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) details@{
+            Column(Modifier.padding(start = 10.dp, top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) details@{
                 if (preview) {
                     // Compact live tool status rows so parallel & sequential tools remain
                     // clearly visible without yo-yo collapsing between thinking and tools.
@@ -218,33 +220,23 @@ internal fun CanonicalActivityCards(
                 if (hostEvents.isNotEmpty()) {
                     HostToolDetails(hostEvents, choices, calls.size == 1, onChoicesChanged)
                 }
-                val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
-                val showStageHeaders = stageGroups.size > 1
-                stageGroups.forEachIndexed { groupIndex, group ->
-                    key("${group.stage.name}:$groupIndex:${group.parts.first().partId}") {
-                        if (showStageHeaders) Row(Modifier.fillMaxWidth().padding(top = if (groupIndex == 0) 2.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(stringResource(group.stage.headerLabelResId()), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
-                            if (group.parts.size > 1) Text("· ${group.parts.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        group.parts.forEach { part ->
-                            key(part.partId) {
-                                when (part) {
-                                    is ConversationProjectionV1.Part.Text -> ProgressDetail(part.disclosedMarkdown, Modifier.testTag("chat.part.${part.partId}"))
-                                    is ConversationProjectionV1.Part.Reasoning -> ReasoningDetail(
-                                        part.summary.orEmpty(),
-                                        finished = phase != ReplyActivity.Thinking || reasoningIsFinished(part.state, isLive),
-                                    )
-                                    is ConversationProjectionV1.Part.Compaction -> ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
-                                    is ConversationProjectionV1.Part.Tool -> if (part.isCompactionStatus()) {
-                                        if (part.state == ConversationProjectionV1.ActivityState.Completed) ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
-                                    } else {
-                                        val callId = part.toolCallId.ifBlank { part.partId }
-                                        CanonicalActivityRow(part, single != null || callId in choices.detailsCallIds,
-                                            { onChoicesChanged(choices.details(callId, it)) }, onReadText, showHeader = single == null)
-                                    }
-                                    else -> Unit
-                                }
+                visible.forEach { part ->
+                    key(part.partId) {
+                        when (part) {
+                            is ConversationProjectionV1.Part.Text -> ProgressDetail(part.disclosedMarkdown, Modifier.testTag("chat.part.${part.partId}"))
+                            is ConversationProjectionV1.Part.Reasoning -> ReasoningDetail(
+                                part.summary.orEmpty(),
+                                finished = phase != ReplyActivity.Thinking || reasoningIsFinished(part.state, isLive),
+                            )
+                            is ConversationProjectionV1.Part.Compaction -> ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
+                            is ConversationProjectionV1.Part.Tool -> if (part.isCompactionStatus()) {
+                                if (part.state == ConversationProjectionV1.ActivityState.Completed) ReplyActivityLine(ReplyActivityLabel(LocalContext.current.canonicalCompactionLabel(part)))
+                            } else {
+                                val callId = part.toolCallId.ifBlank { part.partId }
+                                CanonicalActivityRow(part, single != null || callId in choices.detailsCallIds,
+                                    { onChoicesChanged(choices.details(callId, it)) }, onReadText, showHeader = single == null)
                             }
+                            else -> Unit
                         }
                     }
                 }
@@ -256,14 +248,19 @@ internal fun CanonicalActivityCards(
 @Composable
 private fun ProgressDetail(text: String, modifier: Modifier = Modifier) {
     SelectionContainer(modifier.testTag("chat.reply.preamble")) {
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text.trim(), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @Composable
 private fun ReasoningDetail(summary: String, finished: Boolean, preview: Boolean = false) {
+    val line = NolaColors.hairlineBorder
     ThinkingBody(summary, Modifier.testTag("assistant.reasoning.block")
-        .semantics { this[ThinkingBodyVisibleCharactersKey] = summary.length }, finished = finished, preview = preview)
+        .semantics { this[ThinkingBodyVisibleCharactersKey] = summary.length }
+        .then(if (preview) Modifier else Modifier.drawBehind {
+            val x = if (layoutDirection == LayoutDirection.Ltr) 1.dp.toPx() else size.width - 1.dp.toPx()
+            drawLine(line, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+        }.padding(start = 12.dp)), finished = finished, preview = preview)
 }
 
 // Core journals automatic compaction as a builtin status. It is never a completed user tool.
@@ -370,7 +367,7 @@ private fun CanonicalActivityRow(
         }
         if (!details && visualKind == ToolStatusVisualKind.Failed) facts.summary
             ?.takeIf { it.isNotBlank() && !com.nola.util.hostToolContainsSensitiveData(it) }?.let { summary ->
-                Text(summary, Modifier.padding(start = 24.dp), style = MaterialTheme.typography.bodySmall,
+                Text(summary, Modifier.padding(start = 24.dp, bottom = 6.dp), style = MaterialTheme.typography.bodySmall,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.error)
             }
         AnimatedVisibility(details, Modifier.padding(start = if (showHeader) 24.dp else 0.dp), nolaDisclosureEnter(reasoning = true), nolaDisclosureExit(reasoning = true)) {

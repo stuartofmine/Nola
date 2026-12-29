@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.activity
 
-import com.nola.ui.components.nolaRelativeTime
-import com.nola.ui.components.NolaRadius
-import com.nola.ui.components.NolaFilterBar
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,43 +19,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.data.local.OnCoreChange
 import com.nola.domain.model.ConversationTitlePresentationPolicy
-import com.nola.ui.components.MarkdownRenderer
-import com.nola.ui.components.NolaActionButton
-import com.nola.ui.components.NolaAlertDialog
-import com.nola.ui.components.NolaBadge
-import com.nola.ui.components.NolaColors
-import com.nola.ui.components.tabular
-import com.nola.ui.components.NolaDisclosureBar
-import com.nola.ui.components.NolaEmptyState
-import com.nola.ui.components.NolaSlidingTabs
-import com.nola.ui.components.NolaPrimaryButton
-import com.nola.ui.components.NolaEmptyAction
-import com.nola.ui.components.NolaRootPageTitle
-import com.nola.ui.components.nolaDisclosureEnter
-import com.nola.ui.components.nolaDisclosureExit
-import com.nola.ui.components.nolaPageGutter
-import com.nola.ui.screen.chat.TaskExecutionTargetPill
+import com.nola.ui.components.*
 import com.nola.ui.screen.chat.formatTaskExecutionTarget
-import com.nola.ui.theme.NolaContinuousShape
 import com.nola.ui.theme.NolaIcons
-import com.nola.ui.theme.nolaSurface
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun WorkbenchHeader(
@@ -126,7 +106,6 @@ internal fun ActivityScreen(
     val visibleRunning = if (selectedTab == "attention") emptyList() else allRunningEntries
     val visibleBriefings = if (selectedTab == "attention" || selectedTab == "running") emptyList() else allBriefingEntries
     val hasVisibleEntries = visibleAttention.isNotEmpty() || visibleRunning.isNotEmpty() || visibleBriefings.isNotEmpty()
-    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (onShowLibrary != null) {
@@ -150,7 +129,6 @@ internal fun ActivityScreen(
         LazyColumn(
             Modifier.widthIn(max = 720.dp).weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "activity_controls", contentType = "controls") {
                 NolaFilterBar(
@@ -209,70 +187,26 @@ internal fun ActivityScreen(
                 }
             }
 
-            // Priority 1: Needs Your Attention (amber hairline border, monochrome inverted action buttons; hidden when empty)
-            if (visibleAttention.isNotEmpty()) {
-                item(key = "sec_attention", contentType = "section_header") {
-                    ActivitySectionHeader(
-                        title = stringResource(R.string.activity_section_attention),
-                        dotColor = NolaColors.warning,
-                    )
-                }
-                items(visibleAttention, key = { "att_${it.run_id}" }, contentType = { "activity_card" }) { entry ->
-                    ActivityGlassCard(
-                        entry = entry,
-                        fallbackTitle = fallbackTitle,
-                        isDark = isDark,
-                        onOpenDetail = { viewModel.open(entry) },
-                        onOpenConversation = onOpenConversation,
-                        onExecuteAction = { action -> if (action.confirm == null) viewModel.executeCardAction(action) else confirming = action },
-                    )
-                }
-            }
-
-            // Priority 2: Running Now (green live dot, title + subtitle + elapsed/status; hidden when empty)
-            if (visibleRunning.isNotEmpty()) {
-                item(key = "sec_running", contentType = "section_header") {
-                    ActivitySectionHeader(
-                        title = stringResource(R.string.activity_section_running),
-                        dotColor = NolaColors.success,
-                    )
-                }
-                items(visibleRunning, key = { "run_${it.run_id}" }, contentType = { "running_card" }) { entry ->
-                    val liveNowMs by produceState(initialValue = System.currentTimeMillis(), key1 = entry.run_id) {
-                        while (true) {
-                            kotlinx.coroutines.delay(1000L)
-                            value = System.currentTimeMillis()
+            fun section(name: String, title: Int, entries: List<ActivityEntry>, link: (() -> Unit)? = null) {
+                if (entries.isEmpty()) return
+                item(key = "section_$name", contentType = "section_header") { ActivitySectionHeader(stringResource(title), link) }
+                itemsIndexed(entries, key = { _, entry -> "${name}_${entry.run_id}" }, contentType = { _, _ -> "row" }) { index, entry ->
+                    val open = { if (entry.conversation_id.isNotBlank()) onOpenConversation(entry.conversation_id) else viewModel.open(entry) }
+                    Column(Modifier.nolaGroupItem(first = index == 0, last = index == entries.lastIndex)) {
+                        if (index > 0) NolaGroupDivider(ACTIVITY_TEXT_INSET)
+                        ActivityRow(entry, fallbackTitle, onClick = { if (name == "running") open() else viewModel.open(entry) }) { action ->
+                            when {
+                                action.id == "open_conversation" -> open()
+                                action.confirm == null -> viewModel.executeCardAction(action)
+                                else -> confirming = action
+                            }
                         }
                     }
-                    ActivityRunningCard(
-                        entry = entry,
-                        nowMs = liveNowMs,
-                        fallbackTitle = fallbackTitle,
-                        onClick = {
-                            if (entry.conversation_id.isNotBlank()) onOpenConversation(entry.conversation_id)
-                            else viewModel.open(entry)
-                        },
-                    )
                 }
             }
-
-            if (visibleBriefings.isNotEmpty()) {
-                item(key = "sec_briefings", contentType = "section_header") {
-                    ActivitySectionHeader(
-                        title = stringResource(R.string.activity_section_briefings),
-                        dotColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        trailingLabel = if (onOpenPlans != null) stringResource(R.string.activity_view_automations) else null,
-                        onTrailingClick = onOpenPlans,
-                    )
-                }
-                items(visibleBriefings, key = { "brief_${it.run_id}" }, contentType = { "briefing_row" }) { entry ->
-                    ActivityBriefingRow(
-                        entry = entry,
-                        fallbackTitle = fallbackTitle,
-                        onClick = { viewModel.open(entry) },
-                    )
-                }
-            }
+            section("attention", R.string.activity_section_attention, visibleAttention)
+            section("running", R.string.activity_section_running, visibleRunning)
+            section("outcome", R.string.activity_section_briefings, visibleBriefings, onOpenPlans)
 
             if (state.failed) item(key = "activity_error", contentType = "error") {
                 Text(stringResource(R.string.activity_read_failed), color = MaterialTheme.colorScheme.error)
@@ -474,396 +408,88 @@ private fun formatElapsedDuration(startedAtMs: Long, nowMs: Long = System.curren
     }
 }
 
+/** The dot and its gap: text and hairlines start here. */
+private val ACTIVITY_TEXT_INSET = NolaSpacing.lg + 18.dp
+
 @Composable
-private fun ActivitySectionHeader(
-    title: String,
-    dotColor: Color,
-    trailingLabel: String? = null,
-    onTrailingClick: (() -> Unit)? = null,
-) {
+private fun ActivitySectionHeader(title: String, openPlans: (() -> Unit)?) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp, start = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = NolaSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .background(dotColor, CircleShape),
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        if (trailingLabel != null && onTrailingClick != null) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(NolaRadius.sm))
-                    .clickable(role = Role.Button, onClick = onTrailingClick)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = trailingLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Icon(
-                    NolaIcons.Chevron,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (openPlans != null) Row(
+            Modifier.clip(RoundedCornerShape(NolaRadius.sm)).clickable(role = Role.Button, onClick = openPlans)
+                .heightIn(min = 40.dp).padding(horizontal = NolaSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.xs),
+        ) {
+            Text(stringResource(R.string.activity_view_automations), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            NolaPageChevron()
         }
     }
 }
 
+/** One row for every kind of activity: what it is, what it says, where and when it ran, and what Core offers to do. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActivityGlassCard(
-    entry: ActivityEntry,
-    fallbackTitle: String,
-    isDark: Boolean,
-    onOpenDetail: () -> Unit,
-    onOpenConversation: (String) -> Unit,
-    onExecuteAction: (ActivityAction) -> Unit = {},
-) {
-    val isFailed = entry.status == "failed" || entry.status == "error"
-    val dotColor = if (isFailed) MaterialTheme.colorScheme.error else NolaColors.warning
-    val accentBorder = if (isFailed) {
-        MaterialTheme.colorScheme.error.copy(alpha = if (isDark) 0.42f else 0.34f)
-    } else {
-        NolaColors.warning.copy(alpha = if (isDark) 0.42f else 0.34f)
-    }
-    // Monochrome inverted primary button colors (no AI blue)
-    val monoPrimaryBg = if (isDark) Color(0xFFF4F4F5) else Color(0xFF18181B)
-    val monoPrimaryFg = if (isDark) Color(0xFF09090B) else Color(0xFFFFFFFF)
-    val monoSecondaryBg = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.10f else 0.06f)
-
-    val resolvedTitle = resolveActivityDisplayTitle(entry.title, entry.conversation_id, fallbackTitle)
-    val summary = entry.displaySummary()
-    val hasConversation = entry.conversation_id.isNotBlank()
-
+private fun ActivityRow(entry: ActivityEntry, fallbackTitle: String, onClick: () -> Unit, act: (ActivityAction) -> Unit) {
+    val failed = entry.status == "failed" || entry.status == "error"
+    val running = entry.section == "running"
+    val summary = entry.displaySummary().ifBlank { if (running) stringResource(activityStatus(entry.status)) else "" }
+    val time = if (running) {
+        val now by produceState(System.currentTimeMillis(), entry.run_id) {
+            while (true) { delay(1000L); value = System.currentTimeMillis() }
+        }
+        formatElapsedDuration(entry.created_at_ms, now)
+    } else nolaRelativeTime(entry.created_at_ms)
+    val meta = listOfNotNull(
+        formatTaskExecutionTarget(entry.execution_backend ?: entry.backend, entry.resolved_model),
+        stringResource(R.string.activity_tab_automation).takeIf { entry.source == "automation" },
+        entry.branch?.takeIf { it.isNotBlank() },
+        entry.count?.takeIf { it > 1 }?.let { "×$it" },
+        time,
+    ).joinToString(" · ")
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .nolaSurface(radius = 20.dp, border = accentBorder)
-            .clickable(onClick = onOpenDetail)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.align(Alignment.Top).padding(top = 9.dp).size(7.dp).background(when {
+                failed -> MaterialTheme.colorScheme.error
+                running -> NolaColors.success
+                entry.section == "attention" -> NolaColors.warning
+                else -> NolaColors.hairlineBorder
+            }, CircleShape))
+            Column(Modifier.weight(1f).padding(start = 11.dp, end = NolaSpacing.md), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(resolveActivityDisplayTitle(entry.title, entry.conversation_id, fallbackTitle),
+                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (summary.isNotEmpty()) Text(summary, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(meta, style = MaterialTheme.typography.labelSmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            NolaPageChevron()
+        }
+        if (running) LinearProgressIndicator(
+            Modifier.padding(start = 18.dp).fillMaxWidth().height(3.dp).clip(CircleShape),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+        ) else if (entry.actions.isNotEmpty()) FlowRow(
+            Modifier.padding(start = 18.dp), horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .background(dotColor, CircleShape),
-            )
-            Text(
-                text = resolvedTitle,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 15.5.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = nolaRelativeTime(entry.created_at_ms),
-                style = MaterialTheme.typography.labelSmall.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (summary.isNotEmpty()) {
-            Text(
-                text = summary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 15.dp),
-            )
-        }
-        val routingTarget = formatTaskExecutionTarget(
-            entry.execution_backend ?: entry.backend,
-            entry.resolved_model,
-        )
-        if (routingTarget != null || !entry.branch.isNullOrBlank() || (entry.count ?: 1) > 1) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 15.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                routingTarget?.let { target ->
-                    TaskExecutionTargetPill(
-                        text = target,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-                entry.count?.takeIf { it > 1 }?.let { cnt ->
-                    Text(
-                        text = "×$cnt",
-                        style = MaterialTheme.typography.labelSmall.tabular,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-                entry.branch?.takeIf { it.isNotBlank() }?.let { branch ->
-                    Text(
-                        text = branch,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            }
-        }
-        if (entry.actions.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                entry.actions.forEach { action ->
-                    val isPrimary = action.style == "primary"
-                    val isDestructive = action.style == "destructive"
-                    val bgColor = if (isPrimary) monoPrimaryBg else monoSecondaryBg
-                    val fgColor = when {
-                        isPrimary -> monoPrimaryFg
-                        isDestructive -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .clip(CircleShape)
-                            .background(bgColor, CircleShape)
-                            .clickable {
-                                if (action.id == "open_conversation") {
-                                    if (hasConversation) onOpenConversation(entry.conversation_id) else onOpenDetail()
-                                } else {
-                                    onExecuteAction(action)
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = action.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = fgColor,
-                        )
-                    }
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                val buttonLabel = when {
-                    isFailed -> stringResource(R.string.common_retry)
-                    else -> stringResource(R.string.activity_review_source)
-                }
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 40.dp)
-                        .clip(CircleShape)
-                        .background(monoPrimaryBg, CircleShape)
-                        .clickable {
-                            if (hasConversation) onOpenConversation(entry.conversation_id)
-                            else onOpenDetail()
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+            entry.actions.forEach { action ->
+                // One offer alone needs no emphasis: a list of filled buttons has none.
+                val primary = action.style == "primary" && entry.actions.size > 1
+                Button(
+                    { act(action) }, Modifier.heightIn(min = 40.dp), shape = NolaDialogTokens.buttonShape, elevation = nolaFlatButtonElevation(),
+                    colors = if (primary) nolaPrimaryButtonColors() else nolaOptionButtonColors(),
+                    border = if (primary) nolaPrimaryButtonBorder() else nolaOptionButtonBorder(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    Text(
-                        text = buttonLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = monoPrimaryFg,
-                    )
+                    Text(action.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium,
+                        color = if (action.style == "destructive") MaterialTheme.colorScheme.error else Color.Unspecified)
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ActivityRunningCard(
-    entry: ActivityEntry,
-    nowMs: Long = System.currentTimeMillis(),
-    fallbackTitle: String,
-    onClick: () -> Unit,
-) {
-    val resolvedTitle = resolveActivityDisplayTitle(entry.title, entry.conversation_id, fallbackTitle)
-    val subtitle = entry.displaySummary().ifBlank { stringResource(activityStatus(entry.status)) }
-    val cardShape = NolaContinuousShape(20.dp)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(NolaColors.glassBrush, cardShape)
-            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .background(NolaColors.success, CircleShape),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = resolvedTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
-                text = formatElapsedDuration(entry.created_at_ms, nowMs),
-                style = MaterialTheme.typography.labelMedium.tabular.copy(
-                    fontWeight = FontWeight.Medium,
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Icon(
-                NolaIcons.Chevron,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        LinearProgressIndicator(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp)
-                .height(3.dp)
-                .clip(CircleShape),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-        )
-    }
-}
-
-@Composable
-private fun ActivityBriefingRow(
-    entry: ActivityEntry,
-    fallbackTitle: String,
-    onClick: () -> Unit,
-) {
-    val resolvedTitle = resolveActivityDisplayTitle(entry.title, entry.conversation_id, fallbackTitle)
-    val summary = entry.displaySummary()
-    val tagLabel = when {
-        entry.source == "automation" -> stringResource(R.string.activity_tab_automation)
-        entry.tier == "highlight" || entry.tier == "important" -> stringResource(R.string.activity_tag_highlight)
-        else -> stringResource(R.string.activity_tag_briefing)
-    }
-    val cardShape = NolaContinuousShape(18.dp)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(NolaColors.glassBrush, cardShape)
-            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = tagLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), RoundedCornerShape(NolaRadius.xs))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                )
-                Text(
-                    text = resolvedTitle,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.5.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (summary.isNotEmpty()) {
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Text(
-            text = nolaRelativeTime(entry.created_at_ms),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        Icon(
-            NolaIcons.Chevron,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }

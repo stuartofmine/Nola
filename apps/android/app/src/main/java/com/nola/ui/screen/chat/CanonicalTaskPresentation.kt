@@ -50,23 +50,6 @@ internal enum class AndroidExecutionStage {
     ANALYZING,
     WORKING;
 
-    fun headerLabelResId(): Int = when (this) {
-        READING -> R.string.execution_stage_reading_header
-        SEARCHING -> R.string.execution_stage_searching_header
-        EDITING -> R.string.execution_stage_editing_header
-        GIT -> R.string.execution_stage_git_header
-        COMMAND -> R.string.execution_stage_command_header
-        WEB -> R.string.execution_stage_web_header
-        SKILL -> R.string.execution_stage_skill_header
-        DESKTOP -> R.string.execution_stage_desktop_header
-        MEMORY -> R.string.execution_stage_memory_header
-        SAVING_MEMORY -> R.string.execution_stage_saving_memory_header
-        DELEGATING -> R.string.execution_stage_delegating_header
-        COMPACTING -> R.string.execution_stage_compacting_header
-        ANALYZING -> R.string.execution_stage_analyzing_header
-        WORKING -> R.string.execution_stage_working_header
-    }
-
     companion object {
         private val stages = CorePresentationPolicy.toolStages.map { row ->
             when (val name = row.substringBefore(' ')) {
@@ -99,47 +82,7 @@ internal enum class AndroidExecutionStage {
                 ?: parts.mapNotNull(stageIndex::get).minOrNull()
             return rank?.let(stages::get) ?: WORKING
         }
-
-        fun classifyPart(part: ConversationProjectionV1.Part): AndroidExecutionStage = when (part) {
-            is ConversationProjectionV1.Part.Reasoning -> ANALYZING
-            is ConversationProjectionV1.Part.Compaction -> COMPACTING
-            is ConversationProjectionV1.Part.Tool -> canonicalStages[part.executionStage] ?: classifyTool(part.capabilityId)
-            else -> WORKING
-        }
     }
-}
-
-internal data class AndroidExecutionStageGroup(
-    val stage: AndroidExecutionStage,
-    val parts: List<ConversationProjectionV1.Part>,
-)
-
-/**
- * Groups consecutive same-stage activity parts while strictly preserving canonical order.
- */
-internal fun groupActivityPartsByStage(
-    parts: List<ConversationProjectionV1.Part>,
-): List<AndroidExecutionStageGroup> {
-    if (parts.isEmpty()) return emptyList()
-    val groups = mutableListOf<AndroidExecutionStageGroup>()
-    var currentStage: AndroidExecutionStage? = null
-    var bucket = mutableListOf<ConversationProjectionV1.Part>()
-    for (part in parts) {
-        val stage = AndroidExecutionStage.classifyPart(part)
-        if (stage == currentStage) {
-            bucket.add(part)
-        } else {
-            if (currentStage != null && bucket.isNotEmpty()) {
-                groups.add(AndroidExecutionStageGroup(currentStage, bucket.toList()))
-            }
-            currentStage = stage
-            bucket = mutableListOf(part)
-        }
-    }
-    if (currentStage != null && bucket.isNotEmpty()) {
-        groups.add(AndroidExecutionStageGroup(currentStage, bucket.toList()))
-    }
-    return groups
 }
 
 internal val ACTIVE_TOOL_STATES = setOf(

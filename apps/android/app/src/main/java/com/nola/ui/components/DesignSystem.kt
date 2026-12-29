@@ -231,10 +231,15 @@ fun NolaDisclosureChevron(
     val rotation by animateFloatAsState(if (expanded) 180f else 0f, disclosureTween(reasoning), label = "reply-disclosure-chevron")
     Icon(
         NolaIcons.ChevronDown, contentDescription = contentDescription,
-        modifier = modifier.graphicsLayer { rotationZ = rotation },
+        modifier = modifier.size(14.dp).graphicsLayer { rotationZ = rotation },
         tint = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
+
+/** The end of a row that opens a page. */
+@Composable
+internal fun NolaPageChevron(modifier: Modifier = Modifier, contentDescription: String? = null) =
+    Icon(NolaIcons.Chevron, contentDescription, modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 
 fun nolaDisclosureEnter(reasoning: Boolean = false): EnterTransition =
     fadeIn(disclosureTween(reasoning)) + expandVertically(disclosureTween(reasoning), expandFrom = Alignment.Top)
@@ -405,9 +410,7 @@ fun NolaSectionTitle(icon: ImageVector? = null, title: String, modifier: Modifie
 @Composable
 internal fun NolaSetupRow(
     icon: ImageVector, title: String, detail: String?, modifier: Modifier = Modifier,
-    trailing: @Composable () -> Unit = {
-        Icon(NolaIcons.Chevron, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    },
+    trailing: @Composable () -> Unit = { NolaPageChevron() },
 ) {
     Row(
         modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).padding(NolaSpacing.lg),
@@ -419,10 +422,10 @@ internal fun NolaSetupRow(
             ) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface)
             if (!detail.isNullOrBlank()) {
-                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         trailing()
@@ -449,7 +452,11 @@ internal fun NolaEmptyAction(
 @Composable
 fun NolaEmptyState(icon: ImageVector, title: String, message: String? = null, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
     Column(modifier.fillMaxWidth().padding(NolaSpacing.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, null, Modifier.size(26.dp), tint = NolaColors.inkMuted)
+        val tile = NolaContinuousShape(14.dp)
+        Box(
+            Modifier.size(48.dp).background(MaterialTheme.colorScheme.surface, tile).border(0.5.dp, NolaColors.hairlineBorder, tile),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         Spacer(Modifier.height(NolaSpacing.md))
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.widthIn(max = 520.dp))
@@ -459,22 +466,6 @@ fun NolaEmptyState(icon: ImageVector, title: String, message: String? = null, mo
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.widthIn(max = 520.dp))
         }
         if (action != null) { Spacer(Modifier.height(NolaSpacing.lg)); action() }
-    }
-}
-
-@Composable
-fun NolaCompactEmptyState(icon: ImageVector, title: String, message: String? = null, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
-    Column(modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.xl), horizontalAlignment = Alignment.CenterHorizontally) {
-        Surface(shape = NolaContinuousShape(12.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)) {
-            Icon(icon, null, Modifier.padding(9.dp).size(20.dp), tint = MaterialTheme.colorScheme.primary)
-        }
-        Spacer(Modifier.height(NolaSpacing.sm))
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        if (!message.isNullOrBlank()) {
-            Spacer(Modifier.height(NolaSpacing.xs))
-            Text(message, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (action != null) { Spacer(Modifier.height(NolaSpacing.md)); action() }
     }
 }
 

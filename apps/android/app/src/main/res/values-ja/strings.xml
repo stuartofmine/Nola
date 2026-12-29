@@ -1284,17 +1284,7 @@
     <string name="chat_cache_hit_rate_title">プロンプトキャッシュ命中率</string>
     <string name="chat_cache_hit_ratio_format">命中 %1$s / 入力 %2$s</string>
     <string name="chat_cache_no_data">キャッシュデータはまだありません</string>
-    <string name="execution_stage_editing_header">編集</string>
     <string name="execution_stage_command_header">コマンド</string>
-    <string name="execution_stage_web_header">Web</string>
-    <string name="execution_stage_memory_header">メモリ</string>
-    <string name="execution_stage_delegating_header">委任</string>
-    <string name="execution_stage_analyzing_header">分析</string>
-    <string name="execution_stage_working_header">実行</string>
-    <string name="execution_stage_reading_header">読み込み</string>
-    <string name="execution_stage_searching_header">検索</string>
-    <string name="execution_stage_git_header">Git</string>
-    <string name="execution_stage_compacting_header">コンテキスト圧縮</string>
     <string name="policy_reason_sandbox_escalation">ワークスペースのサンドボックス内でコマンドが失敗しました（%1$s）。サンドボックス外で実行しますか？</string>
     <string name="policy_reason_require_escalated">このコマンドはワークスペースのサンドボックス外での実行を要求しています。</string>
     <string name="policy_reason_sensitive_file">機密ファイルまたは認証情報（%1$s）へのアクセスには確認が必要です。</string>
@@ -1415,7 +1405,6 @@
     <string name="personal_intelligence_kind_procedure">手順</string>
     <string name="personal_intelligence_kind_decision">決定</string>
     <string name="personal_intelligence_kind_other">その他</string>
-    <string name="execution_stage_saving_memory_header">記憶を保存</string>
     <string name="notifications_cooldown_seconds">%1$d秒</string>
     <string name="notifications_rate_limit_per_minute">%1$d 回/分</string>
     <string name="chat_artifact_text_truncated">\n\n… [128 KB で省略]</string>
@@ -1444,8 +1433,6 @@
     <string name="chat_error_device_tool_failed">デバイスツールの実行に失敗しました</string>
     <string name="chat_message_action_raw">元の出力</string>
     <string name="markdown_wrap_lines">自動折り返し</string>
-    <string name="execution_stage_skill_header">スキル</string>
-    <string name="execution_stage_desktop_header">デスクトップ操作</string>
     <string name="reading_font_title">本文フォント</string>
     <string name="ui_font_title">UIフォント</string>
     <string name="reading_font_system">システム</string>

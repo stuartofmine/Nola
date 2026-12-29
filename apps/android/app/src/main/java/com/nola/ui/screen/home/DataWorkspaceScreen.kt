@@ -516,7 +516,7 @@ internal fun DataSourcesContent(
             }
             if (state.customSources.isEmpty()) item {
                 NolaGroup(stringResource(R.string.data_sources_section_readable)) {
-                    NolaCompactEmptyState(NolaConcepts.Sources, stringResource(R.string.data_sources_empty_title), stringResource(R.string.data_sources_empty_detail)) {
+                    NolaEmptyState(NolaConcepts.Sources, stringResource(R.string.data_sources_empty_title), stringResource(R.string.data_sources_empty_detail)) {
                         NolaActionButton(addSource, Modifier.testTag("data.sources.empty.add")) { Text(stringResource(R.string.data_sources_action_add)) }
                     }
                 }
