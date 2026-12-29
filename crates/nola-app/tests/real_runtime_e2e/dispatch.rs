@@ -379,3 +379,44 @@ fn real_dispatch_notifications_follow_the_work() {
     host.finished(&long);
     host.until(&long, "no notification", |_| unread() == ["协作任务已完成 「E2E」的任务已全部完成。"]);
 }
+
+/// The agent is too busy to describe itself at first, and leaves a service
+/// running that keeps its output open.
+#[cfg(unix)]
+#[test]
+fn real_busy_agent_is_asked_again_and_its_service_holds_nothing_up() {
+    let host = Host::start();
+    let (agent, asked, service) = (host.home.join("opencode.sh"), host.home.join("asked"), host.home.join("service.pid"));
+    std::fs::write(&agent, format!(r#"#!/bin/sh
+case "$*" in
+  --version) sleep 60 & echo $! > "{service}"; echo "opencode 1.2.3"; exit ;;
+  *--help) echo "$*" >> "{asked}"; [ "$(wc -l < "{asked}")" -gt 2 ] || sleep 60; echo "Usage: --standalone --auto"; exit ;;
+  models*) echo "demo/one"; exit ;;
+esac
+echo "ARGS $*" >> "{log}"
+echo '{{"type":"text","sessionID":"s1","part":{{"id":"p1","type":"text","text":"done"}}}}'
+echo '{{"type":"result","sessionID":"s1"}}'
+"#, service = service.display(), asked = asked.display(), log = host.log.display())).unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(host.http.put(format!("{}/api/execution-backends/opencode/profile", host.base)).header("Origin", &host.base)
+        .json(&json!({"custom_binary_path": agent})).send().unwrap().status().is_success());
+
+    let started = Instant::now();
+    let listed: Value = host.http.get(format!("{}/api/execution-backends?refresh=true", host.base)).header("Origin", &host.base).send().unwrap().json().unwrap();
+    let took = started.elapsed();
+    let service: i32 = std::fs::read_to_string(&service).unwrap().trim().parse().unwrap();
+    unsafe { libc::kill(service, libc::SIGKILL); }
+    assert!(listed.to_string().contains("1.2.3"), "{listed:#}");
+    assert!(took < Duration::from_secs(15), "listing agents waited for a service: {took:?}");
+
+    for title in ["first", "second"] {
+        let (status, made) = host.post("runs", json!({"title": "E2E", "workspace_root": host.repo, "merge_policy": "cautious",
+            "items": [{"id": title, "title": title, "backend": "opencode", "prompt": "Read it.", "workspace_mode": "inherit"}]}));
+        assert_eq!(status, 200, "{made}");
+        let done = host.finished(text(&made["run"]["id"]));
+        assert_eq!(done["run"]["status"], "completed", "{done:#}");
+    }
+    let log = std::fs::read_to_string(&host.log).unwrap();
+    let last = log.lines().last().unwrap();
+    assert!(last.contains("--auto") && last.contains("--standalone"), "one missed answer decided every later run: {log}");
+}

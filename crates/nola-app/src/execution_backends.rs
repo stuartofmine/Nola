@@ -8,7 +8,7 @@ use nola_types::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// External-agent binary/version/model catalog TTL (10 minutes).
@@ -31,8 +31,8 @@ struct BinaryStamp {
     mtime_nanos: u128,
 }
 
-fn version_cache() -> &'static Mutex<HashMap<BinaryStamp, Option<String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, Option<String>>>> = OnceLock::new();
+fn version_cache() -> &'static Mutex<HashMap<BinaryStamp, String>> {
+    static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, String>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -96,12 +96,27 @@ fn terminate_child_process_group(pid: u32, child: &mut std::process::Child, wait
     }
 }
 
+/// Remembers what this exact program answered. No answer, as on a busy
+/// computer, is asked again the next time instead of standing as a "no".
+fn remembered_answer<T: Clone>(
+    cache: &Mutex<HashMap<BinaryStamp, T>>,
+    bin: &Path,
+    ask: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let stamp = binary_stamp(bin);
+    if let (Some(stamp), Ok(known)) = (&stamp, cache.lock()) {
+        if let Some(answer) = known.get(stamp) { return Some(answer.clone()); }
+    }
+    let answer = ask()?;
+    if let (Some(stamp), Ok(mut known)) = (stamp, cache.lock()) { known.insert(stamp, answer.clone()); }
+    Some(answer)
+}
+
 fn run_command_with_timeout(
     bin: &Path,
     args: &[&str],
     timeout: Duration,
 ) -> Option<String> {
-    use std::io::Read;
     use std::process::Stdio;
 
     let mut cmd = build_windows_safe_command(bin);
@@ -119,22 +134,7 @@ fn run_command_with_timeout(
         .spawn()
         .ok()?;
     let child_pid = child.id();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let stdout_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut s) = stdout.take() {
-            let _ = s.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut s) = stderr.take() {
-            let _ = s.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let (stdout, stderr) = (PipeText::read(child.stdout.take(), usize::MAX), PipeText::read(child.stderr.take(), MAX_EXTERNAL_STDERR_BYTES));
 
     let start = Instant::now();
     let status = loop {
@@ -150,31 +150,18 @@ fn run_command_with_timeout(
             Err(_) => break None,
         }
     };
-    let out_bytes = stdout_handle.join().unwrap_or_default();
-    let err_bytes = stderr_handle.join().unwrap_or_default();
     status?;
-    let mut combined = String::from_utf8_lossy(&out_bytes).into_owned();
-    if combined.trim().is_empty() && !err_bytes.is_empty() {
-        combined = String::from_utf8_lossy(&err_bytes).into_owned();
-    }
+    let mut combined = stdout.finish();
+    if combined.trim().is_empty() { combined = stderr.finish(); }
     Some(combined)
 }
 
 /// Stat-stamped per-binary CLI version probe (`(canonical_path, size, mtime_nanos)`).
 /// Avoids repeated subprocess spawns while auto-invalidating on binary upgrades.
 fn probe_binary_version(bin: &Path) -> Option<String> {
-    let stamp = binary_stamp(bin)?;
-    if let Ok(guard) = version_cache().lock() {
-        if let Some(cached) = guard.get(&stamp) {
-            return cached.clone();
-        }
-    }
-    let probed = run_command_with_timeout(bin, &["--version"], Duration::from_secs(2))
-        .and_then(|out| extract_semver(&out));
-    if let Ok(mut guard) = version_cache().lock() {
-        guard.insert(stamp, probed.clone());
-    }
-    probed
+    remembered_answer(version_cache(), bin, || {
+        run_command_with_timeout(bin, &["--version"], Duration::from_secs(2)).and_then(|out| extract_semver(&out))
+    })
 }
 
 fn agy_app_gateway_enabled() -> bool {
@@ -270,29 +257,15 @@ pub(crate) struct OpenCodeCliCaps {
 
 pub(crate) fn opencode_cli_caps(bin: &Path) -> OpenCodeCliCaps {
     static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, OpenCodeCliCaps>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let probe = || {
+    remembered_answer(CACHE.get_or_init(Default::default), bin, || {
         let help = run_command_with_timeout(bin, &["run", "--help"], Duration::from_secs(3))
-            .or_else(|| run_command_with_timeout(bin, &["--help"], Duration::from_secs(2)))
-            .unwrap_or_default();
-        OpenCodeCliCaps {
+            .or_else(|| run_command_with_timeout(bin, &["--help"], Duration::from_secs(2)))?;
+        Some(OpenCodeCliCaps {
             standalone: help.split_whitespace().any(|flag| flag == "--standalone"),
             auto_approve: help.split_whitespace().any(|flag| flag == "--auto"),
-        }
-    };
-    if let Some(stamp) = binary_stamp(bin) {
-        if let Ok(guard) = cache.lock() {
-            if let Some(&caps) = guard.get(&stamp) {
-                return caps;
-            }
-        }
-        let caps = probe();
-        if let Ok(mut guard) = cache.lock() {
-            guard.insert(stamp, caps);
-        }
-        return caps;
-    }
-    probe()
+        })
+    })
+    .unwrap_or_default()
 }
 
 pub(crate) fn opencode_supports_standalone(bin: &Path) -> bool {
@@ -301,22 +274,11 @@ pub(crate) fn opencode_supports_standalone(bin: &Path) -> bool {
 
 pub(crate) fn agy_supports_no_server(bin: &Path) -> bool {
     static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, bool>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(stamp) = binary_stamp(bin) {
-        if let Ok(guard) = cache.lock() {
-            if let Some(&supported) = guard.get(&stamp) {
-                return supported;
-            }
-        }
-        let supported = run_command_with_timeout(bin, &["--help"], Duration::from_secs(3))
-            .is_some_and(|help| help.split_whitespace().any(|flag| flag == "--no-server"));
-        if let Ok(mut guard) = cache.lock() {
-            guard.insert(stamp, supported);
-        }
-        return supported;
-    }
-    run_command_with_timeout(bin, &["--help"], Duration::from_secs(3))
-        .is_some_and(|help| help.split_whitespace().any(|flag| flag == "--no-server"))
+    remembered_answer(CACHE.get_or_init(Default::default), bin, || {
+        run_command_with_timeout(bin, &["--help"], Duration::from_secs(3))
+            .map(|help| help.split_whitespace().any(|flag| flag == "--no-server"))
+    })
+    .unwrap_or(false)
 }
 
 pub fn backend_supports_mcp_bridge(backend: &str) -> bool {
@@ -4922,28 +4884,28 @@ fn spawn_stdout_reader(stdout: std::process::ChildStdout) -> std::sync::mpsc::Re
     rx
 }
 
-struct StderrText {
-    bytes: std::sync::Arc<Mutex<Vec<u8>>>,
+struct PipeText {
+    bytes: Arc<Mutex<Vec<u8>>>,
     closed: std::sync::mpsc::Receiver<()>,
 }
 
-impl StderrText {
-    fn read(stderr: Option<std::process::ChildStderr>) -> Self {
-        use std::io::Read;
+impl PipeText {
+    /// Holds at least the last `limit` bytes.
+    fn read(pipe: Option<impl std::io::Read + Send + 'static>, limit: usize) -> Self {
         let (tx, closed) = std::sync::mpsc::channel();
-        let bytes = std::sync::Arc::new(Mutex::new(Vec::new()));
-        if let Some(mut stderr) = stderr {
-            let bytes = std::sync::Arc::clone(&bytes);
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        if let Some(mut pipe) = pipe {
+            let bytes = Arc::clone(&bytes);
             std::thread::spawn(move || {
                 let _closed = tx;
                 let mut chunk = [0u8; 4096];
                 // Keep draining past the limit, so the agent never blocks on a full pipe.
-                while let Ok(n) = stderr.read(&mut chunk) {
+                while let Ok(n) = pipe.read(&mut chunk) {
                     if n == 0 { break; }
                     let mut kept = bytes.lock().unwrap_or_else(|e| e.into_inner());
                     kept.extend_from_slice(&chunk[..n]);
                     // The reason for a failure is at the end.
-                    if kept.len() > 2 * MAX_EXTERNAL_STDERR_BYTES { let cut = kept.len() - MAX_EXTERNAL_STDERR_BYTES; kept.drain(..cut); }
+                    if kept.len() / 2 > limit { let cut = kept.len() - limit; kept.drain(..cut); }
                 }
             });
         }
@@ -5222,7 +5184,7 @@ where
     let finished = Arc::new(AtomicBool::new(false));
     let reaped = Arc::new(Mutex::new(false));
     let watcher = spawn_cancel_watcher(child_pid, cancel, &finished, &reaped);
-    let stderr = StderrText::read(child.stderr.take());
+    let stderr = PipeText::read(child.stderr.take(), MAX_EXTERNAL_STDERR_BYTES);
     let line_rx = spawn_stdout_reader(stdout);
 
     let mut cleanup = ChildThreadsGuard {
@@ -6557,7 +6519,7 @@ where
         .stdout
         .take()
         .ok_or_else(|| format!("Failed to capture stdout from {normalized}"))?;
-    let stderr = StderrText::read(child.stderr.take());
+    let stderr = PipeText::read(child.stderr.take(), MAX_EXTERNAL_STDERR_BYTES);
 
     let finished = Arc::new(AtomicBool::new(false));
     let reaped = Arc::new(Mutex::new(false));
