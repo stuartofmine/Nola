@@ -54,7 +54,8 @@
         </div>
     {/if}
     {#if submitting}
-        <p class="muted permission-status" role="status">{t($locale, 'chatPermission.submitting')}</p>
+        <!-- Most answers arrive at once. The line takes no room until one is late. -->
+        <p class="muted permission-status late" role="status">{t($locale, 'chatPermission.submitting')}</p>
     {/if}
     <form
         class="question-form"
@@ -103,7 +104,8 @@
         box-shadow: var(--surface-shadow);
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        --card-gap: 8px;
+        gap: var(--card-gap);
         overflow-wrap: anywhere;
     }
     .interactive-head {
@@ -137,6 +139,8 @@
         font-size: var(--text-detail);
         line-height: 1.1875rem;
     }
+    .permission-status.late { max-height: 0; overflow: clip; margin-block-start: calc(-1 * var(--card-gap)); opacity: 0; animation: status-late var(--motion-base) 600ms ease-out forwards; }
+    @keyframes status-late { to { max-height: 1.1875rem; margin-block-start: 0; opacity: 1; } }
     .question-form {
         display: flex;
         align-items: flex-end;

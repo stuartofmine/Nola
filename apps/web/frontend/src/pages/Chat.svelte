@@ -37,6 +37,7 @@
     import { SvelteMap } from 'svelte/reactivity';
     import { createAdaptiveStreamPacer } from '../lib/streamingText';
     import { createReplyHold } from '../lib/replyFollow';
+    import { foldAway } from '../lib/foldAway';
     import { replyMotion } from '../lib/replyMotion';
     import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
     import { isHandoffClient, type HandoffSource } from '../lib/handoffDirectory';
@@ -1647,10 +1648,11 @@
     function readingStop(viewport: HTMLElement, clientHeight: number): number | null {
         const reply = viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
         if (reply && replyHolds(reply, reply.getBoundingClientRect().height, clientHeight, performance.now())) heldReply = reply;
-        const row = interactionCard ?? (heldReply?.isConnected ? heldReply : null);
+        const card = interactionLabel ? interactionCard : null;
+        const row = card ?? (heldReply?.isConnected ? heldReply : null);
         if (!row) return null;
         // A question shows together with its actions. A long one shows its heading.
-        const margin = interactionCard ? 10 : Math.min(140, clientHeight * (1 - replyMotion.holdToFraction));
+        const margin = card ? 10 : Math.min(140, clientHeight * (1 - replyMotion.holdToFraction));
         return Math.max(0, viewport.scrollTop + row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - margin);
     }
 
@@ -1849,7 +1851,9 @@
         const viewport = transcriptEl;
         if (!isPinnedToBottom || !viewport || !viewport.isConnected) return;
         const { scrollHeight, clientHeight, scrollTop } = viewport;
-        const bottom = Math.max(0, scrollHeight - clientHeight);
+        // An answered card is about to give its room back. The end is where it will be then.
+        const folding = viewport.querySelector<HTMLElement>('.pending-slot[inert]')?.offsetHeight ?? 0;
+        const bottom = Math.max(0, scrollHeight - clientHeight - folding);
         // A scrollbar drag can arrive before the scheduled scroll event.
         // Never write over that movement, even if another line just appeared or shrank.
         if (!pendingForceScroll && readerScrolledUp(viewport, scrollTop, scrollHeight, clientHeight)) {
@@ -1860,6 +1864,10 @@
         const stop = readingStop(viewport, clientHeight);
         const stops = stop !== null && bottom > stop + 4;
         const target = stops ? stop : bottom, gap = target - scrollTop;
+        if (folding && gap <= 0) {
+            recordViewportMetrics(scrollTop, scrollHeight, clientHeight);
+            return;
+        }
         // Follow a moving endpoint instead of restarting a smooth scroll on
         // every token. Settle about 98% in one handoff, independent of Hz.
         const glide = (streaming || now < settlesUntil) && transcriptRevealed && !pendingForceScroll
@@ -4984,9 +4992,10 @@
 
                                 {#key active?.conversationId}
                                 {#if interactionLabel}
+                                    <div class="pending-slot" out:foldAway>
                                     {#key prompts[0].requestId}
                                         {@const requestId = prompts[0].requestId}
-                                        <div class="pending-interaction" bind:this={interactionCard} tabindex="-1" role="group" aria-label={interactionLabel} transition:fly={{ y: 8, duration: 180 }}>
+                                        <div class="pending-interaction" bind:this={interactionCard} tabindex="-1" role="group" aria-label={interactionLabel} in:fly|global={{ y: 8, duration: 180 }}>
                                             {#if pendingPermission && permissionSummary}
                                                 <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} ondecision={decision => void handlePermissionDecision(requestId, decision)} />
                                             {:else if pendingQuestion}
@@ -4994,6 +5003,7 @@
                                             {/if}
                                         </div>
                                     {/key}
+                                    </div>
                                 {/if}
                                 {/key}
                             </div>
@@ -5520,6 +5530,7 @@
         cursor: pointer;
         transition: transform 160ms ease-out, background-color 160ms ease-out, box-shadow 160ms ease-out;
     }
+    .pending-slot { min-width: 0; flex: none; }
     .pending-interaction { min-width: 0; scroll-margin-block-start: 10px; border-radius: var(--panel-radius); }
     .scroll-latest-btn.pending {
         display: inline-flex; align-items: center; width: max-content; gap: .45em;

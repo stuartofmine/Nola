@@ -114,7 +114,8 @@
         <pre class="interactive-args">{JSON.stringify(prompt.arguments, null, 2)}</pre>
     </details>
     {#if submitting}
-        <p class="muted permission-status" role="status">{t($locale, 'chatPermission.submitting')}</p>
+        <!-- Most answers arrive at once. The line takes no room until one is late. -->
+        <p class="muted permission-status late" role="status">{t($locale, 'chatPermission.submitting')}</p>
     {/if}
     <div class="interactive-actions permission-footer">
         <button
@@ -159,7 +160,8 @@
         box-shadow: var(--dialog-shadow);
         display: flex;
         flex-direction: column;
-        gap: 14px;
+        --card-gap: 14px;
+        gap: var(--card-gap);
     }
     .interactive-card.is-danger {
         border-color: color-mix(in srgb, var(--danger) 36%, var(--dialog-border));
@@ -278,6 +280,8 @@
         font-size: var(--text-detail);
         line-height: 1.1875rem;
     }
+    .permission-status.late { max-height: 0; overflow: clip; margin-block-start: calc(-1 * var(--card-gap)); opacity: 0; animation: status-late var(--motion-base) 600ms ease-out forwards; }
+    @keyframes status-late { to { max-height: 1.1875rem; margin-block-start: 0; opacity: 1; } }
     .permission-raw-details {
         border: 1px solid var(--hairline);
         border-radius: 13px;
@@ -361,7 +365,7 @@
         flex-wrap: wrap;
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .interactive-card { padding: 12px; gap: 10px; border-radius: 16px; }
+        .interactive-card { padding: 12px; --card-gap: 10px; border-radius: 16px; }
         .permission-raw-details { padding-block: 0; }
         .permission-raw-details summary, .permission-footer button { min-block-size: 44px; }
         .permission-footer button { padding-inline: 12px; }
