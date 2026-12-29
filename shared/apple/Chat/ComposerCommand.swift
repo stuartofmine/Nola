@@ -70,11 +70,12 @@ nonisolated extension ComposerCommand {
         func rank(_ command: Self) -> Int {
             if command.answers(to: query) { return 0 }
             if command.rawValue.hasPrefix(query) { return 1 }
-            if command.metadata.aliases.contains(where: { $0.hasPrefix(query) }) { return 2 }
-            return command.title.localizedCaseInsensitiveContains(query) ? 3 : 4
+            return command.metadata.aliases.contains(where: { $0.hasPrefix(query) }) ? 2 : 3
         }
         let ranked = available.map { (rank: rank($0), command: $0) }
-        return (0...3).flatMap { rank in ranked.filter { $0.rank == rank }.map(\.command) }
+        let named = (0...2).flatMap { rank in ranked.filter { $0.rank == rank }.map(\.command) }
+        // What a command does is searched only when no name fits. One letter occurs in nearly every description.
+        return named.isEmpty ? available.filter { $0.title.localizedCaseInsensitiveContains(query) } : named
     }
 
     static func parse(_ text: String) -> (command: Self?, argument: String)? {

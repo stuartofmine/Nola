@@ -4787,6 +4787,12 @@ test('Real Chrome E2E for localized composer commands, draft ownership and goal 
         await ready('document.querySelector(".toast, [role=alert]")');
         assert.equal(await cdp.evalJson(query(editor) + '.value'), '/thinking 999');
 
+        // Names come first. What a command does is searched only when no name fits.
+        const names = '[...document.querySelectorAll(".slash-option .slash-command-name")].map(name => name.textContent.trim().split(/\\s/)[0])';
+        await fill(editor, '/re');
+        await ready(`JSON.stringify(${names}) === '["/rename","/review","/resources"]'`);
+        await fill(editor, '/schritt');
+        await ready(`${names}.includes("/guide")`);
         // A former name still finds the command and does the same.
         await fill(editor, '/allow');
         await ready(query('.slash-option.highlighted .slash-command-name') + '?.textContent.startsWith("/permissions")');

@@ -142,9 +142,10 @@ export function filterSlashCommands(
     const rank = (item: SlashCommandItem) => {
         if (answersTo(item, typed)) return 0;
         if (item.command.startsWith(typed)) return 1;
-        if (item.aliases.some(name => name.startsWith(typed))) return 2;
-        if (item.command.includes(normalized)) return 3;
-        return item.description?.toLowerCase().includes(normalized) ? 4 : 5;
+        return item.aliases.some(name => name.startsWith(typed)) ? 2 : 3;
     };
-    return catalog.filter(item => rank(item) < 5).sort((a, b) => rank(a) - rank(b));
+    const named = catalog.filter(item => rank(item) < 3).sort((a, b) => rank(a) - rank(b));
+    // What a command does is searched only when no name fits. One letter occurs in nearly every description.
+    return named.length ? named : catalog.filter(item =>
+        item.command.includes(normalized) || item.description?.toLowerCase().includes(normalized));
 }
