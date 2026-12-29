@@ -1135,7 +1135,7 @@
         </div>
         {#if !idle && taskError}<p class="inspector-error" role="alert">{taskError}</p>{/if}
         <div class="delegation-graph">
-            <div class="main-session-root" class:active>
+            <div class="main-session-root">
                 <span class="root-monogram" aria-hidden="true">n</span>
                 <div class="root-copy">
                     <strong>{t($locale, 'chatInspector.mainSessionNola')}</strong>
@@ -1163,7 +1163,7 @@
                                     <span class="node-avatar" aria-hidden="true">{Array.from(item.assignment?.name || item.agent || item.title || 'S')[0].toUpperCase()}</span>
                                     <span class="task-copy">
                                         <span class="task-title-row">
-                                            <span class="task-label" class:assigned={!!item.assignment}>{item.title}</span>
+                                            <span class="task-label">{item.title}</span>
                                             <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale, item.waitingForCoordinator)}</span>
                                         </span>
                                         <span class="node-meta-row">
@@ -1833,8 +1833,7 @@
     .diff-details,
     .checkpoint-item,
     .focus-spotlight,
-    .main-session-root,
-    .delegation-node,
+    .delegation-graph,
     .participant-item,
     .expert-history-item { border: 1px solid var(--glass-rim); background: var(--surface); }
 
@@ -1950,8 +1949,7 @@
     .task-stop-btn, .task-run-btn { margin-inline-start: auto; min-height: 30px; padding: 3px 10px; font-size: var(--text-caption); border-radius: 8px; flex: none; }
     .task-run-btn { max-width: 46%; white-space: normal; overflow-wrap: anywhere; }
     .task-copy { gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
-    .task-label { font-family: var(--font-code, monospace); font-size: var(--text-caption); }
-    .task-label.assigned { font: inherit; font-size: var(--text-detail); font-weight: 600; }
+    .task-label { font-size: var(--text-detail); font-weight: 600; }
 
     /* Diff & checkpoints */
     .diff-file-list { gap: 0; border-radius: var(--panel-radius); padding-inline: 12px; }
@@ -2016,9 +2014,6 @@
 
     /* Focus spotlight & delegation graph */
     .focus-spotlight { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: var(--radius-card); box-shadow: var(--surface-shadow); }
-    .focus-spotlight[data-status='running'],
-    .focus-spotlight[data-status='in_progress'],
-    .focus-spotlight[data-status='executing'] { border-color: color-mix(in srgb, var(--action) 42%, var(--border)); }
     .focus-eyebrow-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .focus-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--muted); flex-shrink: 0; }
     .focus-dot.live { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent); }
@@ -2045,30 +2040,29 @@
     .link-mini { background: none; border: none; padding: 0; font-size: var(--text-micro); color: var(--accent); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 42%, transparent); text-underline-offset: 2px; }
     .link-mini:hover { text-decoration-color: var(--accent); }
 
-    .delegation-graph { display: flex; flex-direction: column; gap: 0; }
-    .main-session-root { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-card); }
-    .main-session-root.active { border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-rim)); }
+    /* One card: the main conversation first, then a row for each task it handed out. */
+    .delegation-graph { padding: 4px; border-radius: var(--radius-card); box-shadow: var(--surface-shadow); }
+    .main-session-root { display: flex; align-items: center; gap: 10px; padding: 10px; }
     .root-monogram,
     .node-avatar,
     .participant-avatar { border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .root-monogram { width: 28px; height: 28px; font-size: var(--text-detail); font-weight: 700; background: var(--primary-bg); border: 1px solid var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
     .node-avatar,
     .participant-avatar { width: 24px; height: 24px; font-size: var(--text-micro); background: var(--accent-subtle); color: var(--content); }
-    .node-avatar { font-weight: 700; border: 1px solid var(--glass-rim); margin-top: 1px; }
+    .node-avatar { font-weight: 700; border: 1px solid var(--glass-rim); margin: 1px 2px 0; }
     .participant-avatar { font-weight: 650; }
     .root-copy { gap: 1px; min-width: 0; flex: 1; }
     .root-copy strong { font-size: var(--text-detail); color: var(--content); }
-    .delegation-empty { margin: 8px 0 0 14px; padding-left: 12px; border-left: 1.5px solid var(--border); }
-    .delegation-branches { list-style: none; border-left: 1.5px solid var(--border); display: flex; flex-direction: column; }
-    .delegation-branches { margin: 0 0 0 13px; padding: 8px 0 0 14px; gap: 8px; }
-    .delegation-branch { position: relative; }
-    .delegation-branch::before { content: ''; position: absolute; left: -14px; top: 17px; width: 14px; height: 1.5px; background: var(--border); }
-    .delegation-node { display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 16px; cursor: pointer; transition: border-color 140ms ease, background 140ms ease; }
+    .delegation-empty { margin: 0; padding: 2px 10px 12px 48px; }
+    .delegation-branches { list-style: none; margin: 0; padding: 0; }
+    .delegation-branch { border-top: 1px solid var(--hairline); padding-block: 2px; }
+    .delegation-node { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border-radius: calc(var(--radius-card) - 4px); cursor: pointer; transition: background-color 140ms ease; }
     .delegation-node.assigned { flex-wrap: wrap; }
     .delegation-node.assigned .focus-task { flex-basis: 168px; }
     .delegation-node.assigned .task-run-btn { max-width: 100%; }
-    .delegation-node:hover { border-color: color-mix(in srgb, var(--action) 45%, var(--glass-rim)); }
-    .delegation-node.focused { border-color: var(--action); background: color-mix(in srgb, var(--action) 6%, var(--surface)); }
+    .delegation-node.focused { background: var(--row-selected); }
+    .delegation-node.focused .focus-agent-pill { background: var(--surface); }
+    @media (hover: hover) { .delegation-node:not(.focused):hover { background: var(--row-hover); } }
     .focus-task {
         display: flex; flex: 1; min-width: 0; gap: 9px; padding: 0; background: none;
         border: 0; font: inherit; color: inherit; text-align: start; cursor: pointer;

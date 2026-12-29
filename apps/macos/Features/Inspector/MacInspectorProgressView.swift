@@ -151,6 +151,7 @@ struct MacInspectorProgressView: View {
             if scenePhase == .background && refresh.controlsConfirmed && refresh.owner == model.selectedConversationID { return }
             await pollProgress()
         }
+        .onCoreChange([.activity, .goals, .conversationState]) { retry += 1 }
     }
 
     private func pollProgress() async {
@@ -470,18 +471,18 @@ struct MacInspectorProgressContent: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func panelCard<Content: View>(padding: CGFloat = 14, borderColor: Color = MacDesignColor.glassRim, borderWidth: CGFloat = 1, @ViewBuilder content: () -> Content) -> some View {
+    private func panelCard<Content: View>(padding: CGFloat = 14, @ViewBuilder content: () -> Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
         return content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(MacDesignColor.panel, in: shape)
-            .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+            .overlay(shape.strokeBorder(MacDesignColor.glassRim))
     }
 
     private func focusSpotlightCard(_ focus: (eyebrow: String, title: String, subtitle: String?, state: String, badge: String?)) -> some View {
         let isLive = ["running", "in_progress", "executing", "queued", "waiting"].contains(focus.state.lowercased())
-        return panelCard(borderColor: isLive ? MacDesignColor.brand.opacity(0.45) : MacDesignColor.glassRim) {
+        return panelCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Circle().fill(isLive ? MacDesignColor.brand : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
@@ -535,8 +536,9 @@ struct MacInspectorProgressContent: View, Equatable {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            VStack(alignment: .leading, spacing: 0) {
-                panelCard {
+            // One card: the main conversation first, then a row for each task it handed out.
+            panelCard(padding: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 10) {
                         Text(verbatim: "n").font(.system(size: 12, weight: .semibold, design: .rounded))
                             .foregroundStyle(MacDesignColor.onPrimaryAction).frame(width: 26, height: 26)
@@ -552,15 +554,13 @@ struct MacInspectorProgressContent: View, Equatable {
                         }
                         Spacer(minLength: 0)
                     }
-                }
-                let nodes = delegationNodes
-                if !nodes.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(nodes) { delegatedSubagentNode($0.task, depth: $0.depth) }
-                    }
-                    .padding(.leading, 12).padding(.top, 6)
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(MacDesignColor.controlOutline).frame(width: 1.5).padding(.leading, 12).padding(.vertical, 4)
+                    .padding(10)
+                    ForEach(delegationNodes) { node in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Divider().overlay(MacDesignColor.hairline)
+                            delegatedSubagentNode(node.task)
+                        }
+                        .padding(.leading, CGFloat(node.depth) * 10)
                     }
                 }
             }
@@ -568,7 +568,7 @@ struct MacInspectorProgressContent: View, Equatable {
         .accessibilityIdentifier("mac-inspector-delegation-tree")
     }
 
-    private func delegatedSubagentNode(_ task: MacInspectorProgressSnapshot.Tasks.Item, depth: Int) -> some View {
+    private func delegatedSubagentNode(_ task: MacInspectorProgressSnapshot.Tasks.Item) -> some View {
         let isExpanded = expandedTaskIDs.contains(task.id), isFocused = focusedTask?.id == task.id
         let title = taskDisplayTitle(task)
         let expertName = task.displayedExpertName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -576,59 +576,57 @@ struct MacInspectorProgressContent: View, Equatable {
         let primaryInk = colorScheme == .dark ? Color.white : Color.primary
         let secondaryInk = colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary
         let badgeInk = colorScheme == .dark ? Color.white.opacity(0.80) : Color.secondary
-        let border = isFocused ? MacDesignColor.brand.opacity(0.6) : (task.isActive ? MacDesignColor.brand.opacity(0.35) : MacDesignColor.glassRim)
-        return HStack(alignment: .top, spacing: 8) {
-            Rectangle().fill(MacDesignColor.controlOutline).frame(width: CGFloat(10 + min(depth, 4) * 10), height: 1.5).padding(.top, 16)
-            Button {
-                selectedFocusTaskID = task.id
-                if isExpanded { expandedTaskIDs.remove(task.id) } else { expandedTaskIDs.insert(task.id) }
-            } label: {
-                panelCard(padding: 12, borderColor: border, borderWidth: isFocused ? 1.25 : 1) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .center, spacing: 6) {
-                            Image(systemName: Self.symbol(task.state)).font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(task.isActive ? MacDesignColor.brand : secondaryInk)
-                            Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(primaryInk).lineLimit(isExpanded ? 4 : 1)
-                            Spacer(minLength: 4)
-                            if task.waiting_for_coordinator != true { status(task.state) }
+        return Button {
+            selectedFocusTaskID = task.id
+            if isExpanded { expandedTaskIDs.remove(task.id) } else { expandedTaskIDs.insert(task.id) }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(systemName: Self.symbol(task.state)).font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(task.isActive ? MacDesignColor.brand : secondaryInk)
+                    Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(primaryInk).lineLimit(isExpanded ? 4 : 1)
+                    Spacer(minLength: 4)
+                    if task.waiting_for_coordinator != true { status(task.state) }
+                }
+                AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
+                if task.waiting_for_coordinator == true {
+                    Label(AppleWorkerText(locale)("job.waitingForCoordinator"), systemImage: "bubble.left.and.bubble.right")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(primaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let showsExpertBadge = expertName.map { !$0.isEmpty && $0 != title } ?? false
+                let routingPill = task.routingPillText
+                if showsExpertBadge, let expertName, let routingPill {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            subagentMetadataPill("@\(expertName)", ink: badgeInk).fixedSize(horizontal: true, vertical: false)
+                            subagentMetadataPill(routingPill, ink: badgeInk).fixedSize(horizontal: true, vertical: false)
+                                .accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
                         }
-                        AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
-                        if task.waiting_for_coordinator == true {
-                            Label(AppleWorkerText(locale)("job.waitingForCoordinator"), systemImage: "bubble.left.and.bubble.right")
-                                .font(.subheadline.weight(.medium)).foregroundStyle(primaryInk)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        let showsExpertBadge = expertName.map { !$0.isEmpty && $0 != title } ?? false
-                        let routingPill = task.routingPillText
-                        if showsExpertBadge, let expertName, let routingPill {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 6) {
-                                    subagentMetadataPill("@\(expertName)", ink: badgeInk).fixedSize(horizontal: true, vertical: false)
-                                    subagentMetadataPill(routingPill, ink: badgeInk).fixedSize(horizontal: true, vertical: false)
-                                        .accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
-                                }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    subagentMetadataPill("@\(expertName)", ink: badgeInk)
-                                    subagentMetadataPill(routingPill, ink: badgeInk).accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
-                                }
-                            }
-                        } else if showsExpertBadge, let expertName {
+                        VStack(alignment: .leading, spacing: 4) {
                             subagentMetadataPill("@\(expertName)", ink: badgeInk)
-                        } else if let routingPill {
                             subagentMetadataPill(routingPill, ink: badgeInk).accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
                         }
-                        if let stepText, !stepText.isEmpty, stepText != title {
-                            Text(stepText).font(.caption).foregroundStyle(secondaryInk).lineLimit(isExpanded ? 8 : 2).fixedSize(horizontal: false, vertical: true)
-                        }
-                        if task.isActive, let rawProgress = task.progress {
-                            ProgressView(value: min(max(rawProgress, 0.0), 1.0)).progressViewStyle(.linear).controlSize(.small).tint(MacDesignColor.brand)
-                        }
                     }
+                } else if showsExpertBadge, let expertName {
+                    subagentMetadataPill("@\(expertName)", ink: badgeInk)
+                } else if let routingPill {
+                    subagentMetadataPill(routingPill, ink: badgeInk).accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
+                }
+                if let stepText, !stepText.isEmpty, stepText != title {
+                    Text(stepText).font(.caption).foregroundStyle(secondaryInk).lineLimit(isExpanded ? 8 : 2).fixedSize(horizontal: false, vertical: true)
+                }
+                if task.isActive, let rawProgress = task.progress {
+                    ProgressView(value: min(max(rawProgress, 0.0), 1.0)).progressViewStyle(.linear).controlSize(.small).tint(MacDesignColor.brand)
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("mac-inspector-subagent-" + task.id)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isFocused ? MacDesignColor.selected : .clear, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel, style: .continuous))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("mac-inspector-subagent-" + task.id)
     }
 
     private func subagentMetadataPill(_ text: String, ink: Color) -> some View {
