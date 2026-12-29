@@ -232,6 +232,8 @@ pub(super) fn handle_agent_cmd(
                 }
                 i += 1;
             }
+            // A run whose program was closed must not look like it is still working.
+            crate::orchestrator::recover_interrupted_runs(store);
             let orch = ExternalAgentOrchestrator::new();
             let runs = orch.list_runs_for_conversation(store, conv.as_deref());
             if out_json {
@@ -241,12 +243,12 @@ pub(super) fn handle_agent_cmd(
             } else {
                 let mut rows = Vec::new();
                 for entry in &runs {
-                    rows.push(vec![text(&entry["run"]["id"], ""), text(&entry["run"]["status"], ""), String::new(), text(&entry["run"]["title"], "")]);
+                    rows.push(vec![text(&entry["run"]["id"], ""), run_status(text(&entry["run"]["status"], "")), String::new(), text(&entry["run"]["title"], "")]);
                     for item in entry["work_items"].as_array().into_iter().flatten() {
-                        rows.push(vec![format!("  {}", text(&item["id"], "")), text(&item["status"], ""), text(&item["backend"], ""), text(&item["title"], "")]);
+                        rows.push(vec![format!("  {}", text(&item["id"], "")), run_status(text(&item["status"], "")), text(&item["backend"], ""), text(&item["title"], "")]);
                     }
                 }
-                table(&["ID", "STATUS", "BACKEND", "TITLE"], &rows);
+                table(&["ID", "STATUS", "BACKEND", "NAME"], &rows);
             }
             Ok(0)
         }
@@ -268,6 +270,44 @@ pub(super) fn handle_agent_cmd(
             }
             Ok(0)
         }
+        "merge" | "discard" => {
+            let work_id = rest.iter().find(|a| !a.starts_with('-')).ok_or("usage: nola orch <merge | discard> <work_id> [--json]")?;
+            let orch = ExternalAgentOrchestrator::global();
+            let item = if sub == "merge" { orch.merge_work_branch(store, work_id)? } else { orch.discard_work_branch(store, work_id)? };
+            if out_json {
+                println!("{}", json!({"ok": true, "work_item": item}));
+            } else {
+                println!("{}", say_with(if sub == "merge" { "Merged {name} into the workspace." } else { "Discarded {name}." }, &[("{name}", &item.title)]));
+            }
+            Ok(0)
+        }
+        "continue" | "followup" => {
+            let mut words = rest.iter().filter(|a| *a != "--json");
+            let usage = "usage: nola orch continue <work_id> <instruction> [--json]";
+            let work_id = words.next().ok_or(usage)?;
+            let prompt = words.map(String::as_str).collect::<Vec<_>>().join(" ");
+            if prompt.trim().is_empty() { return Err(usage.into()); }
+            crate::orchestrator::recover_interrupted_runs(store);
+            let orch = ExternalAgentOrchestrator::global();
+            let run_id = orch.send_followup(store, work_id, &prompt)?.run_id;
+            // The agent works under this program, so stay until it is done.
+            let mut shown = String::new();
+            let items = loop {
+                let (_, items, running) = orch.await_run(store, &run_id, 1, None)?;
+                if !out_json {
+                    for item in items.iter().filter(|item| &item.id == work_id) {
+                        let tool = item.state.active_tool.as_deref().map(|tool| format!(" · {tool}")).unwrap_or_default();
+                        let line = format!("{}{tool}", run_status(text(&json!(item.status), "")));
+                        if line != shown { println!("{}", crate::tui::strip_untrusted_terminal_escapes(&line)); shown = line; }
+                    }
+                }
+                if !running { break items; }
+            };
+            let item = items.iter().find(|item| &item.id == work_id).ok_or("the task was deleted")?;
+            if out_json { println!("{}", json!({"ok": item.error.is_none(), "work_item": item})); }
+            else if let Some(result) = item.error.as_ref().or(item.output_summary.as_ref()) { println!("\n{}", crate::tui::strip_untrusted_terminal_escapes(result)); }
+            Ok(u8::from(item.error.is_some()))
+        }
         "orch-cancel" | "cancel" => {
             let run_id = rest
                 .iter()
@@ -286,4 +326,14 @@ pub(super) fn handle_agent_cmd(
             "unknown {cmd_alias} subcommand '{other}'. Run 'nola {cmd_alias} --help' for usage."
         )),
     }
+}
+
+fn run_status(status: String) -> String {
+    let word = match status.as_str() {
+        "queued" => "queued", "waiting_quota" => "waiting for quota", "running" => "running", "verifying" => "checking",
+        "ready_to_merge" => "ready to merge", "completed" => "completed", "merged" => "merged", "discarded" => "discarded",
+        "failed" => "failed", "partial_failed" => "partly failed", "cancelled" => "cancelled",
+        _ => return status,
+    };
+    say(word).to_owned()
 }

@@ -54,7 +54,7 @@ const GROUPS: &[(Text, &[Command])] = &[
         Command { name: "room", aliases: &["rooms"], text: ["Rooms in which experts work together", "专家协作房间", "專家協作房間", "エキスパートの共同作業ルーム", "전문가 협업 룸", "Räume, in denen Experten zusammenarbeiten", "Salas donde colaboran los expertos", "Salons où les experts collaborent", "Комнаты совместной работы экспертов"],
             usage: &["nola room [list] [--json]", "nola room show <id>", "nola room create --name <name>"] },
         Command { name: "orch", aliases: &["orchestrate"], text: ["Runs of external coding agents", "外部编码智能体的运行记录", "外部編碼智慧體的執行記錄", "外部コーディングエージェントの実行", "외부 코딩 에이전트 실행", "Läufe externer Coding-Agenten", "Ejecuciones de agentes externos", "Exécutions d’agents de code externes", "Запуски внешних агентов"],
-            usage: &["nola orch [runs] [--json]", "nola orch diff <work_id>", "nola orch cancel <run_id>"] },
+            usage: &["nola orch [runs] [--json]", "nola orch diff <work_id>", "nola orch <merge | discard> <work_id>", "nola orch continue <work_id> <instruction>", "nola orch cancel <run_id>"] },
         Command { name: "web", aliases: &["ui"], text: ["Start the web interface", "启动 Web 界面", "啟動 Web 介面", "Web 画面を起動", "웹 화면 시작", "Weboberfläche starten", "Iniciar la interfaz web", "Démarrer l’interface web", "Запустить веб-интерфейс"],
             usage: &["nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]"] },
         Command { name: "server", aliases: &["serve", "daemon"], text: ["Run Nola as a service", "以服务方式运行 Nola", "以服務方式執行 Nola", "Nola をサービスとして実行", "Nola 를 서비스로 실행", "Nola als Dienst ausführen", "Ejecutar Nola como servicio", "Exécuter Nola comme service", "Запустить Nola как службу"],

@@ -154,6 +154,8 @@ fn worth_retrying(error: &str) -> Option<bool> {
 pub(super) fn attempt(
     store: &Store, run: &OrchestrationRun, items: &[WorkItem], item: &mut WorkItem, retried: bool, cancel: &Arc<AtomicBool>,
 ) -> Outcome {
+    // The settings of the agents can have changed in another window or process.
+    crate::execution_backends::hydrate_external_provider_env_policies(store);
     if let Some((reason, reset_at)) = scheduler::quota_limit(&item.backend, retried) {
         return Outcome::Retry { quota: true, reset_at, reason };
     }

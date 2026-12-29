@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 mod worker_assignment;
 #[path = "real_runtime_e2e/worker_dialogue.rs"]
 mod worker_dialogue;
+#[path = "real_runtime_e2e/worker_lease.rs"]
+mod worker_lease;
 #[path = "real_runtime_e2e/tool_activity.rs"]
 mod tool_activity;
 #[path = "real_runtime_e2e/dispatch.rs"]

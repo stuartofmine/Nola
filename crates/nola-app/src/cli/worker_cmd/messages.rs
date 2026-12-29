@@ -149,6 +149,35 @@ pub(super) fn request() -> &'static str {
     ])
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn no_sandbox() -> &'static str {
+    locale().pick([
+        "The bubblewrap sandbox (bwrap) does not work on this computer, so it cannot run commands. Install bubblewrap and start the worker again. Model tasks still work.",
+        "此电脑上的 bubblewrap 沙箱（bwrap）不可用，因此无法执行命令。请安装 bubblewrap 后重新启动。模型任务不受影响。",
+        "此電腦上的 bubblewrap 沙箱（bwrap）無法使用，因此無法執行命令。請安裝 bubblewrap 後重新啟動。模型任務不受影響。",
+        "このコンピューターでは bubblewrap サンドボックス (bwrap) が使えないため、コマンドを実行できません。bubblewrap をインストールしてからワーカーを再起動してください。モデルのタスクは実行できます。",
+        "이 컴퓨터에서 bubblewrap 샌드박스(bwrap)를 사용할 수 없어 명령을 실행할 수 없습니다. bubblewrap을 설치한 뒤 작업 노드를 다시 시작하세요. 모델 작업은 계속 사용할 수 있습니다.",
+        "Die Sandbox bubblewrap (bwrap) funktioniert auf diesem Computer nicht, daher kann er keine Befehle ausführen. Installiere bubblewrap und starte den Worker neu. Modellaufgaben funktionieren weiterhin.",
+        "El entorno aislado bubblewrap (bwrap) no funciona en este equipo, así que no puede ejecutar comandos. Instala bubblewrap y reinicia el nodo. Las tareas de modelo siguen funcionando.",
+        "Le bac à sable bubblewrap (bwrap) ne fonctionne pas sur cet ordinateur, qui ne peut donc pas exécuter de commandes. Installez bubblewrap et relancez le nœud. Les tâches de modèle fonctionnent toujours.",
+        "Песочница bubblewrap (bwrap) не работает на этом компьютере, поэтому выполнять команды нельзя. Установите bubblewrap и перезапустите узел. Задачи для моделей по-прежнему работают.",
+    ])
+}
+
+pub(super) fn lease_lost() -> &'static str {
+    locale().pick([
+        "The host gave this task to another worker, or stayed out of reach for too long. The result was dropped.",
+        "主机已将此任务交给其他协作设备，或长时间无法连接。本次结果已丢弃。",
+        "主機已將此任務交給其他協作裝置，或長時間無法連線。本次結果已捨棄。",
+        "ホストがこのタスクを別のワーカーに渡したか、長時間接続できませんでした。結果は破棄されました。",
+        "호스트가 이 작업을 다른 작업 노드에 넘겼거나 오랫동안 연결되지 않았습니다. 결과를 버렸습니다.",
+        "Der Host hat diese Aufgabe einem anderen Worker gegeben oder war zu lange nicht erreichbar. Das Ergebnis wurde verworfen.",
+        "El anfitrión asignó esta tarea a otro nodo o estuvo demasiado tiempo sin conexión. El resultado se descartó.",
+        "L’hôte a confié cette tâche à un autre nœud ou est resté injoignable trop longtemps. Le résultat a été abandonné.",
+        "Хост передал задачу другому узлу или слишком долго был недоступен. Результат отброшен.",
+    ])
+}
+
 pub(super) fn blob_source() -> &'static str {
     locale().pick([
         "The transfer source doesn’t match the paired relays. Check relay settings on the host.",

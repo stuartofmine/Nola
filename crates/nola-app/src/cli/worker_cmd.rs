@@ -20,6 +20,7 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod attempt;
 mod identity;
 mod messages;
 pub(super) use messages::print_help;
@@ -36,7 +37,6 @@ pub(super) use runner::runner_main;
 
 const MAX_CAPTURED_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const HEARTBEAT_INTERVAL_MS: u64 = 10_000;
-const JOB_RENEW_INTERVAL_MS: u64 = 3_000;
 
 #[derive(Clone)]
 struct WorkerCliConfig {
@@ -364,9 +364,25 @@ pub(crate) fn handle_worker_cmd(args: &[String]) -> Result<u8, String> {
     run_supervisor(cfg, Arc::new(AtomicBool::new(false)))
 }
 
+/// Commands run in a bubblewrap sandbox. Without a working one every command would
+/// fail on this computer, so tell the host not to send any.
+#[cfg(target_os = "linux")]
+fn offer_only_what_works(cfg: &mut WorkerCliConfig) -> Result<(), String> {
+    if cfg.tasks == "models" { return Ok(()); }
+    let works = Command::new("bwrap").args(["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "true"])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
+    if works { return Ok(()); }
+    if cfg.tasks == "commands" { return Err(messages::no_sandbox().into()); }
+    eprintln!("{}", messages::no_sandbox());
+    cfg.tasks = "models".into();
+    Ok(())
+}
+
 fn run_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Result<u8, String> {
     #[cfg(windows)]
     if cfg.tasks != "models" { windows_sandbox::check()?; }
+    #[cfg(target_os = "linux")]
+    offer_only_what_works(&mut cfg)?;
     if cfg.model_source == "worker" && cfg.tasks != "commands" {
         runner::validate_config(&cfg)?;
     }
@@ -454,10 +470,11 @@ fn run_slot_loop(
     active_slots: &ActiveSlots,
     stop_flag: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let mut pace = attempt::Pace::new(cfg);
     while !stop_flag.load(Ordering::Acquire) {
         let result = pull_job(client, cfg, slot_id).and_then(|job| {
             if let Some(job) = job {
-                execute_slot_job(client, cfg, slot_id, &job, active_slots, stop_flag)?;
+                attempt::execute(attempt::Link::Http(client), cfg, slot_id, &job, active_slots, stop_flag)?;
                 Ok(true)
             } else {
                 Ok(false)
@@ -466,16 +483,14 @@ fn run_slot_loop(
         if cfg.once {
             return result.map(|_| ());
         }
-        match result {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => eprintln!("Worker slot {slot_id}: {error}"),
-        }
-        let mut remaining = cfg.poll_ms;
-        while remaining > 0 && !stop_flag.load(Ordering::Acquire) {
-            let step = remaining.min(250);
-            std::thread::sleep(Duration::from_millis(step));
-            remaining -= step;
+        let pause = match result {
+            Ok(true) => { pace.answered(); continue }
+            Ok(false) => pace.answered(),
+            Err(error) => pace.failed(slot_id, error),
+        };
+        let until = Instant::now() + pause;
+        while Instant::now() < until && !stop_flag.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(100).min(until.saturating_duration_since(Instant::now())));
         }
     }
     Ok(())
@@ -580,76 +595,17 @@ fn pull_job(
     cfg: &WorkerCliConfig,
     slot_id: usize,
 ) -> Result<Option<Value>, String> {
-    let url = format!("{}/api/workers/jobs/pull", cfg.host);
-    let resp = client
-        .post(&url)
-        .bearer_auth(&cfg.token)
-        .json(&json!({
-            "slot_id": slot_id,
-            "lease_protocol": 2,
-            "question_protocol": 1,
-            "assignment_protocol": 1,
-            "runner_protocol": if cfg.model_source=="delegated"{3}else if cfg.pin.is_some(){2}else{1},
-            "model_source": cfg.model_source,
-            "task_scope":cfg.tasks,
-            "lockfile_hashes": [],
-        }))
-        .send()
-        .map_err(|_| messages::request())?;
-    let status = resp.status();
-    let val: Value = resp.json().unwrap_or_else(|_| json!({}));
-    if !status.is_success() {
-        return Err(format!("{} (HTTP {})", messages::request(), status.as_u16()));
-    }
+    let val = attempt::post(client, cfg, "/api/workers/jobs/pull", &json!({
+        "slot_id": slot_id,
+        "lease_protocol": 2,
+        "question_protocol": 1,
+        "assignment_protocol": 1,
+        "runner_protocol": if cfg.model_source=="delegated"{3}else if cfg.pin.is_some(){2}else{1},
+        "model_source": cfg.model_source,
+        "task_scope":cfg.tasks,
+        "lockfile_hashes": [],
+    }), Duration::from_secs(20)).map_err(attempt::Problem::text)?;
     Ok(val.get("job").filter(|j| !j.is_null()).cloned())
-}
-
-fn download_and_checkout_bundle(
-    client: &Client,
-    cfg: &WorkerCliConfig,
-    run_id: &str,
-    epoch: u64,
-    slot_dir: &Path,
-) -> Result<PathBuf, String> {
-    const BUNDLE_NAME: &str = "snapshot.bundle";
-    let bundle_path = slot_dir.join(BUNDLE_NAME);
-    let repo_dir = slot_dir.join("repo");
-    fs::create_dir_all(slot_dir).map_err(|e| e.to_string())?;
-
-    let url = format!("{}/api/workers/snaps/{run_id}/{epoch}.bundle", cfg.host);
-    let resp = client
-        .get(&url)
-        .bearer_auth(&cfg.token)
-        .send()
-        .map_err(|e| format!("bundle fetch failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("bundle fetch returned {}", resp.status()));
-    }
-    let bytes = resp
-        .bytes()
-        .map_err(|e| format!("bundle read failed: {e}"))?;
-    fs::write(&bundle_path, &bytes).map_err(|e| format!("bundle write failed: {e}"))?;
-
-    if !repo_dir.join(".git").exists() {
-        fs::create_dir_all(&repo_dir).map_err(|e| e.to_string())?;
-        run_git_local(&repo_dir, &["init"])?;
-    }
-    run_git_local(&repo_dir, &["config", "core.autocrlf", "false"])?;
-    run_git_local(&repo_dir, &["config", "core.eol", "lf"])?;
-    #[cfg(target_os = "windows")]
-    {
-        let _ = run_git_local(&repo_dir, &["config", "core.filemode", "false"]);
-        let _ = run_git_local(&repo_dir, &["config", "core.longpaths", "true"]);
-    }
-
-    // Both Git commands run with -C repo. A verbatim Windows path (\\?\C:\...)
-    // in the fetch URL position can be interpreted as an SSH remote.
-    let bundle_str = format!("../{BUNDLE_NAME}");
-    let fetch_ref =
-        resolve_bundle_head_ref(&repo_dir, &bundle_str).unwrap_or_else(|| "HEAD".to_string());
-    run_git_local(&repo_dir, &["fetch", "--force", &bundle_str, &fetch_ref])?;
-    run_git_local(&repo_dir, &["checkout", "--force", "FETCH_HEAD"])?;
-    Ok(repo_dir)
 }
 
 fn resolve_bundle_head_ref(dir: &Path, bundle_path: &str) -> Option<String> {
@@ -714,69 +670,6 @@ fn run_git_local(dir: &Path, args: &[&str]) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn renew_job(
-    client: &Client,
-    cfg: &WorkerCliConfig,
-    job_id: &str,
-    lease: Option<&str>,
-) -> Option<bool> {
-    client
-        .post(format!("{}/api/workers/jobs/{job_id}/renew", cfg.host))
-        .timeout(Duration::from_secs(5))
-        .bearer_auth(&cfg.token)
-        .json(&json!({ "lease_id": lease }))
-        .send().ok()?
-        .error_for_status().ok()?
-        .json::<Value>().ok()?["cancel"]
-        .as_bool()
-}
-
-fn renew_during_job(
-    client: &Client,
-    cfg: &WorkerCliConfig,
-    job_id: &str,
-    lease: Option<&str>,
-    timeout: Duration,
-) -> (
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-    std::thread::JoinHandle<()>,
-) {
-    let done = Arc::new(AtomicBool::new(false));
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let renew_done = Arc::clone(&done);
-    let renew_cancelled = Arc::clone(&cancelled);
-    let renew_client = client.clone();
-    let renew_cfg = cfg.clone();
-    let renew_job_id = job_id.to_string();
-
-    let renew_lease = lease.map(str::to_owned);
-    let renew_handle = std::thread::spawn(move || {
-        let start = Instant::now();
-        let mut last_renew = start;
-        while !renew_done.load(Ordering::Acquire) {
-            std::thread::park_timeout(Duration::from_millis(250));
-            if renew_done.load(Ordering::Acquire) {
-                break;
-            }
-            if start.elapsed() >= timeout + Duration::from_secs(1) {
-                renew_cancelled.store(true, Ordering::Release);
-                break;
-            }
-            if last_renew.elapsed() < Duration::from_millis(JOB_RENEW_INTERVAL_MS) {
-                continue;
-            }
-            last_renew = Instant::now();
-            if renew_job(&renew_client, &renew_cfg, &renew_job_id, renew_lease.as_deref()) != Some(false) {
-                renew_cancelled.store(true, Ordering::Release);
-                break;
-            }
-        }
-    });
-
-    (done, cancelled, renew_handle)
 }
 
 const ATTEMPT_PREFIX: &str = "nola-attempt-v1-";
@@ -889,201 +782,6 @@ fn worker_project(
     Ok(WorkerProject { repo, private_bot })
 }
 
-fn execute_slot_job(
-    client: &Client,
-    cfg: &WorkerCliConfig,
-    slot_id: usize,
-    job: &Value,
-    active_slots: &ActiveSlots,
-    stop: &AtomicBool,
-) -> Result<(), String> {
-    let is_model = job["command"].is_null() && job["model_source"].is_string();
-    if (cfg.tasks == "models" && !is_model) || (cfg.tasks == "commands" && is_model) {
-        return Err("Task exceeds local worker permissions".into());
-    }
-    let id = job["job_id"].as_str().ok_or("Missing job ID")?;
-    let lease = job["lease_id"]
-        .as_str()
-        .ok_or("A fenced lease is required")?;
-    let timeout = Duration::from_secs(
-        job["hard_timeout_sec"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .unwrap_or(600)
-            .min(3600),
-    );
-    let (done, cancelled, renewal) = renew_during_job(
-        client,
-        cfg,
-        id,
-        Some(lease),
-        timeout + Duration::from_secs(120),
-    );
-    let _busy = BusySlotGuard::acquire(active_slots, slot_id, id, &cancelled);
-    let result = (|| {
-        if job["target_os"] != "any" && job["target_os"] != cfg.os {
-            return Err("Worker OS mismatch".to_owned());
-        }
-        let dir = cfg.work_dir.join("slots").join(format!("slot-{slot_id}"));
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(ATTEMPT_PREFIX).rand_bytes(16);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let scratch = builder.tempdir_in(&dir).map_err(|e| e.to_string())?;
-        use std::io::Write;
-        let mut lock =
-            fs::File::create_new(scratch.path().join(ATTEMPT_LOCK)).map_err(|e| e.to_string())?;
-        lock.try_lock().map_err(|e| e.to_string())?;
-        let name = scratch.path().file_name().unwrap().to_string_lossy();
-        write!(lock, "nola worker scratch v1 {name}").map_err(|e| e.to_string())?;
-        let home = scratch.path().join("home");
-        fs::create_dir(&home).map_err(|e| e.to_string())?;
-        let run = job["run_id"].as_str().ok_or("Missing run ID")?;
-        let epoch = job["epoch"].as_u64().ok_or("Missing epoch")?;
-        let project = worker_project(cfg, job, scratch.path(), || {
-            download_and_checkout_bundle(client, cfg, run, epoch, scratch.path())
-        })?;
-        if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-            return Err("Worker stopped".into());
-        }
-        let renewal = client
-            .post(format!("{}/api/workers/jobs/{id}/renew", cfg.host))
-            .timeout(Duration::from_secs(5))
-            .bearer_auth(&cfg.token)
-            .json(&json!({"lease_id":lease}))
-            .send()
-            .and_then(|r| r.error_for_status())
-            .and_then(|r| r.json::<Value>())
-            .map_err(|_| "Lease renewal failed")?;
-        if renewal["cancel"] != false {
-            cancelled.store(true, Ordering::Release);
-            return Err("Cancelled".into());
-        }
-        let mut result = runner::run(cfg, job, &project, &home, timeout, &cancelled, stop, questions::Transport::Http(client))?;
-        let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
-        for note in notes {
-            if !result.summary.is_empty() {
-                result.summary.push_str(" | ");
-            }
-            result.summary.push_str(&note);
-        }
-        for (name, mime, data) in result.artifacts(slot_id, &cfg.os) {
-            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-                return Err("Worker stopped".into());
-            }
-            upload_blob(client, cfg, id, Some(lease), &name, mime, data)?;
-        }
-        for (name, mime, data) in screenshots {
-            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-                return Err("Worker stopped".into());
-            }
-            upload_blob(client, cfg, id, Some(lease), &name, mime, &data)?;
-        }
-        Ok(result)
-    })();
-    done.store(true, Ordering::Release);
-    renewal.thread().unpark();
-    let _ = renewal.join();
-    if cancelled.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    if stop.load(Ordering::Acquire) {
-        return complete_job(
-            client,
-            cfg,
-            id,
-            Some(lease),
-            "cancelled",
-            None,
-            "Worker stopping",
-        );
-    }
-    match result {
-        Ok(out) => complete_job(
-            client,
-            cfg,
-            id,
-            Some(lease),
-            if out.code == Some(0) {
-                "completed"
-            } else {
-                "failed"
-            },
-            out.code,
-            &out.summary,
-        ),
-        Err(e) => complete_job(client, cfg, id, Some(lease), "failed", Some(-1), &e),
-    }
-}
-
-fn upload_blob(
-    client: &Client,
-    cfg: &WorkerCliConfig,
-    job_id: &str,
-    lease: Option<&str>,
-    name: &str,
-    content_type: &str,
-    bytes: &[u8],
-) -> Result<(), String> {
-    let url = format!("{}/api/workers/jobs/{job_id}/blobs", cfg.host);
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let resp = client
-        .post(&url)
-        .bearer_auth(&cfg.token)
-        .json(&json!({
-            "lease_id": lease,
-            "name": name,
-            "content_type": content_type,
-            "data_base64": b64,
-        }))
-        .send()
-        .map_err(|e| format!("blob upload failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("blob upload returned {}", resp.status()));
-    }
-    Ok(())
-}
-
-fn complete_job(
-    client: &Client,
-    cfg: &WorkerCliConfig,
-    job_id: &str,
-    lease: Option<&str>,
-    status: &str,
-    exit_code: Option<i32>,
-    summary: &str,
-) -> Result<(), String> {
-    let url = format!("{}/api/workers/jobs/{job_id}/complete", cfg.host);
-    let resp = client
-        .post(&url)
-        .bearer_auth(&cfg.token)
-        .json(&json!({
-            "lease_id": lease,
-            "status": status,
-            "exit_code": exit_code,
-            "summary": summary,
-        }))
-        .send()
-        .map_err(|e| format!("complete failed: {e}"))?;
-    // A conflicting receipt is harmless only for a confirmed cancellation
-    // of this node's own lease. A lost lease must still fail.
-    if resp.status() == reqwest::StatusCode::CONFLICT
-        && lease.is_some()
-        && renew_job(client, cfg, job_id, lease) == Some(true)
-    {
-        return Ok(());
-    }
-    if !resp.status().is_success() {
-        return Err(format!("complete returned {}", resp.status()));
-    }
-    Ok(())
-}
-
 fn checkout_bundle_from_file(bundle_path: &Path, slot_dir: &Path) -> Result<PathBuf, String> {
     let repo_dir = slot_dir.join("repo");
     if !repo_dir.join(".git").exists() {
@@ -1114,6 +812,8 @@ fn run_relay_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) ->
     if cfg.tasks != "models" {
         windows_sandbox::check()?;
     }
+    #[cfg(target_os = "linux")]
+    offer_only_what_works(&mut cfg)?;
     if cfg.model_source == "worker" && cfg.tasks != "commands" {
         runner::validate_config(&cfg)?;
     }
@@ -1196,12 +896,13 @@ fn run_relay_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) ->
     // Share one pull loop and dispatch listener so idle traffic does not grow
     // with the number of slots. Each claimed job renews its own fenced lease.
     let execute = |slot_id, job: Value| {
-        execute_relay_slot_job(&relay, &cfg, slot_id, &job, &active_slots, &stop_flag)
+        attempt::execute(attempt::Link::Relay(&relay), &cfg, slot_id, &job, &active_slots, &stop_flag)
     };
     let run_result = std::thread::scope(|scope| {
         let mut slots: Vec<Option<std::thread::ScopedJoinHandle<'_, ()>>> =
             (0..max_slots).map(|_| None).collect();
         let mut next = 0;
+        let mut pace = attempt::Pace::new(&cfg);
         while !stop_flag.load(Ordering::Acquire) {
             let available = (0..max_slots).map(|offset| (next + offset) % max_slots)
                 .find(|&id| slots[id].as_ref().is_none_or(|handle| handle.is_finished()));
@@ -1214,7 +915,7 @@ fn run_relay_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) ->
                 stop_flag.store(true, Ordering::Release);
                 return Err("worker slot thread panicked".to_string());
             }
-            match relay.pull_job(slot_id, &cfg.model_source, &cfg.tasks) {
+            let pause = match relay.pull_job(slot_id, &cfg.model_source, &cfg.tasks) {
                 Ok(Some(job)) if cfg.once => return execute(slot_id, job),
                 Ok(Some(job)) => {
                     let run = move || {
@@ -1235,11 +936,16 @@ fn run_relay_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) ->
                     continue;
                 }
                 Ok(None) if cfg.once => break,
-                Ok(None) => {}
+                Ok(None) => pace.answered().min(Duration::from_secs(2)),
                 Err(e) if cfg.once => return Err(e),
-                Err(e) => eprintln!("Relay worker pull error: {e}"),
+                Err(e) => pace.failed(slot_id, e),
+            };
+            // A new job interrupts the pause. A stop is seen at the latest after the next slice.
+            let until = Instant::now() + pause;
+            while !stop_flag.load(Ordering::Acquire) {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() || dispatch_rx.recv_timeout(left.min(Duration::from_millis(500))).is_ok() { break; }
             }
-            let _ = dispatch_rx.recv_timeout(Duration::from_millis(cfg.poll_ms.min(2000)));
         }
         Ok(())
     });
@@ -1252,142 +958,4 @@ fn run_relay_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) ->
     }
     relay.session.stop();
     run_result.map(|()| 0)
-}
-
-fn execute_relay_slot_job(
-    relay: &Arc<relay_worker::WorkerRelayClient>,
-    cfg: &WorkerCliConfig,
-    slot_id: usize,
-    job: &Value,
-    active_slots: &ActiveSlots,
-    stop: &AtomicBool,
-) -> Result<(), String> {
-    let is_model = job["command"].is_null() && job["model_source"].is_string();
-    if (cfg.tasks == "models" && !is_model) || (cfg.tasks == "commands" && is_model) {
-        return Err("Task exceeds local worker permissions".into());
-    }
-    let id = job["job_id"].as_str().ok_or("Missing job ID")?;
-    let lease = job["lease_id"]
-        .as_str()
-        .ok_or("A fenced lease is required")?;
-    let timeout = Duration::from_secs(
-        job["hard_timeout_sec"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .unwrap_or(600)
-            .min(3600),
-    );
-    let done = Arc::new(AtomicBool::new(false));
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let renew_done = Arc::clone(&done);
-    let renew_cancelled = Arc::clone(&cancelled);
-    let renew_relay = Arc::clone(relay);
-    let renew_job_id = id.to_string();
-    let renew_lease = lease.to_string();
-    let renew_handle = std::thread::spawn(move || {
-        let start = Instant::now();
-        let mut last = start;
-        while !renew_done.load(Ordering::Acquire) {
-            std::thread::park_timeout(Duration::from_millis(250));
-            if renew_done.load(Ordering::Acquire) {
-                break;
-            }
-            if start.elapsed() >= timeout + Duration::from_secs(120) {
-                renew_cancelled.store(true, Ordering::Release);
-                break;
-            }
-            if last.elapsed() < Duration::from_millis(JOB_RENEW_INTERVAL_MS) {
-                continue;
-            }
-            last = Instant::now();
-            let active = renew_relay
-                .renew_job(&renew_job_id, &renew_lease)
-                .is_ok_and(|v| v["cancel"] == false);
-            if !active {
-                renew_cancelled.store(true, Ordering::Release);
-                break;
-            }
-        }
-    });
-
-    let _busy = BusySlotGuard::acquire(active_slots, slot_id, id, &cancelled);
-    let result = (|| {
-        if job["target_os"] != "any" && job["target_os"] != cfg.os {
-            return Err("Worker OS mismatch".to_owned());
-        }
-        let dir = cfg.work_dir.join("slots").join(format!("slot-{slot_id}"));
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(ATTEMPT_PREFIX).rand_bytes(16);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let scratch = builder.tempdir_in(&dir).map_err(|e| e.to_string())?;
-        use std::io::Write;
-        let mut lock =
-            fs::File::create_new(scratch.path().join(ATTEMPT_LOCK)).map_err(|e| e.to_string())?;
-        lock.try_lock().map_err(|e| e.to_string())?;
-        let name = scratch.path().file_name().unwrap().to_string_lossy();
-        write!(lock, "nola worker scratch v1 {name}").map_err(|e| e.to_string())?;
-        let home = scratch.path().join("home");
-        fs::create_dir(&home).map_err(|e| e.to_string())?;
-        let run = job["run_id"].as_str().ok_or("Missing run ID")?;
-        let epoch = job["epoch"].as_u64().ok_or("Missing epoch")?;
-        let project = worker_project(cfg, job, scratch.path(), || {
-            let bundle_path = scratch.path().join("snapshot.bundle");
-            relay.download_bundle_hybrid(run, epoch, id, lease, &bundle_path)?;
-            checkout_bundle_from_file(&bundle_path, scratch.path())
-        })?;
-        if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-            return Err("Worker stopped".into());
-        }
-        let mut out = runner::run(cfg, job, &project, &home, timeout, &cancelled, stop, questions::Transport::Relay(relay))?;
-        let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
-        for note in notes {
-            if !out.summary.is_empty() {
-                out.summary.push_str(" | ");
-            }
-            out.summary.push_str(&note);
-        }
-        for (name, mime, data) in out.artifacts(slot_id, &cfg.os) {
-            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-                return Err("Worker stopped".into());
-            }
-            relay.upload_blob(id, lease, &name, mime, data)?;
-        }
-        for (name, mime, data) in screenshots {
-            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-                return Err("Worker stopped".into());
-            }
-            relay.upload_blob(id, lease, &name, mime, &data)?;
-        }
-        Ok(out)
-    })();
-
-    done.store(true, Ordering::Release);
-    renew_handle.thread().unpark();
-    let _ = renew_handle.join();
-    if cancelled.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    if stop.load(Ordering::Acquire) {
-        return relay.complete_job(id, lease, "cancelled", None, "Worker stopping");
-    }
-    match result {
-        Ok(out) => relay.complete_job(
-            id,
-            lease,
-            if out.code == Some(0) {
-                "completed"
-            } else {
-                "failed"
-            },
-            out.code,
-            &out.summary,
-        ),
-        Err(e) => relay.complete_job(id, lease, "failed", Some(-1), &e),
-    }
 }

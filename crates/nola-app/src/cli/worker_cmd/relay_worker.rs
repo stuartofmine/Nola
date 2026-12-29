@@ -11,8 +11,6 @@ use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD as BASE64_STD;
-use base64::Engine as _;
 use nola_types::sha256_hex;
 use serde_json::{json, Value};
 
@@ -20,6 +18,7 @@ use crate::relay::crypto::{derive_blob_key, open_blob_bytes};
 use crate::relay::local_proxy::RelayPeerSession;
 use crate::relay::nats_ws::relay_ws_to_http_origin;
 use crate::relay::{default_tailcat_helper_path, parse_relay_pairing_url};
+use super::attempt::Problem;
 use super::messages;
 
 pub(super) struct WorkerRelayClient {
@@ -76,6 +75,15 @@ impl WorkerRelayClient {
             return Err(messages::request().into());
         }
         Ok(reply)
+    }
+
+    /// Tells a host that said no from one that did not answer.
+    pub(super) fn ask(&self, kind: &str, body: Value, timeout: Duration) -> Result<Value, Problem> {
+        let reply = self.rpc_reply(kind, body, timeout).map_err(Problem::NoAnswer)?;
+        if reply["ok"] != false { return Ok(reply); }
+        let code = reply["error"].as_str().and_then(|e| e.split(':').next()).unwrap_or_default();
+        let text = messages::request().to_owned();
+        Err(if matches!(code, "storage_error" | "io_error" | "internal_error") { Problem::NoAnswer(text) } else { Problem::Refused(text) })
     }
 
     pub(super) fn request_cancellable(
@@ -172,72 +180,6 @@ impl WorkerRelayClient {
             Duration::from_secs(10),
         )?;
         Ok(reply.get("job").filter(|j| !j.is_null()).cloned())
-    }
-
-    pub(super) fn renew_job(&self, job_id: &str, lease_id: &str) -> Result<Value, String> {
-        self.rpc(
-            "worker.renew",
-            json!({
-                "job_id": job_id,
-                "lease_id": lease_id,
-            }),
-            Duration::from_secs(10),
-        )
-    }
-
-    pub(super) fn upload_blob(
-        &self,
-        job_id: &str,
-        lease_id: &str,
-        name: &str,
-        content_type: &str,
-        bytes: &[u8],
-    ) -> Result<(), String> {
-        self.rpc(
-            "worker.upload_blob",
-            json!({
-                "job_id": job_id,
-                "lease_id": lease_id,
-                "name": name,
-                "content_type": content_type,
-                "data_base64": BASE64_STD.encode(bytes),
-            }),
-            Duration::from_secs(30),
-        )?;
-        Ok(())
-    }
-
-    pub(super) fn complete_job(
-        &self,
-        job_id: &str,
-        lease_id: &str,
-        status: &str,
-        exit_code: Option<i32>,
-        summary: &str,
-    ) -> Result<(), String> {
-        let reply = self.rpc_reply(
-            "worker.complete",
-            json!({
-                "job_id": job_id,
-                "lease_id": lease_id,
-                "status": status,
-                "exit_code": exit_code,
-                "summary": summary,
-            }),
-            Duration::from_secs(15),
-        )?;
-        if reply["ok"] == true {
-            return Ok(());
-        }
-        // Cancellation can win between the last heartbeat and completion.
-        // Confirm with the same lease. Never retry the model or its receipt.
-        let code = reply["error"].as_str().and_then(|e| e.split(':').next());
-        if code == Some("stale_lease")
-            && self.renew_job(job_id, lease_id).is_ok_and(|v| v["cancel"] == true)
-        {
-            return Ok(());
-        }
-        Err(messages::request().into())
     }
 
     /// 2-phase `AllowClient` `nola-tailcat` bundle fetch with automatic lazy encrypted HTTP Blob fallback.
@@ -361,7 +303,7 @@ impl WorkerRelayClient {
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(600))
             .build()
             .map_err(|e| e.to_string())?;
         let resp = client

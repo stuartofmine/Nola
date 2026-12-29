@@ -45,6 +45,8 @@ pub const KIND_VERIFY_WORKER_TOKEN: &str = "verify_worker_token";
 pub const WORKER_TOKEN_PREFIX: &str = "nola_wrk_";
 pub const DEFAULT_NODE_TTL_MS: i64 = 45_000;
 pub const DEFAULT_JOB_LEASE_MS: i64 = 45_000;
+/// A job that lost this many workers would take down the next one too.
+const MAX_JOB_CLAIMS: u32 = 3;
 pub const MAX_UNTRACKED_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_ARTIFACT_BLOB_BYTES: usize = 32 * 1024 * 1024;
 
@@ -216,6 +218,9 @@ pub struct VerifyJobRecord {
     pub hard_timeout_sec: u64,
     #[serde(default)]
     pub cancel_requested: bool,
+    /// How many workers started this job.
+    #[serde(default, skip_serializing_if = "no_claims")]
+    pub claims: u32,
     pub status: String, // queued | running | completed | failed | cancelled
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
@@ -248,6 +253,7 @@ impl VerifyJobRecord {
 }
 
 fn is_zero(v: &u8) -> bool { *v == 0 }
+fn no_claims(v: &u32) -> bool { *v == 0 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyApprovalRecord {
@@ -922,6 +928,7 @@ fn make_job_record(
         model_source: None,
         hard_timeout_sec: spec.hard_timeout_sec,
         cancel_requested: false,
+        claims: 0,
         status: "queued".to_string(),
         exit_code: None,
         summary: String::new(),
@@ -1029,6 +1036,7 @@ pub(crate) fn pull_worker_job_scoped(
     chosen.claimed_token_id = Some(worker.token_id.clone());
     chosen.artifacts.clear();
     chosen.summary.clear();
+    chosen.claims = chosen.claims.saturating_add(1);
     chosen.status = "running".to_string();
     chosen.lease_expires_at_ms = now + DEFAULT_JOB_LEASE_MS;
     chosen.updated_at_ms = now;
@@ -1059,6 +1067,16 @@ pub(crate) fn pull_worker_job_scoped(
         {
             return Ok(None);
         }
+        if current.claims >= MAX_JOB_CLAIMS {
+            current.status = "failed".into();
+            current.summary = format!("Stopped after {MAX_JOB_CLAIMS} workers disappeared while they ran this task");
+            current.lease_expires_at_ms = 0;
+            current.updated_at_ms = now;
+            questions::close(tx, &current)?;
+            tx.put_module_record(KIND_VERIFY_JOB, &current.job_id, &current)?;
+            if let Some(mut run) = tx.get_module_record::<VerifyRunRecord>(KIND_VERIFY_RUN, &current.run_id)? { finish_epoch(tx, &mut run, now)?; }
+            return Ok(None);
+        }
         if let Some(a) = &current.assignment {
             // A paused, deleted, or replaced Bot must not run a stale profile
             // or be quietly substituted with a generic model reviewer.
@@ -1087,7 +1105,9 @@ fn check_lease(
     lease_id: Option<&str>,
 ) -> Result<(), (&'static str, String)> {
     let run = load_run(store, &job.run_id)?;
-    if job.lease_id.as_deref() != lease_id || job.lease_expires_at_ms <= now_ms()
+    // Past its time a lease is still good while nobody else took the job: a worker
+    // that lost its connection or slept keeps its work. A new claim replaces the lease id.
+    if job.lease_id.as_deref() != lease_id || (lease_id.is_none() && job.lease_expires_at_ms <= now_ms())
         || job.status != "running" || job.cancel_requested
         || run.phase != "VERIFYING" || run.epoch != job.epoch
     {
@@ -1239,17 +1259,49 @@ pub fn complete_worker_job(
             format!("job '{job_id}' is not owned by worker '{}'", worker.node_id),
         ));
     }
-    check_lease(store, &job, lease_id)?;
     let normalized_status = match status.trim().to_ascii_lowercase().as_str() {
         "completed" | "ok" | "passed" if exit_code == Some(0) => "completed",
         "cancelled" | "canceled" => "cancelled",
         _ => "failed",
     };
+    // The worker repeats a report whose answer got lost.
+    if lease_id.is_some() && job.lease_id.as_deref() == lease_id && !job.cancel_requested
+        && job.status == normalized_status && job.exit_code == exit_code
+    {
+        let run = load_run(store, &job.run_id)?;
+        return Ok((job, run));
+    }
+    check_lease(store, &job, lease_id)?;
+    if status == "released" { return release_job(store, worker, job); }
     job.status = normalized_status.to_string();
     job.exit_code = exit_code;
     job.summary = summary;
     job.updated_at_ms = now_ms();
     let run = commit_worker_job(store, worker, &job)?;
+    Ok((job, run))
+}
+
+/// The worker shuts down in the middle of a job. Another one can start it over at once.
+fn release_job(
+    store: &Store, worker: &VerifyWorkerTokenRecord, mut job: VerifyJobRecord,
+) -> Result<(VerifyJobRecord, VerifyRunRecord), (&'static str, String)> {
+    let given_back = store.with_write_tx(|tx| {
+        let current = tx.get_module_record::<VerifyJobRecord>(KIND_VERIFY_JOB, &job.job_id)?;
+        if !authorization_active(&tx.snapshot(), worker)?
+            || !current.is_some_and(|now| now.status == "running" && now.lease_id == job.lease_id && !now.cancel_requested) { return Ok(false); }
+        questions::close(tx, &job)?;
+        job.status = "queued".into();
+        (job.claimed_by_node_id, job.claimed_token_id, job.slot_id, job.lease_id) = (None, None, None, None);
+        job.lease_expires_at_ms = 0;
+        // Handed back in good order, which says nothing against the job.
+        job.claims = job.claims.saturating_sub(1);
+        job.artifacts.clear();
+        job.updated_at_ms = now_ms();
+        tx.put_module_record(KIND_VERIFY_JOB, &job.job_id, &job)?;
+        Ok(true)
+    }).map_err(storage_error)?;
+    if !given_back { return Err(("stale_lease", "Job lease no longer active".into())); }
+    let run = load_run(store, &job.run_id)?;
     Ok((job, run))
 }
 
@@ -1669,7 +1721,7 @@ fn commit_worker_job(
         else { return Ok(None); };
         if run.phase != "VERIFYING" || run.epoch != job.epoch || current.epoch != job.epoch
             || current.run_id != run.run_id || current.cancel_requested || current.status != "running"
-            || current.lease_id != job.lease_id || current.lease_expires_at_ms <= now_ms()
+            || current.lease_id != job.lease_id || (job.lease_id.is_none() && current.lease_expires_at_ms <= now_ms())
             || current.claimed_token_id != job.claimed_token_id || current.claimed_by_node_id != job.claimed_by_node_id
         {
             return Ok(None);

@@ -6917,6 +6917,7 @@ pub(crate) fn ensure_external_expert_runner_registered() {
                 let mut acc_reasoning = String::new();
                 let (enable_mcp_bridge, db_path, conv_id, turn_policy) = match owner {
                     Some((store, id)) => {
+                        hydrate_external_provider_env_policies(store);
                         let cfg = crate::config::load_active_config(store);
                         let resolved =
                             crate::turn_context::resolve_turn_policy(store, &cfg, Some(id), None, None);

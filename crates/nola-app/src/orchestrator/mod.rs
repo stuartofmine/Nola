@@ -321,6 +321,11 @@ fn refuse<T>(message: impl Into<String>) -> Result<T, StoreError> { Err(StoreErr
 
 fn owner_key(run_id: &str) -> String { format!("{OWNER_PREFIX}{run_id}") }
 
+/// The store returns records by their last change. Rows in a list must not trade places with every update.
+fn in_dispatch_order(run: &OrchestrationRun, items: &mut [WorkItem]) {
+    items.sort_by_key(|item| run.work_item_ids.iter().position(|id| *id == item.id).unwrap_or(usize::MAX));
+}
+
 /// Mark this process as the scheduler of a run. The token tells two schedulers of one process apart.
 fn claim_run(tx: &StoreTx<'_>, run_id: &str) -> Result<Value, StoreError> {
     let pid = std::process::id();
@@ -574,7 +579,7 @@ impl ExternalAgentOrchestrator {
         for item in work { grouped.entry(item.run_id.clone()).or_default().push(item); }
         runs.into_iter().map(|run| {
             let mut items = grouped.remove(&run.id).unwrap_or_default();
-            items.sort_by_key(|i| i.created_at_ms);
+            in_dispatch_order(&run, &mut items);
             json!({"run": run, "work_items": items})
         }).collect()
     }
@@ -588,11 +593,7 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn list_work_items_for_run(&self, store: &Store, run_id: &str) -> Vec<WorkItem> {
-        let mut items: Vec<WorkItem> = store
-            .list_module_records_matching::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &[run_id])
-            .unwrap_or_default().into_iter().filter(|i| i.run_id == run_id).collect();
-        items.sort_by_key(|i| i.created_at_ms);
-        items
+        store.with_read_snapshot(|view| load_run_items(view, &load_run(view, run_id)?)).unwrap_or_default()
     }
 
     pub fn get_run_detail(&self, store: &Store, run_id: &str) -> Option<Value> {
@@ -774,14 +775,16 @@ pub fn list_background_task_summaries(store: &Store, conversation_id: &str) -> V
 pub(crate) fn background_task_summaries(
     view: &StoreSnapshot<'_>, conversation_id: &str,
 ) -> Result<Vec<BackgroundTaskSummary>, nola_store::StoreError> {
-    let matching_run_ids: HashSet<String> = view
-        .conversation_records::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &[conversation_id])?.into_iter()
-        .filter(|r| r.conversation_id.as_deref().is_some_and(|owner| nola_types::same_session_id(owner, conversation_id)))
-        .map(|r| r.id).collect();
-    if matching_run_ids.is_empty() { return Ok(Vec::new()); }
-    let owners: Vec<_> = matching_run_ids.iter().map(String::as_str).collect();
-    Ok(view.list_module_records_matching::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &owners)?.into_iter()
-        .filter(|item| matching_run_ids.contains(&item.run_id))
+    let mut runs = view.conversation_records::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &[conversation_id])?;
+    runs.retain(|r| r.conversation_id.as_deref().is_some_and(|owner| nola_types::same_session_id(owner, conversation_id)));
+    if runs.is_empty() { return Ok(Vec::new()); }
+    runs.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+    let owners: Vec<_> = runs.iter().map(|run| run.id.as_str()).collect();
+    let place: HashMap<&str, usize> = runs.iter().flat_map(|run| &run.work_item_ids).enumerate().map(|(at, id)| (id.as_str(), at)).collect();
+    let mut items = view.list_module_records_matching::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &owners)?;
+    items.retain(|item| place.contains_key(item.id.as_str()));
+    items.sort_by_key(|item| place[item.id.as_str()]);
+    Ok(items.into_iter()
         .map(|item| {
             let kind = match (item.role_kind, item.backend.as_str()) {
                 (WorkRoleKind::Expert, _) => "expert",
