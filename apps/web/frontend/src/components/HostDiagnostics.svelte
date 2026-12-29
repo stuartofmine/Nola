@@ -94,4 +94,5 @@
     dt, dd { padding-block: 10px; border-block-end: 1px solid var(--row-divider); overflow-wrap: anywhere; }
     dt { color: var(--muted); padding-inline-end: 12px; }
     dd { margin: 0; font-variant-numeric: tabular-nums; user-select: text; }
+    @media (max-width: 520px) { dl { grid-template-columns: minmax(0, 1fr); } dt { padding-block-end: 0; border-block-end: 0; font-size: var(--text-detail); } dd { padding-block-start: 2px; } }
 </style>

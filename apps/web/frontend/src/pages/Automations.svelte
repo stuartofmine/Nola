@@ -331,7 +331,7 @@
     });
 </script>
 
-{#snippet schedule(action: Automation, scheduledDisplay: string)}{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {(automationFrequencies as readonly string[]).includes(action.frequency) ? t($locale, `automation.${action.frequency}`) : action.frequency}{#if action.frequency === 'custom_cron' && action.cron} ({action.cron}){:else if automationFrequencyNeedsTime(action.frequency)} {action.time}{/if} {action.frequency === 'weekly' && action.weekday ? automationWeekday(action.weekday, $locale) : ''} · {action.timezone === 'local' ? t($locale, 'modelDisplay.localTimezone') : action.timezone}{#if scheduledDisplay} · {t($locale, action.frequency === 'once' || action.oneShot ? 'automation.scheduledAt' : 'automation.nextRun')}: <time class="scheduled-at">{scheduledDisplay}</time>{/if}{/snippet}
+{#snippet schedule(action: Automation, scheduledDisplay: string)}{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {(automationFrequencies as readonly string[]).includes(action.frequency) ? t($locale, `automation.${action.frequency}`) : action.frequency}{#if action.frequency === 'custom_cron' && action.cron}{' '}({action.cron}){:else if automationFrequencyNeedsTime(action.frequency)}{' '}{action.time}{/if} {action.frequency === 'weekly' && action.weekday ? automationWeekday(action.weekday, $locale) : ''} · {action.timezone === 'local' ? t($locale, 'modelDisplay.localTimezone') : action.timezone}{#if scheduledDisplay} · {t($locale, action.frequency === 'once' || action.oneShot ? 'automation.scheduledAt' : 'automation.nextRun')}: <time class="scheduled-at">{scheduledDisplay}</time>{/if}{/snippet}
 {#snippet capabilityFieldset(selected: AutomationCapabilityDomain[], onToggle: (cap: AutomationCapabilityDomain) => void, disabled = false)}
     <fieldset class="authorization-fields" {disabled}>
         <legend>{t($locale, 'automation.executionAuthorization')}</legend>
@@ -601,5 +601,6 @@
         .mac-search { max-width: none; }
         .page-header .actions button, .embedded-header .actions button { min-height: 44px; }
     }
-    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } }
+    /* The status moves under the title, so the schedule keeps the full line. */
+    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex-basis: 100%; } }
 </style>

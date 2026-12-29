@@ -202,7 +202,7 @@
                 {@const rawLabel = inlineText(node.children)}
                 {@const host = genericLinkLabels.includes(rawLabel.trim().toLowerCase()) ? new URL(node.href).host : ''}
                 {@const compactBare = !host ? compactBareUrlLabel(rawLabel, node.href) : null}
-                <a class:inline-reference={!host && isInlineReferenceLink(node.href, node.children)} href={node.href} title={node.title ? `${node.href} · ${node.title}` : node.href} target="_blank" rel="noopener noreferrer">{#if compactBare}{compactBare}{:else}{@render inlines(node.children, live)}{#if host} (<bdi>{host}</bdi>){/if}{/if}</a>
+                <a class:inline-reference={!host && isInlineReferenceLink(node.href, node.children)} href={node.href} title={node.title ? `${node.href} · ${node.title}` : node.href} target="_blank" rel="noopener noreferrer">{#if compactBare}{compactBare}{:else}{@render inlines(node.children, live)}{#if host}{' '}(<bdi>{host}</bdi>){/if}{/if}</a>
             {:else}{@render inlines(node.children, live)}{/if}
         {:else if node.kind === 'image'}
             {#if node.href}<a class="markdown-image-link" href={node.href} target="_blank" rel="noopener noreferrer" aria-label={t($locale, 'shell.markdown.image', { label: node.text || t($locale, 'shell.markdown.view_image') })}><img class="markdown-image" src={node.href} alt={node.text || t($locale, 'shell.markdown.view_image')} loading="lazy" /></a>{:else}{node.text}{/if}

@@ -144,7 +144,7 @@
         </div>
     {/if}
     {#if loading && !loaded}<p role="status">{t($locale, 'memoryCenter.loading')}</p>{/if}
-    {#if readFailed || consolidateFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.failed')}{#if loaded} {t($locale, 'data_sources.stale')}{/if}</p>{/if}
+    {#if readFailed || consolidateFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.failed')}{#if loaded}{' '}{t($locale, 'data_sources.stale')}{/if}</p>{/if}
     {#if deletionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.deleteFailed')}</p>{/if}
     {#if promotionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.promoteFailed')}</p>{/if}
     {#if loaded}
