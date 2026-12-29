@@ -180,8 +180,7 @@ private fun toolActivityLabel(
     val waiting = (live || interaction != null) &&
         (state == ActivityState.WaitingForPermission || state == ActivityState.WaitingForInput)
     val active = live && state in ACTIVE_TOOL_STATES
-    // Debounce the display string only. A quick command does not flash its preview,
-    // and the current parallel count, prompts and terminal facts remain immediate.
+    // Debounce the display string only. Prompts and terminal facts remain immediate.
     val candidate = command ?: toolLabel
     var visibleCaptionId by remember { mutableStateOf<String?>(null) }
     if (active || waiting) LaunchedEffect(id, waiting) {
@@ -189,11 +188,12 @@ private fun toolActivityLabel(
         if (!waiting && visibleCaptionId != id) delay(NolaReplyMotion.delayMs.toLong())
         visibleCaptionId = id
     }
+    // A brief call does not replace the title, as on every other client.
+    if (active && visibleCaptionId != id) return ReplyActivityLabel(stringResource(R.string.chat_thinking), active = true)
     val generic = stringResource(R.string.chat_tool_activity)
     val title = when {
         interaction != null && summary.total > 1 -> generic
-        waiting -> candidate
-        active -> if (visibleCaptionId == id) candidate else generic
+        waiting || active -> candidate
         summary.total == 1 -> candidate
         else -> generic
     }

@@ -2291,7 +2291,9 @@ struct MacJournalProcessView<Content: View>: View {
     }
 
     private var activity: CorePresentationPolicy.ReplyActivity { summary.activity(delivery, input: wait != nil) }
-    private var active: Bool { activity == .executing || activity == .thinking }
+    // Words that lead straight to the next tool do not replace the title.
+    private var passing: Bool { activity == .answer && status == nil && displayedTitle != nil && displayedTitle != heading }
+    private var active: Bool { activity == .executing || activity == .thinking || passing }
     private var requiresAttention: Bool { activity == .input }
     private var commandInput: MacTurnActivitySummary.JournalInput? {
         active && summary.runningCount == 1 ? summary.journalInput : nil
@@ -2316,7 +2318,7 @@ struct MacJournalProcessView<Content: View>: View {
             return status == "waiting_for_permission" ? String(localized: "Waiting for permission") : String(localized: "Waiting for your answer")
         }
         if activity == .executing { return summary.currentTitle ?? String(localized: "Thinking") }
-        if active { return String(localized: "Thinking") }
+        if activity == .thinking { return String(localized: "Thinking") }
         return summary.completedTitle
     }
 
@@ -2358,7 +2360,7 @@ struct MacJournalProcessView<Content: View>: View {
     }
 
     private var label: some View {
-        let title = activity == .executing && status == nil ? displayedTitle ?? heading : heading
+        let title = (activity == .executing || passing) && status == nil ? displayedTitle ?? heading : heading
         let parallel = active && summary.runningCount > 1
         let detail = parallel ? parallelLabel : (active && displayedTitle == heading && !expanded ? target : nil)
         return HStack(spacing: 6) {
@@ -2447,7 +2449,7 @@ struct MacJournalProcessView<Content: View>: View {
                 let next = heading
                 // Coalesce bursts of brief calls without delaying status,
                 // approval controls, the actual event list or a final result.
-                if activity == .executing && status == nil && displayedTitle != nil {
+                if (activity == .executing || activity == .answer) && status == nil && displayedTitle != nil {
                     do { try await Task.sleep(for: .seconds(NolaReplyMotion.delay)) }
                     catch { return }
                 }

@@ -143,7 +143,15 @@
         thinking: hasLiveReasoning || !!backendStage,
         history: hasProcess,
     }));
-    const isProcessLive = $derived(activity !== 'settled' && activity !== 'answer');
+    // Words that lead straight to the next tool do not replace the title either.
+    let fromStep = $state(false);
+    $effect(() => {
+        if (activity !== 'answer') { fromStep = activity === 'thinking' || activity === 'executing'; return; }
+        const timer = setTimeout(() => { fromStep = false; }, replyMotion.delayMs);
+        return () => clearTimeout(timer);
+    });
+    const passing = $derived(activity === 'answer' && fromStep);
+    const isProcessLive = $derived(passing || activity !== 'settled' && activity !== 'answer');
     const reasoningOpen = $derived(hasProcess && replyDetailsOpen(
         { live, answered: hasReply, reasoning: hasReasoning, calls: toolCalls.length }, reasoningChoice));
     type ProcessStep = { key: string; text?: string; reasoning?: string; calls?: V2ToolCall[]; last?: boolean };
@@ -229,10 +237,10 @@
         if (compacted && !anchor) return t($locale, 'chatPage.execStageDone_compacting');
         if (backendStage && backendStage !== 'analyzing') return t($locale, `chatPage.execStageLive_${backendStage}`);
         // A brief call does not replace the title.
-        if (activity === 'thinking' || activity === 'executing') return t($locale, 'chatPage.thinkingLive');
+        if (activeInk) return t($locale, 'chatPage.thinkingLive');
         return t($locale, hasReply ? 'chatPage.working' : 'chatPage.preparingReply');
     });
-    const activeInk = $derived(activity === 'thinking' || activity === 'executing');
+    const activeInk = $derived(passing || activity === 'thinking' || activity === 'executing');
     const activityDetail = $derived.by(() => {
         if (currentCall) return formatToolInlinePreview(currentCall);
         if (compacted && isProcessLive && !anchor && !interactionLabel) {
@@ -244,7 +252,7 @@
                 });
             }
         }
-        if (activity === 'thinking' || activity === 'executing') {
+        if (activeInk) {
             return completed.length ? t($locale, 'chatPage.stepsDone', { count: completed.length }) : '';
         }
         if (!showResult || cancelled) return '';

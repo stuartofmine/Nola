@@ -48,6 +48,7 @@ import kotlinx.serialization.json.*
 import java.io.*
 import java.text.DateFormat
 import java.util.*
+import kotlinx.coroutines.delay
 
 private val prettyToolJson = NolaJson.Pretty
 private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
@@ -132,7 +133,13 @@ internal fun CanonicalActivityCards(
         live = isLive, answered = answered,
         reasoning = fallback != null || visible.any { it is ConversationProjectionV1.Part.Reasoning && !it.summary.isNullOrBlank() },
         calls = if (tools.isNotEmpty()) tools.size else calls.size, choice = choices.choice)
-    val label = when (phase) {
+    // Words that lead straight to the next tool do not replace the title.
+    var fromStep by remember { mutableStateOf(false) }
+    if (isLive) LaunchedEffect(phase) {
+        if (phase == ReplyActivity.Answer) { delay(NolaReplyMotion.delayMs.toLong()); fromStep = false }
+        else fromStep = phase == ReplyActivity.Thinking || phase == ReplyActivity.Executing
+    }
+    val label = if (isLive && fromStep && phase == ReplyActivity.Answer) reasoningReplyLabel(finished = false) else when (phase) {
         ReplyActivity.Waiting -> if (allowWaiting) pendingReplyLabel() else return
         ReplyActivity.Thinking -> reasoningReplyLabel(finished = false)
         ReplyActivity.Input -> tool?.takeIf { it.attention } ?: ReplyActivityLabel(stringResource(
@@ -174,11 +181,17 @@ internal fun CanonicalActivityCards(
             val preview = remember { choices.choice == null } && choices.choice != true
             Column(Modifier.padding(start = 10.dp, top = 4.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) details@{
                 if (preview) {
+                    // A tool that starts as the panel closes would push the thoughts out of it.
+                    var openTools by remember { mutableStateOf(tools) }
+                    var openCalls by remember { mutableStateOf(calls) }
+                    if (expanded) SideEffect { openTools = tools; openCalls = calls }
+                    val toolRows = if (expanded) tools else openTools
+                    val callRows = if (expanded) calls else openCalls
                     // Compact live tool status rows so parallel & sequential tools remain
                     // clearly visible without yo-yo collapsing between thinking and tools.
-                    if (tools.isNotEmpty()) {
+                    if (toolRows.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            tools.takeLast(6).forEach { part ->
+                            toolRows.takeLast(6).forEach { part ->
                                 val title = part.title?.takeIf { it.isNotBlank() } ?: part.capabilityId
                                 val target = part.affectedResources.firstOrNull()?.uri?.substringAfterLast('/')
                                 CompactLiveToolRow(
@@ -191,9 +204,9 @@ internal fun CanonicalActivityCards(
                                 )
                             }
                         }
-                    } else if (calls.isNotEmpty()) {
+                    } else if (callRows.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            calls.takeLast(6).forEach { event ->
+                            callRows.takeLast(6).forEach { event ->
                                 val title = event.toolName
                                 val target = event.argsPreview.takeIf { it.isNotBlank() && !title.contains(it, ignoreCase = true) }
                                 val normalizedStatus = event.status.lowercase()

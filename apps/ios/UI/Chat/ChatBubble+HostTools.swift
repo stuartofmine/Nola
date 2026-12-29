@@ -72,6 +72,7 @@ struct HostToolActivityHeader: View {
     private let activity: CorePresentationPolicy.ReplyActivity
     private let activityTitle: String?
     @State private var visibleCaptionID: String?
+    @State private var fromStep = false
 
     init(events: [HostAgentToolEvent], parts: [IOSConversationProjectionV1.Part], currentToolCallID: String?,
          hasPendingUserQuestion: Bool, hasPendingPermission: Bool, isLive: Bool, standalone: Bool = false,
@@ -170,14 +171,18 @@ struct HostToolActivityHeader: View {
 
     var body: some View {
         let delayNewCaption = activity == .executing && running > 0 && waiting == nil
-        let visible = !delayNewCaption || visibleCaptionID == liveCaptionID ? event : nil
+        // A brief call does not replace the title, as on every other client.
+        // Neither do words that lead straight to the next one.
+        let brief = delayNewCaption && visibleCaptionID != liveCaptionID || activity == .answer && fromStep
+        let visible = brief ? nil : event
         let question = waiting == .waitingForInput && (event == nil || event?.name == "request_user_input")
         let command = activityTitle == nil ? visible?.commandPreview(tool) : nil
         let title: String = if let activityTitle { activityTitle }
+            else if brief { L10n.chatThinkingActive }
             else if stepCount == 0 { L10n.chatThinkingProcess }
             else { visible?.activityName(tool, command: command) ?? String(localized: "chat.tool_activity") }
-        let active = activity == .thinking || activity == .executing
-        let caption = status
+        let active = brief || activity == .thinking || activity == .executing
+        let caption = brief ? nil : status
         HStack(spacing: 7) {
             if !question {
                 AppleReplyActivityTitle(title, active: active,
@@ -204,6 +209,12 @@ struct HostToolActivityHeader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: activity) {
+            guard activity == .answer else { fromStep = activity == .thinking || activity == .executing; return }
+            do { try await Task.sleep(for: .seconds(NolaReplyMotion.delay)) }
+            catch { return }
+            fromStep = false
+        }
         .task(id: liveCaptionID) {
             // Keep the name the user just approved. Only a new call needs
             // a delay to avoid flashing a succession of short-lived previews.
