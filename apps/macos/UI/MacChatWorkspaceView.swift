@@ -863,6 +863,12 @@ struct MacChatWorkspaceView: View {
             MacAssistantPreferences.invalidateCache()
             model.reloadPersistentData()
         }
+        .onCoreChange([.models, .agents, .settings]) {
+            MacAssistantPreferences.invalidateCache()
+            model.refreshModelConfiguration()
+        }
+        .onCoreChange([.conversations]) { Task { await model.followConversationDirectory() } }
+        .onCoreChange([.agents]) { Task { await roomWorkspace.refreshExpertDirectory() } }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             model.refreshModelConfiguration()
             Task { await refreshRemoteHostConnection() }

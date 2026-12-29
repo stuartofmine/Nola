@@ -3053,12 +3053,6 @@
 "chat.action.automationCount" = "Automatisierungen: %d";
 "chat.action.toolCount" = "Gefundene Tools: %d";
 "chat.action.activatedCount" = "Aktiviert: %d";
-"skills.builtin.code-review" = "Prüft Code auf Sicherheit, Korrektheit und Wartbarkeit.";
-"skills.builtin.debugging" = "Reproduziert Fehler mit einem Minimalbeispiel und ermittelt vor der Korrektur die Ursache.";
-"skills.builtin.tdd" = "Folgt dem Zyklus der testgetriebenen Entwicklung mit Rot, Grün und Refactoring.";
-"skills.builtin.deep-research" = "Recherchiert in mehreren Quellen, fasst Ergebnisse zusammen und prüft Belege.";
-"skills.builtin.writing-polish" = "Formuliert Dokumente und Nachrichten klarer und kürzer und passt den Ton an.";
-"skills.builtin.meeting-summary" = "Fasst Beschlüsse, Zuständigkeiten und Aufgaben aus Notizen und Diskussionen zusammen.";
 
 "chat.execution.stage.skill.active" = "Skill wird geladen…";
 "chat.execution.stage.skill.group" = "Skills";
@@ -3262,7 +3256,6 @@
 "scheduled.timeline.noUpcomingRun" = "Öffne eine Automatisierung und prüfe, ob sie aktiviert und ein Zeitplan festgelegt ist.";
 "personal.capabilities.plugins.computer" = "Plugins vom Computer im Chat nutzen";
 "personal.capabilities.mcp.empty" = "Noch keine MCP-Server";
-"skills.builtin.nola-plugin-builder" = "Erstellt, konfiguriert, aktualisiert und prüft Nola-Pluginpakete.";
 "sources.file.missing" = "„%@“ wurde nicht gefunden. Wähle die Datei oder den Ordner erneut aus.";
 "sources.folder.unreadable" = "„%@“ ist nicht lesbar. Wähle den Ordner erneut aus.";
 "sources.editor.name_hint" = "Z. B. Wochenbericht";

@@ -77,18 +77,15 @@
     .page-tab :global(.page-header .muted) { font-size: 13px; line-height: 1.5; margin: 3px 0 0; }
     .page-tab :global(.page-header + .content) { padding-top: 6px; }
     .page-tab :global(.content) { min-width: 0; }
-    .page-tab :global(.tabs[role=tablist]) { gap: 2px; padding: 3px; }
-    .page-tab :global(.tabs[role=tablist] > button) { padding-inline: 13px; font-size: 13px; }
     @media (pointer: fine) {
-        .page-tab :global(.tabs[role=tablist] > button),
-        .page-tab :global(.data-tabs > button) { min-height: 30px; padding-block: 4px; }
+        .page-tab :global(.tabs[role=tablist] > button) { min-height: 28px; padding-block: 4px; }
     }
     .page-tab :global(.management-content) {
         padding-block: 20px 36px;
         gap: 18px;
     }
     .page-tab :global(.management-content .card) {
-        border-radius: 15px;
+        border-radius: var(--panel-radius);
         border-color: var(--group-edge);
     }
     @media (min-width: 761px) and (pointer: fine) {

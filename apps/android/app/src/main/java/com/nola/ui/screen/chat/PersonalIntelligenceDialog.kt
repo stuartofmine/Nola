@@ -5,7 +5,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +23,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.nola.R
 import com.nola.core.PersonalIntelligenceCore
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,16 +69,16 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.safeDrawingPadding().widthIn(max = 720.dp).fillMaxWidth().fillMaxHeight(0.94f).padding(horizontal = 12.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(30.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp,
+            shape = RoundedCornerShape(NolaRadius.floating), color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant), shadowElevation = 18.dp,
         ) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.personal_intelligence_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     IconButton(onClick = { if (!isLoading && !isClearing) scope.launch { loadSnapshot() } }, enabled = !isLoading && !isClearing) {
-                        Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.personal_intelligence_refresh))
+                        Icon(NolaIcons.Refresh, contentDescription = stringResource(R.string.personal_intelligence_refresh))
                     }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.personal_intelligence_close)) }
+                    IconButton(onClick = onDismiss) { Icon(NolaIcons.Close, contentDescription = stringResource(R.string.personal_intelligence_close)) }
                 }
                 if ((isLoading && snapshot == null) || isClearing) LinearProgressIndicator(Modifier.fillMaxWidth())
 
@@ -114,7 +114,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     ) {
-                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(NolaIcons.Trash, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(7.dp))
                         Text(stringResource(R.string.personal_intelligence_clear_action))
                     }
@@ -158,7 +158,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
 @Composable
 private fun IntelligenceHero(observationCount: Int, memoryCount: Int, averageConfidence: Int, sourceNames: List<String>) {
     Surface(
-        shape = RoundedCornerShape(26.dp), color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp,
+        shape = RoundedCornerShape(NolaRadius.floating), color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -167,7 +167,7 @@ private fun IntelligenceHero(observationCount: Int, memoryCount: Int, averageCon
                     Modifier.size(48.dp).clip(CircleShape).background(NolaDialogTokens.primaryCtaContainerColor)
                         .border(1.dp, NolaDialogTokens.primaryCtaBorderColor, CircleShape),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = NolaDialogTokens.primaryCtaContentColor) }
+                ) { Icon(NolaIcons.Sparkle, contentDescription = null, tint = NolaDialogTokens.primaryCtaContentColor) }
                 Spacer(Modifier.width(13.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -202,7 +202,7 @@ private fun IntelligenceHero(observationCount: Int, memoryCount: Int, averageCon
 
 @Composable
 private fun GlassCard(color: Color, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
-    Surface(modifier = modifier, shape = RoundedCornerShape(20.dp), color = color, border = BorderStroke(1.dp, NolaColors.glassBorder), content = content)
+    Surface(modifier = modifier, shape = RoundedCornerShape(NolaRadius.card), color = color, border = BorderStroke(1.dp, NolaColors.glassBorder), content = content)
 
 @Composable
 private fun IntelligenceMetric(label: String, value: String, modifier: Modifier = Modifier) =
@@ -222,7 +222,7 @@ private fun IntelligenceSectionHeader(title: String, subtitle: String) = Column(
 @Composable
 private fun EmptyMemoryState(isAll: Boolean) = GlassCard(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Icon(NolaIcons.Sparkle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         Text(stringResource(if (isAll) R.string.personal_intelligence_empty_all else R.string.personal_intelligence_empty_filter), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(stringResource(R.string.personal_intelligence_empty_detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -259,7 +259,7 @@ private fun IntelligenceStrategyCard(strategy: JsonObject) {
     GlassCard(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.11f)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(19.dp))
+                Icon(NolaIcons.Data, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(19.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -284,7 +284,7 @@ private fun HowItWorksCard() = GlassCard(MaterialTheme.colorScheme.surfaceContai
             R.string.personal_intelligence_outcomes_title to R.string.personal_intelligence_outcomes_detail,
         ).forEach { (titleRes, detailRes) ->
             Row(verticalAlignment = Alignment.Top) {
-                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = NolaColors.success, modifier = Modifier.size(19.dp))
+                Icon(NolaIcons.CheckCircle, contentDescription = null, tint = NolaColors.success, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(stringResource(titleRes), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)

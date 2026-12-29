@@ -1,4 +1,6 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
+    import { onCoreChange } from '../lib/changes';
     import { onMount } from 'svelte';
     import { api as unscopedApi, formatUserError } from '../lib/api';
     import { pushToast } from '../lib/toast';
@@ -98,7 +100,9 @@
         if (!patch) newRootDir = '';
     }
 
-    async function load() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function load(quiet: unknown = false) {
         if (busy || disposed) return;
         if (hasEdits && !await confirmation.ask({
             title: t($locale, 'capability.discardTitle'),
@@ -108,20 +112,24 @@
         })) return;
         if (busy || disposed) return;
         controller?.abort();
-        controller = new AbortController();
-        loading = true;
-        errorText = '';
+        const { signal } = controller = new AbortController();
+        loading = quiet !== true;
+        if (quiet !== true || readFailed) errorText = '';
+        readFailed = false;
         try {
-            const next = await fetchSecurityPolicy({ signal: controller.signal }, api);
-            if (!disposed) applySnapshot(next);
+            const next = await fetchSecurityPolicy({ signal }, api);
+            if (!disposed && !signal.aborted && (quiet !== true || !hasEdits)) applySnapshot(next);
         } catch (cause) {
-            if (!disposed) {
+            if (!disposed && !signal.aborted) {
+                readFailed = true;
                 errorText = policyError(cause, 'securityPolicy.loadError');
             }
         } finally {
-            if (!disposed) loading = false;
+            if (!disposed && !signal.aborted) loading = false;
         }
     }
+
+    onCoreChange(['permissions', 'settings'], () => load(true), () => busy || hasEdits);
 
     function policyError(cause: unknown, fallbackKey: string) {
         const fallback = t($locale, fallbackKey);
@@ -146,6 +154,8 @@
         successKey: string,
     ) {
         if (busy || disposed) return;
+        // A read that began before this save must not put the old policy back.
+        controller?.abort();
         saving = true;
         errorText = '';
         try {
@@ -473,7 +483,7 @@
                             {#each sharedRootsDraft as dir (dir)}
                                 <li class="dir-chip-row">
                                     <code class="dir-chip-path">{dir}</code>
-                                    <button type="button" class="dir-chip-remove" aria-label={`${t($locale, 'agentAccess.removeDirectory')}: ${dir}`} disabled={busy} onclick={() => (sharedRootsDraft = sharedRootsDraft.filter(item => item !== dir))}>×</button>
+                                    <button type="button" class="dir-chip-remove" aria-label={`${t($locale, 'agentAccess.removeDirectory')}: ${dir}`} disabled={busy} onclick={() => (sharedRootsDraft = sharedRootsDraft.filter(item => item !== dir))}><PrototypeIcon name="close" size={11} /></button>
                                 </li>
                             {/each}
                         </ul>
@@ -610,7 +620,7 @@
     .tier-comparison { border-top: 1px solid var(--hairline); padding-top: 4px; }
     .tier-comparison summary {
         display: flex; align-items: center; justify-content: space-between; gap: 12px;
-        width: 100%; min-height: 44px; cursor: pointer; font-weight: 550; list-style: none;
+        width: 100%; min-height: 44px; cursor: pointer; font-size: var(--text-panel); font-weight: 550; list-style: none;
     }
     .tier-comparison summary::-webkit-details-marker { display: none; }
     .tier-comparison summary::after {

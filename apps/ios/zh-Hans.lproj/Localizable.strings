@@ -3184,12 +3184,6 @@
 "chat.action.automationCount" = "共 %d 个自动化任务";
 "chat.action.toolCount" = "找到 %d 个工具";
 "chat.action.activatedCount" = "已启用 %d 个";
-"skills.builtin.code-review" = "系统检查代码的安全性、正确性和可维护性。";
-"skills.builtin.debugging" = "用最小示例复现问题，定位根因后再修复。";
-"skills.builtin.tdd" = "按测试驱动开发流程，先写失败测试，再让测试通过，最后重构。";
-"skills.builtin.deep-research" = "查阅多个来源，综合研究结论并核实引用。";
-"skills.builtin.writing-polish" = "精简文档和消息，让表达更清晰、语气更恰当。";
-"skills.builtin.meeting-summary" = "从笔记和讨论中提炼决策、负责人和待办事项。";
 
 "chat.execution.stage.skill.active" = "正在读取技能…";
 "chat.execution.stage.skill.group" = "技能";
@@ -3393,7 +3387,6 @@
 "scheduled.timeline.noUpcomingRun" = "打开一项自动化，检查是否已启用并设置了运行时间。";
 "personal.capabilities.plugins.computer" = "在对话中使用电脑上的插件";
 "personal.capabilities.mcp.empty" = "还没有添加 MCP 服务器";
-"skills.builtin.nola-plugin-builder" = "创建、配置、更新并验证 Nola 插件包。";
 "sources.file.missing" = "找不到“%@”。请重新选择文件或文件夹。";
 "sources.folder.unreadable" = "无法读取“%@”。请重新选择文件夹。";
 "sources.editor.name_hint" = "例如，项目周报";

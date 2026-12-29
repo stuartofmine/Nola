@@ -43,12 +43,12 @@ internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "wo
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 }
 
-internal class HostNoticeStrings(locale: Locale) : CatalogStrings(locale, "relay-pairing", "connections.host")
+internal class ConnectionStrings(locale: Locale, section: String) : CatalogStrings(locale, "relay-pairing", "connections.$section")
 
 @Composable
-internal fun rememberHostNoticeStrings(): HostNoticeStrings {
+internal fun rememberConnectionStrings(section: String): ConnectionStrings {
     val locale = LocalConfiguration.current.locales[0]
-    return remember(locale) { HostNoticeStrings(locale) }
+    return remember(locale, section) { ConnectionStrings(locale, section) }
 }
 
 @Composable

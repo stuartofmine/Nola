@@ -3,9 +3,9 @@
     <string name="scheduled_saving">Enregistrement…</string>
     <string name="scheduled_save_failed">Enregistrement impossible. Votre brouillon est conservé ; réessayez.</string>
     <string name="scheduled_save_partial">La tâche a été enregistrée, mais sa planification a échoué. Votre brouillon est conservé ; réessayez pour appliquer la programmation.</string>
-    <string name="scheduled_pick_date">Date : %1$s</string>
-    <string name="scheduled_pick_time">Heure : %1$s</string>
-    <string name="scheduled_pick_zone">Fuseau horaire : %1$s</string>
+    <string name="scheduled_pick_date">Date</string>
+    <string name="scheduled_pick_time">Heure</string>
+    <string name="scheduled_pick_zone">Fuseau horaire</string>
     <string name="scheduled_not_selected">Choisir…</string>
     <string name="scheduled_zone_wall_time">Changer de fuseau horaire conserve la date et l’heure affichées. L’instant réel d’exécution change.</string>
     <string name="scheduled_recurring_dst">La planification suit l’heure locale. Lors du changement d’heure, les heures inexistantes sont ignorées et les heures répétées sont programmées deux fois.</string>
@@ -19,4 +19,5 @@
     <string name="scheduled_zone_selected">Sélection : %1$s</string>
     <string name="scheduled_zone_no_matches">Aucun fuseau horaire correspondant.</string>
     <string name="scheduled_frequency_unsupported">Cet éditeur ne prend pas en charge « %1$s ». La programmation existante reste inchangée. Choisissez une fréquence prise en charge pour la remplacer.</string>
+    <string name="scheduled_next_run">Prochaine %1$s</string>
 </resources>

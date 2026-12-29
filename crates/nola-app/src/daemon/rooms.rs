@@ -46,19 +46,37 @@ fn ensure_default_experts_seeded(store: &Store) -> Result<(), nola_store::StoreE
     })
 }
 
-pub(crate) fn directory_records(store: &Store, suite: &ModulesSuite) -> Result<(Vec<AgentRoom>, Vec<Value>), (&'static str, String)> {
+/// Built-in experts are saved in English, because no client is known when they are
+/// created. Add the translations of every text the user has not changed, for display
+/// only: mentions and edits keep using the saved name.
+fn localize_builtin_experts(experts: &mut [Value]) {
+    let templates = role_templates();
+    for expert in experts {
+        let Some(template) = expert.pointer("/defaults/roleTemplateId").and_then(Value::as_str)
+            .and_then(|id| templates.iter().find(|t| t["id"] == id)) else { continue };
+        let localized: serde_json::Map<_, _> = ["name", "description"].into_iter()
+            .filter(|field| expert[*field] == template[*field]["en"])
+            .map(|field| (field.to_owned(), template[field].clone())).collect();
+        if !localized.is_empty() { expert["localized"] = Value::Object(localized); }
+    }
+}
+
+pub(crate) fn directory_records(store: &Store, suite: &ModulesSuite, web: bool) -> Result<(Vec<AgentRoom>, Vec<Value>), (&'static str, String)> {
     ensure_default_experts_seeded(store).storage_err()?;
-    Ok((suite.list_records("agent_room").storage_err()?, suite.list_records("expert_peer").storage_err()?))
+    let mut experts: Vec<Value> = suite.list_records("expert_peer").storage_err()?;
+    crate::model_control::routing::mark_expert_models(store, &mut experts, web);
+    localize_builtin_experts(&mut experts);
+    Ok((suite.list_records("agent_room").storage_err()?, experts))
 }
 
 pub(crate) fn canonical_agent_directory_payload(store: &Store, suite: &ModulesSuite) -> RoomResult {
-    let (rooms, experts) = directory_records(store, suite)?;
+    let (rooms, experts) = directory_records(store, suite, false)?;
     let dir_rev = store.get_kv("agent_directory_revision").storage_err()?.and_then(|v| v.as_i64()).unwrap_or(0);
     let agents: Vec<Value> = experts.iter().map(|exp| json!({
         "id": exp.str_or(&["id"], ""), "name": exp.str_or(&["name"], "Expert"),
         "revision": exp.i64_any(&["revision"]).unwrap_or(1), "availability": exp.str_or(&["availability"], "active"),
         "defaults": exp.get("defaults").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
-        "description": exp.str_or(&["description"], ""),
+        "description": exp.str_or(&["description"], ""), "localized": exp["localized"],
     })).collect();
     Ok(json!({
         "revision": dir_rev, "agents": agents, "rooms": rooms, "entries": rooms,
@@ -316,9 +334,10 @@ fn peer_preview(suite: &ModulesSuite, input: &Value) -> Result<(String, Value), 
     let session = suite.store.get_session(context).storage_err()?.ok_or_else(incomplete)?;
     let meta = suite.store.get_kv(&crate::web_api::session_meta_key(context)).storage_err()?.ok_or_else(incomplete)?;
     let config_revision = meta["configurationRevision"].as_i64().ok_or_else(incomplete)?;
-    let profile_id = expert["model_override"].as_str().filter(|s| !s.is_empty()).or(session.model_id.as_deref()).ok_or_else(incomplete)?;
-    let model = suite.get_record::<Value>("model", profile_id).storage_err()?
-        .filter(|p| p["enabled"] == true && p["deleted_at_ms"].is_null()).ok_or_else(incomplete)?;
+    let own = crate::conversation_model::profile_id(&suite.store, &session, &meta).or(session.model_id.clone());
+    let profile_id = expert["model_override"].as_str().filter(|s| !s.is_empty()).or(own.as_deref()).ok_or_else(incomplete)?;
+    let model = Some(crate::model_control::profiles::get(&suite.store, profile_id)?)
+        .filter(|p| p["enabled"] == true).ok_or_else(incomplete)?;
     let parameters = model["parameters_json"].as_str().and_then(|v| serde_json::from_str::<Value>(v).ok())
         .filter(Value::is_object).ok_or_else(incomplete)?;
     let defaults = expert["defaults"].as_object().ok_or_else(incomplete)?;
@@ -514,7 +533,10 @@ pub(crate) fn dispatch_agent_room_command(store: &Store, suite: &ModulesSuite, a
         "list_role_templates" | "role_templates" => Ok(canonical_role_template_catalog()),
         "list_experts" => {
             ensure_default_experts_seeded(store).storage_err()?;
-            Ok(json!({"experts": suite.list_records::<Value>("expert_peer").storage_err()?, "role_templates": built_in_role_templates()}))
+            let mut experts = suite.list_records::<Value>("expert_peer").storage_err()?;
+            crate::model_control::routing::mark_expert_models(store, &mut experts, false);
+            localize_builtin_experts(&mut experts);
+            Ok(json!({"experts": experts, "role_templates": built_in_role_templates()}))
         }
         "get" | "get_room" => {
             let id = payload.req_str(&["id", "room_id"], "invalid_argument", "missing 'id'")?;

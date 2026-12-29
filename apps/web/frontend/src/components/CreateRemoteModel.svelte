@@ -390,14 +390,14 @@
     </form>
 </dialog>
 <style>
-    dialog { overflow: hidden; border-radius: var(--panel-radius); padding: 0; }
+    dialog { overflow: hidden; padding: 0; }
     dialog form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 36px); }
     header, .actions, form > .validation-hint { flex: none; padding-inline: 20px; }
     header {
         display: flex; align-items: center; justify-content: space-between; gap: 12px;
         padding-block: 7px; border-bottom: 1px solid var(--row-divider);
     }
-    header h2 { margin: 0; font-size: 1rem; line-height: 1.4; }
+    header h2 { margin: 0; }
     .close { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; margin-inline-end: -8px; border-color: transparent; background: transparent; box-shadow: none; }
     .close:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); }
     .actions { padding-block: 12px; border-top: 1px solid var(--row-divider); }

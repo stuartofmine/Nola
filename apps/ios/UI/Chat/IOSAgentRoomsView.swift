@@ -117,8 +117,9 @@ struct IOSAgentRoomsView: View {
                 }
             }
         }
-        .sheet(isPresented: $isShowingEditor, onDismiss: { editorError = nil }) { expertEditorSheet }
+        .sheet(isPresented: $isShowingEditor, onDismiss: { editorError = nil; Task { await reloadEditorDataAsync() } }) { expertEditorSheet }
         .task { await reloadEditorDataAsync() }
+        .onCoreChange([.agents, .models]) { if !isShowingEditor { Task { await reloadEditorDataAsync() } } }
     }
 
     private var starterRolesShelf: some View {
@@ -219,18 +220,18 @@ struct IOSAgentRoomsView: View {
         }
         return Button { openEditor(for: agent) } label: {
             HStack(alignment: .center, spacing: 12) {
-                Text(String(agent.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased())
+                Text(String(agent.displayName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)).uppercased())
                     .font(.headline.weight(.semibold)).foregroundStyle(.primary).frame(width: 42, height: 42)
                     .background(bubble.fill(colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 0.75))
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(agent.name).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        Text(agent.displayName).font(.body.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         if agent.availability != "active" { badgePill(String(localized: "experts.archive")) }
                     }
                     if !agent.description.isEmpty {
-                        Text(agent.description).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                        Text(agent.displayDescription).font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     }
                     if roleName != nil || modelName != nil || (draft?.allowedTools.isEmpty == false) || (draft?.subagentCallable ?? true) {

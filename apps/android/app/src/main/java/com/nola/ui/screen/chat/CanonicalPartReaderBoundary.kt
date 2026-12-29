@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -20,6 +18,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.nola.R
 import com.nola.domain.projection.ConversationProjectionV1
+import com.nola.ui.theme.NolaIcons
 
 /** Public field identity, not a file reference or authority to read another body. */
 internal enum class CanonicalPartReadField {
@@ -75,7 +74,7 @@ internal fun CanonicalPartReaderBoundary(
                             onClick = { if (latestActivation === activation && latestOwner == owner && snapshot == displayed) snapshot = null },
                             modifier = Modifier.size(48.dp),
                         ) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(20.dp))
+                            Icon(NolaIcons.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(20.dp))
                         }
                     }
                     Text(stringResource(R.string.canonical_reader_snapshot), style = MaterialTheme.typography.bodySmall,

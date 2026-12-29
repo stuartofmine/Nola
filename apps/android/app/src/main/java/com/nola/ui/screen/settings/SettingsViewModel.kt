@@ -69,7 +69,6 @@ data class SettingsUiState(
     val botsLoading: Boolean = false,
     val botsError: String? = null,
     val startingBotKey: String? = null,
-    val deletingBotKey: String? = null,
 )
 
 @HiltViewModel
@@ -290,10 +289,15 @@ class SettingsViewModel @Inject constructor(
         NolaJson.Default.decodeFromJsonElement<List<BotSummaryDto>>(payload.getValue("bots"))
             .map { MobileBotRecord(it, hostId) }
 
-    fun loadBots() {
+    /** Follow Core only after the Bot page has asked for the list. */
+    fun refreshLoadedBots() { if (botLoad != null) loadBots(silent = true) }
+
+    fun loadBots() = loadBots(silent = false)
+
+    private fun loadBots(silent: Boolean) {
         botLoad?.cancel()
         botLoad = viewModelScope.launch {
-            _uiState.update { it.copy(botsLoading = true, botsError = null) }
+            _uiState.update { it.copy(botsLoading = !silent, botsError = null) }
             val local = try {
                 withContext(Dispatchers.IO) {
                     decodeBotList(runtime.executeQuery(buildJsonObject { put("type", "bots_list") }).jsonObject)
@@ -322,26 +326,6 @@ class SettingsViewModel @Inject constructor(
                 // Paired Host is offline; keep local bots usable without spamming an error banner.
             } finally {
                 if (isActive) _uiState.update { it.copy(botsLoading = false) }
-            }
-        }
-    }
-
-    fun deleteBot(record: MobileBotRecord) {
-        val state = _uiState.value
-        if (record.hostId != null || state.deletingBotKey != null || state.startingBotKey != null) return
-        _uiState.update { it.copy(deletingBotKey = record.key, botsError = null) }
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    runtime.execute(buildJsonObject { put("type", "bot_delete"); put("id", record.bot.id) })
-                }
-                loadBots()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                _uiState.update { it.copy(botsError = BotEditorStrings(context)("removeFailed")) }
-            } finally {
-                _uiState.update { it.copy(deletingBotKey = null) }
             }
         }
     }
@@ -378,7 +362,7 @@ class SettingsViewModel @Inject constructor(
 
     fun startBotConversation(record: MobileBotRecord, onOpened: (String) -> Unit) {
         val state = _uiState.value
-        if (state.startingBotKey != null || state.deletingBotKey != null ||
+        if (state.startingBotKey != null ||
             state.bots.none { it.key == record.key && it.bot.enabled }) return
         _uiState.update { it.copy(startingBotKey = record.key, botsError = null) }
         viewModelScope.launch {

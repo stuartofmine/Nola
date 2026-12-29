@@ -1,6 +1,9 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { onDestroy, untrack, type Snippet } from 'svelte';
     import { errorMessage } from '../lib/api';
+    import { localizedToolSummary } from '../lib/toolSummary';
+    import { basenameOf } from '../lib/chatHelpers';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { localizedKindLabel } from '../lib/inspectorLabels';
@@ -23,7 +26,7 @@
     let loading = $state(true);
     let error = $state('');
     let copiedId = $state<string | null>(null);
-    let disposed = false, loadToken = 0, loadedConversationId = '';
+    let disposed = false, loadToken = 0, loadedConversationId = '', settled = false;
     let controller: AbortController | null = null;
 
     interface ArtifactRow extends V2Artifact { rowKey: string; fromUser: boolean; duplicateIndex?: number }
@@ -83,9 +86,9 @@
                 const filePath = typeof args?.path === 'string' ? args.path : typeof args?.file_path === 'string' ? args.file_path : undefined;
                 const write = tc.name === 'write_file';
                 if (write && args?.dry_run === true) continue;
-                const content = write ? (typeof args?.content === 'string' ? args.content : undefined) : tc.summary;
+                const content = write ? (typeof args?.content === 'string' ? args.content : undefined) : localizedToolSummary(language, tc.name, tc.summary);
                 if (filePath || tc.summary.length > 240) {
-                    const title = filePath || localizedToolName(language, tc.name);
+                    const title = filePath ? basenameOf(filePath) : localizedToolName(language, tc.name);
                     append({
                         id: tc.callId, title, kind: filePath ? 'file' : 'output', path: filePath,
                         content, preview: content?.slice(0, 220), messageId: msg.id,
@@ -113,14 +116,14 @@
         controller = new AbortController();
         const { signal } = controller;
         const token = ++loadToken;
-        loading = true; error = '';
+        loading = !settled; error = '';
         try {
             const items = await listV2ConversationArtifacts(id, signal);
             if (!disposed && !signal.aborted && conversationId === id && loadToken === token) serverArtifacts = items;
         } catch (cause) {
             if (!disposed && !signal.aborted && conversationId === id && loadToken === token) error = errorMessage(cause);
         } finally {
-            if (!disposed && loadToken === token) loading = false;
+            if (!disposed && loadToken === token) { loading = false; settled = true; }
         }
     }
 
@@ -168,6 +171,7 @@
         const switched = id !== loadedConversationId;
         if (switched) {
             loadedConversationId = id;
+            settled = false;
             serverArtifacts = [];
             copiedId = null;
             error = '';
@@ -193,7 +197,7 @@
             <span class="art-badge">{localizedKindLabel($locale, art.kind)}</span>
             {#if art.path || art.content || art.preview || (!art.downloadUrl && !art.resource)}
                 <button type="button" class="art-copy-icon" class:copied={copiedId === art.rowKey} aria-label={t($locale, copiedId === art.rowKey ? 'chatInspector.copied' : 'chatInspector.copy')} title={t($locale, copiedId === art.rowKey ? 'chatInspector.copied' : 'chatInspector.copy')} onclick={() => void copyArtifact(art)}>
-                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedId === art.rowKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedId === art.rowKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                    <PrototypeIcon name={copiedId === art.rowKey ? 'check' : 'copy'} size={14} />
                 </button>
             {/if}
         </div>

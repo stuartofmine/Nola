@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.models
 
+import com.nola.ui.components.NolaDisclosureChevron
+import com.nola.ui.components.NolaSize
+import com.nola.ui.components.NolaGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -12,8 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -44,6 +47,7 @@ import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.NolaSpacing
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
+import com.nola.ui.theme.NolaIcons
 
 internal const val MODEL_SUBAGENT_ROUTING_CARD_TEST_TAG = "models.subagent_routing.card"
 internal const val MODEL_SUBAGENT_ROUTING_TOGGLE_TEST_TAG = "models.subagent_routing.toggle"
@@ -118,21 +122,26 @@ internal fun SubagentRoutingSection(
         stringResource(R.string.models_subagent_routing_auto_summary)
     }
 
-    NolaCard(modifier = modifier.fillMaxWidth().testTag(MODEL_SUBAGENT_ROUTING_CARD_TEST_TAG)) {
-        NolaDisclosureBar(
-            title = stringResource(R.string.models_subagent_routing_title),
-            subtitle = "$owner · $summary",
-            expanded = expanded,
-            onToggle = onToggleExpanded,
-            modifier = Modifier.fillMaxWidth().testTag(MODEL_SUBAGENT_ROUTING_TOGGLE_TEST_TAG),
-        )
+    NolaGroup(modifier = modifier.testTag(MODEL_SUBAGENT_ROUTING_CARD_TEST_TAG)) {
+        Row(
+            Modifier.fillMaxWidth().testTag(MODEL_SUBAGENT_ROUTING_TOGGLE_TEST_TAG)
+                .clickable(role = Role.Button, onClickLabel = stringResource(if (expanded) R.string.common_collapse else R.string.common_expand), onClick = onToggleExpanded)
+                .heightIn(min = NolaSize.rowStandard).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.models_subagent_routing_title), style = MaterialTheme.typography.bodyMedium)
+                Text("$owner · $summary", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            NolaDisclosureChevron(expanded, Modifier.size(14.dp))
+        }
         AnimatedVisibility(
             visible = expanded,
             enter = nolaDisclosureEnter(),
             exit = nolaDisclosureExit(),
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
             ) {
                 if (saving || (!loaded && error.isNullOrBlank())) {
@@ -284,7 +293,7 @@ private fun SubagentRoutingSlotSelector(
                     trailingIcon = if (selectedValue == null) {
                         {
                             Icon(
-                                imageVector = Icons.Filled.Check,
+                                imageVector = NolaIcons.Check,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp),
@@ -309,7 +318,7 @@ private fun SubagentRoutingSlotSelector(
                         },
                         trailingIcon = {
                             Icon(
-                                imageVector = Icons.Filled.Check,
+                                imageVector = NolaIcons.Check,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp),
@@ -334,7 +343,7 @@ private fun SubagentRoutingSlotSelector(
                         trailingIcon = if (isSelected) {
                             {
                                 Icon(
-                                    imageVector = Icons.Filled.Check,
+                                    imageVector = NolaIcons.Check,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp),

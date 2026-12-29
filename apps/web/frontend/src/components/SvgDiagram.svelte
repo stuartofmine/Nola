@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { darkAppearance } from '../lib/appearance';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
@@ -60,19 +61,19 @@
                 </button>
                 <button type="button" class="svg-btn svg-zoom" onclick={() => { zoom = 1; }}>{Math.round(zoom * 100)}%</button>
                 <button type="button" class="svg-btn" onclick={() => { zoom = Math.min(2, +(zoom + 0.15).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')} title={t($locale, 'a2ui.diagramZoomIn')}>
-                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                    <PrototypeIcon name="plus" size={14} />
                 </button>
                 <button type="button" class="svg-btn" onclick={toggleBackdrop} aria-label={t($locale, 'a2ui.diagramToggleTheme')} title={t($locale, 'a2ui.diagramToggleTheme')}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">{#if effectiveDark}<circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />{:else}<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />{/if}</svg>
+                    <PrototypeIcon name={effectiveDark ? 'sun' : 'moon'} size={15} />
                 </button>
                 <button type="button" class="svg-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
+                    <PrototypeIcon name="expand" size={15} />
                 </button>
                 <button type="button" class="svg-btn" class:copied onclick={copySource} aria-label={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                    <PrototypeIcon name={copied ? 'check' : 'copy'} size={15} />
                 </button>
                 <button type="button" class="svg-btn" aria-pressed={showSource} aria-label={t($locale, 'a2ui.diagramSource')} title={t($locale, 'a2ui.diagramSource')} onclick={() => { showSource = !showSource; }}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6" /></svg>
+                    <PrototypeIcon name="review" size={15} />
                 </button>
             </div>
         </header>
@@ -98,13 +99,13 @@
             <span class="svg-badge">SVG</span>
             <div class="svg-actions">
                 <button type="button" class="svg-btn" onclick={toggleBackdrop} aria-label={t($locale, 'a2ui.diagramToggleTheme')} title={t($locale, 'a2ui.diagramToggleTheme')}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">{#if effectiveDark}<circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />{:else}<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />{/if}</svg>
+                    <PrototypeIcon name={effectiveDark ? 'sun' : 'moon'} size={15} />
                 </button>
                 <button type="button" class="svg-btn" class:copied onclick={copySource} aria-label={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copied ? 'shell.markdown.copied' : 'shell.markdown.copy')}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                    <PrototypeIcon name={copied ? 'check' : 'copy'} size={15} />
                 </button>
                 <button type="button" class="svg-btn" onclick={closeModal} aria-label={t($locale, 'a2ui.close')} title={t($locale, 'a2ui.close')}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                    <PrototypeIcon name="close" size={15} />
                 </button>
             </div>
         </div>

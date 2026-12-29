@@ -38,6 +38,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { desktopPluginsChanged } from '../lib/desktopPluginPages';
@@ -187,9 +188,12 @@
         editor?.querySelector('input')?.focus();
     }
 
-    async function loadAll() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function loadAll(quiet = false) {
         loading = true;
-        error = '';
+        if (!quiet || readFailed) error = '';
+        readFailed = false;
         try {
             const [toolsRes, setsRes] = await Promise.all([
                 api<{ tools?: CustomToolDef[] }>('/api/tools/custom'),
@@ -206,11 +210,14 @@
             cachedToolsets = toolsets;
             cachedLoaded = true;
         } catch (cause) {
+            readFailed = true;
             error = errorMessage(cause);
         } finally {
             loading = false;
         }
     }
+
+    onCoreChange(['capabilities'], () => loadAll(true), () => loading || busy);
 
     function buildDriverPayload(): Record<string, unknown> {
         if (toolDraft.driverKind === 'http') {
@@ -687,7 +694,7 @@
     .ct-chip.selected { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-chip.selected:hover:not(:disabled), .ct-chip.selected:active:not(:disabled) { border-color: var(--primary-hover-border); background: var(--primary-hover-bg); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-    .ct-btn { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: 12.5px; cursor: pointer; }
+    .ct-btn { padding: 6px 14px; border-radius: var(--radius-control); border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: 12.5px; cursor: pointer; }
     .ct-btn.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     .ct-btn.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-btn.primary:disabled { color: var(--content-muted, var(--muted)); background: var(--control-bg); border-color: var(--border); box-shadow: none; cursor: not-allowed; }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -26,6 +25,7 @@ import com.nola.ui.screen.chat.NolaFullscreenImageLightbox
 import com.nola.ui.screen.chat.decodeDownsampledBitmap
 import com.nola.ui.screen.chat.loadArtifactImageBytes
 import com.nola.ui.screen.chat.nolaImageActionLabel
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
@@ -44,15 +44,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.WrapText
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
@@ -450,7 +441,7 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
         }
     }
 
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(NolaRadius.control)
     val borderCol = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val loadedBitmap = bitmap
@@ -476,7 +467,7 @@ private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Mo
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Filled.BrokenImage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Icon(NolaIcons.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 Column(Modifier.weight(1f)) {
                     val imgLoc = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
                     Text(alt.ifBlank { nolaImageActionLabel("load_failed", imgLoc) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -498,7 +489,7 @@ private fun DiagramToolbarChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(NolaRadius.xs))
             .clickable(onClick = onClick)
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
     ) {
@@ -537,22 +528,22 @@ private fun MermaidToolbar(
             horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             IconButton(onClick = { onZoomChange((zoom - 0.2f).coerceAtLeast(0.6f)) }, modifier = Modifier.size(btnSize)) {
-                Icon(Icons.Filled.Remove, contentDescription = "−", modifier = Modifier.size(iconSize), tint = contentColor)
+                Icon(NolaIcons.Minus, contentDescription = "−", modifier = Modifier.size(iconSize), tint = contentColor)
             }
             DiagramToolbarChip("${(zoom * 100).toInt()}%", { onZoomChange(1.0f) }, labelStyle, contentColor, if (modal) 8.dp else 6.dp, vPad)
             IconButton(onClick = { onZoomChange((zoom + 0.2f).coerceAtMost(maxZoom)) }, modifier = Modifier.size(btnSize)) {
-                Icon(Icons.Filled.Add, contentDescription = "+", modifier = Modifier.size(iconSize), tint = contentColor)
+                Icon(NolaIcons.Plus, contentDescription = "+", modifier = Modifier.size(iconSize), tint = contentColor)
             }
             IconButton(onClick = onCopy, modifier = Modifier.size(btnSize)) {
                 if (copied) {
-                    Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(iconSize), tint = MaterialTheme.colorScheme.primary)
+                    Icon(NolaIcons.Check, contentDescription = copiedLabel, modifier = Modifier.size(iconSize), tint = MaterialTheme.colorScheme.primary)
                 } else {
                     Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(iconSize), tint = contentColor)
                 }
             }
             IconButton(onClick = onEndClick, modifier = Modifier.size(btnSize)) {
                 Icon(
-                    imageVector = if (modal) Icons.Filled.Close else Icons.Filled.OpenInFull,
+                    imageVector = if (modal) NolaIcons.Close else NolaIcons.Expand,
                     contentDescription = stringResource(if (modal) R.string.common_close else R.string.common_expand),
                     modifier = Modifier.size(iconSize),
                     tint = contentColor,
@@ -987,7 +978,7 @@ private fun SafeSvgDiagramView(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(48.dp)) {
                     Icon(
-                        imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                        imageVector = if (dark) NolaIcons.Sun else NolaIcons.Moon,
                         contentDescription = stringResource(if (dark) R.string.appearance_light else R.string.appearance_dark),
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -995,13 +986,13 @@ private fun SafeSvgDiagramView(
                 }
                 IconButton(onClick = copySource, modifier = Modifier.size(48.dp)) {
                     if (copied) {
-                        Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Icon(NolaIcons.Check, contentDescription = copiedLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                     } else {
                         Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 IconButton(onClick = { isExpanded = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(NolaIcons.Expand, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -1037,7 +1028,7 @@ private fun SafeSvgDiagramView(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         IconButton(onClick = { backdropOverride = !dark }, modifier = Modifier.size(44.dp)) {
                             Icon(
-                                imageVector = if (dark) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+                                imageVector = if (dark) NolaIcons.Sun else NolaIcons.Moon,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.onSurface,
@@ -1045,13 +1036,13 @@ private fun SafeSvgDiagramView(
                         }
                         IconButton(onClick = copySource, modifier = Modifier.size(44.dp)) {
                             if (copied) {
-                                Icon(Icons.Filled.Check, contentDescription = copiedLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                Icon(NolaIcons.Check, contentDescription = copiedLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                             } else {
                                 Icon(painterResource(R.drawable.nola_copy), contentDescription = copyLabel, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                         IconButton(onClick = { isExpanded = false }, modifier = Modifier.size(44.dp)) {
-                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                            Icon(NolaIcons.Close, contentDescription = stringResource(R.string.common_close), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -1281,11 +1272,11 @@ private fun FormulaViewer(preview: FormulaPreview, dismiss: () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.padding(16.dp).fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(NolaRadius.message))
                 .padding(12.dp),
         ) {
             IconButton(onClick = dismiss, modifier = Modifier.align(Alignment.End)) {
-                Icon(Icons.Default.Close, stringResource(R.string.common_close))
+                Icon(NolaIcons.Close, stringResource(R.string.common_close))
             }
             Box(
                 modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
@@ -2422,9 +2413,9 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     val headerFill = if (isDark) Color(0xFF1E1E22) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
     val borderStroke = if (isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.md))
             .background(bodyFill)
-            .border(0.5.dp, borderStroke, RoundedCornerShape(12.dp)),
+            .border(0.5.dp, borderStroke, RoundedCornerShape(NolaRadius.md)),
     ) {
         val narrow = maxWidth < 600.dp
         var wrap by remember(narrow) { mutableStateOf(narrow) }
@@ -2435,8 +2426,8 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                 IconToggleButton(
                     checked = wrap, onCheckedChange = { wrap = it }, modifier = Modifier.size(48.dp).testTag("chat.code.wrap"),
                     colors = androidx.compose.material3.IconButtonDefaults.iconToggleButtonColors(
-                        checkedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f), checkedContentColor = MaterialTheme.colorScheme.onSurface),
-                ) { Icon(Icons.AutoMirrored.Filled.WrapText, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp)) }
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), checkedContainerColor = Color.Transparent, checkedContentColor = MaterialTheme.colorScheme.onSurface),
+                ) { Icon(NolaIcons.Wrap, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp)) }
                 MessageCopyAction(block.code, compact = true)
             }
             Text(block.code, Modifier.then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(horizontal)).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -2485,7 +2476,7 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
     }
     if (intrinsic.isEmpty()) return
     var isExpanded by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(NolaRadius.md)
     MarkdownTableContent(
         block, intrinsic, expanded = false,
         modifier = Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface)
@@ -2526,7 +2517,7 @@ private fun MarkdownTableContent(
                 modifier = Modifier.size(48.dp).testTag(if (expanded) "chat.table.close" else "chat.table.expand"),
             ) {
                 Icon(
-                    if (expanded) Icons.Filled.Close else Icons.Filled.OpenInFull,
+                    if (expanded) NolaIcons.Close else NolaIcons.Expand,
                     stringResource(if (expanded) R.string.common_close else R.string.common_expand),
                     Modifier.size(18.dp), tint = colors.onSurface,
                 )

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { onMount, untrack } from 'svelte';
     import { copyTextToClipboard } from '../lib/clipboard';
     import {
@@ -440,9 +441,7 @@
             </section>
         {:else}
             <div class="review-empty-card choose-conversation">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2Z M8 8h8 M8 13h5"/>
-                </svg>
+                <PrototypeIcon name="chat" size={26} />
                 <p>{t($locale, 'chatPage.choose')}</p>
                 <div class="actions start">
                     <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
@@ -508,9 +507,7 @@
                     <button type="button" class="compact-control review-refresh" onclick={() => void load()}
                         disabled={loading || !selected || checkpointBusy || !!orchestrationBusyId}
                         aria-label={t($locale, 'rooms.refresh')} title={t($locale, 'rooms.refresh')}>
-                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7" />
-                        </svg>
+                        <PrototypeIcon name="refresh" size={16} />
                     </button>
                 </div>
             </div>
@@ -804,7 +801,7 @@
                                     </button>
                                     {#if activeFile.diff?.rawText}
                                         <button type="button" class="diff-tool-btn" class:copied={copiedDiff} aria-label={t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')} title={t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')} onclick={() => void handleCopyActiveDiff()}>
-                                            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedDiff ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedDiff}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                                            <PrototypeIcon name={copiedDiff ? 'check' : 'copy'} size={15} />
                                         </button>
                                     {/if}
                                 </div>

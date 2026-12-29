@@ -80,7 +80,7 @@ nonisolated public enum PromptResponseStyle: String, Codable, CaseIterable, Iden
 }
 
 nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
-    public var maxContextLength: Int = 65_536
+    public var maxContextLength: Int = appleCoreDefaultContextWindowTokens
     public var compactThresholdTokens: Int? = nil
     public var maxOutputTokens: Int = 16_384
     public var topK: Int? = nil
@@ -121,7 +121,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     }
 
     public static let localDefaults = ModelParameters(
-        maxContextLength: 262_144,
+        maxContextLength: appleCoreDefaultContextWindowTokens,
         maxOutputTokens: 4096,
         topK: 40,
         topP: 0.9,
@@ -138,7 +138,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     )
 
     public static let webAlignedCloudDefaults = ModelParameters(
-        maxContextLength: 262_144,
+        maxContextLength: appleCoreDefaultContextWindowTokens,
         maxOutputTokens: 16_384,
         topK: nil,
         topP: 0.9,
@@ -155,7 +155,7 @@ nonisolated public struct ModelParameters: Codable, Sendable, Equatable {
     )
 
     public init(
-        maxContextLength: Int = 65_536,
+        maxContextLength: Int = appleCoreDefaultContextWindowTokens,
         compactThresholdTokens: Int? = nil,
         maxOutputTokens: Int = 16_384,
         topK: Int? = nil,

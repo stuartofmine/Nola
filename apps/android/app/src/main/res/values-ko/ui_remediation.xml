@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_edit_revision_changed">양식이 변경되었습니다. 편집 내용을 확인하세요.</string>
-    <string name="ui_preview_unavailable">이 편집 내용의 유효성을 검사할 수 없습니다. 다시 시도하세요.</string>
     <string name="ui_preview_failed">편집 유효성 검사에 실패했습니다.</string>
     <string name="ui_restore_failed">대기 중인 제출 내용을 읽을 수 없습니다.</string>
     <string name="ui_receipt_owner_mismatch">제출 결과가 다른 양식에 속해 있습니다. 다시 확인하세요.</string>
@@ -25,15 +24,10 @@
     <string name="appearance_dark">다크</string>
     <string name="conversations_search_title">대화 제목 검색</string>
     <string name="activity_title">활동 및 결과</string>
-    <string name="activity_local_scope">이 기기에서 수신한 대화, 에이전트 및 계획의 실행 기록입니다.</string>
-    <string name="activity_search_title">활동 검색</string>
-    <string name="activity_search">검색</string>
     <string name="activity_all">전체</string>
     <string name="activity_agent">에이전트</string>
-    <string name="activity_plan">계획</string>
     <string name="activity_needs_response">응답 필요</string>
     <string name="activity_read_failed">활동을 불러올 수 없습니다. 다시 시도하세요.</string>
-    <string name="activity_empty_filter">일치하는 활동이 없습니다.</string>
     <string name="activity_empty">아직 실행 기록이 없습니다.</string>
     <string name="activity_load_more">더 불러오기</string>
     <string name="activity_open_source">원본 대화 열기</string>

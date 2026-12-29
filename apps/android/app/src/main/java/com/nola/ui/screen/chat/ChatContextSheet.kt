@@ -1,5 +1,7 @@
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
+import com.nola.ui.components.NolaTextField
 import androidx.activity.compose.BackHandler
 import com.nola.ui.components.DiscardChangesDialog
 
@@ -35,16 +37,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -57,11 +49,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -105,6 +93,7 @@ import com.nola.ui.components.NolaTopAppBar
 import com.nola.ui.components.nolaDisclosureEnter
 import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.rememberNolaHaptics
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -301,12 +290,12 @@ fun ChatContextScreen(
             AnimatedVisibility(visible = statusMessage != null, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
                 val isErr = errorMessage != null
                 Row(
-                    Modifier.fillMaxWidth().padding(top = NolaSpacing.sm).clip(RoundedCornerShape(12.dp))
+                    Modifier.fillMaxWidth().padding(top = NolaSpacing.sm).clip(RoundedCornerShape(NolaRadius.md))
                         .background(if (isErr) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.62f))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    Icon(if (isErr) Icons.Filled.ErrorOutline else Icons.Filled.Check, null, tint = if (isErr) MaterialTheme.colorScheme.error else NolaColors.success, modifier = Modifier.size(17.dp))
+                    Icon(if (isErr) NolaIcons.Error else NolaIcons.Check, null, tint = if (isErr) MaterialTheme.colorScheme.error else NolaColors.success, modifier = Modifier.size(17.dp))
                     Text(statusMessage.orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                         color = if (isErr) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer)
                 }
@@ -314,23 +303,15 @@ fun ChatContextScreen(
 
             if (displayMode == ContextDisplayMode.Context) {
                 Spacer(Modifier.height(NolaSpacing.md))
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ContextPane.entries.forEachIndexed { index, pane ->
-                        val label = stringResource(when (pane) {
-                            ContextPane.Overview -> R.string.chat_context_tab_overview
-                            ContextPane.Knowledge -> R.string.chat_context_tab_knowledge
-                            ContextPane.Tools -> R.string.chat_context_tab_tools
-                        })
-                        SegmentedButton(
-                            selected = selectedContextPane == pane,
-                            onClick = { if (selectedContextPane != pane) haptics.selection(); selectedContextPane = pane },
-                            shape = SegmentedButtonDefaults.itemShape(index, ContextPane.entries.size),
-                            colors = com.nola.ui.components.nolaSegmentedButtonColors(),
-                            modifier = if (pane == ContextPane.Knowledge) Modifier.testTag(CHAT_CONTEXT_KNOWLEDGE_PANE_TEST_TAG) else Modifier,
-                            label = { Text(label, maxLines = 2) },
-                        )
-                    }
-                }
+                com.nola.ui.components.NolaSlidingTabs(
+                    items = ContextPane.entries, selected = selectedContextPane,
+                    title = { pane -> stringResource(when (pane) {
+                        ContextPane.Overview -> R.string.chat_context_tab_overview
+                        ContextPane.Knowledge -> R.string.chat_context_tab_knowledge
+                        ContextPane.Tools -> R.string.chat_context_tab_tools
+                    }) },
+                    tag = { pane -> if (pane == ContextPane.Knowledge) CHAT_CONTEXT_KNOWLEDGE_PANE_TEST_TAG else "chat.context.pane.${pane.name}" },
+                ) { haptics.selection(); selectedContextPane = it }
 
                 if (selectedContextPane == ContextPane.Overview) {
                     if (loadBotContext != null) {
@@ -344,50 +325,61 @@ fun ChatContextScreen(
                             PromptCacheHitRateBanner(contextUsage)
                             Spacer(Modifier.height(NolaSpacing.md))
                             val muted = MaterialTheme.colorScheme.onSurfaceVariant
-                            Text(stringResource(if (contextUsage.contextIsEstimated) R.string.chat_context_estimated_request else R.string.chat_context_measured_request),
-                                style = MaterialTheme.typography.bodySmall, color = muted)
-                            contextUsage.cacheDiagnosticRequestId?.let {
-                                Text(stringResource(R.string.chat_cache_request_identity, it), style = MaterialTheme.typography.bodySmall, color = muted)
+                            var showsDetails by rememberSaveable { mutableStateOf(false) }
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm)).clickable(role = Role.Button) { showsDetails = !showsDetails }
+                                    .testTag("chat.context.details").heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(stringResource(R.string.scheduled_result_technical_details), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                com.nola.ui.components.NolaDisclosureChevron(expanded = showsDetails)
                             }
-                            contextUsage.cacheReportedRequests?.let {
-                                Text(stringResource(R.string.chat_cache_coverage, it, contextUsage.cacheUnreportedRequests ?: 0L), style = MaterialTheme.typography.bodySmall, color = muted)
-                            }
-                            val cacheStatus = contextUsage.promptCacheStatus?.let { status ->
-                                stringResource(when (status) {
-                                    "disabled" -> R.string.chat_cache_disabled
-                                    "invalid_identity" -> R.string.chat_cache_invalid
-                                    "first_request" -> R.string.chat_cache_first_request
-                                    "hit" -> R.string.chat_cache_hit
-                                    "write" -> R.string.chat_cache_stored
-                                    "miss" -> R.string.chat_cache_miss
-                                    "stable_candidate" -> R.string.chat_cache_candidate
-                                    else -> R.string.chat_cache_unknown
-                                })
-                            }
-                            val b = contextUsage.breakdown
-                            val metrics = buildList {
-                                add(stringResource(R.string.chat_metric_active) to b.messages.toString())
-                                add(stringResource(R.string.chat_metric_session) to b.sessionMemory.toString())
-                                add(stringResource(R.string.chat_metric_long_term) to b.longTermMemory.toString())
-                                add(stringResource(R.string.chat_metric_preferences) to b.userPreferences.toString())
-                                add(stringResource(R.string.chat_metric_mcp) to b.mcpTools.toString())
-                                add(stringResource(R.string.chat_metric_skills) to b.uploadedSkills.toString())
-                                add(stringResource(R.string.chat_metric_documents) to b.uploadedDocuments.toString())
-                                add(stringResource(R.string.chat_metric_data_sources) to b.dataSources.toString())
-                                add(stringResource(R.string.chat_metric_scaffold) to b.scaffold.toString())
-                                cacheStatus?.let { add(stringResource(R.string.chat_metric_prompt_cache) to it) }
-                                contextUsage.cachedInputTokens?.let { add(stringResource(R.string.chat_metric_cache_read) to it.toString()) }
-                                contextUsage.cacheWriteInputTokens?.let { add(stringResource(R.string.chat_metric_cache_write) to it.toString()) }
-                            }
-                            metrics.chunked(2).forEach { row ->
-                                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
-                                    row.forEach { (label, value) ->
-                                        Column(Modifier.weight(1f)) {
-                                            Text(label, style = MaterialTheme.typography.labelSmall, color = muted)
-                                            Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            if (showsDetails) {
+                                Text(stringResource(if (contextUsage.contextIsEstimated) R.string.chat_context_estimated_request else R.string.chat_context_measured_request),
+                                    style = MaterialTheme.typography.bodySmall, color = muted)
+                                contextUsage.cacheDiagnosticRequestId?.let {
+                                    Text(stringResource(R.string.chat_cache_request_identity, it), style = MaterialTheme.typography.bodySmall, color = muted)
+                                }
+                                contextUsage.cacheReportedRequests?.let {
+                                    Text(stringResource(R.string.chat_cache_coverage, it, contextUsage.cacheUnreportedRequests ?: 0L), style = MaterialTheme.typography.bodySmall, color = muted)
+                                }
+                                val cacheStatus = contextUsage.promptCacheStatus?.let { status ->
+                                    stringResource(when (status) {
+                                        "disabled" -> R.string.chat_cache_disabled
+                                        "invalid_identity" -> R.string.chat_cache_invalid
+                                        "first_request" -> R.string.chat_cache_first_request
+                                        "hit" -> R.string.chat_cache_hit
+                                        "write" -> R.string.chat_cache_stored
+                                        "miss" -> R.string.chat_cache_miss
+                                        "stable_candidate" -> R.string.chat_cache_candidate
+                                        else -> R.string.chat_cache_unknown
+                                    })
+                                }
+                                val b = contextUsage.breakdown
+                                val metrics = buildList {
+                                    add(stringResource(R.string.chat_metric_active) to b.messages.toString())
+                                    add(stringResource(R.string.chat_metric_session) to b.sessionMemory.toString())
+                                    add(stringResource(R.string.chat_metric_long_term) to b.longTermMemory.toString())
+                                    add(stringResource(R.string.chat_metric_preferences) to b.userPreferences.toString())
+                                    add(stringResource(R.string.chat_metric_mcp) to b.mcpTools.toString())
+                                    add(stringResource(R.string.chat_metric_skills) to b.uploadedSkills.toString())
+                                    add(stringResource(R.string.chat_metric_documents) to b.uploadedDocuments.toString())
+                                    add(stringResource(R.string.chat_metric_data_sources) to b.dataSources.toString())
+                                    add(stringResource(R.string.chat_metric_scaffold) to b.scaffold.toString())
+                                    cacheStatus?.let { add(stringResource(R.string.chat_metric_prompt_cache) to it) }
+                                    contextUsage.cachedInputTokens?.let { add(stringResource(R.string.chat_metric_cache_read) to it.toString()) }
+                                    contextUsage.cacheWriteInputTokens?.let { add(stringResource(R.string.chat_metric_cache_write) to it.toString()) }
+                                }.filter { (_, value) -> value != "0" }
+                                metrics.chunked(2).forEach { row ->
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
+                                        row.forEach { (label, value) ->
+                                            Column(Modifier.weight(1f)) {
+                                                Text(label, style = MaterialTheme.typography.labelSmall, color = muted)
+                                                Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            }
                                         }
+                                        repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
-                                    repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                             if (contextUsage.suggestions.isNotEmpty()) {
@@ -398,7 +390,7 @@ fun ChatContextScreen(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                         colors = CardDefaults.cardColors(containerColor = tint.copy(alpha = 0.08f)),
                                         border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
-                                        shape = RoundedCornerShape(20.dp),
+                                        shape = RoundedCornerShape(NolaRadius.card),
                                     ) {
                                         Column(Modifier.padding(12.dp)) {
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -427,7 +419,7 @@ fun ChatContextScreen(
                     NolaSectionTitle(title = stringResource(R.string.chat_raw_memory_search))
                     NolaCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
+                            NolaTextField(
                                 value = searchQuery, onValueChange = { searchQuery = it }, modifier = Modifier.weight(1f),
                                 placeholder = { Text(stringResource(R.string.chat_memory_search_placeholder), style = MaterialTheme.typography.bodySmall) }, singleLine = true,
                             )
@@ -449,7 +441,7 @@ fun ChatContextScreen(
                             Spacer(Modifier.height(NolaSpacing.sm))
                             searchResults.forEach { hit ->
                                 Card(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), shape = RoundedCornerShape(NolaRadius.card),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, NolaColors.glassBorder),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
                                 ) {
@@ -545,19 +537,19 @@ fun ChatContextScreen(
                             val catalogCount = server.tools.size + server.resources.size + server.resourceTemplates.size + server.prompts.size
                             if (index > 0) HorizontalDivider(Modifier.padding(vertical = NolaSpacing.sm))
                             Column(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm))
                                     .clickable(role = Role.Button) { expandedMcpServerIds = if (expanded) expandedMcpServerIds - identity else expandedMcpServerIds + identity }
                                     .heightIn(min = 48.dp).padding(vertical = NolaSpacing.xs),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Filled.CheckCircle, null, Modifier.size(18.dp),
+                                    Icon(NolaIcons.CheckCircle, null, Modifier.size(18.dp),
                                         tint = if (server.availability == "available") NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(Modifier.width(NolaSpacing.sm))
                                     Column(Modifier.weight(1f)) {
                                         Text(server.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                         Text(stringResource(R.string.chat_host_mcp_catalog_count, catalogCount), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Icon(if (expanded) NolaIcons.ChevronUp else NolaIcons.ChevronDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 if (expanded) {
                                     server.protocolVersion?.takeIf { it.isNotBlank() }?.let {
@@ -593,7 +585,7 @@ fun ChatContextScreen(
                                 "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             ))
                         }) {
-                            Icon(Icons.Filled.Add, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.chat_import_text_document))
+                            Icon(NolaIcons.Plus, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(stringResource(R.string.chat_import_text_document))
                         }
                     }
                 }
@@ -608,7 +600,7 @@ fun ChatContextScreen(
                     hostUploadedSkills.forEach { skill ->
                         NolaCard {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.CheckCircle, null, Modifier.size(18.dp), tint = NolaColors.success)
+                                Icon(NolaIcons.CheckCircle, null, Modifier.size(18.dp), tint = NolaColors.success)
                                 Spacer(Modifier.width(NolaSpacing.sm))
                                 Column(Modifier.weight(1f)) {
                                     Text(skill.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -631,7 +623,7 @@ fun ChatContextScreen(
                     NolaCard {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = toggleSkill).heightIn(min = 48.dp).padding(vertical = 4.dp)) {
+                                Column(Modifier.weight(1f).clip(RoundedCornerShape(NolaRadius.control)).clickable(role = Role.Button, onClick = toggleSkill).heightIn(min = 48.dp).padding(vertical = 4.dp)) {
                                     Text(skill.name.ifBlank { stringResource(R.string.chat_untitled_skill) }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                     Text(stringResource(if (skill.enabled) R.string.chat_skill_enabled_desc else R.string.chat_skill_disabled_desc),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -641,7 +633,7 @@ fun ChatContextScreen(
                             }
                             if (!isExpanded && skill.content.isNotBlank()) {
                                 Text(skill.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = toggleSkill).padding(vertical = 2.dp))
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm)).clickable(role = Role.Button, onClick = toggleSkill).padding(vertical = 2.dp))
                             }
                             AnimatedVisibility(visible = isExpanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
                                 Column {
@@ -653,7 +645,7 @@ fun ChatContextScreen(
                                     Text(skill.content, modifier = Modifier.fillMaxWidth(), maxLines = 12)
                                     Spacer(Modifier.height(NolaSpacing.sm))
                                     TextButton(onClick = { pendingSkillDeletion = skill }) {
-                                        Icon(Icons.Filled.Delete, null, Modifier.size(16.dp), tint = NolaColors.danger); Spacer(Modifier.width(4.dp))
+                                        Icon(NolaIcons.Trash, null, Modifier.size(16.dp), tint = NolaColors.danger); Spacer(Modifier.width(4.dp))
                                         Text(stringResource(R.string.common_delete), color = NolaColors.danger)
                                     }
                                 }
@@ -671,7 +663,7 @@ fun ChatContextScreen(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                         colors = com.nola.ui.components.nolaOptionButtonColors(),
                     ) {
-                        Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(NolaSpacing.sm))
+                        Icon(NolaIcons.Plus, null, Modifier.size(18.dp)); Spacer(Modifier.width(NolaSpacing.sm))
                         Text(stringResource(R.string.chat_create_template_skill))
                     }
                 }
@@ -684,7 +676,7 @@ fun ChatContextScreen(
 @Composable
 private fun ContextDocumentRow(doc: UploadedContent, isHost: Boolean, onDelete: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.Storage, null, Modifier.size(18.dp), tint = if (isHost && doc.enabled) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(NolaIcons.Data, null, Modifier.size(18.dp), tint = if (isHost && doc.enabled) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.width(NolaSpacing.sm))
         Column(Modifier.weight(1f)) {
             Text(doc.name, style = MaterialTheme.typography.bodyMedium, fontWeight = if (isHost) FontWeight.SemiBold else FontWeight.Normal)
@@ -692,7 +684,7 @@ private fun ContextDocumentRow(doc: UploadedContent, isHost: Boolean, onDelete: 
             if (isHost) Text(stringResource(R.string.chat_host_document_desc), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         onDelete?.let { del ->
-            IconButton(onClick = del) { Icon(Icons.Filled.Delete, stringResource(R.string.common_delete), Modifier.size(18.dp), tint = NolaColors.danger) }
+            IconButton(onClick = del) { Icon(NolaIcons.Trash, stringResource(R.string.common_delete), Modifier.size(18.dp), tint = NolaColors.danger) }
         }
     }
 }
@@ -729,7 +721,7 @@ private fun ContextTextEditorSection(
 ) {
     NolaSectionTitle(title = stringResource(titleRes))
     NolaCard {
-        OutlinedTextField(
+        NolaTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth().height(fieldHeight).let { if (tag != null) it.testTag(tag) else it },
@@ -799,7 +791,7 @@ internal fun DataSourceCatalogRow(
     val selectionId = source.id
     val toggleChecked = if (accessPolicy != null) selectionId in selectedDataSourceIds else source.connectionState == UnifiedDataSourceConnectionState.Ready
     val canToggle = selectionId in selectableSourceIds
-    val selectionModifier = if (accessPolicy != null) Modifier.testTag("chat.data-source.$selectionId").clip(RoundedCornerShape(8.dp))
+    val selectionModifier = if (accessPolicy != null) Modifier.testTag("chat.data-source.$selectionId").clip(RoundedCornerShape(NolaRadius.sm))
         .toggleable(value = toggleChecked, enabled = canToggle, role = Role.Switch) { onEnabledChange(selectionId, it) }.heightIn(min = 48.dp) else Modifier
     val detailText = listOfNotNull(
         dataSourceKindLabel(source),
@@ -808,7 +800,7 @@ internal fun DataSourceCatalogRow(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     Row(Modifier.fillMaxWidth().then(selectionModifier), verticalAlignment = Alignment.Top) {
-        Icon(Icons.Filled.Storage, null, Modifier.padding(top = 4.dp).size(18.dp), tint = statusTint)
+        Icon(NolaIcons.Data, null, Modifier.padding(top = 4.dp).size(18.dp), tint = statusTint)
         Spacer(Modifier.width(NolaSpacing.sm))
         Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -930,7 +922,7 @@ private val ContextSegmentHistoryColor = Color(0xFFF59E0B)
 @Composable
 private fun ContextStructureDonutSection(contextUsage: ContextUsage) {
     val breakdown = remember(contextUsage) { computeContextDonutBreakdown(contextUsage) }
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val usagePercentInt = contextUsage.usagePercent.toInt().coerceIn(0, 100)
     val segments = listOf(
         Triple(stringResource(R.string.context_segment_system), breakdown.systemTokens, ContextSegmentSystemColor),
@@ -999,17 +991,16 @@ private fun PromptCacheHitRateBanner(contextUsage: ContextUsage) {
         hitRatePercent != null -> stringResource(R.string.chat_cache_conversation_rate)
         else -> stringResource(R.string.chat_cache_no_data)
     }
+    HorizontalDivider(thickness = 0.5.dp, color = NolaColors.hairlineBorder)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(accentColor.copy(alpha = 0.10f))
-            .border(0.75.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(top = NolaSpacing.md),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(stringResource(R.string.chat_cache_hit_rate_title), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+            Text(stringResource(R.string.chat_cache_hit_rate_title), style = MaterialTheme.typography.bodyMedium)
             Text(detailLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(rateLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = accentColor,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(accentColor.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp))
+        Text(rateLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = accentColor)
     }
 }
 

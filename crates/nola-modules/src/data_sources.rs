@@ -515,6 +515,78 @@ fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, Path
     }
 }
 
+/// Identifies what a local source holds now, from file metadata alone.
+fn local_source_version(kind: &str, location: &Path) -> Option<String> {
+    let mut seen = String::new();
+    let mut stat = |name: &str, path: &Path| {
+        let Ok(meta) = fs::symlink_metadata(path) else { return };
+        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        seen.push_str(&format!("{name}\0{}\0{modified}\n", meta.len()));
+    };
+    match kind {
+        "localFile" | "localFolder" | "git" => {
+            let walk = if kind == "git" { "localFolder" } else { kind };
+            for (rel, path) in collect_source_files(walk, location).ok()? { stat(&rel, &path); }
+            if kind == "git" {
+                if let Ok(head) = git_output(location, &["rev-parse", "HEAD"]) { seen.push_str(&String::from_utf8_lossy(&head.stdout)); }
+            }
+        }
+        "sqlite" => {
+            if !location.is_file() { return None; }
+            stat("db", location);
+            // Commits stay in the WAL until a checkpoint.
+            let mut wal = location.as_os_str().to_owned();
+            wal.push("-wal");
+            stat("wal", Path::new(&wal));
+        }
+        _ => return None,
+    }
+    Some(sha256_hex(seen.as_bytes())[..16].to_owned())
+}
+
+const REMOTE_REFRESH_RETRY: Duration = Duration::from_secs(60);
+
+/// Bring an existing index up to date before it is read. Local sources are
+/// compared with their files; remote ones follow their freshness policy.
+/// `Ok(Some(reason))` means the older index is still usable, but is not current.
+fn refresh_index(store: &Store, record: &Value, network_allowed: bool) -> Result<Option<String>, String> {
+    static FAILED: std::sync::Mutex<std::collections::BTreeMap<(u64, String), (Instant, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let (Some(id), Some(indexed_at)) = (record["id"].as_str(), record["metadata"]["indexed_at_ms"].as_i64()) else { return Ok(None) };
+    let kind = connector_kind(record["kind"].as_str().unwrap_or_default());
+    let policy = &record["freshness_policy"];
+    let outcome = if is_local_source_kind(kind) {
+        let current = local_source_version(kind, Path::new(source_location(record)));
+        if current.is_some() && current.as_deref() == record["metadata"]["index_version"].as_str() { return Ok(None); }
+        index_data_source(store, id)
+    } else {
+        let age = policy["maximum_age_minutes"].as_i64().unwrap_or(60).max(1);
+        if now_ms().saturating_sub(indexed_at) <= age.saturating_mul(60_000) { return Ok(None); }
+        let key = (store.instance_id(), id.to_owned());
+        let recent = FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+            .filter(|(at, _)| at.elapsed() < REMOTE_REFRESH_RETRY).map(|(_, error)| error.clone());
+        if !network_allowed {
+            Err("network access is disabled for this conversation".into())
+        } else if let Some(error) = recent {
+            Err(error)
+        } else {
+            let result = index_data_source(store, id);
+            let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+            match &result {
+                Err(error) if error != "revision_conflict" => { failed.insert(key, (Instant::now(), error.clone())); }
+                _ => { failed.remove(&key); }
+            }
+            result
+        }
+    };
+    match outcome {
+        Ok(_) => Ok(None),
+        // Another search or an edit committed first; its index is the newer one.
+        Err(error) if error == "revision_conflict" => Ok(None),
+        Err(error) if policy["allow_stale_fallback"] == false => Err(error),
+        Err(error) => Ok(Some(error)),
+    }
+}
+
 pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String> {
     index_source_revision(store, source_id, None)
 }
@@ -537,6 +609,8 @@ pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u6
         return Err("invalid_source_location".into());
     }
     let (ts, mut chunks, mut indexed_files) = (now_ms(), Vec::new(), 0usize);
+    // Taken before reading: an edit made during indexing triggers another pass.
+    if let Some(version) = local_source_version(kind_norm, location) { stats.insert("index_version".into(), json!(version)); }
 
     let mut push_doc_chunks = |rel_path: String, text: &str| {
         let parts = split_text_into_chunks(text, DEFAULT_CHUNK_CHARS, DEFAULT_CHUNK_OVERLAP_CHARS);
@@ -671,31 +745,40 @@ impl ToolHandler for DocumentSearchTool {
         }
         let explicit = args.get("source_ids").is_some() || args.get("source_id").is_some();
         let search = || -> Result<_, String> {
-            if ctx.session_id.is_empty() { return Ok(Vec::new()); }
+            if ctx.session_id.is_empty() { return Ok((Vec::new(), Vec::new())); }
             let access = crate::source_access::SourceAccess::load(&self.suite.store, Some(&ctx.session_id), ctx.model_discloses_externally())
                 .map_err(|(_, m)| m)?;
             let records = self.suite.list_records::<Value>(KIND_DATA_SOURCE).map_err(|e| e.to_string())?;
-            let mut eligible = Vec::new();
+            let (mut eligible, mut outdated) = (Vec::new(), Vec::new());
             for record in &records {
                 let Some(id) = record["id"].as_str() else { continue };
                 if (!explicit || source_ids.iter().any(|r| r == id))
                     && crate::source_access::source_validation_ready(record)
                     && access.disabled_reason(record).map_err(|(_, m)| m)?.is_none()
                 {
-                    eligible.push(id.to_owned());
+                    match refresh_index(&self.suite.store, record, ctx.network_allowed) {
+                        Ok(stale) => {
+                            eligible.push(id.to_owned());
+                            if let Some(reason) = stale { outdated.push(json!({"source_id": id, "searched": true, "reason": reason})); }
+                        }
+                        Err(reason) => outdated.push(json!({"source_id": id, "searched": false, "reason": reason})),
+                    }
                 }
             }
-            self.suite.store.search_doc_chunks(Some(&eligible), query, limit).map_err(|e| e.to_string())
+            let hits = self.suite.store.search_doc_chunks(Some(&eligible), query, limit).map_err(|e| e.to_string())?;
+            Ok((hits, outdated))
         };
         match search() {
-            Ok(hits) => {
+            Ok((hits, outdated)) => {
                 let count = hits.len();
                 let results: Vec<Value> = hits.into_iter().map(|h| json!({
                     "id": h.id, "source_id": h.source_id, "path": h.path, "chunk_index": h.chunk_index,
                     "score": h.score, "snippet": h.content.chars().take(400).collect::<String>(),
                     "content": h.content, "sha256": h.sha256, "updated_at_ms": h.updated_at_ms
                 })).collect();
-                ok_json(json!({"query": query, "count": count, "hits": results}), format!("Found {count} matching document chunk(s) for '{query}'"))
+                let mut out = json!({"query": query, "count": count, "hits": results});
+                if !outdated.is_empty() { out["not_current"] = json!(outdated); }
+                ok_json(out, format!("Found {count} matching document chunk(s) for '{query}'"))
             }
             Err(e) => err_tool("ds_search_error", e),
         }

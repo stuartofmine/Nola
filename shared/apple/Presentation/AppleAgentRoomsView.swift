@@ -21,7 +21,7 @@ nonisolated enum AppleExpertDirectoryFilter {
     static func filterAgents(_ agents: [ApplePersistentAgent<AppleCoreJSONValue>], query: String) -> [ApplePersistentAgent<AppleCoreJSONValue>] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return agents }
-        return agents.filter { $0.name.localizedCaseInsensitiveContains(needle) || $0.description.localizedCaseInsensitiveContains(needle) }
+        return agents.filter { $0.matches(needle) }
     }
 }
 

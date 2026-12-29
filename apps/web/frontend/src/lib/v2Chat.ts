@@ -286,8 +286,8 @@ export function parseV2TokenUsage(raw: unknown): V2TokenUsage | null {
 
 export interface V2UiActionPayload { actionId: string; surfaceId: string; dataModel: Obj; summary: string; }
 export interface V2Expert {
-    revision?: number; defaults?: Obj; id: string; name: string; description?: string; role?: string;
-    systemPrompt?: string; modelOverride?: string; allowedTools?: string[]; subagentCallable?: boolean;
+    revision?: number; defaults?: Obj; localized?: Obj; id: string; name: string; description?: string; role?: string;
+    systemPrompt?: string; modelOverride?: string; /** Core: the chosen model is gone. */ modelMissing?: boolean; allowedTools?: string[]; subagentCallable?: boolean;
     color?: string; enabled?: boolean; executionBackend?: string; defaultWorkspaceMode?: 'inherit' | 'worktree'; defaultVerifyCmd?: string;
 }
 export interface V2AgentRoom { id: string; name: string; workspaceRoot?: string; participantExpertIds: string[]; sessionId?: string; createdAtMs?: number; updatedAtMs?: number; }
@@ -1176,7 +1176,7 @@ function parseExpertItem(raw: unknown): V2Expert | null {
     return {
         id, defaults, revision: pickNum(o, 'revision'), name, description: pickStr(o, 'description', 'responsibilities'),
         role: pickStr(o, 'role'), systemPrompt: pickStr(o, 'systemPrompt', 'system_prompt') ?? (defaults ? pickStr(defaults, 'systemPrompt') : undefined),
-        modelOverride: pickStr(o, 'modelOverride', 'model_override'), allowedTools: rawTools ? strList(rawTools) : undefined,
+        modelOverride: pickStr(o, 'modelOverride', 'model_override'), modelMissing: o.model_missing === true, localized: pickObj(o, 'localized'), allowedTools: rawTools ? strList(rawTools) : undefined,
         subagentCallable: (defaults ? pickBool(defaults, 'subagentCallable') : undefined) ?? pickBool(o, 'subagent_callable') ?? true,
         color: pickStr(o, 'color'), enabled: o.enabled !== false && !['disabled', 'archived'].includes(String(o.availability ?? '').toLowerCase()),
         executionBackend,
@@ -1203,30 +1203,11 @@ export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<
     return parseAgentDirectory(await api<Obj>('/api/agent-rooms', { signal }));
 }
 
-// The existing read-only template command returns the directory in the same
-// response. Keep display translations separate from saved handles and drafts.
-export type ExpertLabels = ReadonlyMap<string, { name: Obj; description: Obj }>;
-
-export async function fetchV2ExpertCatalog(signal?: AbortSignal) {
-    const res = await postJson<Obj>('/api/agent-rooms', { command: { type: 'list_role_templates' } }, signal);
-    const catalog = pickObj(res, 'result');
-    const labels = new Map<string, { name: Obj; description: Obj }>();
-    for (const raw of catalog ? pickArr(catalog, 'templates') ?? [] : []) {
-        const item = asObj(raw);
-        if (!item) continue;
-        const id = pickStr(item, 'id'), name = pickObj(item, 'name'), description = pickObj(item, 'description');
-        if (id && name && description) labels.set(id, { name, description });
-    }
-    return { ...parseAgentDirectory(res), labels };
-}
-
-export function expertDisplay(expert: V2Expert, labels: ExpertLabels, language: string) {
-    const id = expert.defaults?.roleTemplateId;
-    const template = typeof id === 'string' && expert.revision === 1 ? labels.get(id) : undefined;
+/** What to show for an expert. Core translates the texts of a built-in one; the saved name stays its handle. */
+export function expertDisplay(expert: V2Expert, language: string) {
     const localized = (field: 'name' | 'description') => {
-        const copy = template?.[field];
-        const original = expert[field];
-        return copy && original === copy.en ? pickStr(copy, language) ?? original : original;
+        const copy = expert.localized && pickObj(expert.localized, field);
+        return (copy && pickStr(copy, language)) || expert[field];
     };
     return { name: localized('name') ?? expert.name, description: localized('description') };
 }

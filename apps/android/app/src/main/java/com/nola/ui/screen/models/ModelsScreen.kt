@@ -30,10 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,6 +70,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.data.local.CorePresentationPolicy
+import com.nola.data.local.OnCoreChange
 import com.nola.ui.screen.failureMessageWithDetail
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.remote.dto.HostModelProfileDto
@@ -91,6 +88,7 @@ import com.nola.llm.local.DeviceModelStore
 import com.nola.llm.local.LocalModelDownloadSource
 import com.nola.llm.provider.discoverRemoteModelIdsViaCore
 import com.nola.ui.components.*
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -144,6 +142,7 @@ fun ModelsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val pairing by viewModel.computerPairing.collectAsStateWithLifecycle(initialValue = null)
     LaunchedEffect(viewModel) { viewModel.syncSavedComputers() }
+    OnCoreChange("models") { viewModel.loadModels(silent = true) }
     // The inventory can outlive a rename on another screen. Resolve labels
     // against the current paired identity, never by address or list position.
     val names = pairing?.namesByHost.orEmpty()
@@ -253,7 +252,7 @@ fun ModelsScreen(
                 onDismissRequest = { renameTargetHostId = null },
                 title = { Text(stringResource(R.string.host_roster_rename_title)) },
                 text = {
-                    OutlinedTextField(
+                    NolaTextField(
                         value = renameHostDraft, onValueChange = { renameHostDraft = it }, singleLine = true,
                         label = { Text(stringResource(R.string.host_roster_rename_label)) },
                         modifier = Modifier.fillMaxWidth().testTag("models.host.rename.input"),
@@ -341,21 +340,17 @@ fun ModelsScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().displayCutoutPadding().padding(horizontal = nolaPageGutter())) {
-            Row(Modifier.fillMaxWidth().padding(top = NolaSpacing.sm), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (onBack != null) {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back), Modifier.size(19.dp))
+                            Icon(NolaIcons.Back, stringResource(R.string.common_back), Modifier.size(19.dp))
                         }
                     }
                 }
-                NolaPageHeader(
-                    title = stringResource(R.string.tab_connections),
-                    compactTrailing = true, modifier = Modifier.weight(1f),
-                ) {
+                NolaRootPageTitle(stringResource(R.string.tab_connections), Modifier.weight(1f)) {
                     val refreshLabel = stringResource(R.string.common_refresh)
                     val loadingLabel = stringResource(R.string.models_loading)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         NolaIconButton(
                             label = refreshLabel, enabled = !state.isLoading,
                             onClick = {
@@ -374,11 +369,10 @@ fun ModelsScreen(
                                         trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f), strokeCap = StrokeCap.Round,
                                     )
                                 } else {
-                                    Icon(Icons.Filled.Refresh, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                                    Icon(NolaIcons.Refresh, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
                                 }
                             }
                         }
-                    }
                 }
             }
             NolaSlidingTabs(
@@ -423,101 +417,39 @@ fun ModelsScreen(
                             val accountModels = remember(accounts) { accounts.associateBy { it.selectionId } }
                             var showAddApiForm by rememberSaveable { mutableStateOf(false) }
                             val draft = viewModel.connectionDraft
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(NolaRadius.lg),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (NolaColors.isDark) 0.34f else 0.22f)),
-                            ) {
-                                Column(
-                                    Modifier.fillMaxWidth().padding(NolaSpacing.lg),
-                                    verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
-                                ) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+                            NolaGroup {
+                                NolaSetupRow(
+                                    icon = NolaIcons.Key,
+                                    title = stringResource(R.string.models_connections_api_title),
+                                    detail = if (!showAddApiForm && draft.hasChanges) stringResource(R.string.chat_draft)
+                                        else stringResource(R.string.models_connections_api_detail),
+                                    modifier = Modifier.testTag(MODEL_API_CONNECTION_TEST_TAG).clickable(
+                                        role = Role.Button, enabled = !state.savingEndpoint,
+                                        onClickLabel = stringResource(if (showAddApiForm) R.string.models_connections_api_hide else R.string.models_connections_api_cta),
                                     ) {
-                                        Box(
-                                            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (NolaColors.isDark) 0.22f else 0.12f)),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(Icons.Filled.Key, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                        if (showAddApiForm) {
+                                            focus.clearFocus()
+                                            keyboard?.hide()
                                         }
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Text(
-                                                    stringResource(R.string.models_connections_api_title),
-                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                )
-                                                if (!showAddApiForm && draft.hasChanges) {
-                                                    NolaBadge(stringResource(R.string.chat_draft), tint = NolaColors.warning)
-                                                }
-                                            }
-                                            Text(
-                                                stringResource(R.string.models_connections_api_detail),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                    }
-                                    if (!showAddApiForm) {
-                                        Surface(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = NolaColors.rowFill,
-                                        ) {
-                                            Text(
-                                                stringResource(R.string.models_connections_api_steps_hint),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                            )
-                                        }
-                                    }
-                                    NolaActionButton(
-                                        onClick = {
-                                            if (showAddApiForm) {
-                                                focus.clearFocus()
-                                                keyboard?.hide()
-                                            }
-                                            showAddApiForm = !showAddApiForm
-                                        },
-                                        enabled = !state.savingEndpoint,
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).testTag(MODEL_API_CONNECTION_TEST_TAG),
+                                        showAddApiForm = !showAddApiForm
+                                    },
+                                ) { NolaDisclosureChevron(expanded = showAddApiForm) }
+                                AnimatedVisibility(visible = showAddApiForm, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.lg),
+                                        verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
                                     ) {
-                                        Icon(
-                                            if (showAddApiForm) Icons.Filled.ExpandLess else Icons.Filled.Add,
-                                            null,
-                                            Modifier.size(18.dp),
+                                        EndpointConfigFields(
+                                            loadPresets = viewModel::providerPresets,
+                                            initialEndpoint = "", initialApiKey = "", initialModel = "",
+                                            initialWireProtocol = ModelWireProtocol.ChatCompletions,
+                                            saving = state.savingEndpoint || state.activatingModelId != null,
+                                            error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
+                                            onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
                                         )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            stringResource(if (showAddApiForm) R.string.models_connections_api_hide else R.string.models_connections_api_cta),
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        )
-                                    }
-                                    AnimatedVisibility(visible = showAddApiForm, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-                                        Column(
-                                            Modifier.fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
-                                        ) {
-                                            HorizontalDivider(color = NolaColors.hairlineBorder)
-                                            EndpointConfigFields(
-                                                loadPresets = viewModel::providerPresets,
-                                                initialEndpoint = "", initialApiKey = "", initialModel = "",
-                                                initialWireProtocol = ModelWireProtocol.ChatCompletions,
-                                                saving = state.savingEndpoint || state.activatingModelId != null,
-                                                error = if (state.editingApiConfig == null) state.endpointSaveError else null, draft = viewModel.connectionDraft,
-                                                onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) { showAddApiForm = false } },
-                                            )
-                                        }
                                     }
                                 }
-                            }
-                            ConnectionGroup {
+                                NolaGroupDivider(inset = 72.dp)
                                 ChatGptAccountSection(
                                     status = state.chatGptPlan, busy = state.chatGptPlanBusy, error = state.chatGptPlanError,
                                     selectedModelId = state.selectedModelId, onSignIn = { viewModel.startChatGptSignIn(openChatGptUrl) },
@@ -655,11 +587,11 @@ private fun ConnectionResult(state: ModelsUiState, clear: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(if (success) Icons.Filled.Check else Icons.Filled.ErrorOutline, null, tint = statusTint, modifier = Modifier.size(18.dp))
+                Icon(if (success) NolaIcons.Check else NolaIcons.Error, null, tint = statusTint, modifier = Modifier.size(18.dp))
                 Text(result, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f).padding(vertical = NolaSpacing.sm))
                 IconButton(onClick = clear, modifier = Modifier.size(NolaSize.rowCompact)) {
-                    Icon(Icons.Filled.Close, stringResource(R.string.common_close), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                    Icon(NolaIcons.Close, stringResource(R.string.common_close), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
                 }
             }
         }
@@ -713,58 +645,35 @@ private fun LocalModelsDownloadCard(state: ModelsUiState, viewModel: ModelsViewM
     }
 
     ConnectionFormGroup(stringResource(R.string.models_download_models)) {
-        Row(
-            Modifier.fillMaxWidth().selectableGroup().background(NolaColors.segmentTrack, CircleShape)
-                .then(if (isDark) Modifier.border(0.75.dp, NolaColors.hairlineBorder, CircleShape) else Modifier).padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            LocalModelDownloadSource.entries.forEach { source ->
-                val selected = state.downloadSource == source
-                Box(
-                    modifier = Modifier.weight(1f).heightIn(min = 40.dp).clip(CircleShape)
-                        .background(if (selected) NolaColors.segmentSelected else Color.Transparent)
-                        .selectable(selected = selected, role = Role.Tab, onClick = {
-                            if (!selected) {
-                                tabHaptics.selection()
-                                viewModel.setDownloadSource(source)
-                                if (localSearchQuery.isNotBlank()) triggerLocalSearch(source)
-                            }
-                        }).padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(source.label, style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        NolaSlidingTabs(
+            items = LocalModelDownloadSource.entries, selected = state.downloadSource,
+            title = { it.label }, tag = { "models.local.source.${it.name}" },
+        ) { source ->
+            tabHaptics.selection()
+            viewModel.setDownloadSource(source)
+            if (localSearchQuery.isNotBlank()) triggerLocalSearch(source)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NolaListSearch(
+                value = localSearchQuery,
+                placeholder = stringResource(R.string.models_local_search_hint),
+                onValueChange = {
+                    localSearchQuery = it
+                    if (it.isBlank()) { localSearchJob?.cancel(); remoteLocalEntries = emptyList(); localSearchError = null; localSearching = false }
+                },
+                onSearch = { triggerLocalSearch() },
+                onClear = { localSearchJob?.cancel(); localSearchQuery = ""; remoteLocalEntries = emptyList(); localSearchError = null; localSearching = false },
+                modifier = Modifier.weight(1f).testTag("models.local.search"),
+            )
+            if (localSearching) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+            else if (localSearchQuery.isNotBlank()) {
+                val isDirect = isDirectGgufUrlQuery(localSearchQuery)
+                IconButton(onClick = { triggerLocalSearch() }) {
+                    Icon(if (isDirect) NolaIcons.Download else NolaIcons.Arrow,
+                        stringResource(if (isDirect) R.string.models_local_import_url else R.string.common_search), Modifier.size(20.dp))
                 }
             }
         }
-        OutlinedTextField(
-            value = localSearchQuery,
-            onValueChange = {
-                localSearchQuery = it
-                if (it.isBlank()) { localSearchJob?.cancel(); remoteLocalEntries = emptyList(); localSearchError = null; localSearching = false }
-            },
-            placeholder = { Text(stringResource(R.string.models_local_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            singleLine = true, shape = CircleShape,
-            leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
-            trailingIcon = {
-                if (localSearching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else if (localSearchQuery.isNotBlank()) {
-                    val isDirect = isDirectGgufUrlQuery(localSearchQuery)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { triggerLocalSearch() }) {
-                            Icon(if (isDirect) Icons.Filled.Download else Icons.Filled.Search,
-                                stringResource(if (isDirect) R.string.models_local_import_url else R.string.common_search), Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = { localSearchQuery = ""; remoteLocalEntries = emptyList(); localSearchError = null }) {
-                            Icon(Icons.Filled.Close, stringResource(R.string.common_close), Modifier.size(18.dp))
-                        }
-                    }
-                }
-            },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { triggerLocalSearch() }),
-            modifier = Modifier.fillMaxWidth().testTag("models.local.search"),
-        )
         localSearchError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         (remoteLocalEntries.ifEmpty { state.deviceCatalog }).forEach { entry ->
             val isDownloading = state.downloadingModelId == entry.id
@@ -788,7 +697,7 @@ fun ModelListCard(
     onDeleteLocal: ((ModelInfo) -> Unit)? = null, onTest: ((ModelInfo) -> Unit)? = null,
     onCapabilities: ((ModelInfo) -> Unit)? = null, onParams: (ModelInfo) -> Unit,
 ) {
-    ConnectionFormGroup(title) {
+    NolaGroup(title) {
         val anyActivating = activatingModelId != null
         models.forEachIndexed { index, model ->
             key(model.source, model.selectionId) {
@@ -803,7 +712,7 @@ fun ModelListCard(
                     onParams = { onParams(model) },
                 )
             }
-            if (index != models.lastIndex) HorizontalDivider(color = NolaColors.hairlineBorder)
+            if (index != models.lastIndex) NolaGroupDivider(inset = 64.dp)
         }
     }
 }
@@ -851,7 +760,7 @@ private fun ModelExecutionCapabilitiesSheet(
                 Triple(R.string.thinking_process, reasoning, { v: Boolean -> reasoning = v }),
                 Triple(R.string.models_execution_sampling, samplingParameters, { v: Boolean -> samplingParameters = v }),
             ).forEach { (label, checked, update) ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).toggleable(checked, enabled = !saving, role = Role.Switch, onValueChange = update).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm)).toggleable(checked, enabled = !saving, role = Role.Switch, onValueChange = update).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(label), modifier = Modifier.weight(1f))
                     NolaSwitch(checked = checked, onCheckedChange = null, enabled = !saving)
                 }
@@ -920,7 +829,7 @@ private fun DeviceModelCatalogRow(
             }
         }
         when {
-            installed -> NolaBadge(stringResource(R.string.models_installed), icon = Icons.Filled.Check)
+            installed -> NolaBadge(stringResource(R.string.models_installed), icon = NolaIcons.Check)
             downloading -> TextButton(onClick = onCancelDownload) { Text(stringResource(R.string.common_cancel)) }
             else -> TextButton(onClick = onDownload, enabled = !downloadsBlocked) { Text(stringResource(R.string.models_download)) }
         }
@@ -934,76 +843,37 @@ fun ModelRow(
     onDeleteLocal: (() -> Unit)? = null, onTest: (() -> Unit)? = null, onCapabilities: (() -> Unit)? = null, onParams: () -> Unit,
 ) {
     val (sourceIcon, sourceTint, detailRes) = when (model.source) {
-        ModelInfo.ModelSource.Cloud -> Triple(Icons.Filled.Cloud, MaterialTheme.colorScheme.primary, R.string.models_cloud_detail)
-        ModelInfo.ModelSource.Local -> Triple(Icons.Filled.Tune, MaterialTheme.colorScheme.tertiary, R.string.models_local_detail)
-        ModelInfo.ModelSource.WebHost -> Triple(Icons.Filled.Security, NolaColors.success, R.string.models_web_host_detail)
+        ModelInfo.ModelSource.Cloud -> Triple(NolaIcons.Cloud, MaterialTheme.colorScheme.primary, R.string.models_cloud_detail)
+        ModelInfo.ModelSource.Local -> Triple(NolaIcons.Tune, MaterialTheme.colorScheme.tertiary, R.string.models_local_detail)
+        ModelInfo.ModelSource.WebHost -> Triple(NolaIcons.Shield, NolaColors.success, R.string.models_web_host_detail)
     }
-    val rowBackground by animateColorAsState(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.07f) else Color.Transparent, nolaTween(NolaMotion.base), label = "model-row-selection")
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth < 380.dp
-        val renderActions: @Composable (Boolean) -> Unit = { includeOverflow ->
-            ModelRowActions(model, isSelected, isActivating, isAnyActivating, isRunning, includeOverflow, onClick, onStartLocal, onEdit, onDeleteLocal, onTest, onCapabilities, onParams)
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth().testTag(MODEL_ROW_TEST_TAG_PREFIX + model.selectionId).heightIn(min = 58.dp)
-                .clip(RoundedCornerShape(10.dp)).background(rowBackground).clickable(enabled = !isAnyActivating, onClick = onClick)
-                .padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 0.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(36.dp).clip(RoundedCornerShape(NolaRadius.md)).background(sourceTint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-                    Icon(sourceIcon, null, tint = sourceTint, modifier = Modifier.size(18.dp))
-                }
-                Spacer(Modifier.size(NolaSpacing.sm))
-                Column(Modifier.weight(1f).padding(2.dp).testTag(MODEL_ROW_COPY_TEST_TAG_PREFIX + model.selectionId)) {
-                    Text(model.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val route = model.endpointHost?.let { host ->
-                        model.endpointProtocol?.let { "$host · " + wireProtocolLabel(it) } ?: host
-                    }
-                    Text(route ?: stringResource(detailRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                if (!compact) { Spacer(Modifier.size(NolaSpacing.sm)); renderActions(true) }
-                else if (model.source != ModelInfo.ModelSource.WebHost) ModelRowOverflowButton(model, isAnyActivating, isRunning, onEdit, onDeleteLocal, onTest, onCapabilities, onParams)
-            }
-            if (compact) {
-                Row(Modifier.fillMaxWidth().padding(start = 46.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { renderActions(false) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ModelRowActions(
-    model: ModelInfo, isSelected: Boolean, isActivating: Boolean, isAnyActivating: Boolean, isRunning: Boolean, includeOverflow: Boolean,
-    onClick: () -> Unit, onStartLocal: (() -> Unit)?, onEdit: (() -> Unit)?,
-    onDeleteLocal: (() -> Unit)?, onTest: (() -> Unit)?, onCapabilities: (() -> Unit)?, onParams: () -> Unit,
-) {
     val haptics = rememberNolaHaptics()
-    Row(Modifier.testTag(MODEL_ROW_ACTIONS_TEST_TAG_PREFIX + model.selectionId), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        AnimatedContent(
-            targetState = when { isActivating -> 0; isSelected -> 1; else -> 2 },
-            transitionSpec = { fadeIn(nolaTween(NolaMotion.base)) togetherWith fadeOut(nolaTween(NolaMotion.fast)) },
-            contentAlignment = Alignment.CenterStart, label = "model-row-action",
-        ) { state ->
-            when (state) {
-                0 -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.size(6.dp))
-                    Text(stringResource(R.string.models_activating), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                }
-                1 -> NolaBadge(stringResource(R.string.models_selected), icon = Icons.Filled.Check, tint = NolaColors.success)
-                else -> TextButton(onClick = onClick, enabled = !isAnyActivating) {
-                    Icon(Icons.Filled.Check, null, Modifier.size(16.dp)); Spacer(Modifier.size(4.dp)); Text(stringResource(R.string.models_use))
+    // The whole row selects the model; the trailing side only reports state.
+    Row(
+        Modifier.fillMaxWidth().testTag(MODEL_ROW_TEST_TAG_PREFIX + model.selectionId)
+            .selectable(selected = isSelected, enabled = !isAnyActivating, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 60.dp).padding(start = NolaSpacing.lg, end = NolaSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(NolaRadius.md)).background(sourceTint.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+            Icon(sourceIcon, null, tint = sourceTint, modifier = Modifier.size(18.dp))
+        }
+        Column(Modifier.weight(1f).padding(horizontal = NolaSpacing.md, vertical = NolaSpacing.sm).testTag(MODEL_ROW_COPY_TEST_TAG_PREFIX + model.selectionId)) {
+            Text(model.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val route = model.endpointHost?.let { host ->
+                model.endpointProtocol?.let { "$host · " + wireProtocolLabel(it) } ?: host
+            }
+            Text(route ?: stringResource(detailRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(Modifier.testTag(MODEL_ROW_ACTIONS_TEST_TAG_PREFIX + model.selectionId), verticalAlignment = Alignment.CenterVertically) {
+            if (isActivating) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            else if (isSelected) Icon(NolaIcons.Check, stringResource(R.string.models_selected), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+            if (model.source == ModelInfo.ModelSource.Local && onStartLocal != null) {
+                TextButton(onClick = { if (isRunning) haptics.warning() else haptics.primaryAction(); onStartLocal() }, enabled = !isAnyActivating) {
+                    Text(stringResource(if (isRunning) R.string.models_stop else R.string.models_start))
                 }
             }
-        }
-        if (model.source == ModelInfo.ModelSource.Local && onStartLocal != null) {
-            TextButton(onClick = { if (isRunning) haptics.warning() else haptics.primaryAction(); onStartLocal() }, enabled = !isAnyActivating) {
-                Text(stringResource(if (isRunning) R.string.models_stop else R.string.models_start))
-            }
-        }
-        if (includeOverflow && model.source != ModelInfo.ModelSource.WebHost) {
-            ModelRowOverflowButton(model, isAnyActivating, isRunning, onEdit, onDeleteLocal, onTest, onCapabilities, onParams)
+            if (model.source != ModelInfo.ModelSource.WebHost) ModelRowOverflowButton(model, isAnyActivating, isRunning, onEdit, onDeleteLocal, onTest, onCapabilities, onParams)
         }
     }
 }
@@ -1020,21 +890,21 @@ private fun ModelRowOverflowButton(
             onClick = { overflowExpanded = true }, enabled = !isAnyActivating,
             modifier = Modifier.size(48.dp).testTag("models.row.menu." + model.selectionId),
             colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-        ) { Icon(Icons.Filled.MoreVert, stringResource(R.string.intelligence_more)) }
+        ) { Icon(NolaIcons.More, stringResource(R.string.intelligence_more)) }
         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
             @Composable
             fun menuItem(labelRes: Int, enabled: Boolean = true, destructive: Boolean = false, icon: @Composable () -> Unit, onClick: () -> Unit) {
                 val color = if (!destructive) Color.Unspecified else MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 1f else 0.38f)
                 DropdownMenuItem(text = { Text(stringResource(labelRes), color = color) }, leadingIcon = icon, enabled = enabled, onClick = { overflowExpanded = false; onClick() })
             }
-            if (onEdit != null) menuItem(R.string.intelligence_edit, icon = { Icon(Icons.Filled.Edit, null, Modifier.size(18.dp)) }, onClick = onEdit)
+            if (onEdit != null) menuItem(R.string.intelligence_edit, icon = { Icon(NolaIcons.Edit, null, Modifier.size(18.dp)) }, onClick = onEdit)
             menuItem(R.string.common_parameters, icon = { Icon(painterResource(R.drawable.nola_settings), null, Modifier.size(18.dp)) }, onClick = onParams)
             if (onTest != null) menuItem(R.string.models_inference_test, icon = { Icon(painterResource(R.drawable.nola_execution), null, Modifier.size(18.dp)) }, onClick = onTest)
-            if (onCapabilities != null) menuItem(R.string.models_execution_capabilities, icon = { Icon(Icons.Filled.Security, null, Modifier.size(18.dp)) }, onClick = onCapabilities)
+            if (onCapabilities != null) menuItem(R.string.models_execution_capabilities, icon = { Icon(NolaIcons.Shield, null, Modifier.size(18.dp)) }, onClick = onCapabilities)
             if (onDeleteLocal != null) {
                 val tint = MaterialTheme.colorScheme.error.copy(alpha = if (!isRunning) 1f else 0.38f)
                 menuItem(R.string.common_delete, enabled = !isRunning, destructive = true,
-                    icon = { Icon(Icons.Filled.Delete, null, tint = tint, modifier = Modifier.size(18.dp)) }, onClick = { haptics.warning(); onDeleteLocal() })
+                    icon = { Icon(NolaIcons.Trash, null, tint = tint, modifier = Modifier.size(18.dp)) }, onClick = { haptics.warning(); onDeleteLocal() })
             }
         }
     }
@@ -1056,9 +926,8 @@ internal fun ModelInferenceTestSheet(
             Text(stringResource(R.string.models_inference_test), style = MaterialTheme.typography.titleLarge)
             Text(model.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(stringResource(R.string.models_inference_test_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(
-                value = prompt, onValueChange = onPromptChange, label = { Text(stringResource(R.string.models_inference_test_prompt)) },
-                shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(), minLines = 3, enabled = !running,
+            NolaTextField(
+                value = prompt, onValueChange = onPromptChange, label = { Text(stringResource(R.string.models_inference_test_prompt)) }, modifier = Modifier.fillMaxWidth(), minLines = 3, enabled = !running,
             )
             NolaActionButton(onClick = if (running) onStop else onRun, enabled = running || prompt.isNotBlank(), destructive = running, modifier = Modifier.heightIn(min = 46.dp)) {
                 Text(stringResource(if (running) R.string.models_stop else R.string.models_inference_test_run))
@@ -1108,7 +977,7 @@ private fun EndpointConfigSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.models_endpoint_sheet_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = requestDismiss, enabled = !saving) {
-                    Icon(Icons.Filled.Close, stringResource(R.string.common_close))
+                    Icon(NolaIcons.Close, stringResource(R.string.common_close))
                 }
             }
             // Only the fields scroll. Resizing for the IME must not move Save
@@ -1334,7 +1203,7 @@ private fun EndpointConfigFields(
                 OutlinedButton(
                     onClick = { focusManager.clearFocus(); keyboard?.hide(); showProviders = true },
                     enabled = !saving && presets.isNotEmpty(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(NolaRadius.md),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                     border = BorderStroke(1.dp, NolaColors.hairlineBorder),
                     modifier = Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).testTag("model.setup.presets"),
@@ -1342,14 +1211,14 @@ private fun EndpointConfigFields(
                     Text(stringResource(R.string.models_provider_presets), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
                     if (presets.isEmpty()) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     else Text(selectedPreset?.title ?: stringResource(R.string.models_provider_custom))
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                    Icon(NolaIcons.ChevronDown, contentDescription = null)
                 }
                 DropdownMenu(expanded = showProviders, onDismissRequest = { showProviders = false }, modifier = Modifier.heightIn(max = 384.dp)) {
                     presets.forEach { preset ->
                         val selected = preset.id == (selectedPreset?.id ?: "custom")
                         DropdownMenuItem(
                             text = { Text(if (preset.id == "custom") stringResource(R.string.models_provider_custom) else preset.title) },
-                            trailingIcon = { if (selected) Icon(Icons.Default.Check, contentDescription = null) },
+                            trailingIcon = { if (selected) Icon(NolaIcons.Check, contentDescription = null) },
                             modifier = Modifier.testTag("model.setup.preset." + preset.id),
                             onClick = {
                                 showProviders = false
@@ -1383,9 +1252,8 @@ private fun EndpointConfigFields(
             Modifier.fillMaxWidth().bringIntoViewRequester(credentialFields),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
-                draft.endpoint, ::changeEndpoint, label = { Text(stringResource(R.string.models_base_url)) }, placeholder = { Text("https://api.example.com/v1") },
-                shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving, isError = endpointInvalid,
+            NolaTextField(
+                draft.endpoint, ::changeEndpoint, label = { Text(stringResource(R.string.models_base_url)) }, placeholder = { Text("https://api.example.com/v1") }, colors = fieldColors, singleLine = true, enabled = !saving, isError = endpointInvalid,
                 supportingText = if (endpointInvalid) ({ Text(stringResource(R.string.models_endpoint_invalid_url)) }) else null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
@@ -1400,13 +1268,12 @@ private fun EndpointConfigFields(
             }
             Spacer(Modifier.height(4.dp))
             SetupStepHeader(2, stringResource(R.string.models_api_key))
-            OutlinedTextField(
+            NolaTextField(
                 draft.key, {
                     if (draft.key != it) invalidateDiscovery()
                     keyCleared = false
                     draft.key = it
-                }, label = { Text(stringResource(R.string.models_api_key)) },
-                shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
+                }, label = { Text(stringResource(R.string.models_api_key)) }, colors = fieldColors, singleLine = true, enabled = !saving,
                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = { SecretVisibilityToggle(showApiKey, !saving) { showApiKey = !showApiKey } },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
@@ -1448,7 +1315,7 @@ private fun EndpointConfigFields(
                 },
                 enabled = !saving && !discovering && !needsKey && draft.endpoint.isNotBlank() && !endpointInvalid, shape = CircleShape, modifier = Modifier.testTag("model.setup.discover"),
             ) {
-                if (discovering) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Icon(Icons.Filled.Search, null, Modifier.size(16.dp))
+                if (discovering) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Icon(NolaIcons.Search, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(if (discoveredModels.isEmpty()) R.string.models_discover else R.string.models_chatgpt_refresh))
             }
@@ -1470,9 +1337,8 @@ private fun EndpointConfigFields(
                 }
             }
         }
-        OutlinedTextField(
-            draft.model, { draft.setModelID(it) }, label = { Text(stringResource(R.string.models_default_model_id)) },
-            shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
+        NolaTextField(
+            draft.model, { draft.setModelID(it) }, label = { Text(stringResource(R.string.models_default_model_id)) }, colors = fieldColors, singleLine = true, enabled = !saving,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }),
             modifier = Modifier.fillMaxWidth().testTag("model.setup.modelID"),
@@ -1654,7 +1520,7 @@ fun WebHostConfigSheet(
                             importPairing(text.orEmpty(), allowSetup = true)
                         },
                     ) {
-                        Icon(Icons.Filled.ContentPaste, null, Modifier.size(18.dp))
+                        Icon(NolaIcons.Clipboard, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.models_web_host_paste_setup), textAlign = TextAlign.Center)
                     }
@@ -1700,8 +1566,8 @@ fun WebHostConfigSheet(
                         },
                     ) { Text(stringResource(R.string.models_web_host_clear_link)) }
                 } else if (showManual) {
-                    OutlinedTextField(
-                        value = url, enabled = editing, singleLine = true, shape = RoundedCornerShape(14.dp),
+                    NolaTextField(
+                        value = url, enabled = editing, singleLine = true,
                         onValueChange = {
                             if ('#' in it || it.trimStart().startsWith("{") || it.startsWith("nola-worker-relay:", true)) {
                                 importPairing(it, allowSetup = true)
@@ -1718,8 +1584,8 @@ fun WebHostConfigSheet(
                         keyboardActions = KeyboardActions(onNext = { tokenFocus.requestFocus() }),
                         modifier = Modifier.fillMaxWidth().testTag("models.host.url"),
                     )
-                    OutlinedTextField(
-                        value = token, enabled = editing, singleLine = true, shape = RoundedCornerShape(14.dp),
+                    NolaTextField(
+                        value = token, enabled = editing, singleLine = true,
                         onValueChange = {
                             if ('#' in it && "psk=" in it) importPairing(it, allowSetup = false)
                             else { token = it; inlineError = null }
@@ -1738,12 +1604,12 @@ fun WebHostConfigSheet(
                     NolaDisclosureBar(stringResource(R.string.models_advanced_tls), expanded = showAdvancedTls,
                         onToggle = { showAdvancedTls = !showAdvancedTls }, modifier = Modifier.testTag("models.host.advancedTls"), enabled = editing)
                     AnimatedVisibility(visible = showAdvancedTls, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
-                        OutlinedTextField(
-                            value = certificateSha256, enabled = editing, singleLine = true, shape = RoundedCornerShape(14.dp),
+                        NolaTextField(
+                            value = certificateSha256, enabled = editing, singleLine = true,
                             onValueChange = {
                                 if ('#' in it || it.trimStart().startsWith("{")) {
                                     importPairing(it, allowSetup = true)
-                                    return@OutlinedTextField
+                                    return@NolaTextField
                                 }
                                 certificateSha256 = it; inlineError = null
                                 if (it.isBlank() && !Uri.parse(url.trim()).scheme.equals("https", ignoreCase = true)) { focus.clearFocus(); keyboard?.hide() }
@@ -1760,7 +1626,7 @@ fun WebHostConfigSheet(
                     modifier = Modifier.fillMaxWidth().padding(vertical = NolaSpacing.xs),
                     horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm), verticalAlignment = Alignment.Top,
                 ) {
-                    Icon(Icons.Filled.Security, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Icon(NolaIcons.Shield, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.models_web_host_trust_explanation), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(6.dp))
@@ -1825,7 +1691,7 @@ private fun ChatGptAccountSection(
         val action = if (signIn) Modifier.testTag("models.chatgpt.sign_in")
             .clickable(role = Role.Button, enabled = !busy, onClick = onSignIn) else Modifier
         NolaSetupRow(
-            icon = Icons.Filled.AccountCircle,
+            icon = NolaIcons.Person,
             title = if (signIn) stringResource(R.string.models_chatgpt_sign_in_button) else "ChatGPT",
             detail = when (stateName) {
                 "pending" -> stringResource(R.string.models_chatgpt_pending)
@@ -1836,8 +1702,8 @@ private fun ChatGptAccountSection(
         ) {
             when {
                 loading || busy || stateName == "pending" -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                stateName == "connected" -> Icon(Icons.Filled.CheckCircle, null, Modifier.size(18.dp), tint = NolaColors.success)
-                signIn -> Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp),
+                stateName == "connected" -> Icon(NolaIcons.CheckCircle, null, Modifier.size(18.dp), tint = NolaColors.success)
+                signIn -> Icon(NolaIcons.Chevron, null, Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -1870,7 +1736,7 @@ private fun ChatGptAccountSection(
                     Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.md),
                     verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
                 ) {
-                    val toggleShape = RoundedCornerShape(11.dp)
+                    val toggleShape = RoundedCornerShape(NolaRadius.md)
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(toggleShape)
                             .background(NolaColors.rowFill, toggleShape)
@@ -1904,7 +1770,7 @@ private fun ChatGptAccountSection(
                                 Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     models.forEach { item ->
                                         val isCurrent = selectedModelId == item.id
-                                        val shape = RoundedCornerShape(11.dp)
+                                        val shape = RoundedCornerShape(NolaRadius.md)
                                         Row(
                                             modifier = Modifier.fillMaxWidth().clip(shape)
                                                 .background(if (isCurrent) NolaColors.segmentTrack else NolaColors.rowFill, shape)
@@ -1916,7 +1782,7 @@ private fun ChatGptAccountSection(
                                         ) {
                                             Text(item.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium),
                                                 color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                            if (isCurrent) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                                            if (isCurrent) Icon(NolaIcons.Check, null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                                             else Text(stringResource(R.string.models_chatgpt_use), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
                                             modelActions(item.id)
                                         }
@@ -1944,7 +1810,7 @@ private fun ChatGptAccountSection(
 @Composable
 private fun SecretVisibilityToggle(visible: Boolean, enabled: Boolean, onToggle: () -> Unit) {
     IconButton(onClick = onToggle, enabled = enabled) {
-        Icon(if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, stringResource(if (visible) R.string.models_hide_secret else R.string.models_show_secret))
+        Icon(if (visible) NolaIcons.EyeOff else NolaIcons.Eye, stringResource(if (visible) R.string.models_hide_secret else R.string.models_show_secret))
     }
 }
 

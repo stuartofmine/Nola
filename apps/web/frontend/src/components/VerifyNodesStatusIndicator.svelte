@@ -451,10 +451,13 @@
 
     @media (max-width: 760px) {
         .nodes-trigger {
-            height: 34px;
+            height: 44px;
+            min-width: 44px;
             padding: 0 11px;
             gap: 7px;
         }
+        /* At rest this is one quiet toolbar icon. Sharing and running keep their tint. */
+        .nodes-trigger:not(.is-sharing, .is-invoked) { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
         .nodes-sheet-backdrop {
             display: block;
             position: fixed;

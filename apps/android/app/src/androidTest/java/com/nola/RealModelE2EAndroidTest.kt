@@ -242,11 +242,8 @@ class RealModelE2EAndroidTest {
             composeRule.onAllNodesWithTag(modelTag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         confirmFixtureCapabilitiesIfPresent(activeFixture.model)
-        val useMatcher = hasText(context.getString(R.string.models_use)) and hasAnyAncestor(hasTestTag(modelTag))
-        if (composeRule.onAllNodes(useMatcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
-            composeRule.onAllNodes(useMatcher, useUnmergedTree = true)[0].performProductScrollTo().performProductClick()
-        }
-        val selectedMatcher = hasText(context.getString(R.string.models_selected)) and hasAnyAncestor(hasTestTag(modelTag))
+        composeRule.onNodeWithTag(modelTag, useUnmergedTree = true).performProductScrollTo().performProductClick()
+        val selectedMatcher = hasContentDescription(context.getString(R.string.models_selected)) and hasAnyAncestor(hasTestTag(modelTag))
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodes(selectedMatcher, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -3212,6 +3209,11 @@ class RealModelE2EAndroidTest {
                 return composeRule.onNodeWithTag(tag).performProductScrollTo()
             }
 
+            fun chooseFormat(value: String) {
+                field("scheduled.format").performProductClick()
+                composeRule.onNodeWithTag("scheduled.format.$value").performProductClick()
+            }
+
             composeRule.onNodeWithContentDescription(context.getString(R.string.scheduled_title)).performProductClick()
             waitForTag("scheduled.create")
             composeRule.onNodeWithTag("scheduled.create").performProductClick()
@@ -3219,7 +3221,7 @@ class RealModelE2EAndroidTest {
             val name = "Review latest release"
             field("scheduled.name").performTextReplacement(name)
             field("scheduled-task-instruction").performTextReplacement("Summarize the latest changes.")
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("data_source")
             val empty = context.getString(R.string.scheduled_sources_empty)
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(empty).fetchSemanticsNodes().isNotEmpty() }
             field("scheduled.source.manage").assertIsDisplayed()
@@ -3260,23 +3262,23 @@ class RealModelE2EAndroidTest {
             composeRule.onNodeWithText("Private notes").assertDoesNotExist()
             captureScreenshot("android-source-choices.png")
             composeRule.onNodeWithText(local.name).performProductClick()
-            field("scheduled.format.url").performProductClick()
+            chooseFormat("url")
             field("scheduled.url").performTextReplacement("https://example.org/news")
-            field("scheduled.format.agent").performProductClick()
+            chooseFormat("agent")
             composeRule.onNodeWithTag("scheduled.url").assertDoesNotExist()
-            field("scheduled.format.webhook").performProductClick()
+            chooseFormat("webhook")
             field("scheduled.webhook.help").assertIsDisplayed()
             captureScreenshot("android-webhook-guide.png")
             composeRule.onNodeWithTag("scheduled.url").assertDoesNotExist()
             field("schedule-save").assertIsNotEnabled()
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("data_source")
             waitForTag("scheduled.source")
             field("scheduled.source")
             composeRule.onNodeWithText(local.name).assertIsDisplayed()
-            field("scheduled.format.url").performProductClick()
+            chooseFormat("url")
             field("scheduled.url")
             composeRule.onNodeWithText("https://example.org/news").assertIsDisplayed()
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("data_source")
             waitForTag("scheduled.source")
             field("scheduled.frequency").performProductClick()
             composeRule.onNodeWithTag("scheduled.frequency.manual").performProductScrollTo().performProductClick()
@@ -3325,8 +3327,8 @@ class RealModelE2EAndroidTest {
                 val revoked = runCatching { resolver.validateForUse(source, session, prepared, refs) }
                 check(revoked.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
             }
-            field("scheduled.format.agent").performProductClick()
-            field("scheduled.format.data_source").performProductClick()
+            chooseFormat("agent")
+            chooseFormat("data_source")
             val unavailable = context.getString(R.string.scheduled_source_reselect)
             composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNodeWithText(unavailable).performProductScrollTo()

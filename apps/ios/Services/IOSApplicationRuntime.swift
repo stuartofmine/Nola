@@ -568,6 +568,8 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             default: throw IOSApplicationRuntimeError.outcomePending(requestID)
             }
         }
+        // An unclear outcome may still have written, so report every submission.
+        defer { NotificationCenter.default.post(name: AppleCoreChanges.didWrite, object: nil) }
         // Like a connection invitation, an ephemeral question must never
         // enter the replay journal or hold up an active chat's interactions.
         // This instance owns a stable handle for the duration of the call.
@@ -1023,13 +1025,8 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func recallProfileMemories(query: String, limit: Int) throws -> [IOSCanonicalMemoryRecord] {
-        let nowISO = AppleJSONCodec.iso8601String()
-        let namespaces = [IOSCanonicalMemoryNamespace(kind: "personal", name: nil)] +
-            [ChatMemoryNamespace.longTerm, .userPreferences].map { IOSCanonicalMemoryNamespace(kind: "custom", name: $0.rawValue) }
-        return try namespaces.flatMap { namespace -> [IOSCanonicalMemoryRecord] in
-            let input = AppleDynamicRPCCommand(["binding": AppleDynamicRPCCommand(["profile_id": "local"]), "namespace": namespace, "scope": "global", "query": query, "now_iso": nowISO, "limit": limit])
-            return try executeList(AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: input)), wrapperKeys: ["memories", "items", "records"])
-        }
+        try executeList(AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: AppleDynamicRPCCommand(["query": query, "limit": limit]))),
+                        wrapperKeys: ["memories", "items", "records"])
     }
 
     func upsertMemory(_ input: IOSCanonicalMemoryCandidate) throws -> IOSCanonicalMemoryRecord {
@@ -1051,8 +1048,22 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func listAutomationDefinitions() throws -> [IOSCanonicalAutomationDefinition] {
-        try executeList(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
-                        wrapperKeys: ["automations", "definitions", "items", "records"])
+        let rows: [AutomationRow] = try executeList(
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
+            wrapperKeys: ["automations", "definitions", "items", "records"]
+        )
+        return rows.compactMap(\.definition)
+    }
+
+    // A restored library can hold automations of other clients, which have no iOS execution spec.
+    private struct AutomationRow: Decodable {
+        let definition: IOSCanonicalAutomationDefinition?
+        private enum CodingKeys: String, CodingKey { case executionSpec = "execution_spec" }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            definition = fields.contains(.executionSpec) ? try IOSCanonicalAutomationDefinition(from: decoder) : nil
+        }
     }
 
     @discardableResult
@@ -1177,6 +1188,13 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
             guard try visit(page), page.hasMore else { return }
         }
+    }
+
+    /// Core's one-line plain text for a conversation row.
+    func conversationPreview(id: String) throws -> String {
+        struct Reply: Decodable { let preview: String? }
+        let reply: Reply = try executeCommand(AppleDynamicRPCCommand(type: "conversation_preview", ["conversation_id": id]))
+        return reply.preview ?? ""
     }
 
     func listConversations() throws -> [IOSCanonicalConversationSummary] { try listConversationDirectory(commandType: "list_conversations") }
@@ -1520,11 +1538,7 @@ nonisolated extension ChatMemoryRecord {
 
 nonisolated extension IOSCanonicalMemoryRecord {
     var chatMemoryRecord: ChatMemoryRecord? {
-        let isLocalOwner = record.owner == .localProfile || (record.owner.kind == "local_profile" && record.owner.profileID == "default")
-        guard isLocalOwner, record.scope == "global",
-              record.namespace.kind == "custom" || record.namespace.kind == "user",
-              let namespaceName = record.namespace.name,
-              let namespace = ChatMemoryNamespace(rawValue: namespaceName) else { return nil }
+        guard let namespace = profileSection.flatMap(ChatMemoryNamespace.init(rawValue:)) else { return nil }
         return ChatMemoryRecord(
             id: record.id, owner: record.owner, namespace: namespace,
             kind: record.kind == "reference" ? .semantic : .procedural,

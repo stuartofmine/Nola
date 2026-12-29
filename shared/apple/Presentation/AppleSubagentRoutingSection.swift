@@ -133,10 +133,8 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
         }
         #if os(macOS)
         let backend = self.application
-        let notificationObject: Any? = backend.databaseURL
         #else
         let backend = self.runtime
-        let notificationObject: Any? = nil
         #endif
         while !Task.isCancelled, !pendingSlots.isEmpty {
             let next = config
@@ -158,10 +156,6 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
                     self.config = persisted
                     self.error = nil
                 }
-                NotificationCenter.default.post(
-                    name: .appleSubagentRoutingDidChange,
-                    object: notificationObject
-                )
             case .failure(let err):
                 if !self.pendingSlots.isEmpty { self.pendingSlots.formUnion(slots) }
                 if self.pendingSlots.isEmpty && self.saveGeneration == targetGeneration {
@@ -394,10 +388,7 @@ struct AppleSubagentRoutingSection: View {
                 settingsFormBody
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .appleSubagentRoutingDidChange)) { notification in
-            if let url = notification.object as? URL, url != routing.application.databaseURL { return }
-            routing.scheduleReload()
-        }
+        .onCoreChange([.settings]) { routing.scheduleReload() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             routing.scheduleReload()
         }
@@ -685,9 +676,7 @@ struct AppleSubagentRoutingSection: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ios-subagent-routing-card")
-        .onReceive(NotificationCenter.default.publisher(for: .appleSubagentRoutingDidChange)) { _ in
-            routing.scheduleReload()
-        }
+        .onCoreChange([.settings]) { routing.scheduleReload() }
     }
 
     private func errorBanner(_ message: String) -> some View {

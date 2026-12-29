@@ -206,6 +206,7 @@ struct MacMemoryCenterView: View {
             }
         }
         .task(id: databaseURL) { await reload() }
+        .onCoreChange([.memory]) { Task { await reload() } }
         .sheet(isPresented: $isPresentingEditor) {
             MacMemoryEditor(record: editorRecord, isSaving: isSaving, errorMessage: editorError) { draft in
                 guard !isSaving else { return }

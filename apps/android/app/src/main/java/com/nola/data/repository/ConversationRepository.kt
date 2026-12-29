@@ -254,7 +254,7 @@ class ConversationRepositoryImpl @Inject constructor(
             ) throw ConcurrentModificationException("Host configuration changed while editing")
             selectHost(id, requireNotNull(stored.settings().executionHostBinding), value, expectedRevision)
         } else {
-            if (stored.configurationRevision != expectedRevision || stored.settings().modelSelectionID != conversationModelIdentity(model)) {
+            if (stored.configurationRevision != expectedRevision || stored.settings().modelSelectionID.let { it != null && it != conversationModelIdentity(model) }) {
                 throw ConcurrentModificationException("Conversation model changed while editing parameters")
             }
             if (expectedBaseline != null && readConversationParameters(stored.settingsJson, model) != expectedBaseline) {

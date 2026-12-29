@@ -6,6 +6,8 @@ import com.nola.data.local.db.entity.ExecutionResultEntity
 import com.nola.data.local.db.entity.ScheduledActionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -13,9 +15,25 @@ import javax.inject.Singleton
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.AndroidAutomationSpec
 import com.nola.core.AndroidAgentPermissionMode
+import com.nola.core.nonBlankExactStr
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.nola.util.DiagnosticLog as Log
+import com.nola.work.ScheduledActionScheduler
+import com.nola.work.onceTarget
+import com.nola.work.parseScheduleClock
+import java.time.Instant
+import java.time.ZoneId
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 internal val ScheduledActionEntity.usesRegisteredSource: Boolean get() = format.equals("data_source", true)
@@ -33,6 +51,7 @@ internal fun ScheduledActionEntity.sourceReferences(): List<Pair<String, String>
 
 interface ScheduledActionRepository {
     fun observeAll(): Flow<List<ScheduledActionEntity>>
+    suspend fun sync()
     fun observeLatestPerAction(): Flow<List<ExecutionResultEntity>>
     suspend fun getAll(): List<ScheduledActionEntity>
     suspend fun getById(id: String): ScheduledActionEntity?
@@ -52,64 +71,50 @@ class ScheduledActionRepositoryImpl @Inject constructor(
     private val actionDao: ScheduledActionDao,
     private val resultDao: ExecutionResultDao,
     private val applicationRuntime: AndroidApplicationRuntime,
+    private val scheduler: ScheduledActionScheduler,
     @ApplicationContext private val context: Context,
 ) : ScheduledActionRepository {
 
     override fun observeAll() = actionDao.observeAll()
     override fun observeLatestPerAction() = resultDao.observeLatestPerAction()
     override suspend fun getAll(): List<ScheduledActionEntity> = withContext(Dispatchers.IO) {
-        syncFromCoreDefinitions()
+        sync()
         actionDao.getAll()
     }
     override suspend fun getById(id: String): ScheduledActionEntity? = withContext(Dispatchers.IO) {
-        syncFromCoreDefinitions()
+        sync()
         actionDao.getById(id)
     }
-    private val definitionWrites = kotlinx.coroutines.sync.Mutex()
+    private val definitionWrites = Mutex()
 
     /**
-     * Reconcile Android's local Room cache with authoritative Rust Core automation definitions
-     * so automations created, edited, toggled, or deleted on other surfaces converge cleanly.
+     * Core owns automations. Room only holds the copy this app observes and
+     * schedules, so every automation written elsewhere, such as from a chat,
+     * passes through here before it is shown or run.
      */
-    private suspend fun syncFromCoreDefinitions() {
-        val coreDefs = runCatching { applicationRuntime.listAutomationDefinitions() }.getOrNull() ?: return
-        if (coreDefs.isEmpty()) return
-        val existingById = actionDao.getAll().associateBy { it.id }
-        val activeCoreIds = mutableSetOf<String>()
-        for (def in coreDefs) {
-            val deletedAt = def["deleted_at_ms"]
-            if (deletedAt != null && deletedAt !is kotlinx.serialization.json.JsonNull) continue
-            val id = (def["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: continue
-            activeCoreIds += id
-            val name = (def["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
-            val enabled = (def["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
-            val metaStr = (def["metadata_json"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-            val meta = metaStr?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }.getOrNull() }
-            val specObj = ((def["execution_spec"] as? kotlinx.serialization.json.JsonObject)?.get("spec") as? kotlinx.serialization.json.JsonObject)
-            val prompt = (specObj?.get("prompt") as? kotlinx.serialization.json.JsonPrimitive)?.content
-            val existing = existingById[id]
-            val synced = ScheduledActionEntity(
-                id = id,
-                localUserId = existing?.localUserId ?: "local",
-                name = name,
-                url = (meta?.get("url") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.url.orEmpty(),
-                format = (meta?.get("format") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.format ?: "briefing",
-                scheduleFrequency = (meta?.get("frequency") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.scheduleFrequency ?: "daily",
-                scheduledTimeIso = (meta?.get("scheduled_time") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.scheduledTimeIso ?: "09:00",
-                scheduledWeekday = (meta?.get("weekday") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: existing?.scheduledWeekday ?: 1,
-                timezone = (meta?.get("timezone") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.timezone ?: java.util.TimeZone.getDefault().id,
-                cron = (meta?.get("cron") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.cron,
-                userPrompt = prompt ?: existing?.userPrompt,
-                enabled = enabled,
-                createdAt = (def["created_at_ms"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: existing?.createdAt ?: System.currentTimeMillis(),
-                notifyChannelId = (meta?.get("notify_channel_id") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    ?: (meta?.get("notifyChannelId") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    ?: existing?.notifyChannelId,
-            )
-            if (existing != synced) actionDao.upsert(synced)
-        }
-        for (staleId in existingById.keys - activeCoreIds) {
-            actionDao.deleteById(staleId)
+    override suspend fun sync() = definitionWrites.withLock {
+        withContext(Dispatchers.IO) {
+            val definitions = applicationRuntime.listAutomationDefinitions().filter { (it["deleted_at_ms"] ?: JsonNull) == JsonNull }
+            val cached = actionDao.getAll().associateBy { it.id }
+            for (definition in definitions) try {
+                val previous = cached[definition.nonBlankExactStr("id")]
+                val action = definition.toScheduledAction(previous)
+                val runnable = definition["execution_spec"] is JsonObject
+                if (!runnable && action.format == "agent" && !action.userPrompt.isNullOrBlank()) {
+                    // Written by the agent's tool, which knows no device. Bind it to this one.
+                    save(action)
+                    scheduler.follow(action)
+                } else if (action != previous) {
+                    actionDao.upsert(action)
+                    if (runnable && action.enabled && previous?.enabled != true) scheduler.follow(action)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // One unreadable definition must not hide the others.
+                Log.w("ScheduledActions", "Automation definition could not be followed", error)
+            }
+            (cached.keys - definitions.mapNotNullTo(mutableSetOf()) { it.nonBlankExactStr("id") }).forEach { actionDao.deleteById(it) }
         }
     }
 
@@ -128,7 +133,7 @@ class ScheduledActionRepositoryImpl @Inject constructor(
                 put("notify_channel_id", it)
                 put("notifyChannelId", it)
             }
-        }, AndroidAutomationSpec(requireNotNull(action.userPrompt).trim(), host, AndroidAgentPermissionMode.Cautious.wireValue,
+        }, action.coreSchedule(), AndroidAutomationSpec(requireNotNull(action.userPrompt).trim(), host, AndroidAgentPermissionMode.Cautious.wireValue,
             dataSourceBindings, emptyList()), expectedRevision)
         actionDao.upsert(action)
     }
@@ -157,4 +162,47 @@ class ScheduledActionRepositoryImpl @Inject constructor(
     override suspend fun getRecentResults(limit: Int): List<ExecutionResultEntity> = resultDao.getRecent(limit)
     override fun observeRecentResults(limit: Int): Flow<List<ExecutionResultEntity>> = resultDao.observeRecent(limit)
     override suspend fun recordResult(result: ExecutionResultEntity) = resultDao.upsert(result)
+}
+
+private fun JsonObject.scalar(key: String): JsonPrimitive? = (this[key] as? JsonPrimitive)?.takeIf { it != JsonNull }
+
+/** The schedule in Core's own fields. Core counts weekdays from Sunday = 1, Android from Monday = 1. */
+private fun ScheduledActionEntity.coreSchedule(): JsonObject = buildJsonObject {
+    val once = scheduleFrequency == "once"
+    put("format", if (format.equals("url", true)) "html" else format)
+    put("url", url); put("frequency", scheduleFrequency); put("timezone", timezone)
+    put("one_shot", once); put("oneShot", once)
+    val runAt = if (once) onceTarget(this@coreSchedule)?.toInstant()?.toEpochMilli() else null
+    put("run_at_ms", runAt); put("runAtMs", runAt)
+    if (!once) parseScheduleClock(scheduledTimeIso)?.let { put("time", it.toString()) }
+    if (scheduleFrequency == "weekly") scheduledWeekday?.let { put("weekday", it % 7 + 1) }
+    if (scheduleFrequency == "custom_cron") cron?.trim()?.let { put("cron", it) }
+}
+
+/** Reads this device's own metadata when it wrote the definition, otherwise Core's resolved view. */
+private fun JsonObject.toScheduledAction(previous: ScheduledActionEntity?): ScheduledActionEntity {
+    val view = getValue("view").jsonObject
+    val meta = scalar("metadata_json")?.contentOrNull?.let { Json.parseToJsonElement(it).jsonObject } ?: JsonObject(emptyMap())
+    val zone = (meta.scalar("timezone") ?: view.scalar("timezone"))?.content?.takeUnless { it.equals("local", true) } ?: ZoneId.systemDefault().id
+    val runAt = view.scalar("run_at_ms")?.longOrNull
+    val spec = (this["execution_spec"] as? JsonObject)?.get("spec") as? JsonObject
+    return ScheduledActionEntity(
+        id = requireNotNull(nonBlankExactStr("id")),
+        localUserId = previous?.localUserId ?: "local",
+        name = view.getValue("name").let { (it as JsonPrimitive).content },
+        url = (meta.scalar("url") ?: view.scalar("url"))?.content.orEmpty(),
+        format = (meta.scalar("format") ?: view.scalar("format"))?.content ?: "agent",
+        scheduleFrequency = (meta.scalar("frequency") ?: view.scalar("frequency"))?.content ?: "daily",
+        scheduledTimeIso = meta.scalar("scheduled_time")?.content
+            ?: runAt?.let { Instant.ofEpochMilli(it).atZone(ZoneId.of(zone)).toOffsetDateTime().toString() }
+            ?: view.scalar("time")?.content,
+        scheduledWeekday = if ("weekday" in meta) meta.scalar("weekday")?.intOrNull else view.scalar("weekday")?.intOrNull?.let { (it + 5) % 7 + 1 },
+        timezone = zone,
+        cron = (if ("frequency" in meta) meta.scalar("cron") else view.scalar("cron"))?.content,
+        userPrompt = (spec?.scalar("prompt") ?: view.scalar("userPrompt"))?.content,
+        enabled = view.scalar("enabled")?.booleanOrNull ?: true,
+        createdAt = scalar("created_at_ms")?.longOrNull ?: previous?.createdAt ?: scalar("updated_at_ms")?.longOrNull ?: 0L,
+        notifyChannelId = (meta.scalar("notify_channel_id") ?: view.scalar("notifyChannelId"))?.content,
+        backendSourceId = previous?.backendSourceId,
+    )
 }

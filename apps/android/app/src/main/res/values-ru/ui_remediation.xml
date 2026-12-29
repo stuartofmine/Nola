@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_edit_revision_changed">Форма изменилась. Проверьте свои правки.</string>
-    <string name="ui_preview_unavailable">Не удалось проверить эти изменения. Повторите попытку.</string>
     <string name="ui_preview_failed">Проверка изменений не удалась.</string>
     <string name="ui_restore_failed">Не удалось прочитать ожидающую отправку.</string>
     <string name="ui_receipt_owner_mismatch">Результат отправки относится к другой форме. Проверьте ещё раз.</string>
@@ -25,15 +24,10 @@
     <string name="appearance_dark">Тёмное</string>
     <string name="conversations_search_title">Поиск по названиям разговоров</string>
     <string name="activity_title">Активность и результаты</string>
-    <string name="activity_local_scope">Записи выполнения для разговоров, агентов и планов, полученные на этом устройстве.</string>
-    <string name="activity_search_title">Поиск действий</string>
-    <string name="activity_search">Поиск</string>
     <string name="activity_all">Все</string>
     <string name="activity_agent">Агент</string>
-    <string name="activity_plan">Планы</string>
     <string name="activity_needs_response">Требуется ответ</string>
     <string name="activity_read_failed">Не удалось загрузить активность. Повторите попытку.</string>
-    <string name="activity_empty_filter">Подходящих записей активности нет.</string>
     <string name="activity_empty">Записей выполнения пока нет.</string>
     <string name="activity_load_more">Загрузить ещё</string>
     <string name="activity_open_source">Открыть исходный диалог</string>

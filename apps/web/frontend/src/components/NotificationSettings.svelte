@@ -5,8 +5,10 @@
 </script>
 
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { onMount } from 'svelte';
     import { locale, t } from '../lib/i18n';
+    import { onCoreChange } from '../lib/changes';
     import { browserNotifications, notificationPreferenceKey } from '../lib/browserNotifications';
     import {
         fetchCoreNotificationPreferences,
@@ -23,13 +25,14 @@
         prefsLoading = true;
         try {
             const loaded = await fetchCoreNotificationPreferences();
-            if (!disposed) {
+            if (!disposed && !prefsSaving) {
                 prefs = loaded;
                 cachedPrefs = loaded;
             }
         } catch { /* Optional when offline or unauthenticated. */ }
         finally { if (!disposed) prefsLoading = false; }
     }
+    onCoreChange(['notifications'], loadPrefs, () => prefsLoading || prefsSaving);
     async function updatePrefs(patch: Record<string, unknown>) {
         if (prefsSaving) return;
         prefsSaving = true;
@@ -111,10 +114,7 @@
     <p class="muted">{t($locale, 'settings.notifications.summary')}</p>
     <div class="notification-status-callout" data-permission={status.permission}>
         <span class="notification-status-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
-                <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-            </svg>
+            <PrototypeIcon name="bell" size={20} />
         </span>
         <div class="notification-status-copy">
             <p role="status">{t($locale, `settings.notifications.${status.permission}`)}</p>

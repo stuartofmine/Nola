@@ -70,6 +70,15 @@ nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
     let createdAtMs: Int64
     let updatedAtMs: Int64
     let deletedAtMs: Int64?
+    /// Core's translations of a built-in text the user has not changed.
+    var localized: [String: [String: String]]? = nil
+
+    /// For display. Edits and requests use `summary`, the saved text.
+    var displaySummary: String {
+        guard let copy = localized?["summary"] else { return summary }
+        let text = AppleExpertRoleTemplate.localized(copy, locale: .current)
+        return text.isEmpty ? summary : text
+    }
 
     var gitHubSourceURL: URL? {
         let prefix = "nola://github-skills/"
@@ -78,7 +87,7 @@ nonisolated struct AppleCanonicalSkill: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, source, version, summary, category, enabled
+        case id, source, version, summary, category, enabled, localized
         case displayName = "display_name"
         case instructionsRef = "instructions_ref"
         case instructionsText = "instructions_text"

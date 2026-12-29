@@ -810,6 +810,8 @@ nonisolated struct IOSBotRecord: Decodable, Identifiable, Equatable, Sendable {
     let avatar_image: String?
     let workspace_path: String?
     let model_override: String?
+    /// Core: the chosen model was removed or turned off.
+    let model_missing: Bool?
     let reasoning_effort: String?
     let permission_profile: String?
     let enabled: Bool?
@@ -982,6 +984,7 @@ private struct IOSBotsSettingsView: View {
             }
         }
         .task { await loadBots() }
+        .onCoreChange([.agents, .models]) { Task { await loadBots() } }
         .refreshable { await loadBots() }
     }
 
@@ -1225,6 +1228,7 @@ struct IOSBotSettingsEditorSheet: View {
     @State private var discardConflict = false
     @State private var discardChanges = false
     @State private var availableModels: [ModelInfo] = []
+    @State private var modelsLoaded = false
     @State private var loadFailed = false
     @State private var loaded = false
     @State private var activeDocTab: DocTab = .soul
@@ -1344,6 +1348,7 @@ struct IOSBotSettingsEditorSheet: View {
                 }
             }
             .task { if !loaded { await loadEditor() } }
+            .onCoreChange([.models]) { if loaded { Task { try? await loadModels() } } }
             .sheet(isPresented: Binding(
                 get: { conflict != nil }, set: { if !$0 { conflict = nil } }
             )) {
@@ -1515,6 +1520,11 @@ struct IOSBotSettingsEditorSheet: View {
                     Text(model.name).tag(model.id)
                 }
             }
+            if modelsLoaded, !modelOverride.isEmpty, !availableModels.contains(where: { $0.id == modelOverride }) {
+                Label(botCopy("missingModel"), systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(DesignTokens.dangerColor)
+            }
             Picker(botCopy("reasoningEffort"), selection: $reasoningEffort) {
                 let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
                 Text(botCopy("automatic")).tag("")
@@ -1592,15 +1602,20 @@ struct IOSBotSettingsEditorSheet: View {
             originalSettings = settings
             loaded = true
             // Keep identity and documents available when the model catalog is slow or unavailable.
-            let models = try await runtime.listModelProfilesAsync()
-                .compactMap(ModelSelectionManager.modelInfo(from:)).filter { !$0.isWebBackend }
-            guard !Task.isCancelled else { return }
-            availableModels = models
+            try await loadModels()
         } catch {
             if Task.isCancelled { return }
             self.error = error.localizedDescription
             loadFailed = !loaded
         }
+    }
+
+    private func loadModels() async throws {
+        let models = try await container.applicationRuntime.listModelProfilesAsync()
+            .compactMap(ModelSelectionManager.modelInfo(from:)).filter { !$0.isWebBackend }
+        guard !Task.isCancelled else { return }
+        availableModels = models
+        modelsLoaded = true
     }
 
     private func resolveConflict(keepDraft: Bool) {

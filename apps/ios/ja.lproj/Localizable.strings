@@ -3040,12 +3040,6 @@
 "chat.action.automationCount" = "自動化タスク %d 件";
 "chat.action.toolCount" = "見つかったツール %d 件";
 "chat.action.activatedCount" = "有効化 %d 件";
-"skills.builtin.code-review" = "コードの安全性、正確性、保守性を確認します。";
-"skills.builtin.debugging" = "最小限の例で不具合を再現し、根本原因を特定してから修正します。";
-"skills.builtin.tdd" = "テスト駆動開発で、テストの失敗、成功、リファクタリングを繰り返します。";
-"skills.builtin.deep-research" = "複数の情報源を調査し、結果をまとめて引用を検証します。";
-"skills.builtin.writing-polish" = "文書やメッセージを簡潔でわかりやすく整え、語調を調整します。";
-"skills.builtin.meeting-summary" = "メモや議論から決定事項、担当者、次の作業を整理します。";
 
 "chat.execution.stage.skill.active" = "スキルを読み込み中…";
 "chat.execution.stage.skill.group" = "スキル";
@@ -3249,7 +3243,6 @@
 "scheduled.timeline.noUpcomingRun" = "自動化を開き、有効になっていて実行時間が設定されているか確認してください。";
 "personal.capabilities.plugins.computer" = "チャットでパソコンのプラグインを使う";
 "personal.capabilities.mcp.empty" = "MCP サーバーは未登録です";
-"skills.builtin.nola-plugin-builder" = "Nola プラグインの作成、設定、更新、検証を行います。";
 "sources.file.missing" = "「%@」が見つかりません。ファイルまたはフォルダを選び直してください。";
 "sources.folder.unreadable" = "「%@」を読み取れません。フォルダを選び直してください。";
 "sources.editor.name_hint" = "例：週次レポート";

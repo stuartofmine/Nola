@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { subscribeChanges } from './lib/changes';
     import PrototypeIcon from './components/PrototypeIcon.svelte';
     import MobileSections from './components/MobileSections.svelte';
     import VerifyNodesStatusIndicator from './components/VerifyNodesStatusIndicator.svelte';
@@ -293,11 +294,14 @@
             } catch { /* Ignore background polling errors while offline or unauthenticated. */ }
         }
         void pollCoreNotifications();
-        notifPollTimer = setInterval(() => { void pollCoreNotifications(); }, 10_000);
+        const stopNotifFeed = subscribeChanges(['notifications'], () => { if (!document.hidden) void pollCoreNotifications(); });
+        // The feed delivers changes; this only covers a Host without one.
+        notifPollTimer = setInterval(() => { void pollCoreNotifications(); }, 60_000);
         const onVisible = () => { if (!document.hidden) void pollCoreNotifications(); };
         document.addEventListener('visibilitychange', onVisible);
         return () => {
             disposed = true;
+            stopNotifFeed();
             activeNotifAbort?.abort();
             if (notifPollTimer !== undefined) clearInterval(notifPollTimer);
             document.removeEventListener('visibilitychange', onVisible);
@@ -500,14 +504,7 @@
             <VerifyNodesStatusIndicator />
             <button type="button" aria-label={t($locale, 'shell.toggleAppearance')} data-testid="mobile-appearance"
                 onclick={toggleAppearance}>
-                <svg aria-hidden="true" viewBox="0 0 24 24" class:sun={$darkAppearance}>
-                    {#if $darkAppearance}
-                        <circle cx="12" cy="12" r="4"/>
-                        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>
-                    {:else}
-                        <path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>
-                    {/if}
-                </svg>
+                <PrototypeIcon name={$darkAppearance ? 'sun' : 'moon'} size={19} />
             </button>
         </div>
     </div>
@@ -584,23 +581,18 @@
         .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
         .mobile-brand-bar {
             display: flex; align-items: center; justify-content: space-between;
-            padding: calc(10px + env(safe-area-inset-top, 0px)) var(--mobile-gutter) 8px;
+            padding: calc(4px + env(safe-area-inset-top, 0px)) calc(var(--mobile-gutter) - 10px) 0 var(--mobile-gutter);
         }
-        .mobile-brand-actions { display:flex; align-items:center; gap:6px; }
-        .mobile-brand-bar a { display:flex; align-items:center; gap:9px; min-height:44px; color:var(--content); }
-        .mobile-brand-bar strong { font-size:22px; font-weight:600; letter-spacing:-.5px; }
+        .mobile-brand-actions { display:flex; align-items:center; gap:0; }
+        .mobile-brand-bar a { display:flex; align-items:center; gap:8px; min-height:44px; color:var(--content); }
+        .mobile-brand-bar strong { font-size:.9375rem; font-weight:600; letter-spacing:-.01em; color:var(--muted); }
         .nola-mark {
-            display: grid; place-items: center; width: 30px; height: 30px;
-            color: var(--canvas); background: var(--content); border-radius: 9px;
-            font: italic 600 20px/1 Georgia, serif;
+            display: grid; place-items: center; width: 22px; height: 22px;
+            color: var(--canvas); background: var(--content); border-radius: 7px;
+            font: italic 600 15px/1 Georgia, serif;
         }
-        .mobile-brand-bar button { width:44px; height:44px; padding:10px; border:0; background:transparent; color:var(--muted); -webkit-tap-highlight-color:transparent; transition:transform 140ms var(--motion-spring), background-color 160ms ease; }
+        .mobile-brand-bar button { display:grid; place-items:center; width:44px; height:44px; padding:0; border:0; background:transparent; color:var(--muted); -webkit-tap-highlight-color:transparent; transition:transform 140ms var(--motion-spring), background-color 160ms ease; }
         .mobile-brand-bar button:active { transform:scale(0.93); }
-        .mobile-brand-bar svg {
-            width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5;
-            transform-origin: center; transition: transform var(--motion-slow) var(--motion-disclosure);
-        }
-        .mobile-brand-bar svg.sun { transform: rotate(45deg); }
     }
 
     .mobile-primary-navigation { display: none; }
@@ -809,7 +801,10 @@
     .management-navigation button, .management-navigation a { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
     .management-navigation button { min-width: 44px; justify-content: center; border: 0; background: transparent; }
     @media (max-width: 760px) {
-        .management-navigation > button { flex-shrink: 0; gap: 4px; margin-inline-start: -10px; padding-inline: 6px 12px; color: var(--content); font-size: var(--text-body); }
+        .management-navigation > button { flex-shrink: 0; gap: 4px; margin-inline-start: -6px; padding-inline: 0 12px; color: var(--content); font-size: var(--text-body); font-weight: 500; }
+        /* The open Bot has its own way back to the list. */
+        .management-shell:has(:global(.bot-mgr.showing-detail)) > .management-navigation { display: none; }
+        .management-navigation { padding: calc(4px + env(safe-area-inset-top, 0px)) calc(var(--mobile-gutter, 16px) - 10px) 0 var(--mobile-gutter, 16px); border-bottom: 0; }
         .management-navigation > button:active { background: var(--control-active-bg); }
     }
     .management-navigation a { text-decoration: none; font-size: .875rem; }

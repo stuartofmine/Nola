@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { navigateTabs, slideTabs } from '../lib/slideTabs';
     import McpLaunchEditor from '../components/McpLaunchEditor.svelte';
     import PluginOrigin from '../components/PluginOrigin.svelte';
@@ -24,6 +25,7 @@
     import CustomToolsAndToolsets from '../components/CustomToolsAndToolsets.svelte';
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
     import HarnessPlugins from '../components/HarnessPlugins.svelte';
+    import SearchField from '../components/SearchField.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
 
     const api = workspacePageApi(unscopedApi), pageElements = workspaceElements(), ownDialog = workspaceDialog(), pageLocation = workspacePageLocation();
@@ -32,7 +34,6 @@
     type CapabilityTab = typeof allTabs[number];
     const tabLabelKeys: Record<CapabilityTab, string> = { skills: 'capability.skills', mcp: 'capability.mcp', toolsets: 'customTools.tabTitle', experts: 'rooms.experts', plugins: 'plugin.title' };
     const builtInCategories = ['documents', 'data-analysis', 'design-presentations', 'communication', 'planning-automation', 'knowledge-research'] as const;
-    const builtinDescKeys: Record<string, string> = { 'code-review': 'capability.builtinDesc.code-review', debugging: 'capability.builtinDesc.debugging', tdd: 'capability.builtinDesc.tdd', 'deep-research': 'capability.builtinDesc.deep-research', 'meeting-summary': 'capability.builtinDesc.meeting-summary', 'writing-polish': 'capability.builtinDesc.writing-polish', 'nola-plugin-builder': 'capability.builtinDesc.nola-plugin-builder' };
 
     const requestedTab = $derived.by((): CapabilityTab => {
         const raw = pageLocation.read().searchParams.get('tab');
@@ -86,7 +87,7 @@
     let githubSearchRead: AbortController | undefined, read: AbortController | undefined, reviewRead: AbortController | undefined, disposed = false;
 
     const isBuiltIn = (item: Capability) => builtin(item) || item.isBuiltIn === true || item.source === 'built-in';
-    const displayName = (item: Capability) => capabilityName(item, t($locale, 'capability.unnamed'));
+    const displayName = (item: Capability) => item.localized?.display_name?.[$locale] || capabilityName(item, t($locale, 'capability.unnamed'));
     function skillTone(item: Capability): 'code' | 'research' | 'writing' | 'other' {
         const key = `${item.id || ''} ${item.name || ''} ${item.category_id || ''}`.toLowerCase();
         if (/(code|debug|review|tdd|dev|test|git|refactor|workspace|engineer|programming)/.test(key)) return 'code';
@@ -95,11 +96,7 @@
         return 'other';
     }
     function displayDescription(item: Capability): string {
-        if (mode === 'skills' && isBuiltIn(item)) {
-            const key = builtinDescKeys[String(item.id || item.name || '').trim().toLowerCase()] ?? builtinDescKeys[String(item.name || '').trim().toLowerCase()];
-            if (key) return t($locale, key);
-        }
-        return String(item.description || item.summary || t($locale, 'capability.noDescription'));
+        return String(item.localized?.summary?.[$locale] || item.description || item.summary || t($locale, 'capability.noDescription'));
     }
     const items = $derived(settings ? mode === 'skills' ? settings.skills : settings.mcp_servers : []);
     const hasEntries = $derived(items.length > 0);
@@ -107,7 +104,7 @@
     const search = $derived(queries[mode].trim().toLocaleLowerCase());
     const matchesSource = (item: Capability) => mode === 'mcp' || source === 'all' || (source === 'builtin') === isBuiltIn(item);
     const matchesSearch = (item: Capability) => !search ||
-        `${capabilityName(item)} ${displayDescription(item)} ${item.description || item.summary || ''} ${item.category_name || ''}`.toLocaleLowerCase().includes(search);
+        `${displayName(item)} ${capabilityName(item)} ${displayDescription(item)} ${item.description || item.summary || ''} ${item.category_name || ''}`.toLocaleLowerCase().includes(search);
     const filtered = $derived(items.map((item, index) => ({ item, index })).filter(({ item }) => matchesSource(item) && matchesSearch(item)));
     const originalDraft = $derived(original && capabilityDraft(original));
     const dirty = $derived(!!originalDraft && (draft.name !== originalDraft.name || draft.enabled !== originalDraft.enabled ||
@@ -132,7 +129,9 @@
         const nextDetail = conflict || offline || cause instanceof CapabilityValidationError ? '' : errorMessage(cause);
         if (inDialog) { dialogError = nextError; dialogErrorDetail = nextDetail; } else { error = nextError; errorDetail = nextDetail; }
     }
-    async function load() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function load(quiet = false) {
         if (refreshing || busy) return;
         read?.abort(); const controller = new AbortController(); read = controller; refreshing = true;
         try {
@@ -141,17 +140,19 @@
                 const restoreResultFocus = !!retryButton && document.activeElement === retryButton;
                 settings = result;
                 cachedCapabilities = { revision: relayTransportRevision(), snapshot: result };
-                error = errorDetail = '';
+                if (!quiet || readFailed) error = errorDetail = '';
+                readFailed = false;
                 await tick();
                 if (restoreResultFocus && !controller.signal.aborted && document.activeElement === document.body) pageElements.element('capability-panel')?.focus({ preventScroll: true });
             }
         } catch (cause) {
             if (!controller.signal.aborted) {
                 if (cause instanceof ApiError && cause.code === 'skill_settings_review_required') { error = errorDetail = ''; await openSkillReview(); }
-                else { showError(cause); if (error === 'capability.requestFailed') error = 'capability.loadFailed'; }
+                else { readFailed = true; showError(cause); if (error === 'capability.requestFailed') error = 'capability.loadFailed'; }
             }
         } finally { refreshing = false; }
     }
+    onCoreChange(['capabilities'], () => { if (isCapabilityListTab) return load(true); }, () => !!original || refreshing || busy);
     onMount(() => {
         if (isCapabilityListTab) void load();
         const invalidate = () => { pluginsChanged = true; };
@@ -393,11 +394,11 @@
         {#if skillReview?.pending}<p class="notice" role="status">{t($locale, 'capability.reviewHint')}</p>{/if}
         {#if hasEntries}
             <div class="capability-filters">
-                <label><span class="sr-only">{t($locale, 'capability.search')}</span><input type="search" bind:this={searchInput} bind:value={queries[mode]} placeholder={t($locale, 'capability.searchHint')} /></label>
+                <SearchField bind:input={searchInput} bind:value={queries[mode]} label={t($locale, 'capability.search')} placeholder={t($locale, 'capability.searchHint')} />
                 {#if mode === 'skills'}<label><span class="sr-only">{t($locale, 'capability.source')}</span><select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}
             </div>
         {/if}
-        {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={refreshing || busy}>{t($locale, 'capability.reload')}</button></div>{/if}
+        {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={() => void load()} aria-disabled={refreshing || busy}>{t($locale, 'capability.reload')}</button></div>{/if}
         {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
         <div id="capability-panel" role="tabpanel" tabindex="-1" aria-labelledby="capability-{mode}" aria-busy={refreshing || busy}>
             {#if !settings && refreshing}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
@@ -604,10 +605,9 @@
     }
     .capabilities-toolbar .actions button.primary:not(:disabled):active, .capability-panel :global(button.primary:not(:disabled):active) { background: var(--btn-primary-pressed-fill); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
     .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-    .capability-filters label { flex: 0 1 176px; min-width: 0; } .capability-filters label:first-child { flex: 1 1 220px; }
-    .capability-filters input, .capability-filters select { border-radius: 8px; min-height: 34px; border: 1px solid var(--input-border); transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease; }
-    .capability-filters input { padding-inline: 14px; }
-    .capability-filters input:focus-visible, .capability-filters select:focus-visible { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
+    .capability-filters > label { flex: 0 1 176px; min-width: 0; } .capability-filters > :global(.search-field) { flex: 1 1 220px; width: auto; }
+    .capability-filters select { border-radius: 8px; min-height: 34px; border: 1px solid var(--input-border); transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease; }
+    .capability-filters select:focus-visible { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
     .capability-empty {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
@@ -659,12 +659,7 @@
         min-width: 0;
         padding-bottom: 2px;
     }
-    .capabilities-toolbar > .tabs { --tab-radius: 9px; max-width: 100%; padding: 3px; gap: 2px; border-radius: 12px; }
     .capabilities-toolbar > .tabs button {
-        min-height: 30px;
-        padding-inline: 14px;
-        border-radius: 9px;
-        font-size: 13px;
         text-wrap: balance;
         hyphens: auto;
         outline-offset: -2px;
@@ -714,12 +709,12 @@
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     .capability-editor { --editor-inset: clamp(16px, 4vw, 24px); padding: 0; overflow: hidden; }
     .capability-editor form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 34px); }
-    .capability-editor h2 { padding: 18px var(--editor-inset) 12px; font-size: 17px; max-height: 20dvh; overflow: auto; flex: none; }
+    .capability-editor h2 { padding: 18px var(--editor-inset) 12px; max-height: 20dvh; overflow: auto; flex: none; }
     .editor-fields { min-height: 0; padding: 4px var(--editor-inset) 18px; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 8px; }
     .editor-fields label { gap: 6px; font-weight: 550; }
     .editor-fields input, .editor-fields textarea { font-weight: 400; }
     .editor-fields input:not([type="checkbox"]) { min-height: var(--control-hit-size); }
-    .enable-setting { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-hit-size); padding-top: 10px; border-top: 1px solid var(--row-divider); cursor: pointer; }
+    .enable-setting { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-hit-size); padding: 10px 0 0; border-radius: 0; border-top: 1px solid var(--row-divider); cursor: pointer; }
     .enable-hint { font-size: 14px; line-height: 1.5; margin: -6px 0 0; }
     .capability-catalog { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--row-divider); }
     .capability-catalog h3 { font-size: var(--text-section); margin: 0; }
@@ -754,7 +749,7 @@
     .capability-row { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
     @media (pointer: coarse), (max-width: 760px) {
         .capabilities-toolbar > .tabs button, .capabilities-toolbar .actions button,
-        .capability-filters input, .capability-filters select, .capability-switch { min-height: 44px; }
+        .capability-filters select, .capability-switch { min-height: 44px; }
         .capability-editor { --control-hit-size: 44px; }
         .editor-fields textarea, .editor-fields input:not([type="checkbox"]) { font-size: 1rem; }
         .capability-editor .actions button { min-width: min(66px, 28%); padding-inline: 10px; }
@@ -762,8 +757,7 @@
     @media (max-width: 760px) {
         .page-header p { display: none; }
         .capability-empty { gap: 10px; padding-block: clamp(12px, 35dvh - 230px, 68px); }
-        .capability-filters label { flex: 1 1 90px; }
-        .capability-filters label:first-child { flex: 2 1 130px; }
+        .capability-filters > label { flex: 1 1 90px; } .capability-filters > :global(.search-field) { flex: 2 1 130px; }
         .github-result-item { flex-wrap: wrap; }
         .github-result-info { flex: 1 1 min(192px, 100%); }
     }

@@ -203,8 +203,8 @@
         "verifyRuntime.serverStoppedTitle": "本地 Nola Server 未开启",
         "verifyRuntime.serverStoppedBody": "开启本地 Nola Server 后，即可生成同网直连配对码或跨网端到端加密中继凭据，接入 Windows、macOS 与 Linux 协作设备。",
         "verifyRuntime.startLocalServer": "开启本地 Nola Server",
-        "verifyRuntime.lanModelOnly": "{model}（仅同网）",
-        "verifyRuntime.relayModelChoice": "跨网中继不支持转发密钥。请改为“由主机调用”或“由节点自带”。"
+        "verifyRuntime.lanModelOnly": "{model}（仅限局域网）",
+        "verifyRuntime.relayModelChoice": "中继不支持设备直连供应商。请选择「由主机调用」或「协作设备的模型」，也可以切回局域网配对。"
     },
     "zh-Hant": {
         "verifyRuntime.prepareHere": "在此主機上",
@@ -410,8 +410,8 @@
         "verifyRuntime.serverStoppedTitle": "本機 Nola Server 未開啟",
         "verifyRuntime.serverStoppedBody": "開啟本機 Nola Server 後，即可產生同網直連配對碼或跨網端對端加密中繼憑證，接入 Windows、macOS 與 Linux 協作裝置。",
         "verifyRuntime.startLocalServer": "開啟本機 Nola Server",
-        "verifyRuntime.lanModelOnly": "{model}（僅同網）",
-        "verifyRuntime.relayModelChoice": "跨網中繼不支援轉發金鑰。請改為「由主機呼叫」或「由節點自帶」。"
+        "verifyRuntime.lanModelOnly": "{model}（僅限區域網路）",
+        "verifyRuntime.relayModelChoice": "中繼不支援裝置直連供應商。請選擇「由主機呼叫」或「協作裝置的模型」，也可以切回區域網路配對。"
     },
     "en": {
         "verifyRuntime.prepareHere": "On this host",
@@ -617,8 +617,8 @@
         "verifyRuntime.serverStoppedTitle": "Local Nola Server is stopped",
         "verifyRuntime.serverStoppedBody": "Start the local Nola Server to generate LAN pairing codes or end-to-end encrypted cross-network relay credentials for Windows, macOS, and Linux workers.",
         "verifyRuntime.startLocalServer": "Start Local Nola Server",
-        "verifyRuntime.lanModelOnly": "{model} (same network only)",
-        "verifyRuntime.relayModelChoice": "Cross-network relay does not forward API keys. Choose \"Called by host\" or \"Worker uses its own models\"."
+        "verifyRuntime.lanModelOnly": "{model} (LAN only)",
+        "verifyRuntime.relayModelChoice": "Direct provider access needs a LAN connection. Switch back to LAN or use the host or device model over relay."
     },
     "ja": {
         "verifyRuntime.prepareHere": "このホストで",
@@ -824,8 +824,8 @@
         "verifyRuntime.serverStoppedTitle": "ローカル Nola Server が停止しています",
         "verifyRuntime.serverStoppedBody": "ローカル Nola Server を起動すると、Windows・macOS・Linux 向けの LAN ペアリングコードまたは E2EE クロスネットワーク接続コマンドを生成できます。",
         "verifyRuntime.startLocalServer": "ローカル Nola Server を起動",
-        "verifyRuntime.lanModelOnly": "{model}（同一ネットワークのみ）",
-        "verifyRuntime.relayModelChoice": "クロスネットワークリレーではキーを転送しません。「ホストが呼び出す」または「ワーカー自身のモデル」を選んでください。"
+        "verifyRuntime.lanModelOnly": "{model}（LAN のみ）",
+        "verifyRuntime.relayModelChoice": "プロバイダーへの直接接続には LAN が必要です。LAN に戻すか、中継でホストまたは端末のモデルを選んでください。"
     },
     "ko": {
         "verifyRuntime.prepareHere": "이 호스트에서",
@@ -1031,8 +1031,8 @@
         "verifyRuntime.serverStoppedTitle": "로컬 Nola Server가 중지됨",
         "verifyRuntime.serverStoppedBody": "로컬 Nola Server를 시작하면 Windows, macOS, Linux 협업 기기를 위한 LAN 페어링 코드 또는 종단간 암호화 릴레이 명령을 생성할 수 있습니다.",
         "verifyRuntime.startLocalServer": "로컬 Nola Server 시작",
-        "verifyRuntime.lanModelOnly": "{model} (동일 네트워크 전용)",
-        "verifyRuntime.relayModelChoice": "교차 네트워크 릴레이는 키를 전달하지 않습니다. \"호스트가 호출\" 또는 \"워커 자체 모델 사용\"을 선택하세요."
+        "verifyRuntime.lanModelOnly": "{model} (로컬 네트워크만)",
+        "verifyRuntime.relayModelChoice": "제공업체에 직접 연결하려면 로컬 네트워크가 필요합니다. 로컬 네트워크로 돌아가거나 릴레이에서 호스트 또는 기기 모델을 선택하세요."
     },
     "de": {
         "verifyRuntime.prepareHere": "Auf diesem Host",
@@ -1238,8 +1238,8 @@
         "verifyRuntime.serverStoppedTitle": "Lokaler Nola Server ist gestoppt",
         "verifyRuntime.serverStoppedBody": "Starten Sie den lokalen Nola Server, um LAN-Kopplungscodes oder Ende-zu-Ende-verschlüsselte Relay-Zugangsdaten für Windows, macOS und Linux zu erzeugen.",
         "verifyRuntime.startLocalServer": "Lokalen Nola Server starten",
-        "verifyRuntime.lanModelOnly": "{model} (nur im selben Netzwerk)",
-        "verifyRuntime.relayModelChoice": "Das Relay über Netzwerke hinweg leitet keine Schlüssel weiter. Wähle „Vom Host aufgerufen“ oder „Worker nutzt eigene Modelle“."
+        "verifyRuntime.lanModelOnly": "{model} (nur im LAN)",
+        "verifyRuntime.relayModelChoice": "Der direkte Anbieterzugriff erfordert ein lokales Netzwerk. Wechsle zurück zum LAN oder nutze das Modell des Hosts oder Geräts per Relay."
     },
     "es": {
         "verifyRuntime.prepareHere": "En este equipo principal",
@@ -1445,8 +1445,8 @@
         "verifyRuntime.serverStoppedTitle": "El servidor local de Nola está detenido",
         "verifyRuntime.serverStoppedBody": "Inicia el servidor local de Nola para generar códigos LAN o credenciales de relay cifrado de extremo a extremo para Windows, macOS y Linux.",
         "verifyRuntime.startLocalServer": "Iniciar servidor local de Nola",
-        "verifyRuntime.lanModelOnly": "{model} (solo misma red)",
-        "verifyRuntime.relayModelChoice": "El relay entre redes no reenvía claves. Elige «Llamado por el host» o «El worker usa sus propios modelos»."
+        "verifyRuntime.lanModelOnly": "{model} (solo red local)",
+        "verifyRuntime.relayModelChoice": "El acceso directo al proveedor requiere una red local. Vuelve a la red local o usa el modelo del host o del dispositivo por retransmisión."
     },
     "fr": {
         "verifyRuntime.prepareHere": "Sur cet hôte",
@@ -1652,8 +1652,8 @@
         "verifyRuntime.serverStoppedTitle": "Le serveur local Nola est arrêté",
         "verifyRuntime.serverStoppedBody": "Démarrez le serveur local Nola pour générer des codes LAN ou des commandes relais chiffrées de bout en bout pour Windows, macOS et Linux.",
         "verifyRuntime.startLocalServer": "Démarrer le serveur local Nola",
-        "verifyRuntime.lanModelOnly": "{model} (même réseau uniquement)",
-        "verifyRuntime.relayModelChoice": "Le relais inter-réseaux ne transfère pas les clés. Choisissez « Appelé par l’hôte » ou « Le worker utilise ses propres modèles »."
+        "verifyRuntime.lanModelOnly": "{model} (réseau local uniquement)",
+        "verifyRuntime.relayModelChoice": "L’accès direct au fournisseur nécessite un réseau local. Revenez au réseau local ou utilisez le modèle de l’hôte ou de l’appareil via le relais."
     },
     "ru": {
         "verifyRuntime.prepareHere": "На этом хосте",
@@ -1859,7 +1859,7 @@
         "verifyRuntime.serverStoppedTitle": "Локальный сервер Nola остановлен",
         "verifyRuntime.serverStoppedBody": "Запустите локальный сервер Nola, чтобы создавать LAN-коды сопряжения или команды сквозного шифрованного ретранслятора для Windows, macOS и Linux.",
         "verifyRuntime.startLocalServer": "Запустить локальный сервер Nola",
-        "verifyRuntime.lanModelOnly": "{model} (только в одной сети)",
-        "verifyRuntime.relayModelChoice": "Межсетевой релей не пересылает ключи. Выберите «Вызов с хоста» или «Собственные модели узла»."
+        "verifyRuntime.lanModelOnly": "{model} (только в локальной сети)",
+        "verifyRuntime.relayModelChoice": "Для прямого доступа к провайдеру нужна локальная сеть. Вернитесь к ней или выберите модель хоста либо устройства для подключения через ретранслятор."
     }
 }

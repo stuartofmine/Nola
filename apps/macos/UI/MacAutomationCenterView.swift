@@ -156,6 +156,7 @@ struct MacAutomationCenterView: View {
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in
             store.reloadFromStore()
         }
+        .onCoreChange([.automations]) { store.reloadFromStore() }
         .animation(.easeOut(duration: 0.18), value: store.errorMessage)
     }
 

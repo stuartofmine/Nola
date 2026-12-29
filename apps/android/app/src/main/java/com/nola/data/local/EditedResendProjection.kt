@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.data.local
 
+import com.nola.core.NolaJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.*
@@ -52,7 +53,7 @@ data class AndroidPreparedEditedResend(
 
 internal fun AndroidApplicationRuntime.loadPreparedEditedResend(target: String): AndroidPreparedEditedResend? {
     val result = executeQuery(buildJsonObject { put("type", "load_prepared_edited_resend"); put("conversation_id", target) })
-    return if (result == JsonNull) null else Json.decodeFromJsonElement<AndroidPreparedEditedResend>(result)
+    return if (result == JsonNull) null else NolaJson.Default.decodeFromJsonElement<AndroidPreparedEditedResend>(result)
 }
 
 /** Stable IDs and owner witnesses are checked again at the native admission boundary. */
@@ -89,7 +90,7 @@ data class AndroidPreparedInPlaceResend(val input: AndroidPrepareInPlaceResend,
 internal fun AndroidPrepareEditedResend.inPlace() = AndroidPrepareInPlaceResend(operationId, sourceConversationId,
     sourceMessageId, expectedSourceRevision, expectedSourceMessageRevision, editedText, createdAtMs)
 internal fun AndroidApplicationRuntime.prepareInPlaceResend(input: AndroidPrepareInPlaceResend): AndroidPreparedInPlaceResend =
-    Json.decodeFromJsonElement(execute(buildJsonObject {
+    NolaJson.Default.decodeFromJsonElement(execute(buildJsonObject {
         put("type", "prepare_in_place_resend"); put("input", Json.encodeToJsonElement(input))
     }))
 
@@ -102,5 +103,5 @@ internal fun AndroidApplicationRuntime.loadRunIdentity(runId: String): JsonObjec
 
 internal fun AndroidApplicationRuntime.loadPreparedInPlaceResend(operationId: String): AndroidPreparedInPlaceResend? {
     val result = executeQuery(buildJsonObject { put("type", "load_prepared_in_place_resend"); put("operation_id", operationId) })
-    return if (result == JsonNull) null else Json.decodeFromJsonElement<AndroidPreparedInPlaceResend>(result)
+    return if (result == JsonNull) null else NolaJson.Default.decodeFromJsonElement<AndroidPreparedInPlaceResend>(result)
 }

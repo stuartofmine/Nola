@@ -10,6 +10,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -19,9 +21,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.nola.ui.components.NolaColors
+import com.nola.ui.components.NolaRadius
 
-/** Two tangent cubic segments per corner, with zero curvature at each straight
- * edge and matching curvature at their midpoint. No circular-arc/line kink. */
+/** The continuous corner that macOS and iOS draw for `RoundedCornerStyle.continuous`,
+ * so the same radius token looks the same on every platform. The curve begins
+ * 1.53 radii before the corner. A surface too small for that uses circular arcs. */
 class NolaContinuousShape(
     topStart: CornerSize, topEnd: CornerSize, bottomEnd: CornerSize, bottomStart: CornerSize
 ) : CornerBasedShape(topStart, topEnd, bottomEnd, bottomStart) {
@@ -38,32 +42,39 @@ class NolaContinuousShape(
         val br = if (rtl) bottomStart else bottomEnd
         val bl = if (rtl) bottomEnd else bottomStart
         val w = size.width; val h = size.height
+        if (maxOf(tl, tr, br, bl) * EXTENT * 2f > size.minDimension) {
+            return Outline.Rounded(RoundRect(0f, 0f, w, h, CornerRadius(tl), CornerRadius(tr), CornerRadius(br), CornerRadius(bl)))
+        }
         return Outline.Generic(Path().apply {
-            moveTo(tl, 0f); lineTo(w - tr, 0f)
-            cubicTo(w - tr * .55f, 0f, w - tr * .2f, 0f, w - tr * .1f, tr * .1f)
-            cubicTo(w, tr * .2f, w, tr * .55f, w, tr)
-            lineTo(w, h - br)
-            cubicTo(w, h - br * .55f, w, h - br * .2f, w - br * .1f, h - br * .1f)
-            cubicTo(w - br * .2f, h, w - br * .55f, h, w - br, h)
-            lineTo(bl, h)
-            cubicTo(bl * .55f, h, bl * .2f, h, bl * .1f, h - bl * .1f)
-            cubicTo(0f, h - bl * .2f, 0f, h - bl * .55f, 0f, h - bl)
-            lineTo(0f, tl)
-            cubicTo(0f, tl * .55f, 0f, tl * .2f, tl * .1f, tl * .1f)
-            cubicTo(tl * .2f, 0f, tl * .55f, 0f, tl, 0f)
+            // `along` runs with the edge toward the corner, `away` leaves it.
+            fun corner(x: Float, y: Float, r: Float, ax: Float, ay: Float, bx: Float, by: Float) {
+                fun px(along: Float, away: Float) = x - ax * along * r + bx * away * r
+                fun py(along: Float, away: Float) = y - ay * along * r + by * away * r
+                lineTo(px(EXTENT, 0f), py(EXTENT, 0f))
+                cubicTo(px(1.08849f, 0f), py(1.08849f, 0f), px(.86841f, 0f), py(.86841f, 0f), px(.63149f, .07491f), py(.63149f, .07491f))
+                cubicTo(px(.37282f, .16906f), py(.37282f, .16906f), px(.16906f, .37282f), py(.16906f, .37282f), px(.07491f, .63149f), py(.07491f, .63149f))
+                cubicTo(px(0f, .86841f), py(0f, .86841f), px(0f, 1.08849f), py(0f, 1.08849f), px(0f, EXTENT), py(0f, EXTENT))
+            }
+            moveTo(tl * EXTENT, 0f)
+            corner(w, 0f, tr, 1f, 0f, 0f, 1f)
+            corner(w, h, br, 0f, 1f, -1f, 0f)
+            corner(0f, h, bl, -1f, 0f, 0f, -1f)
+            corner(0f, 0f, tl, 0f, -1f, 1f, 0f)
             close()
         })
     }
+
+    private companion object { const val EXTENT = 1.52866f }
 }
 
 /** Flat content stays on the reading plane; only explicit floating surfaces lift. */
 @Composable
-fun Modifier.nolaSurface(radius: Dp = 20.dp, raised: Boolean = false,
+fun Modifier.nolaSurface(radius: Dp = NolaRadius.card, raised: Boolean = false,
                          fill: Color = MaterialTheme.colorScheme.surface,
                          border: Color = Color.Unspecified): Modifier {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val resolvedBorder = if (border != Color.Unspecified) border
-        else if (raised) NolaColors.glassBorder else Color.Transparent
+        else if (raised) NolaColors.glassBorder else NolaColors.hairlineBorder
     val shape = remember(radius) { NolaContinuousShape(radius) }
     val elevation = when {
         raised -> shadow(if (isDark) 10.dp else 8.dp, shape, clip = false,
@@ -73,7 +84,7 @@ fun Modifier.nolaSurface(radius: Dp = 20.dp, raised: Boolean = false,
     }
     val surface = elevation.background(fill, shape)
     return if (resolvedBorder == Color.Transparent) surface.clip(shape)
-        else surface.border(1.dp, resolvedBorder, shape).clip(shape)
+        else surface.border(0.75.dp, resolvedBorder, shape).clip(shape)
 }
 
 /** Floating Liquid-Glass chrome surface with translucent fill, vertical sheen, specular rim, and soft elevation. */
@@ -104,7 +115,7 @@ fun Modifier.nolaGlassSurface(
         )
     }
     val shape = remember(radius) {
-        if (radius >= 999.dp) androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
+        if (radius >= 999.dp) androidx.compose.foundation.shape.RoundedCornerShape(NolaRadius.pill)
         else NolaContinuousShape(radius)
     }
     val base = this

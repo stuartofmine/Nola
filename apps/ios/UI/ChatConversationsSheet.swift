@@ -83,8 +83,7 @@ nonisolated struct IOSConversationListPreview: Sendable {
             return result
         }
         do {
-            let window = try runtime.loadConversationProjectionWindowV1(id: entry.canonicalID, beforeOrdinal: nil, limit: 2, contentByteLimit: 4096)
-            result.message = Self.flattenMarkdownPreview(Self.extractLastPreviewText(from: window.projection))
+            result.message = try runtime.conversationPreview(id: entry.canonicalID)
             result.hasCurrentMessage = true
         } catch {
             result.message = previous?.message ?? ""
@@ -93,25 +92,9 @@ nonisolated struct IOSConversationListPreview: Sendable {
         return result
     }
 
-    private static func extractLastPreviewText(from projection: IOSConversationProjectionV1) -> String {
-        let byID = Dictionary(projection.messages.map { ($0.messageID, $0) }, uniquingKeysWith: { _, latest in latest })
-        var seen = Set<String>()
-        let orderedIDs = (projection.surface.committedMessageIDs + [projection.surface.liveMessageID].compactMap { $0 } + projection.messages.map(\.messageID))
-            .filter { seen.insert($0).inserted }
-        for id in orderedIDs.reversed() {
-            guard let message = byID[id], message.role != .system else { continue }
-            let joined = message.parts.compactMap { part -> String? in
-                if case .text(let value) = part, value.isDisclosed { return value.markdown }
-                return nil
-            }.joined(separator: "\n")
-            if !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return joined }
-        }
-        return ""
-    }
-
     static func flattenMarkdownPreview(_ text: String) -> String {
         String(text.prefix(320))
-            .replacingOccurrences(of: #"(?m)^[ \t]*(?:#{1,6}|>|[-+*])[ \t]+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^[ \t]*(?:#{1,6}|>|[-+*]|\d+[.)])[ \t]+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: CorePresentationPolicy.excerptLinkPattern, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"(\*\*|`+|~~)(.+?)\1"#, with: "$2", options: .regularExpression)
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -437,6 +420,7 @@ struct ChatConversationsList: View {
         .onReceive(NotificationCenter.default.publisher(for: .nolaConversationRenamed).receive(on: RunLoop.main)) { _ in
             Task { await refresh(automatic: true) }
         }
+        .onCoreChange([.conversations, .agents]) { Task { await refresh(automatic: true) } }
         .task(id: previewRefreshRevision) { await observeQuestions() }
         .onChange(of: query) { _, _ in isFilteredArchiveExpanded = true }
         .onChange(of: needsResponseOnly) { _, _ in isFilteredArchiveExpanded = true }

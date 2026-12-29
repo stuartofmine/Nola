@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_edit_revision_changed">フォームが変更されました。編集内容を確認してください。</string>
-    <string name="ui_preview_unavailable">編集内容を検証できません。もう一度お試しください。</string>
     <string name="ui_preview_failed">編集内容の検証に失敗しました。</string>
     <string name="ui_restore_failed">保留中の送信を読み取れません。</string>
     <string name="ui_receipt_owner_mismatch">送信結果は別のフォームのものです。もう一度確認してください。</string>
@@ -25,15 +24,10 @@
     <string name="appearance_dark">ダーク</string>
     <string name="conversations_search_title">会話のタイトルを検索</string>
     <string name="activity_title">アクティビティと結果</string>
-    <string name="activity_local_scope">この端末で受信した、会話・エージェント・プランの実行記録です。</string>
-    <string name="activity_search_title">アクティビティを検索</string>
-    <string name="activity_search">検索</string>
     <string name="activity_all">すべて</string>
     <string name="activity_agent">エージェント</string>
-    <string name="activity_plan">計画</string>
     <string name="activity_needs_response">応答が必要</string>
     <string name="activity_read_failed">アクティビティを読み込めません。もう一度お試しください。</string>
-    <string name="activity_empty_filter">一致するアクティビティがありません。</string>
     <string name="activity_empty">実行記録はまだありません。</string>
     <string name="activity_load_more">さらに読み込む</string>
     <string name="activity_open_source">元の会話を開く</string>

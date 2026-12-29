@@ -1528,6 +1528,13 @@ struct ChatView: View {
                 activeSheetContent(sheet)
             }
             .task(id: container.chatManager.currentConversationId) { reloadActiveBotIdentity() }
+            .onCoreChange([.models, .agents]) {
+                reloadActiveBotIdentity()
+                refreshComposerReasoning()
+                Task { await refreshContextUsage(includeBreakdown: false) }
+            }
+            .onCoreChange([.agents]) { if !expertDirectory.isEmpty, expertRemoteSource == nil { Task { await reloadExpertDirectory() } } }
+            .onCoreChange([.dataSources]) { container.urlFetcher?.reloadCanonicalSources() }
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NolaIOSBotDidChange")).receive(on: RunLoop.main)) { _ in
                 reloadActiveBotIdentity()
             }
@@ -3603,8 +3610,8 @@ struct ChatView: View {
         guard canBrowseExpertDirectory, let query = currentMentionQuery?.query else { return [] }
         if container.chatManager.getCurrentModel()?.isWebBackend == true { guard let _ = expertRemoteSource else { return [] } }
         let candidates = expertDirectory.filter { $0.availability == "active" &&
-            (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.description.localizedCaseInsensitiveContains(query)) }
-            .map { ExpertMentionCandidate(id: $0.id, name: $0.name, detail: $0.description) }
+            (query.isEmpty || $0.matches(query)) }
+            .map { ExpertMentionCandidate(id: $0.id, name: $0.displayName, detail: $0.displayDescription) }
         let association = expertRemoteSource == nil ? expertSubmission?.conversationAssociation : expertRemoteRoom
         let members = association.flatMap { $0.conversationID == container.chatManager.currentConversationId?.uuidString ? $0.room.room.participants : nil } ?? []
         return ExpertMentionCandidate.ordered(candidates, members: Set(members.filter(\.active).map(\.agentID)))

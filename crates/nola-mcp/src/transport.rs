@@ -471,7 +471,7 @@ impl McpConnection {
     fn initialize_inner(&self, allow_404_retry: bool) -> Result<Value, McpError> {
         let res = self.request_inner("initialize", json!({
             "protocolVersion": "2024-11-05", "capabilities": {},
-            "clientInfo": {"name": "nola-v2", "version": "2.0.0"}
+            "clientInfo": {"name": "nola-v2", "version": env!("CARGO_PKG_VERSION")}
         }), allow_404_retry, None, None)?;
         if let Some(caps) = res.get("capabilities") { *self.server_capabilities.lock().unwrap() = caps.clone(); }
         let _ = self.notify("notifications/initialized", json!({}));

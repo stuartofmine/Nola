@@ -150,6 +150,15 @@ internal class ActivityViewModel internal constructor(
         load(query, append = false)
     }
 
+    /** Replace the first page in place. A reader who paged further keeps their list. */
+    fun follow() {
+        val state = mutableState.value
+        if (state.loading || state.loadingMore || state.entries.size > query.limit) return
+        listGeneration++
+        listJob?.cancel()
+        load(query, append = false)
+    }
+
     fun loadMore() {
         if (mutableState.value.loading || mutableState.value.loadingMore) return
         val cursor = mutableState.value.cursor ?: return

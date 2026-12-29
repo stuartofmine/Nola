@@ -101,10 +101,7 @@
     use:dialogBackdropDismiss={onclose} oncancel={event => { event.preventDefault(); onclose(); }}>
     <header class="sq-header">
         <span class="sq-icon-badge" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5 18l-2 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H5Z" />
-                <path d="M10 8a2 2 0 1 1 3 1.8c-.7.4-1 1-1 1.7M12 14h.01" />
-            </svg>
+            <PrototypeIcon name="question" size={17} />
         </span>
         <div class="sq-title-group">
             <div class="sq-title-row">
@@ -130,14 +127,14 @@
             <span class="sq-kbd-hint">{t($locale, 'chatConversations.sideSubmitHint')}</span>
             <button type="submit" class="primary sq-ask-btn" disabled={busy || promoting || !text.trim()}>
                 <span>{t($locale, problem ? 'chatOverview.retry' : 'chatConversations.ask')}</span>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                <PrototypeIcon name="arrow" size={13} />
             </button>
         </div>
     </form>
 
     {#if problem}
         <div class="sq-error" role="alert" transition:slide={{ duration: 180 }}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <PrototypeIcon name="error" size={15} />
             <span>{problem}</span>
         </div>
     {/if}
@@ -179,7 +176,7 @@
         <span class="sq-privacy-note">{t($locale, answer ? 'chatConversations.sideNotSaved' : 'chatConversations.sidePromoteHint')}</span>
         {#if answer && !busy && onpromote}
             <button type="button" class="primary sq-promote-btn" data-testid="side-question-promote" disabled={promoting} transition:fade={{ duration: 160 }} onclick={() => void promote()}>
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                <PrototypeIcon name="external" size={14} />
                 <span>{t($locale, promoting ? 'chatConversations.promoting' : 'chatConversations.promoteToConversation')}</span>
             </button>
         {/if}
@@ -258,7 +255,6 @@
         background: color-mix(in srgb, var(--danger) 10%, transparent);
         border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
     }
-    .sq-error svg { flex: none; margin-top: 2px; }
 
     .sq-answer-card {
         margin-top: 14px; border-radius: 14px;

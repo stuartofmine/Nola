@@ -129,6 +129,10 @@ struct MacInspectorDataSourcesView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             activation &+= 1
         }
+        .onCoreChange([.dataSources, .conversationState]) {
+            dataRegistry.reloadCanonicalSources()
+            activation &+= 1
+        }
     }
 
     private func conversationSourceRow(

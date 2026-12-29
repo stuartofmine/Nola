@@ -1,11 +1,10 @@
 <script lang="ts">
     import { fly } from 'svelte/transition';
     import { locale, t } from '../../lib/i18n';
-    import { expertDisplay, type V2Expert, type ExpertLabels } from '../../lib/v2Chat';
+    import { expertDisplay, type V2Expert } from '../../lib/v2Chat';
 
     let {
         experts,
-        labels,
         hasFilter,
         loading,
         failed,
@@ -17,7 +16,6 @@
         onmanage,
     }: {
         experts: V2Expert[];
-        labels: ExpertLabels;
         hasFilter: boolean;
         loading: boolean;
         failed: boolean;
@@ -35,7 +33,7 @@
 </script>
 
 <div bind:this={popupEl} class="expert-popup" role="listbox" aria-label={t($locale, 'rooms.experts')} aria-busy={loading} transition:fly={{ y: 6, duration: 150 }}>
-    {#if loading && (!experts.length || !labels.size)}
+    {#if loading && !experts.length}
         <p class="expert-popup-empty">{t($locale, 'rooms.loading')}</p>
     {:else if failed}
         <p class="expert-popup-empty">{t($locale, 'rooms.expertCatalogUnavailable')}</p>
@@ -44,7 +42,7 @@
         <p class="expert-popup-empty">{t($locale, hasFilter ? 'capability.noMatches' : 'rooms.noExperts')}</p>
     {:else}
         {#each experts as exp, idx (exp.id)}
-            {@const display = expertDisplay(exp, labels, $locale)}
+            {@const display = expertDisplay(exp, $locale)}
             {@const expPalette = resolveAccent(exp.id, exp.name, exp.color)}
             <button
                 type="button"

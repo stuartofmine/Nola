@@ -18,7 +18,7 @@
     onkeydown={event => { if (root?.open && event.key === 'Escape' && event.composedPath().includes(root)) { event.preventDefault(); close(true); } }} />
 <details class="action-disclosure" class:compact-actions={iconOnly} bind:this={root} bind:open>
     <summary aria-label={label} title={label}>
-        {#if iconOnly}<PrototypeIcon name="more" size={16} />{:else}<span>{label}</span><svg class="chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>{/if}
+        {#if iconOnly}<PrototypeIcon name="more" size={16} />{:else}<span>{label}</span><span class="chevron"><PrototypeIcon name="chevron-down" size={13} /></span>{/if}
     </summary>
     {#if iconOnly}
         <div class="disclosed-actions" popover="manual" use:anchoredPopover={216}>{@render children()}</div>
@@ -44,7 +44,7 @@
     }
     .disclosed-actions:popover-open { display: grid; gap: 0; }
     .disclosed-actions[popover] :global(button:focus-visible) { outline-offset: -2px; }
-    .chevron { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--motion-base) ease; }
+    .chevron { display: inline-flex; flex: none; transition: transform var(--motion-base) ease; }
     details[open] .chevron { transform: rotate(180deg); }
     .disclosed-actions:not([popover]) { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 0; }
     details[open] .disclosed-actions:not([popover]) { animation: enter var(--motion-base) ease-out; }

@@ -8,9 +8,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,6 +28,7 @@ import com.nola.R
 import com.nola.domain.model.ModelParameterLimits
 import com.nola.domain.model.ModelParameters
 import com.nola.ui.screen.chat.reasoningEffortLabel
+import com.nola.ui.theme.NolaIcons
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -127,11 +125,11 @@ fun ModelParametersContent(
             }
             item {
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { advancedExpanded = !advancedExpanded }.heightIn(min = 48.dp).testTag("model-parameters-advanced-toggle"),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm)).clickable { advancedExpanded = !advancedExpanded }.heightIn(min = 48.dp).testTag("model-parameters-advanced-toggle"),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(stringResource(R.string.models_advanced_settings), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    Icon(if (advancedExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(if (advancedExpanded) NolaIcons.ChevronUp else NolaIcons.ChevronDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 }
                 if (advancedExpanded) {
                     Spacer(Modifier.height(8.dp))
@@ -159,7 +157,7 @@ fun ModelParametersContent(
                     Text(stringResource(R.string.models_show_thinking_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(16.dp))
-                OutlinedTextField(
+                NolaTextField(
                     value = customPrompt, enabled = !saving, onValueChange = { customPrompt = it },
                     label = { Text(stringResource(R.string.models_custom_system_prompt)) }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
                 )
@@ -202,7 +200,7 @@ fun ModelParametersContent(
 
 @Composable
 private fun SwitchParameterRow(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: @Composable ColumnScope.() -> Unit) =
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).toggleable(checked, enabled, Role.Switch, onCheckedChange).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm)).toggleable(checked, enabled, Role.Switch, onCheckedChange).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), content = label)
         NolaSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
@@ -255,7 +253,7 @@ internal fun DiscardChangesDialog(onDiscard: () -> Unit, onKeepEditing: () -> Un
 fun NumericParameterField(
     label: String, value: String, rangeText: String, allowDecimal: Boolean,
     enabled: Boolean = true, isError: Boolean = false, placeholder: String? = null, onValueChange: (String) -> Unit,
-) = OutlinedTextField(
+) = NolaTextField(
     value = value, onValueChange = onValueChange, enabled = enabled, isError = isError,
     label = { Text(label) }, placeholder = placeholder?.let { { Text(it) } }, supportingText = { Text(rangeText) }, singleLine = true,
     keyboardOptions = KeyboardOptions(keyboardType = if (allowDecimal) KeyboardType.Decimal else KeyboardType.Number),

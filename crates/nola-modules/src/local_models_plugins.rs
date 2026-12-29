@@ -462,7 +462,19 @@ struct RunningLocalModel {
     started_at_ms: i64,
     child: Child,
     local_inference: bool,
+    /// The window this process was launched with. Saved settings can move on
+    /// while it runs, but the server keeps this limit until it restarts.
+    context_window: Option<u64>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+fn launched_context_window(args: &[String]) -> Option<u64> {
+    const FLAGS: [&str; 3] = ["--ctx-size", "-c", "--max-model-len"];
+    args.iter().enumerate().rev().find_map(|(i, arg)| match arg.split_once('=') {
+        Some((flag, value)) if FLAGS.contains(&flag) => value.parse().ok(),
+        None if FLAGS.contains(&arg.as_str()) => args.get(i + 1)?.parse().ok(),
+        _ => None,
+    }).filter(|&n| n > 0)
 }
 
 impl RunningLocalModel {
@@ -486,6 +498,7 @@ impl RunningLocalModel {
             "endpoint": self.endpoint, "pid": self.child.id(), "binaryPath": self.binary_path, "startedAtMs": self.started_at_ms
         });
         if !recent_stderr.is_empty() { out["recentStderr"] = json!(recent_stderr); }
+        if let Some(window) = self.context_window { out["context_window"] = json!(window); }
         out
     }
 }
@@ -666,7 +679,8 @@ impl LocalModelProcessManager {
             id: entry_id.clone(), engine: canonical_engine.to_string(), model: model_trimmed.to_string(),
             port: effective_port, endpoint: format!("http://127.0.0.1:{effective_port}"), binary_path,
             started_at_ms: now_ms(), child,
-            local_inference: local_inference_launch(canonical_engine, Path::new(model_trimmed), extra_args), stderr_tail,
+            local_inference: local_inference_launch(canonical_engine, Path::new(model_trimmed), extra_args),
+            context_window: launched_context_window(extra_args), stderr_tail,
         };
         let out = entry.to_json();
         guard.insert(entry_id, entry);

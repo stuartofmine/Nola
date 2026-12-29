@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -109,7 +110,7 @@ internal fun ExpertBubbleColorEditor(agentId: String, name: String, onDismiss: (
                 ExpertBubbleColor.entries.forEach { candidate ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .testTag("expert.color.${candidate.key}")
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(NolaRadius.sm))
                         .selectable(selected = candidate == draft, role = Role.RadioButton, onClick = { draft = candidate })
                         .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -19,10 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -46,6 +42,7 @@ import com.nola.R
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.nolaTween
 import com.nola.ui.components.rememberNolaHaptics
+import com.nola.ui.theme.NolaIcons
 
 /** A clipboard write counts as successful when it completes without throwing. */
 internal inline fun clipboardCopySucceeded(write: () -> Unit): Boolean = runCatching(write).isSuccess
@@ -116,7 +113,7 @@ internal fun <T> MessageCopyAction(
         ) { isCopied ->
             if (isCopied) {
                 Icon(
-                    Icons.Filled.Check,
+                    NolaIcons.Check,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.primary,
@@ -165,7 +162,7 @@ internal fun MessageRawOutputAction(text: String, messageId: String, modifier: M
         enabled = text.isNotBlank(),
         modifier = modifier.size(48.dp).testTag("chat.message.raw.$messageId"),
     ) {
-        Icon(Icons.Filled.Code, stringResource(R.string.chat_message_action_raw), Modifier.size(18.dp),
+        Icon(NolaIcons.Review, stringResource(R.string.chat_message_action_raw), Modifier.size(18.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (showDialog) {

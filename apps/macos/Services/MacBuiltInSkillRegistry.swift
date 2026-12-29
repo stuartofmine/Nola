@@ -79,67 +79,22 @@ nonisolated enum MacBuiltInSkillID: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    var localizedTitle: String {
-        switch self {
-        case .word: String(localized: "Create Word Document")
-        case .excel: String(localized: "Create Excel Workbook")
-        case .powerpoint: String(localized: "Create PowerPoint Presentation")
-        case .pdf: String(localized: "Work with PDF")
-        case .figma: String(localized: "Collaborate in Figma")
-        case .dataAnalysis: String(localized: "Analyze Data")
-        case .deepResearch: String(localized: "Conduct Deep Research")
-        case .documentReview: String(localized: "Review Documents")
-        case .imageOCR: String(localized: "Extract Text from Images")
-        case .meetings: String(localized: "Assist with Meetings")
-        case .scheduleTasks: String(localized: "Plan Schedule and Tasks")
-        case .knowledgeMemory: String(localized: "Curate Knowledge and Memory")
-        case .fileOrganization: String(localized: "Organize Files")
-        case .automations: String(localized: "Design Automations")
-        case .email: String(localized: "Assist with Email")
-        case .academicReader: String(localized: "Read Scientific Papers")
-        case .scientificWriting: String(localized: "Write Scientific Manuscripts")
-        case .academicPolishing: String(localized: "Polish Academic Writing")
-        case .manuscriptReviewer: String(localized: "Review Scientific Manuscripts")
-        case .reviewerResponse: String(localized: "Respond to Peer Review")
-        case .statisticsAudit: String(localized: "Audit Statistical Reporting")
-        case .referenceVerifier: String(localized: "Verify Academic References")
-        case .paperToPresentation: String(localized: "Turn Papers into Presentations")
-        case .implementCode: String(localized: "Implement code")
-        case .reviewCode: String(localized: "Review code")
-        case .testSoftware: String(localized: "Test software")
-        case .createVisualArt: String(localized: "Create visual art")
-        case .openSourceModel: String(localized: "Install Open-Source Model")
-        }
-    }
+    var localizedTitle: String { Self.shownText(rawValue, "display_name") ?? rawValue }
+    var localizedSummary: String { Self.shownText(rawValue, "summary") ?? routingDescription }
 
-    var localizedSummary: String {
-        switch self {
-        case .word: String(localized: "Create polished, editable Word documents with structured headings, tables, and verified output.")
-        case .excel: String(localized: "Build editable Excel workbooks with formulas, formatting, charts, and validation.")
-        case .powerpoint: String(localized: "Design editable PowerPoint presentations with clear narrative, consistent layouts, and verified output.")
-        case .pdf: String(localized: "Read, transform, OCR, redact, and validate PDF files without compromising the original.")
-        case .figma: String(localized: "Inspect and improve Figma designs while preserving components, variables, and layout behavior.")
-        case .dataAnalysis: String(localized: "Clean, analyze, visualize, and explain datasets with reproducible methods and validation.")
-        case .deepResearch: String(localized: "Research complex questions with current primary sources, cross-checking, and precise citations.")
-        case .documentReview: String(localized: "Review and compare important documents with traceable findings, risks, and revisions.")
-        case .imageOCR: String(localized: "Extract and verify structured text, tables, and fields from images and scans.")
-        case .meetings: String(localized: "Turn meeting material into reliable summaries, decisions, actions, and follow-ups.")
-        case .scheduleTasks: String(localized: "Build conflict-aware plans and safely manage authorized calendars, tasks, and reminders.")
-        case .knowledgeMemory: String(localized: "Curate durable personal knowledge with consent, provenance, correction, and expiry controls.")
-        case .fileOrganization: String(localized: "Classify and organize workspace files through reversible plans and verified operations.")
-        case .automations: String(localized: "Design observable, permission-aware automations with safe testing and failure handling.")
-        case .email: String(localized: "Summarize threads and prepare grounded email drafts, sending only after confirmation.")
-        case .academicReader: String(localized: "Read complete scientific papers with bilingual, figure-aware, source-grounded output.")
-        case .scientificWriting: String(localized: "Plan and draft evidence-bounded scientific manuscripts and submission materials.")
-        case .academicPolishing: String(localized: "Polish academic prose without changing claims, evidence strength, or author intent.")
-        case .manuscriptReviewer: String(localized: "Run a traceable pre-submission review across novelty, rigor, evidence, and readability.")
-        case .reviewerResponse: String(localized: "Build point-by-point reviewer responses with action tracking and evidence boundaries.")
-        case .statisticsAudit: String(localized: "Audit statistical design and reporting for transparent, reproducible manuscript claims.")
-        case .referenceVerifier: String(localized: "Cross-check academic references and report field-level conflicts without inventing metadata.")
-        case .paperToPresentation: String(localized: "Transform papers into editable, evidence-linked presentations with slide-level QA.")
-        case .implementCode, .reviewCode, .testSoftware, .createVisualArt: localizedTitle
-        case .openSourceModel: String(localized: "Find a hardware-compatible model variant, then download, configure, and validate it safely.")
-        }
+    /// Names and summaries ship with the Skills. Core stores them and passes them to every client.
+    var localizedTexts: [String: [String: String]]? { Self.texts[rawValue] }
+
+    private static let texts: [String: [String: [String: String]]] = {
+        guard let url = MacBuiltInSkillRegistry.resourceRootURL?.appendingPathComponent("localized.json", isDirectory: false),
+              let data = try? Data(contentsOf: url) else { return [:] }
+        return (try? JSONDecoder().decode([String: [String: [String: String]]].self, from: data)) ?? [:]
+    }()
+
+    private static func shownText(_ id: String, _ field: String) -> String? {
+        guard let copy = texts[id]?[field] else { return nil }
+        let text = AppleExpertRoleTemplate.localized(copy, locale: .current)
+        return text.isEmpty ? nil : text
     }
 
     var routingDescription: String {
@@ -355,6 +310,14 @@ nonisolated enum MacBuiltInSkillRegistry {
         }
     }
 
+    /// Skills built into Core. The agent can use them, so they can be read and switched off here.
+    static func coreItems(_ skills: [AppleCanonicalSkill]) -> [MacExtensionItem] {
+        skills.filter { $0.source == .builtIn && $0.instructionsRef.hasPrefix("builtin://") }.map { skill in
+            MacExtensionItem(id: MacExtensionItem.coreSkillPrefix + skill.id, kind: .skill, source: .builtIn,
+                             title: skill.displayName, detail: skill.displaySummary, path: nil, isEnabled: skill.enabled)
+        }
+    }
+
     static func skillID(forExtensionItemID itemID: String) -> MacBuiltInSkillID? {
         let prefix = "builtin-skill:"
         guard itemID.hasPrefix(prefix) else { return nil }
@@ -481,7 +444,8 @@ nonisolated enum MacBuiltInSkillRegistry {
                 id: descriptor.id.rawValue, source: .builtIn, version: version, displayName: descriptor.id.rawValue,
                 summary: descriptor.id.routingDescription, category: descriptor.id.functionalCategory.rawValue,
                 instructionsRef: instructionRef, instructionsText: text, requiredTools: [],
-                defaultMode: .inline, enabled: true, createdAtMs: ts, updatedAtMs: ts
+                defaultMode: .inline, enabled: true, createdAtMs: ts, updatedAtMs: ts,
+                localized: descriptor.id.localizedTexts
             )
         }
         let isCurrent = catalog(updates, matches: storedBuiltIns)
@@ -491,13 +455,14 @@ nonisolated enum MacBuiltInSkillRegistry {
     }
 
     private static func catalog(_ inputs: [MacCanonicalSkillInput], matches records: [AppleCanonicalSkill]) -> Bool {
-        guard inputs.count == records.count else { return false }
+        // Core has built-in Skills of its own, which this app does not supply.
         let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
         return inputs.allSatisfy { input in
             guard let r = byID[input.id] else { return false }
             return r.source == input.source && r.version == input.version && r.displayName == input.displayName
                 && r.summary == input.summary && r.category == input.category && r.instructionsRef == input.instructionsRef
                 && r.instructionsText == input.instructionsText && r.requiredTools == input.requiredTools && r.defaultMode == input.defaultMode
+                && r.localized == input.localized
         }
     }
 

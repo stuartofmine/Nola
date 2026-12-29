@@ -1107,7 +1107,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
     }
     crate::execution_backends::ensure_external_expert_runner_registered();
     match cmd_type {
-        "health" => Ok(json!({"ok": true, "version": "2.0.0", "protocol_version": PROTOCOL_VERSION})),
+        "health" => Ok(json!({"ok": true, "version": env!("CARGO_PKG_VERSION"), "protocol_version": PROTOCOL_VERSION})),
         "command_receipt" => {
             let rid = args.str_or(&["request_id"], "");
             Ok(store.get_kv(&format!("cmd_receipt:{rid}")).storage_err()?.map(|v| materialize_receipt(store, &v)).unwrap_or(Value::Null))
@@ -1217,6 +1217,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let mobile_only = args.bool_any(&["mobile_only", "mobileOnly", "mobile_client", "mobileClient"]).unwrap_or(false);
             let tag = args.str_non_empty(&["tag"]);
             let bots = nola_modules::bots::try_list_bots_filtered(store, mobile_only, tag).storage_err()?;
+            let bots = crate::model_control::routing::bot_views(store, &bots, args["web_client"] == true);
             Ok(json!({ "bots": bots }))
         }
         "bot_capability_catalog" => crate::bot_conversation::catalog(store, suite, args),
@@ -1240,8 +1241,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let docs = nola_modules::bots::try_read_bot_workspace_docs(&ws).map_err(|e| ("io_error", e))?;
             let (conversation_count, recent_conversations) =
                 crate::bot_conversation::recent_sessions(store, &bot.id).storage_err()?;
+            let view = crate::model_control::routing::bot_views(store, std::slice::from_ref(&bot), args["web_client"] == true).remove(0);
             Ok(json!({
-                "bot": bot,
+                "bot": view,
                 "docs": docs,
                 "conversation_count": conversation_count,
                 "recent_conversations": recent_conversations,
@@ -1340,6 +1342,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 }
                 capabilities = serde_json::from_value(merged).map_err(|_| invalid())?;
             }
+            let model_override = if crate::execution_backends::is_external_backend(execution_backend.as_deref()) { model_override }
+                else { model_override.map(|model| crate::conversation_model::Selections::default().web_id(store, &model)) };
             let record = nola_modules::bots::BotRecord {
                 capabilities,
                 id,
@@ -1363,7 +1367,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             ).map_err(|e| ("invalid_argument", e))?
                 .ok_or_else(|| ("revision_conflict", "bot_settings_changed".into()))?;
             append_projection_event(store, "__conversations__", json!({"type": "invalidate_projection"}));
-            Ok(json!({ "bot": saved, "docs": docs }))
+            let view = crate::model_control::routing::bot_views(store, std::slice::from_ref(&saved), args["web_client"] == true).remove(0);
+            Ok(json!({ "bot": view, "docs": docs }))
         }
         "bot_delete" => {
             let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
@@ -1947,10 +1952,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let (sessions, conversations) = if query.bool_any(&["directory_only"]) == Some(true) {
                 let directory = store.conversation_directory_page(limit, offset, roots, include_automation).storage_err()?;
                 let mut bots = crate::bot_conversation::DirectoryBots::default();
+                let mut models = crate::conversation_model::Selections::default();
                 let mut sessions = Vec::with_capacity(directory.len());
                 let mut conversations = Vec::with_capacity(directory.len());
                 for row in directory {
-                    let settings_json = bots.settings(store, &row.meta, row.settings.and_then(context::settings_json_string))
+                    let settings_json = bots.settings(store, &row.meta, row.settings.and_then(context::settings_json_string));
+                    let settings_json = models.project(store, &row.session, &row.meta, settings_json)
                         .unwrap_or_else(|| "{}".to_owned());
                     let mut session = row.session;
                     let is_manual_title = matches!(row.meta.str_any(&["titleSource"]), Some("user" | "manual"));
@@ -2608,7 +2615,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }
             Ok(json!({"selection": Value::Null}))
         }
-        "resolve_remote_model_profile" => resolve_remote_model_profile(store, suite, args),
+        "resolve_remote_model_profile" => resolve_remote_model_profile(store, args),
         "read_ui_capability" => Ok(json!({
             "supported": true,
             "catalog_id": DEFAULT_CATALOG_ID,
@@ -2652,7 +2659,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 }
                 val
             };
-            let s = Session {
+            let mut s = Session {
                 id, title: pick_str(&[input, args], &["title"]).unwrap_or("New conversation").to_string(),
                 workspace_root: pick_str(&[input, args], &["workspace_root"]).map(ToString::to_string)
                 .unwrap_or_else(|| suite.workspace_root.display().to_string()),
@@ -2660,7 +2667,13 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 model_id: pick_str_non_empty(&[input, args], &["selected_model_id", "selectedModelId"]).map(str::to_owned),
                 created_at_ms, updated_at_ms,
             };
-            let settings = input.get("settings_json").or_else(|| args.get("settings_json")).filter(|v| !v.is_null());
+            let mut settings = input.get("settings_json").or_else(|| args.get("settings_json")).filter(|v| !v.is_null())
+                .map(|raw| parse_json_or_val(raw).unwrap_or_else(|| raw.clone()));
+            {
+                let mut fields = settings.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+                crate::conversation_model::Selections::default().absorb(store, &mut s, &mut fields);
+                if settings.is_some() || !fields.is_empty() { settings = Some(Value::Object(fields)); }
+            }
             // The directory must never expose a half-configured conversation.
             // Preserve session_create's explicit upsert contract.
             let existing = store.with_write_tx(|tx| {
@@ -2672,7 +2685,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     }
                 }
                 tx.upsert_session(&s)?;
-                if let Some(settings) = settings {
+                if let Some(settings) = &settings {
                     conversation_access::initialize_settings(tx, &s.id, settings)?;
                 }
                 Ok(None)
@@ -2709,6 +2722,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if title.is_none() { return Ok(json!({"title": sess.title, "revision": next_rev, "__committed_revision": next_rev})); }
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
             let settings = crate::bot_conversation::settings_from_header(store, &conv_json, Some(merged_settings_str));
+            let meta = store.get_kv(&crate::web_api::session_meta_key(&sess.id)).storage_err()?.unwrap_or_default();
+            let settings = crate::conversation_model::projected_settings(store, &sess.id, &meta, settings);
             if let Some(obj) = conv_json.as_object_mut() {
                 obj.insert("settings_json".into(), json!(settings));
                 obj.insert("revision".into(), json!(next_rev));
@@ -2768,6 +2783,24 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         | "patch_json" | "patch" | "isPinned" | "is_pinned" | "type"
                 )));
             patch["pinOnly"] = json!(pin_only);
+            // A native client names the model by profile, in the selection or in its settings.
+            let named = |raw: Option<&Value>| raw.and_then(parse_json_or_val)?.get("modelSelectionID").cloned();
+            let requested = match input.get("selection").or_else(|| args.get("selection")) {
+                Some(selection) => match selection["kind"].as_str() {
+                    Some("model") => selection.str_any(&["model_id", "id"]).map(|name| json!(name)),
+                    Some("host" | "inherit") => Some(Value::Null),
+                    _ => None,
+                },
+                None => None,
+            }.or_else(|| named(pick_val(&[input, args], &["patch_json", "patch"])))
+                .or_else(|| named(effective.get("settings_json").filter(|v| !v.is_null())));
+            let keep_name = match &requested {
+                Some(name) => {
+                    let canonical = resolve_canonical_session_id(store, id);
+                    Some(crate::conversation_model::native_edit(store, &canonical, name.as_str(), &mut patch)?)
+                }
+                None => None,
+            };
             let mut update = |fields: &mut serde_json::Map<String, Value>| {
                 let mut settings_map = fields.clone();
                 if let Some(Value::Object(map)) = effective.get("settings_json").filter(|v| !v.is_null()).and_then(parse_json_or_val) {
@@ -2848,6 +2881,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     settings_map.remove(key);
                     if let Some(value) = fields.get(key) { settings_map.insert(key.into(), value.clone()); }
                 }
+                if keep_name == Some(false) { crate::conversation_model::drop_name(&mut settings_map); }
                 *fields = settings_map;
             };
             let (sess, next_cfg) = match crate::runtime_state::configure_with_settings(
@@ -2889,6 +2923,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     "status": "resync_required", "earliest_retained_seq": earliest_retained_seq, "latest_seq": latest_seq
                 })),
             }
+        }
+        "changes_since" => crate::change_feed::command(store, args),
+        "conversation_preview" => {
+            let id = resolve_canonical_session_id(store, args.str_any(&["conversation_id"]).unwrap_or(""));
+            Ok(json!({"preview": crate::web_api::conversation_preview_text(store, &id)}))
         }
         "projection_cursor_wait" => dispatch_projection_cursor_wait(store, args),
         "projection_event_suffix" => dispatch_projection_event_suffix(store, args),
@@ -4534,15 +4573,17 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                     Some("profile") => if let Some(prof) = entry.get("profile") {
                         let conv_id = prof.str_non_empty(&["id", "conversation_id"]).map(ToString::to_string).unwrap_or_else(new_id);
                         let created_at_ms = prof.i64_any(&["created_at_ms"]).unwrap_or_else(now_ms);
-                        store.upsert_session(&Session {
+                        let mut session = Session {
                             id: conv_id.clone(), title: prof.str_or(&["title"], "Restored conversation").to_string(),
                             workspace_root: suite.workspace_root.display().to_string(), model_connection: None, model_id: None,
                             created_at_ms, updated_at_ms: prof.i64_any(&["updated_at_ms"]).unwrap_or(created_at_ms),
-                        }).storage_err()?;
-                        if let Some(settings) = prof.get("settings_json").filter(|v| !v.is_null()) {
-                            let s = settings.as_str().map(ToString::to_string).unwrap_or_else(|| settings.to_string());
-                            let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &json!(s));
+                        };
+                        let settings = prof.get("settings_json").filter(|v| !v.is_null()).and_then(parse_json_or_val);
+                        if let Some(Value::Object(mut fields)) = settings {
+                            crate::conversation_model::Selections::default().absorb(store, &mut session, &mut fields);
+                            let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &json!(Value::Object(fields).to_string()));
                         }
+                        store.upsert_session(&session).storage_err()?;
                         conversation_count += 1;
                     },
                     Some("message") => {

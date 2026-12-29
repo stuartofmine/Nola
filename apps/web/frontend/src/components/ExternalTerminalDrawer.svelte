@@ -259,7 +259,7 @@
                     {t($locale,'verifyRuntime.startTerminal')}
                 </button>
             {/if}
-            <button type="button" class="icon-close" onclick={onclose} aria-label={t($locale,'verifyRuntime.closeTerminal')}>✕</button>
+            <button type="button" class="icon-close" onclick={onclose} aria-label={t($locale,'verifyRuntime.closeTerminal')}><PrototypeIcon name="close" size={15} /></button>
         </div>
     </div>
     {#if connectionLost}
@@ -268,7 +268,7 @@
     {#if error}
         <div class="ext-terminal-error" role="alert">
             <span>{error}</span>
-            <button type="button" onclick={() => { error = ''; }} aria-label={t($locale,'shell.dismiss')}>✕</button>
+            <button type="button" onclick={() => { error = ''; }} aria-label={t($locale,'shell.dismiss')}><PrototypeIcon name="close" size={15} /></button>
         </div>
     {/if}
     {#if hasOutput || isPty || starting}

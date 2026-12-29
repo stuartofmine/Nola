@@ -557,8 +557,8 @@ struct MacConversationCanvas: View {
             $0.conversationID == model.selectedComposerState.conversationID ? $0.room.room.participants : nil
         } ?? []
         let candidates = (expertWorkspace?.directory ?? []).filter {
-            $0.availability == "active" && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.description.localizedCaseInsensitiveContains(query))
-        }.map { ExpertMentionCandidate(id: $0.id, name: $0.name, detail: $0.description) }
+            $0.availability == "active" && (query.isEmpty || $0.matches(query))
+        }.map { ExpertMentionCandidate(id: $0.id, name: $0.displayName, detail: $0.displayDescription) }
         return ExpertMentionCandidate.ordered(candidates, members: Set(members.filter(\.active).map(\.agentID)))
     }
 

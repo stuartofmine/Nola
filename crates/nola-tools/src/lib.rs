@@ -231,6 +231,8 @@ pub struct ToolRegistry {
     order: Vec<String>,
     handlers: BTreeMap<String, Arc<dyn ToolHandler>>,
     ambiguous_mcp: BTreeSet<String>,
+    /// Why no tool is offered, so the model can say it instead of guessing.
+    pub withheld: Option<&'static str>,
 }
 
 impl ToolRegistry {

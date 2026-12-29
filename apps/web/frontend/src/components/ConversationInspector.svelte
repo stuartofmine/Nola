@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import ConversationGoalPanel from './ConversationGoalPanel.svelte';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { onDestroy, tick, untrack } from 'svelte';
@@ -49,7 +50,7 @@
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { workspaceErrorKey, type WorkspaceReview } from '../lib/workspaceReview';
     import WorkspaceWorktreesPanel from './WorkspaceWorktreesPanel.svelte';
-    import { trapFocusTarget } from '../lib/workspaceLayout';
+    import { trapTab } from '../lib/workspaceLayout';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
     import {
         INSPECTOR_REGIONS,
@@ -947,6 +948,19 @@
         return () => document.removeEventListener('visibilitychange', onVisibility);
     });
 
+    onCoreChange(['data_sources', 'memory', 'conversation_state', 'permissions', 'agents'], () => {
+        if (conversationId && activeTab === 'context') loadTab(conversationId, 'context');
+    }, () => accessSaving);
+    // Files, restore points, plan and goal of this conversation can come from
+    // another client, a tool or an automation while the panel is open.
+    onCoreChange(['conversation_state', 'goals'], () => {
+        if (!conversationId || activeTab === 'context') return;
+        // Tasks keep their own event stream; only what it does not carry is read again.
+        if (activeTab === 'tasks' && tabController) {
+            refreshToken++;
+            void loadPlan(conversationId, tabController.signal);
+        } else refreshCurrentTab();
+    }, () => streaming || diffBusy || planBusy);
     function refreshCurrentTab() {
         if (!conversationId) return;
         refreshToken++;
@@ -976,16 +990,6 @@
     });
 
     let drawerEl = $state<HTMLElement>();
-    const focusableSelector = 'a[href],button,input,select,textarea,summary,iframe,[contenteditable="true"],[tabindex]';
-    function trapTab(event: KeyboardEvent) {
-        if (!drawerEl) return;
-        const items = Array.from(drawerEl.querySelectorAll<HTMLElement>(focusableSelector)).filter(el =>
-            el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length > 0,
-        );
-        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        const target = trapFocusTarget(items, active && drawerEl.contains(active) ? active : null, event.shiftKey);
-        if (target) { event.preventDefault(); target.focus(); }
-    }
     $effect(() => {
         if (!overlay || !drawerEl) return;
         const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1006,7 +1010,7 @@
         if (event.key !== 'Escape' && !(overlay && event.key === 'Tab')) return;
         if (document.querySelector('dialog:modal, [data-testid="file-preview-modal"]')) return;
         if (event.key === 'Tab') {
-            trapTab(event);
+            if (drawerEl) trapTab(event, drawerEl);
         } else {
             const focusInsideDrawer = Boolean(
                 drawerEl && document.activeElement instanceof Node && drawerEl.contains(document.activeElement),
@@ -1071,7 +1075,7 @@
 
 {#snippet refreshBtn(docked = false)}
     <button type="button" class="inspector-icon-btn" class:inspector-docked-refresh={docked} title={t($locale, 'chatConversations.refresh')} aria-label={t($locale, 'chatConversations.refresh')} onclick={refreshCurrentTab}>
-        <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" /></svg>
+        <PrototypeIcon name="refresh" size={15} />
     </button>
 {/snippet}
 
@@ -1284,7 +1288,7 @@
     {#if activePreview}
         <header class="inspector-header">
             <div class="preview-header-title">
-                <button type="button" class="inspector-icon-btn" title={t($locale, 'chatPage.closeReader')} aria-label={t($locale, 'chatPage.closeReader')} onclick={closeInlinePreview}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg></button>
+                <button type="button" class="inspector-icon-btn" title={t($locale, 'chatPage.closeReader')} aria-label={t($locale, 'chatPage.closeReader')} onclick={closeInlinePreview}><PrototypeIcon name="back" size={15} /></button>
                 <div class="preview-title-stack">
                     <h2 class="inspector-title" title={activePreview.path || activePreview.title}>{activePreview.title}</h2>
                     {#if activePreview.subtitle}<span class="preview-subtitle">{activePreview.subtitle}</span>{/if}
@@ -1293,7 +1297,7 @@
             <div class="inspector-header-actions">
                 {#if activePreview.text || activePreview.path}
                     <button type="button" class="inspector-icon-btn" class:copied={previewCopied} aria-label={previewCopied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')} title={previewCopied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')} onclick={() => void copyPreviewContent(activePreview)}>
-                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={previewCopied ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if previewCopied}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                        <PrototypeIcon name={previewCopied ? 'check' : 'copy'} size={15} />
                     </button>
                 {/if}
                 <button type="button" class="inspector-icon-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={onclose}><PrototypeIcon name="close" size={16} /></button>
@@ -1894,9 +1898,7 @@
     }
     .inspector-icon-btn:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
     .inspector-icon-btn.copied { color: var(--success); }
-    .inspector-refresh-icon,
     .meta-inline-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
-    .inspector-refresh-icon { width: 16px; height: 16px; stroke-width: 1.6; }
     .meta-inline-icon { width: 12px; height: 12px; flex: none; stroke-width: 1.75; }
 
     .inspector-tabs-wrap { padding: 8px 10px; border-bottom: 1px solid var(--hairline); background: var(--panel); }
@@ -1945,11 +1947,11 @@
     .knowledge-textarea.compact { min-height: 108px; border-radius: 13px; padding: 10px 12px; line-height: 1.55; font-size: 13px; }
     .inspector-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
     .knowledge-segmented-section .inspector-btn-row { justify-content: flex-end; }
-    .compact-btn { min-height: 30px; min-width: 0; max-width: 100%; padding: 4px 12px; font-size: 12px; border-radius: 999px; white-space: normal; }
+    .compact-btn { min-height: 30px; min-width: 0; max-width: 100%; padding: 4px 12px; font-size: 12px; border-radius: 8px; white-space: normal; }
 
     /* Tasks & delegation */
     .task-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
-    .task-stop-btn, .task-run-btn { margin-inline-start: auto; min-height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 999px; flex: none; }
+    .task-stop-btn, .task-run-btn { margin-inline-start: auto; min-height: 30px; padding: 3px 10px; font-size: 12px; border-radius: 8px; flex: none; }
     .task-run-btn { max-width: 46%; white-space: normal; overflow-wrap: anywhere; }
     .task-copy { gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
     .task-label { font-family: var(--font-code, monospace); font-size: 12px; }

@@ -1,5 +1,6 @@
 package com.nola.ui.screen.chat
 
+import com.nola.core.NolaJson
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.data.remote.dto.VerifyNodes
 import com.nola.data.remote.dto.HostConversationProject
@@ -1150,7 +1151,7 @@ class ChatViewModel @Inject constructor(
     private val remoteExpertRetryStorage by lazy { context.getSharedPreferences("remote-expert-retry-intents", android.content.Context.MODE_PRIVATE) }
     private fun readRemoteExpertRetry(configuration: WebAgentProvider.Config, parent: String): RemoteExpertRetryIntent? =
         remoteExpertRetryStorage.getString(remoteExpertRetryKey(configuration.expectedHostId, configuration.clientId, parent), null)?.let {
-            Json.decodeFromString<RemoteExpertRetryIntent>(it).validated(configuration.expectedHostId, configuration.clientId, parent)
+            NolaJson.Default.decodeFromString<RemoteExpertRetryIntent>(it).validated(configuration.expectedHostId, configuration.clientId, parent)
         }
     private fun saveRemoteExpertRetry(configuration: WebAgentProvider.Config, intent: RemoteExpertRetryIntent) {
         intent.validated(configuration.expectedHostId, configuration.clientId, intent.input.conversationId)
@@ -1178,7 +1179,7 @@ class ChatViewModel @Inject constructor(
             val saved = readRemoteExpertRetry(configuration, conversation.id)
             require(saved == null || saved.storeEpoch == epoch && saved.input.userMessageId == pending.messageId && saved.input.text == pending.text)
             val input = saved?.input ?: run {
-                val initialRoom = Json.decodeFromJsonElement<com.nola.data.repository.ConversationRoomAssociation>(prepared.getValue("room")).room
+                val initialRoom = NolaJson.Default.decodeFromJsonElement<com.nola.data.repository.ConversationRoomAssociation>(prepared.getValue("room")).room
                 val (room, participants) = joinAndResolveExpertParticipants(
                     initialRoom = initialRoom,
                     selectedAgentIds = pending.selectedAgentIds,
@@ -1392,7 +1393,7 @@ class ChatViewModel @Inject constructor(
         val child = checkNotNull(task.lineage.childSessionId)
         val raw = applicationRuntime.executeQuery(buildJsonObject { put("type", "inspect_owned_task_recovery"); put("owner", owner) })
         val inspection = raw.takeUnless { it is JsonNull }?.let {
-            Json.decodeFromJsonElement<com.nola.data.local.UnknownEffectRecoveryInspection>(it).also { value ->
+            NolaJson.Default.decodeFromJsonElement<com.nola.data.local.UnknownEffectRecoveryInspection>(it).also { value ->
                 require(value.conversationId == child)
                 value.validate(child, value.runId, value.assistantMessageId)
             }
@@ -1411,7 +1412,7 @@ class ChatViewModel @Inject constructor(
                 val result = applicationRuntime.submitMutation(buildJsonObject {
                     put("type", "resolve_owned_task_recovery"); put("owner", owner); put("input", Json.encodeToJsonElement(com.nola.data.local.UnknownEffectRecoveryDecision.serializer(), decision))
                 }, decision.resolutionId)
-                Json.decodeFromJsonElement<com.nola.data.local.UnknownEffectRecoveryReply>(result).also { it.validate(decision) }
+                NolaJson.Default.decodeFromJsonElement<com.nola.data.local.UnknownEffectRecoveryReply>(result).also { it.validate(decision) }
             }
             require(reply.outcome == com.nola.data.local.UnknownEffectRecoveryReply.Outcome.UnknownPreservedBlocked)
             null to true
@@ -2108,8 +2109,7 @@ class ChatViewModel @Inject constructor(
                 if (reference != null && reference["handoff"] == JsonPrimitive(true)) {
                     return@withContext ConversationPreview(bookmarkHostId = reference["host"]?.jsonPrimitive?.contentOrNull)
                 }
-                val text = CanonicalConversationProjector.project(applicationRuntime.loadConversationProjectionWindowV1(id, null, 2, 4096).projection)
-                    .lastOrNull { it.text.isNotBlank() }?.text.orEmpty().replace("\n", " ")
+                val text = applicationRuntime.conversationPreview(id)
                     .ifBlank { reference?.get("preview")?.jsonPrimitive?.contentOrNull.orEmpty() }
                 ConversationPreview(text)
             }
@@ -2496,24 +2496,14 @@ class ChatViewModel @Inject constructor(
             mark("Header ready")
             val sourceOwner = applicationRuntime.conversationSourceOwner(convId)
             val local = sourceOwner == com.nola.data.local.ConversationSourceOwner.Local
-            // Local device Bots own their model route via `botModelOverride` in Core.
-            // Always reconcile the conversation's active model with the Bot's live preference
-            // so changing a Bot's model in Bot Settings takes effect immediately.
-            var missingBotModel = false
-            val initial = if (local && header.botId != null && header.executionHostBinding == null &&
-                header.executionBackend == "nola") {
+            // Core resolves a Bot's model on every read. Only a Bot without one
+            // uses this device's default, which is shown but never stored.
+            val fallback = if (local && header.botId != null && header.executionHostBinding == null && header.executionBackend == "nola" &&
+                header.selectedModelInfo == null && header.botModelOverride.isNullOrBlank()) {
                 val models = modelRepo.listDirectModels()
-                val override = header.botModelOverride
-                val desired = if (override.isNullOrBlank()) prefs.defaultModelSelection(models) ?: models.firstOrNull()
-                else models.singleOrNull { it.selectionId == override }
-                    ?: models.singleOrNull { com.nola.data.repository.conversationModelIdentity(it) == override }
-                    ?: models.singleOrNull { it.id == override || it.name == override }
-                if (!override.isNullOrBlank() && desired == null) {
-                    missingBotModel = true
-                }
-                desired?.takeIf { header.selectedModelInfo?.selectionId != it.selectionId || header.modelSelectionID == null }
+                prefs.defaultModelSelection(models) ?: models.firstOrNull()
             } else null
-            val parameters = initial?.let { model ->
+            val parameters = fallback?.let { model ->
                 if (model.source == ModelInfo.ModelSource.Local) {
                     val window = deviceModelStore.installedModels().firstOrNull { it.id == model.id }?.contextWindow ?: 4096
                     modelParamsStore.loadLocalParameters(model.id, window)
@@ -2521,11 +2511,9 @@ class ChatViewModel @Inject constructor(
                     modelParamsStore.loadParameters(model.parameterProfileId)
                 }
             } ?: storedParameters
-            val conv = when {
-                missingBotModel -> header.copy(selectedModelInfo = null, modelSelectionID = null)
-                initial != null -> conversationRepo.selectModel(convId, initial, requireNotNull(parameters), header.configurationRevision)
-                else -> header
-            }
+            val conv = fallback?.let {
+                header.copy(selectedModelInfo = it, modelSelectionID = com.nola.data.repository.conversationModelIdentity(it))
+            } ?: header
             val remoteBacked = conv.selectedModelInfo?.source == ModelInfo.ModelSource.WebHost ||
                 (conv.executionHostBinding != null && sourceOwner is com.nola.data.local.ConversationSourceOwner.Remote)
             val trace = async { agentTraceRepository.latestProjection(convId) ?: AgentTraceProjection() }
@@ -2563,6 +2551,14 @@ class ChatViewModel @Inject constructor(
         }
 
     fun loadConversation(convId: String) = loadConversation(convId, background = false)
+    /** Model limits, names and Bot settings can change on another screen while this chat stays open. */
+    fun onModelsOrBotsChanged() {
+        loadAvailableModels()
+        val state = displayedState.value
+        val id = state.conversationId ?: return
+        if (state.processingState == ProcessingState.Idle && state.currentModel?.source != ModelInfo.ModelSource.WebHost) reloadConversationInBackground(id)
+    }
+
     fun reloadConversationInBackground(convId: String) = loadConversation(convId, background = true, forceReload = true)
 
     // Keep the confirmation sheet up until Core has published this bookmark.
@@ -2729,7 +2725,9 @@ class ChatViewModel @Inject constructor(
                         // previous remote session ID does not confirm that the chat is empty.
                         v2SessionId = if (remoteBacked && continuity.owns(convId)) null else base.v2SessionId,
                         error = if (!remoteBacked && conv.botId != null && conv.botModelOverride != null && selectedModel == null)
-                            com.nola.ui.components.BotEditorStrings(context)("missingModel") else null,
+                            com.nola.ui.components.BotEditorStrings(context)("missingModel")
+                            else if (!remoteBacked && conv.modelSelectionID != null && selectedModel == null)
+                                context.getString(R.string.chat_model_unavailable) else null,
                         sessionMemory = conv.sessionMemory, knowledgePoints = conv.knowledgePoints, conversationWiki = conv.wiki,
                         selectedDataSourceIds = conv.dataSourceIds, contextUsageDetail = null, currentParameters = params,
                         generationOverride = generationOverride, responseStyleOverride = conv.promptResponseStyle, planMode = control?.planMode ?: false,
@@ -3822,7 +3820,7 @@ class ChatViewModel @Inject constructor(
             permissionPolicyRevision = savedRevision,
             remotePermissionApplicationState = saved["state"]?.jsonPrimitive?.content,
             remotePermissionPolicy = (saved["active_policy"] as? JsonObject)?.let {
-                Json.decodeFromJsonElement<com.nola.core.AgentActivePermissionPolicy>(it)
+                NolaJson.Default.decodeFromJsonElement<com.nola.core.AgentActivePermissionPolicy>(it)
             }) }
         // A later mirror CAS failure must not hide a source-side policy ACK.
         executionScope.launch {
@@ -3839,7 +3837,7 @@ class ChatViewModel @Inject constructor(
                 if (!current()) break
                 applicationState = next["state"]?.jsonPrimitive?.content
                 val nextPolicy = (next["active_policy"] as? JsonObject)?.let {
-                    Json.decodeFromJsonElement<com.nola.core.AgentActivePermissionPolicy>(it)
+                    NolaJson.Default.decodeFromJsonElement<com.nola.core.AgentActivePermissionPolicy>(it)
                 }
                 _uiState.update { state -> if (!current() || state.permissionPolicyRevision != savedRevision) state else
                     state.copy(remotePermissionPolicy = nextPolicy,
@@ -3994,7 +3992,7 @@ class ChatViewModel @Inject constructor(
                     hostWorkspaceSwitching = false, hostModelSwitching = false, v2WorkspaceReview = null,
                     currentParameters = params, generationOverride = generationOverride,
                     contextMaxTokens = generationOverride.applyingTo(params).maxContextTokens,
-                    error = if (committed != null && committed.selectedModelInfo == null) context.getString(R.string.models_error_model_unavailable) else null,
+                    error = if (committed != null && committed.selectedModelInfo == null) context.getString(R.string.chat_model_unavailable) else null,
                 )
             }
             if (requestedConversationId == null) {
@@ -6885,7 +6883,7 @@ class ChatViewModel @Inject constructor(
 
     internal suspend fun loadExpertChildren(parentId: String, offset: Int): com.nola.data.repository.ExpertChildConversationPage {
         val source = withContext(Dispatchers.IO) { applicationRuntime.conversationSourceOwner(parentId) }
-        return Json.decodeFromJsonElement<com.nola.data.repository.ExpertChildConversationPage>(expertHistoryCommand(parentId, buildJsonObject {
+        return NolaJson.Default.decodeFromJsonElement<com.nola.data.repository.ExpertChildConversationPage>(expertHistoryCommand(parentId, buildJsonObject {
             put("type", "child_conversations"); put("conversation_id", parentId); put("offset", offset); put("limit", 40)
         }, source.toString())).validated(parentId, offset).copy(sourceIdentity = source.toString())
     }

@@ -12,29 +12,6 @@ use crate::config::{
 use crate::json_args::JsonValueExt;
 use crate::model_control::local::apply_local_parameters_to_model_entry;
 
-fn local_limits(params: Option<&Value>, runtime: Option<&Value>) -> (Option<usize>, Option<usize>) {
-    let ctx = params
-        .and_then(|p| {
-            p.get("contextTokens")
-                .or_else(|| p.get("maxContextLength"))
-                .or_else(|| p.get("context_window"))
-        })
-        .or_else(|| runtime.and_then(|rt| rt.get("context_window")))
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
-        .filter(|&n| n >= 512);
-    let compact = params
-        .and_then(|p| {
-            p.get("compactThresholdTokens")
-                .or_else(|| p.get("compact_threshold_tokens"))
-        })
-        .or_else(|| runtime.and_then(|rt| rt.get("compact_threshold_tokens")))
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize)
-        .filter(|&n| n >= 1_024);
-    (ctx, compact)
-}
-
 /// Resolve the source and model together before deciding which backend owns the turn.
 pub(crate) fn conversation_selection<'a>(
     session: Option<&'a nola_types::Session>,
@@ -67,6 +44,67 @@ pub(crate) fn conversation_selection<'a>(
             .filter(|s| !s.is_empty())
             .or_else(|| saved?.model_id.as_deref()),
     )
+}
+
+/// Whether a saved model choice still names something this app can route to.
+/// A turn falls back to the default model when it does not, so every place that
+/// shows the choice must be able to say so. Stopped local models still exist.
+pub(crate) fn model_choice_missing(store: &Store, cfg: &AppliedConfig, choice: &str) -> bool {
+    let choice = choice.trim();
+    if matches!(choice, "" | "automatic" | "inherit") || choice.starts_with("chatgpt-plan") { return false; }
+    let local = choice.strip_prefix("local:").unwrap_or(choice);
+    resolve_requested_model_selection(store, cfg, choice).is_none()
+        && !matches!(store.get_module_record::<Value>("local_model", local), Ok(Some(_)) | Err(_))
+}
+
+/// A Bot as clients see it: its record, plus `model_missing` when the chosen
+/// model was removed or turned off. The choice itself stays, so restoring the
+/// model restores the Bot. Web and native pickers name the same model by
+/// different ids, so each gets the one it lists.
+pub(crate) fn bot_views(store: &Store, bots: &[nola_modules::bots::BotRecord], web: bool) -> Vec<Value> {
+    let cfg = crate::config::load_active_config(store);
+    let mut names = crate::conversation_model::Selections::default();
+    bots.iter().map(|bot| {
+        let mut view = serde_json::json!(bot);
+        if crate::execution_backends::is_external_backend(bot.execution_backend.as_deref()) { return view; }
+        if let Some(model) = bot.model_override.as_deref().filter(|m| !m.trim().is_empty()) {
+            if model_choice_missing(store, &cfg, model) { view["model_missing"] = Value::Bool(true); }
+            view["model_override"] = Value::String(if web { names.web_id(store, model) } else { names.native_id(store, model) });
+        }
+        view
+    }).collect()
+}
+
+/// Mark saved experts whose own model is gone, the same way as Bots. Delegating to
+/// one fails instead of falling back, so its directory row has to say why.
+pub(crate) fn mark_expert_models(store: &Store, experts: &mut [Value], web: bool) {
+    let cfg = crate::config::load_active_config(store);
+    let mut names = crate::conversation_model::Selections::default();
+    for expert in experts {
+        let external = crate::execution_backends::is_external_backend(Some(&nola_engine::expert_executor::read_expert_backend(expert)));
+        let missing = !external && nola_engine::subagents::expert_model_override(expert)
+            .is_some_and(|model| model_choice_missing(store, &cfg, model));
+        if missing { expert["model_missing"] = Value::Bool(true); }
+        if external { continue; }
+        for path in ["/model_override", "/defaults/modelSelectionID"] {
+            let Some(saved) = expert.pointer_mut(path) else { continue };
+            let Some(model) = saved.as_str().filter(|m| !matches!(m.trim(), "" | "automatic" | "inherit")) else { continue };
+            *saved = Value::String(if web { names.web_id(store, model) } else { names.native_id(store, model) });
+        }
+    }
+}
+
+/// Subagent routing slots that name a model this app cannot route to. A run then
+/// ignores the slot, so the settings page has to say so.
+pub(crate) fn missing_routing_slots(store: &Store, cfg: &AppliedConfig) -> Vec<&'static str> {
+    [
+        ("default_subagent_model", &cfg.llm.default_subagent_model),
+        ("fast_model", &cfg.llm.fast_model),
+        ("strong_model", &cfg.llm.strong_model),
+    ].into_iter()
+        .filter(|(_, model)| model.as_deref().is_some_and(|model| model_choice_missing(store, cfg, model)))
+        .map(|(slot, _)| slot)
+        .collect()
 }
 
 /// Apply per-conversation or per-request model override (including `model_intent`,
@@ -141,7 +179,6 @@ pub(crate) fn local_connection(
         .get_module_record::<Value>("local_model", id)
         .map_err(|e| e.to_string())?;
     let params = rec.as_ref().and_then(|r| r.get("parameters"));
-    let (context, compact) = local_limits(params, Some(rt));
     let connection = format!("local:{id}");
     let mut entry = cfg
         .connection(&connection)
@@ -154,9 +191,12 @@ pub(crate) fn local_connection(
         .or_else(|| rec.as_ref()?.str_non_empty(&["name"]))
         .unwrap_or(id)
         .to_owned();
-    entry.context_window = context.or(entry.context_window);
-    entry.compact_threshold_tokens = compact.or(entry.compact_threshold_tokens);
     apply_local_parameters_to_model_entry(&mut entry, params);
+    // A larger saved length applies after a restart; until then the running
+    // server still rejects anything above the window it was launched with.
+    if let Some(launched) = rt["context_window"].as_u64().map(|n| n as usize) {
+        entry.context_window = Some(entry.context_window.map_or(launched, |n| n.min(launched)));
+    }
     Ok(ConnectionConfig {
         id: connection,
         endpoint: format!("{}/v1", endpoint.trim_end_matches('/')),

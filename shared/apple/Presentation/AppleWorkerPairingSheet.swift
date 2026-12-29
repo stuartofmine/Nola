@@ -610,7 +610,7 @@ struct AppleWorkerPairingSheet: View {
                 .accessibilityIdentifier("worker.pair.code")
             Text(workerLabel("tokenScopeNote")).font(metaFont).foregroundStyle(.secondary)
             if invitation.localOnly {
-                Label(workerLabel("localOnly"), systemImage: "exclamationmark.triangle")
+                Label(relayLabel("connections.share.worker.localOnly"), systemImage: "exclamationmark.triangle")
                     .font(bodyFont).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount, tick } from 'svelte';
     import { api as base, ApiError, errorMessage } from '../lib/api';
     import { desktopPluginPath, desktopPluginsChanged } from '../lib/desktopPluginPages';
@@ -199,14 +200,16 @@
             }
         }
     }
-    async function refresh() {
+    /** `quiet` keeps the message about the user's last action. */
+    async function refresh(quiet: unknown = false) {
         if (disposed || busy || refreshing) return;
         refreshing = true;
-        error = '';
+        if (quiet !== true) error = '';
         try { await read(); }
         catch (cause) { if (!disposed) { readError = errorMessage(cause); } }
         finally { if (!disposed) refreshing = false; }
     }
+    onCoreChange(['capabilities'], () => refresh(true), () => busy || refreshing || adding);
     async function begin() {
         if (disposed || busy || !!readError || !usable) return;
         chosen = 'auto';

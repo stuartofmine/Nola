@@ -21,6 +21,8 @@ mod worker_dialogue;
 mod tool_activity;
 #[path = "real_runtime_e2e/continuity.rs"]
 mod continuity;
+#[path = "real_runtime_e2e/shared_state.rs"]
+mod shared_state;
 #[path = "real_runtime_e2e/audit_20_round_invariants.rs"]
 mod audit_20_round_invariants;
 
@@ -1730,6 +1732,9 @@ fn real_cli_tui_resume_prefers_non_empty_session_over_empty_shell_e2e() {
         .env("NOLA_DB_PATH", &db_path)
         .env("NOLA_PROJECT_ROOT", &ws_dir)
         .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+        // Resuming only reads history; the model just has to be configured.
+        .env("NOLA_LLM_ENDPOINT", "http://127.0.0.1:9/v1")
+        .env("NOLA_LLM_MODEL", "resume-model")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2751,6 +2756,7 @@ fn real_custom_tools_all_4_drivers_toolsets_vault_and_export_import_e2e() {
     assert!(mixed.get("write_file").is_none());
     assert!(mixed.all_specs().iter().all(|s| s.read_only || s.schema.name == "tool_search"));
     apply_active_toolsets(&store, &mut mixed, &["deleted-set".into()]);
+    assert!(mixed.withheld.is_some_and(|why| why.contains("deleted or turned off")), "the model must be told why it has no tools");
     assert!(mixed.all_specs().is_empty());
 
     // Export strips secret presence and flags requires_secrets
@@ -10446,6 +10452,7 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
 
 #[test]
 fn real_heterogeneous_verify_runtime_e2e() {
+    let os = std::env::consts::OS; // A real worker only accepts the platform it runs on.
     use nola_engine::{
         audit_git_patch, normalize_rel_path, preflight_cross_platform_paths, CapabilityGrant,
         ClusterGateSnapshot, RoleProfile, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
@@ -10519,7 +10526,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert!(child_grant.check_write_rel_path("src/hello.txt").is_ok());
 
     let mut online_caps = BTreeSet::new();
-    online_caps.insert("macos:headless".into());
+    online_caps.insert(format!("{os}:headless"));
     let cluster = ClusterGateSnapshot {
         current_depth: 0,
         max_depth: 1,
@@ -10531,7 +10538,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
             subtask_id: "a".into(),
             mode: VerifyTaskMode::AgentLoop,
             access: VerifyAccessMode::ReadWrite,
-            target_os: "macos".into(),
+            target_os: os.into(),
             target_cap: "headless".into(),
             goal: "edit a".into(),
             touch_paths: vec!["src".into()],
@@ -10543,7 +10550,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
             subtask_id: "b".into(),
             mode: VerifyTaskMode::AgentLoop,
             access: VerifyAccessMode::ReadWrite,
-            target_os: "macos".into(),
+            target_os: os.into(),
             target_cap: "headless".into(),
             goal: "edit b".into(),
             touch_paths: vec!["SRC/hello.txt".into()],
@@ -10618,7 +10625,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .bearer_auth(host_token)
         .json(&json!({
             "node_id": "mac-worker-a",
-            "os": "macos",
+            "os": os,
             "allowed_caps": ["headless"]
         }))
         .send()
@@ -10633,7 +10640,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .bearer_auth(host_token)
         .json(&json!({
             "node_id": "mac-worker-b",
-            "os": "macos",
+            "os": os,
             "allowed_caps": ["headless"]
         }))
         .send()
@@ -10718,7 +10725,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
                 "subtask_id": "mac-smoke",
                 "mode": "deterministic_job",
                 "access": "read_only",
-                "target_os": "macos",
+                "target_os": os,
                 "target_cap": "headless",
                 "command": "cat src/hello.txt && env"
             }]
@@ -10753,7 +10760,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
             "--token",
             &worker_a_token,
             "--os",
-            "macos",
+            os,
             "--cap",
             "headless",
             "--work-dir",
@@ -10783,7 +10790,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(snap["jobs"][0]["status"], "completed");
     let log_bytes = client
         .get(format!(
-            "{host_url}/api/verify/runs/{run_id}/blobs/{job_id}/macos-0.log"
+            "{host_url}/api/verify/runs/{run_id}/blobs/{job_id}/{os}-0.log"
         ))
         .bearer_auth(host_token)
         .send()
@@ -10807,7 +10814,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         model_connection: None, model_id: None, created_at_ms: 1, updated_at_ms: 1,
     }).unwrap();
     let invoke = |args: Value| registry.execute("verify_work", &ctx, args);
-    let checks = |cmd: &str| json!([{"target_os":"macos","target_cap":"headless",
+    let checks = |cmd: &str| json!([{"target_os":os,"target_cap":"headless",
         "command":cmd,"hard_timeout_sec":1}]);
     assert!(invoke(json!({"action":"dispatch","checks":checks("")})).is_error);
     let dispatched = invoke(json!({"action":"dispatch","checks":checks("sleep 20 & wait")}));
@@ -10844,7 +10851,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     };
     let dispatch_model = || {
         let dispatched = invoke(json!({"action":"dispatch", "checks":[{
-            "target_os":"macos","target_cap":"headless","goal":"Choose the release label.",
+            "target_os":os,"target_cap":"headless","goal":"Choose the release label.",
             "touch_paths":["src/hello.txt"],"hard_timeout_sec":90
         }]}));
         assert!(!dispatched.is_error, "{dispatched:?}");
@@ -10959,7 +10966,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v1\n");
 
     // Exercise the chat tool's model budget against the host queue without calling a provider.
-    let review = json!([{"target_os":"macos","target_cap":"headless",
+    let review = json!([{"target_os":os,"target_cap":"headless",
         "goal":"Review the greeting", "touch_paths":["src/hello.txt"]}]);
     assert!(invoke(json!({"action":"dispatch","items":review.to_string()})).is_error);
     let queued = invoke(json!({"action":"dispatch","checks":review}));
@@ -10988,7 +10995,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
                 "subtask_id": "mac-fixer",
                 "mode": "agent_loop",
                 "access": "read_write",
-                "target_os": "macos",
+                "target_os": os,
                 "target_cap": "headless",
                 "touch_paths": ["src/hello.txt"]
             }]
@@ -11057,7 +11064,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(fs::read_to_string(sandbox.join("src/hello.txt")).unwrap(), "hello v2\n");
     assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v1\n");
     let verify = json!({"specs":[{"subtask_id":"mac-recheck","mode":"deterministic_job",
-        "access":"read_only","target_os":"macos","target_cap":"headless",
+        "access":"read_only","target_os":os,"target_cap":"headless",
         "command":"grep 'hello v2' src/hello.txt && ! touch src/forbidden"}]});
     let dispatch = |id: &str, spec: &Value| -> Value {
         client.post(format!("{host_url}/api/verify/runs/{id}/dispatch"))

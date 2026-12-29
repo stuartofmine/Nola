@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.data.repository
 
+import com.nola.core.NolaJson
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.conversationSourceOwner
 import com.nola.data.local.datastore.PreferenceDataStore
@@ -79,7 +80,7 @@ class RoomCoordinator @Inject constructor(
             runtime.execute(buildJsonObject {put("type","reconcile_room_routing");put("room_id",room.room.id)
                 put("submission_id",submission.input.submissionId);put("source_host_id",JsonNull);put("at_ms",System.currentTimeMillis())})
         }
-        return Json.decodeFromJsonElement<RoomSubmission>(selected)
+        return NolaJson.Default.decodeFromJsonElement<RoomSubmission>(selected)
     }
 
     suspend fun select(
@@ -90,7 +91,7 @@ class RoomCoordinator @Inject constructor(
         suspend fun reconcile(host:String?):RoomSubmission? = withContext(Dispatchers.IO) {
             val result=runtime.execute(buildJsonObject {put("type","reconcile_room_routing");put("room_id",room.room.id)
                 put("submission_id",submission.input.submissionId);put("source_host_id",host?.let(::JsonPrimitive) ?: JsonNull);put("at_ms",System.currentTimeMillis())})
-            result.takeUnless {it is JsonNull}?.let { Json.decodeFromJsonElement<RoomSubmission>(it) }
+            result.takeUnless {it is JsonNull}?.let { NolaJson.Default.decodeFromJsonElement<RoomSubmission>(it) }
         }
         val remoteHost = resolveRemoteHostId(submission, room, explicitRemoteHostId = remoteHostId)
         reconcile(remoteHost)?.let { return it }

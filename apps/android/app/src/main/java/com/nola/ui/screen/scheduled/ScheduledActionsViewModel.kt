@@ -32,6 +32,24 @@ data class ScheduledActionsUiState(
     val savePersistedBeforeFailure: Boolean = false,
 )
 
+/** Keeps the device schedule in step with Core for as long as the app is open. */
+@HiltViewModel
+class AutomationFollowViewModel @Inject constructor(private val repo: ScheduledActionRepository) : ViewModel() {
+    init { follow() }
+
+    fun follow() {
+        viewModelScope.launch {
+            try {
+                repo.sync()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                com.nola.util.DiagnosticLog.w("ScheduledActions", "Automations could not be read from Core", error)
+            }
+        }
+    }
+}
+
 @HiltViewModel
 class ScheduledActionsViewModel @Inject constructor(
     private val repo: ScheduledActionRepository,
@@ -54,6 +72,7 @@ class ScheduledActionsViewModel @Inject constructor(
         observation = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
+                repo.sync()
                 kotlinx.coroutines.flow.combine(
                     repo.observeAll(), repo.observeLatestPerAction(), repo.observeRecentResults(limit = 10),
                 ) { actions, latest, recent ->

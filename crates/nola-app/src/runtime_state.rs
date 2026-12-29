@@ -1105,6 +1105,8 @@ pub(crate) fn configure_with_settings(
         }
         if let Some(selection) = body.get("modelSelectionId") {
             meta["modelSelectionId"] = selection.clone();
+        } else if patch.get("model_override").is_some() {
+            if let Some(fields) = meta.as_object_mut() { fields.remove("modelSelectionId"); }
         }
         if let Some(knowledge) = body
             .get("knowledge")

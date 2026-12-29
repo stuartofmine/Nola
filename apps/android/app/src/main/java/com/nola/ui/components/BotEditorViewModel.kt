@@ -168,6 +168,23 @@ internal class BotEditorViewModel @Inject constructor(
         }
     }
 
+    /** Another module changed this Bot. Take its new values unless there are edits to keep. */
+    fun refreshUnedited() {
+        val id = owner ?: return
+        val shown = original ?: return
+        if (saving || dirty || conflict != null) return
+        viewModelScope.launch {
+            val latest = try {
+                withContext(Dispatchers.IO) {
+                    BotDraft.decode(id, runtime.executeQuery(buildJsonObject { put("type", "bot_get"); put("id", id) }).jsonObject)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { return@launch }
+            if (owner == id && original == shown && !dirty && !saving) { draft = latest; original = latest }
+        }
+    }
+
     fun loadModels() {
         modelJob?.cancel()
         catalogFailed = false

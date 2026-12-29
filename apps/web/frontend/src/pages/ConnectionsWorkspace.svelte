@@ -1276,7 +1276,6 @@
         .standalone nav .compact { display: inline; }
         .standalone nav .label { display: none; }
         .standalone .body { padding: 16px var(--mobile-gutter, 16px); gap: 16px; }
-        .standalone .card { border-radius: 20px; }
         .standalone .hint { color: var(--content-muted); }
         .standalone .computer-chats { transition: background-color var(--motion-base) ease, transform var(--motion-fast) ease; }
         .standalone .computer-chats:active { transform: scale(.988); }

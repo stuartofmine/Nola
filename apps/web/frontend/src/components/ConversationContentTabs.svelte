@@ -160,7 +160,7 @@
             aria-label={t($locale, 'chatPage.backToChat')}
             onclick={() => onselect?.(conversationTabKey)}
         >
-            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+            <PrototypeIcon name="back" size={14} />
             <span>{t($locale, 'chatPage.backToChat')}</span>
         </button>
     {/if}
@@ -231,7 +231,7 @@
                         aria-label={t($locale, 'chatConversations.rename')}
                         onclick={() => void beginRename()}
                     >
-                        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" /></svg>
+                        <PrototypeIcon name="edit" size={13} />
                     </button>
                 {/if}
             </div>
@@ -256,7 +256,7 @@
                         title={t($locale, 'chatPage.closeTab')}
                         aria-label={`${t($locale, 'chatPage.closeTab')}: ${tabLabel}`}
                         onclick={() => void onclose?.(item.key)}
-                    >×</button>
+                    ><PrototypeIcon name="close" size={12} /></button>
                 </div>
             {/each}
         </div>
@@ -281,7 +281,7 @@
                     aria-label={t($locale, 'chatConversations.rename')}
                     onclick={() => void beginRename()}
                 >
-                    <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" /></svg>
+                    <PrototypeIcon name="edit" size={13} />
                 </button>
             {/if}
         </div>
@@ -380,15 +380,6 @@
     }
     .back-to-chat-btn:hover {
         background: var(--composer-pill-hover-bg);
-    }
-    .back-to-chat-btn svg {
-        width: 14px;
-        height: 14px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.75;
-        stroke-linecap: round;
-        stroke-linejoin: round;
     }
     .content-tab-strip {
         display: flex;
@@ -571,15 +562,6 @@
     .edit-hint:hover {
         color: var(--content);
         background: var(--composer-pill-hover-bg);
-    }
-    .edit-hint svg {
-        width: 13px;
-        height: 13px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.5;
-        stroke-linecap: round;
-        stroke-linejoin: round;
     }
     .title-group:hover .edit-hint,
     .title-group:focus-within .edit-hint {

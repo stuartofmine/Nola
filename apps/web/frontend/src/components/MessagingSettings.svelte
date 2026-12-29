@@ -1,4 +1,6 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
+    import { onCoreChange } from '../lib/changes';
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     const pageScope = workspacePageLocation().scope;
@@ -338,8 +340,10 @@
         }
     }
 
-    async function loadWorker(keepDraft = false) {
-        const version = ++workerVersion; workerLoading = true; workerNotice = '';
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let workerReadFailed = false;
+    async function loadWorker(keepDraft = false, quiet = false) {
+        const version = ++workerVersion; if (!quiet) { workerLoading = true; workerNotice = ''; }
         try {
             const value = await workerRead.run(async signal => workerSnapshot(await api('/api/messaging-channel-worker', { signal })));
             if (value && !disposed) {
@@ -347,9 +351,10 @@
                     settings.running = value.running;
                     return;
                 }
-                settings = value; draft = workerDraft(value); token = ''; clearToken = false; workerError = ''; workerNotice = '';
+                settings = value; draft = workerDraft(value); token = ''; clearToken = false; if (!quiet || workerReadFailed) workerError = workerNotice = '';
+                workerReadFailed = false;
             }
-        } catch (cause) { if (!disposed && version === workerVersion) showWorkerError(cause); }
+        } catch (cause) { if (!disposed && version === workerVersion) { workerReadFailed = true; showWorkerError(cause); } }
         finally { if (!disposed && version === workerVersion) workerLoading = false; }
     }
     async function loadChannels() {
@@ -368,6 +373,7 @@
         const approved = await confirmation.ask({ title: t($locale, 'models.discard'), description: t($locale, 'messaging.reloadHint'), confirmLabel: t($locale, 'models.discard'), destructive: true });
         confirming = false; return approved && !disposed;
     }
+    onCoreChange(['channels'], () => Promise.all([loadWorker(true, true), loadChannels()]), () => busy || !!editing || workerLoading || channelsLoading);
     async function reloadWorker() {
         if (busy || editing) return; if (workerDirty && !await confirmDiscard()) return;
         await loadWorker();
@@ -661,7 +667,7 @@
 {/snippet}
 
 {#snippet checkSvg(size = 12)}
-    <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
+    <PrototypeIcon name="check" size={size} />
 {/snippet}
 
 {#snippet setupGuideCard(kind: string)}
@@ -834,7 +840,7 @@
                         <h2 id="messaging-editor-title">{t($locale, 'messaging.wizard.title')}</h2>
                         <p class="muted">{t($locale, 'messaging.wizard.subtitle')}</p>
                     </div>
-                    <button type="button" class="im-close-btn" aria-label={t($locale, 'shell.cancel')} disabled={busy} onclick={() => close()}>✕</button>
+                    <button type="button" class="im-close-btn" aria-label={t($locale, 'shell.cancel')} disabled={busy} onclick={() => close()}><PrototypeIcon name="close" size={16} /></button>
                 </div>
 
                 <nav class="im-stepper" aria-label={t($locale, 'messaging.wizard.title')}>
@@ -898,7 +904,7 @@
                         {#if extLink}
                             <a class="im-ext-link" href={extLink.url} target="_blank" rel="noopener noreferrer">
                                 <span>{t($locale, extLink.labelKey)}</span>
-                                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h7v7"/><path d="M13 3 6 10"/><path d="M11 9v4H3V5h4"/></svg>
+                                <PrototypeIcon name="external" size={13} />
                             </a>
                         {:else}
                             <span class="im-meta-pill">{t($locale, 'messaging.wizard.weixinReadyHint')}</span>
@@ -941,7 +947,7 @@
                         <div class="im-weixin-qr-hero">
                             <div class="im-weixin-qr-icon" data-confirmed={qrStatusKey === 'messaging.weixinQrConfirmed'} aria-hidden="true">
                                 {#if qrStatusKey === 'messaging.weixinQrConfirmed'}
-                                    <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    <PrototypeIcon name="check" size={32} />
                                 {:else}
                                     <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M17 17h4v4h-4z"/><path d="M14 20h1"/></svg>
                                 {/if}
@@ -1012,7 +1018,7 @@
                                 </div>
 
                                 <div class="im-vault-note">
-                                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                                    <PrototypeIcon name="shield" size={16} />
                                     <span>{t($locale, 'messaging.wizard.vaultNote')}</span>
                                 </div>
                             </fieldset>
@@ -1022,7 +1028,7 @@
                     {@const created = wizardCreatedChannel}
                     <div class="im-done-hero">
                         <span class="im-done-badge" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                            <PrototypeIcon name="check" size={28} />
                         </span>
                         <h3>{t($locale, 'messaging.wizard.doneTitle')}</h3>
                         <p class="muted">{t($locale, settings?.running === false ? 'messaging.wizard.paused' : 'messaging.wizard.doneSubtitle')}</p>
@@ -1108,7 +1114,7 @@
                         <p class="muted">{providerName(editing.kind)} · {providerTransportBadge(editing.kind)} · {editing.connection_id || t($locale, 'messaging.add')}</p>
                     </div>
                 </div>
-                <button type="button" class="im-close-btn" aria-label={t($locale, 'shell.cancel')} disabled={busy} onclick={() => close()}>✕</button>
+                <button type="button" class="im-close-btn" aria-label={t($locale, 'shell.cancel')} disabled={busy} onclick={() => close()}><PrototypeIcon name="close" size={16} /></button>
             </header>
 
             {#if baseline}
@@ -1463,7 +1469,6 @@
     .im-dialog { max-width: 860px; width: min(860px, calc(100vw - 32px)); padding: 0; --im-inset: clamp(14px, 3vw, 24px); border-radius: var(--radius-card, 20px); font-size: 14px; }
     .im-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--hairline); }
     .im-dialog-title { display: flex; align-items: center; gap: 14px; }
-    .im-dialog-title h2 { font-size: 1.2rem; }
     .im-dialog-title p { margin-top: 3px; font-size: 13px; }
     .im-close-btn { width: 34px; height: 34px; padding: 0; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; }
     .im-subtab-bar { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--glass-track-bg, rgba(128, 128, 128, 0.08)); width: fit-content; max-width: 100%; }
@@ -1547,7 +1552,7 @@
     .im-wizard-shell { display: flex; flex-direction: column; min-height: min(540px, 88dvh); max-height: min(calc(100dvh - 34px), 760px); }
     .im-wizard-top { display: grid; gap: 16px; padding: 20px 24px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); }
     .im-wizard-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-    .im-wizard-head-row h2 { font-size: 1.25rem; }
+    .im-wizard-head-row h2 { font-size: var(--text-dialog); }
     .im-wizard-head-row p { margin-top: 4px; font-size: 13.5px; }
     .im-stepper { display: flex; align-items: center; gap: 8px; }
     .im-step-node { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
@@ -1596,7 +1601,7 @@
     .im-format-hint[data-tone='valid'] { color: var(--success, #166E43); }
     .im-format-hint[data-tone='warn'] { color: var(--warning, #94540A); }
     .im-vault-note { display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-radius: 12px; background: var(--wizard-accent-soft); color: var(--content); font-size: 13.5px; }
-    .im-vault-note svg { color: var(--wizard-accent); flex-shrink: 0; }
+    .im-vault-note :global(svg) { color: var(--wizard-accent); }
     .im-weixin-qr-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 14px; padding: 26px 20px; border-radius: 16px; border: 1.5px dashed var(--border); background: var(--surface-subtle); }
     .im-weixin-qr-icon { width: 68px; height: 68px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; background: rgba(7, 193, 96, 0.14); color: #07C160; }
     .im-weixin-qr-icon[data-confirmed='true'] { background: rgba(22, 110, 67, 0.16); color: var(--success, #166E43); }

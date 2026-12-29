@@ -58,8 +58,6 @@
     .launch-fields { display: grid; gap: 12px; min-width: 0; }
     .launch-fields label { font-weight: 550; gap: 6px; }
     .launch-fields input, .launch-fields textarea { min-height: var(--control-hit-size); font-weight: 400; font-family: var(--font-mono, ui-monospace, monospace); }
-    .launch-fields .tabs { --tab-radius: 9px; max-width: 100%; border-radius: 12px; }
-    .launch-fields .tabs button { min-height: 30px; border-radius: 9px; }
     @media (pointer: coarse), (max-width: 760px) {
         .launch-fields .tabs button { min-height: 44px; }
     }

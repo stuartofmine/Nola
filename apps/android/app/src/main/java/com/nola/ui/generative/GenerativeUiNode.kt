@@ -119,7 +119,7 @@ internal fun GenerativeUiNode(
                     }
                 }
                 DisposableEffect(id) { onDispose { composition(id, false) } }
-                OutlinedTextField(
+                NolaTextField(
                     value = text, enabled = editable, label = label.takeIf { it.isNotEmpty() }?.let { { Text(it) } },
                     placeholder = node.text("placeholder").takeIf { it.isNotEmpty() }?.let { { Text(it) } },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), singleLine = variant != "longText",
@@ -130,7 +130,7 @@ internal fun GenerativeUiNode(
             }
             "CheckBox" -> {
                 val checked = (current as? JsonPrimitive)?.booleanOrNull ?: false
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).toggleable(checked, editable, Role.Checkbox) { edit(id, "value", JsonPrimitive(it)) }, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(NolaRadius.sm)).toggleable(checked, editable, Role.Checkbox) { edit(id, "value", JsonPrimitive(it)) }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked, null, enabled = editable, colors = nolaCheckboxColors()); Text(label, Modifier.padding(12.dp))
                 }
             }

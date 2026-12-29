@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.*
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -15,12 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
+import com.nola.data.local.OnCoreChange
 import com.nola.data.local.ReadableExpertTemplateCatalog
 import com.nola.data.local.ToolsetDef
 import com.nola.data.remote.dto.ExecutionBackendModelDto
@@ -50,21 +46,8 @@ import com.nola.data.repository.PersistentAgent
 import com.nola.data.repository.conversationModelIdentity
 import com.nola.data.repository.expertRoleText
 import com.nola.domain.model.ModelInfo
-import com.nola.ui.components.BuiltinToolNames
-import com.nola.ui.components.NolaAccentPicker
-import com.nola.ui.components.NolaActionButton
-import com.nola.ui.components.NolaBadge
-import com.nola.ui.components.NolaChoiceFilterChip
-import com.nola.ui.components.NolaConfirmDialog
-import com.nola.ui.components.NolaDropdownBar
-import com.nola.ui.components.NolaEmptyState
-import com.nola.ui.components.NolaListSearch
-import com.nola.ui.components.NolaSwitch
-import com.nola.ui.components.NolaTopAppBar
-import com.nola.ui.components.nolaFlatButtonElevation
-import com.nola.ui.components.nolaPrimaryButtonBorder
-import com.nola.ui.components.nolaPrimaryButtonColors
 import com.nola.ui.screen.intelligence.localizedTitle
+import com.nola.ui.theme.NolaIcons
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -148,11 +131,8 @@ internal fun ExpertManagementPanel(
     val executors = editorScope?.executors.orEmpty().filter { supportsExecutors && it.id != "nola" }
     val executorKind = executor?.get("backend")?.jsonPrimitive?.contentOrNull
     val backend = executors.firstOrNull { expertExecutorBinding(it.id)["backend"]?.jsonPrimitive?.content == executorKind }
-    var executorMenu by remember { mutableStateOf(false) }
-    var executorModelMenu by remember { mutableStateOf(false) }
     var inheritModel by rememberSaveable { mutableStateOf(true) }
     var modelID by rememberSaveable { mutableStateOf<String?>(null) }
-    var modelMenu by remember { mutableStateOf(false) }
     var modelSelectionTouched by rememberSaveable { mutableStateOf(false) }
     var resetModelParameters by rememberSaveable { mutableStateOf<String?>(null) }
     var originalModelSelection by rememberSaveable { mutableStateOf<String?>(null) }
@@ -167,12 +147,10 @@ internal fun ExpertManagementPanel(
     val selectedTemplateUnreadableMessage = stringResource(R.string.expert_editor_selected_template_unreadable)
     val language = LocalConfiguration.current.locales[0].toLanguageTag()
     var effort by rememberSaveable { mutableStateOf("automatic") }
-    var effortMenu by remember { mutableStateOf(false) }
     var declaredEfforts by remember { mutableStateOf<List<String>>(emptyList()) }
     var templateID by rememberSaveable { mutableStateOf<String?>(null) }
     var originalTemplateSelection by rememberSaveable { mutableStateOf<String?>(null) }
     var templateSelectionTouched by rememberSaveable { mutableStateOf(false) }
-    var templateMenu by remember { mutableStateOf(false) }
     var colorID by rememberSaveable { mutableStateOf<String?>(null) }
     var draftColorKey by rememberSaveable { mutableStateOf(ExpertBubbleColor.Blue.key) }
     var systemPrompt by rememberSaveable { mutableStateOf("") }
@@ -220,7 +198,7 @@ internal fun ExpertManagementPanel(
         originalModelSelection = agent.defaults["modelSelectionID"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
         inheritModel = originalModelSelection == null
         modelID = models.firstOrNull { conversationModelIdentity(it) == originalModelSelection }?.let { "${it.source}:${it.selectionId}" }
-        modelSelectionTouched = false; modelMenu = false
+        modelSelectionTouched = false
         originalTemplateSelection = agent.defaults["selectedPromptTemplateID"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content
         effort = agent.defaults["expertReasoningEffort"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content ?: "automatic"
         val loadedPrompt = agent.defaults["systemPrompt"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -232,7 +210,7 @@ internal fun ExpertManagementPanel(
         subagentCallable = loadedSubagent; originalSubagentCallable = loadedSubagent
         draftColorKey = context.getSharedPreferences("nola.expert-presentation", Context.MODE_PRIVATE)
             .getString("agent.${agent.id}.bubble-color", null) ?: ExpertBubbleColor.Blue.key
-        templateID = originalTemplateSelection; templateSelectionTouched = false; templateMenu = false; editing = true
+        templateID = originalTemplateSelection; templateSelectionTouched = false; editing = true
         baselineSnapshot = editorSnapshot()
     }
     fun perform(action: suspend () -> Unit) {
@@ -254,6 +232,15 @@ internal fun ExpertManagementPanel(
         catch (c: CancellationException) { throw c } catch (_: Exception) { templateCatalogFailed = true }
     }
     LaunchedEffect(state.conversationId, state.executionHostBinding) { perform { loadCatalog() } }
+    // The list follows Core. An open editor saves against the row it was opened from,
+    // so the list waits until it closes; otherwise a save could replace a newer edit unseen.
+    var changesSeen by remember { mutableStateOf(0) }
+    OnCoreChange("agents") { changesSeen++ }
+    LaunchedEffect(changesSeen, editing) {
+        if (changesSeen == 0 || editing || busy || editorScope?.remote != false) return@LaunchedEffect
+        try { directory = dataSource.directory(state.conversationId, editorScope?.storeEpoch) }
+        catch (c: CancellationException) { throw c } catch (f: Exception) { error = f.localizedMessage }
+    }
     fun back() {
         if (editing) {
             finishTextEntry()
@@ -274,9 +261,9 @@ internal fun ExpertManagementPanel(
         name = role?.let { expertRoleText(it.name, language) }.orEmpty()
         description = role?.let { expertRoleText(it.description, language) }.orEmpty()
         effort = "automatic"; inheritModel = true; modelID = null; originalModelSelection = null
-        resetModelParameters = null; modelSelectionTouched = false; modelMenu = false
+        resetModelParameters = null; modelSelectionTouched = false
         templateID = role?.id; originalTemplateSelection = null; templateSelectionTouched = role != null
-        templateMenu = false; draftColorKey = suggestedColor.key
+        draftColorKey = suggestedColor.key
         systemPrompt = role?.prompt.orEmpty(); originalSystemPrompt = ""; selectedSets = emptyList()
         selectedTools = role?.toolPack?.tools.orEmpty(); originalSelectedTools = emptyList()
         subagentCallable = true; originalSubagentCallable = true; editorOwnerKey = sourceKey; editing = true
@@ -291,7 +278,7 @@ internal fun ExpertManagementPanel(
         ) {
             if (!editing) {
                 IconButton({ beginCreate() }, Modifier.testTag("expert.create"), enabled = !busy && catalogReady && directory != null) {
-                    Icon(Icons.Filled.Add, stringResource(R.string.room_create_agent))
+                    Icon(NolaIcons.Plus, stringResource(R.string.room_create_agent))
                 }
             }
         }
@@ -313,16 +300,16 @@ internal fun ExpertManagementPanel(
                     roles.firstOrNull { it.id == id }?.let { expertRoleText(it.name, language) } ?: templateCatalog?.templates?.firstOrNull { it.id == id }?.name
                 }
                 if (editorOwnerKey != null && editorOwnerKey != sourceKey) Text(stringResource(R.string.expert_editor_source_changed), color = MaterialTheme.colorScheme.error)
-                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+                Surface(shape = RoundedCornerShape(NolaRadius.panel), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(draftColor.background(darkAppearance))
-                                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)).padding(12.dp),
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.md)).background(draftColor.background(darkAppearance))
+                                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.md)).padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Box(
-                                Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
-                                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                                Modifier.size(44.dp).clip(RoundedCornerShape(NolaRadius.md)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.md)),
                                 contentAlignment = Alignment.Center,
                             ) { Text(previewTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "E", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface) }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -340,52 +327,51 @@ internal fun ExpertManagementPanel(
                         ) { draftColorKey = it }
                     }
                 }
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("expert.editor.name"), enabled = !busy,
-                    label = { Text(stringResource(R.string.room_agent_name)) }, shape = RoundedCornerShape(12.dp))
-                OutlinedTextField(description, { description = it }, Modifier.fillMaxWidth().testTag("expert.editor.description"), enabled = !busy,
-                    label = { Text(stringResource(R.string.room_agent_description)) }, shape = RoundedCornerShape(12.dp), minLines = 2, maxLines = 4)
-                if (executors.isNotEmpty() || executor != null) {
-                    ExpertDropdownField(
-                        value = backend?.displayName ?: executorKind ?: "Nola", label = stringResource(R.string.chat_execution_unit),
-                        expanded = executorMenu, enabled = !busy, tag = "expert.editor.executor",
-                        onOpen = { finishTextEntry(); executorMenu = true }, onDismiss = { executorMenu = false },
-                    ) {
-                        DropdownMenuItem({ Text("Nola") }, { executorJSON = null; executorMenu = false })
-                        executors.forEach { opt ->
-                            DropdownMenuItem({ Text(opt.displayName) }, enabled = opt.availability == "available", onClick = {
-                                if (backend?.id != opt.id) executorJSON = expertExecutorBinding(opt.id).toString(); executorMenu = false
-                            })
-                        }
+                NolaTextField(name, { name = it }, Modifier.fillMaxWidth().testTag("expert.editor.name"), enabled = !busy,
+                    label = { Text(stringResource(R.string.room_agent_name)) },)
+                NolaTextField(description, { description = it }, Modifier.fillMaxWidth().testTag("expert.editor.description"), enabled = !busy,
+                    label = { Text(stringResource(R.string.room_agent_description)) }, minLines = 2, maxLines = 4)
+                NolaGroup {
+                    if (executors.isNotEmpty() || executor != null) {
+                        NolaChoiceRow(
+                            stringResource(R.string.chat_execution_unit), backend?.id ?: executorKind, listOf<Pair<String?, String>>(null to "Nola") + executors.map { it.id to it.displayName },
+                            { id -> executorJSON = id?.let { expertExecutorBinding(it).toString() } }, Modifier.testTag("expert.editor.executor"), enabled = !busy,
+                            placeholder = executorKind.orEmpty(), onOpen = ::finishTextEntry,
+                            optionEnabled = { id -> id == null || executors.any { it.id == id && it.availability == "available" } },
+                        )
+                        NolaGroupDivider()
+                    }
+                    if (executor != null) {
+                        val model = executor["model"]?.jsonPrimitive?.contentOrNull; val provider = executor["model_provider"]?.jsonPrimitive?.contentOrNull
+                        fun label(opt: ExecutionBackendModelDto) = listOfNotNull(opt.displayName, opt.providerId?.takeIf { backend?.id == "codex" }).joinToString(" · ")
+                        fun key(opt: ExecutionBackendModelDto) = "${opt.providerId.takeIf { backend?.id == "codex" }.orEmpty()}/${opt.id}"
+                        // A model this computer no longer lists keeps its name instead of reading as the default.
+                        NolaChoiceRow(
+                            stringResource(R.string.room_agent_model), if (model == null) "" else "${provider.takeIf { backend?.id == "codex" }.orEmpty()}/$model",
+                            listOf("" to stringResource(R.string.chat_use_model_default)) + backend?.models.orEmpty().map { key(it) to label(it) },
+                            { chosen -> backend?.let { host -> executorJSON = expertExecutorBinding(host.id, host.models.firstOrNull { key(it) == chosen }).toString() } },
+                            Modifier.testTag("expert.editor.executor.model"), enabled = !busy && backend?.availability == "available",
+                            placeholder = listOfNotNull(model, provider).joinToString(" · "), onOpen = ::finishTextEntry,
+                        )
+                    } else {
+                        val inherited = "" // Never a real choice: profile ids carry their source.
+                        NolaChoiceRow(
+                            stringResource(R.string.room_agent_model), if (inheritModel) inherited else modelID,
+                            listOf<Pair<String?, String>>(inherited to stringResource(R.string.expert_follow_app_default_model)) + models.map { "${it.source}:${it.selectionId}" to it.name },
+                            { id -> inheritModel = id == inherited; if (id != inherited) modelID = id; modelSelectionTouched = true },
+                            Modifier.testTag("expert.editor.model"), enabled = !busy, onOpen = ::finishTextEntry,
+                            placeholder = originalModelSelection?.let { stringResource(R.string.expert_model_unavailable, it) } ?: stringResource(R.string.chat_no_model_selected),
+                        )
+                        NolaGroupDivider()
+                        NolaChoiceRow(
+                            stringResource(R.string.models_reasoning_effort), effort, (listOf("automatic") + declaredEfforts).distinct().map { it to reasoningEffortLabel(it) },
+                            { effort = it }, Modifier.testTag("expert.editor.effort"), enabled = !busy, optionTag = { "expert.effort.$it" },
+                            placeholder = reasoningEffortLabel(effort), onOpen = ::finishTextEntry,
+                        )
                     }
                 }
-                if (executor != null) {
-                    val model = executor["model"]?.jsonPrimitive?.contentOrNull; val provider = executor["model_provider"]?.jsonPrimitive?.contentOrNull
-                    val selection = backend?.models?.firstOrNull { it.id == model && (backend.id != "codex" || it.providerId == provider) }
-                    fun label(opt: ExecutionBackendModelDto) = listOfNotNull(opt.displayName, opt.providerId?.takeIf { backend?.id == "codex" }).joinToString(" · ")
-                    ExpertDropdownField(
-                        value = stringResource(R.string.room_agent_model, selection?.let(::label) ?: listOfNotNull(model, provider).joinToString(" · ").ifEmpty { stringResource(R.string.chat_use_model_default) }),
-                        expanded = executorModelMenu, enabled = !busy && backend?.availability == "available", tag = "expert.editor.executor.model",
-                        onOpen = { finishTextEntry(); executorModelMenu = true }, onDismiss = { executorModelMenu = false },
-                    ) {
-                        if (backend != null) {
-                            DropdownMenuItem({ Text(stringResource(R.string.chat_use_model_default)) }, { executorJSON = expertExecutorBinding(backend.id).toString(); executorModelMenu = false })
-                            backend.models.forEach { opt -> DropdownMenuItem({ Text(label(opt)) }, { executorJSON = expertExecutorBinding(backend.id, opt).toString(); executorModelMenu = false }) }
-                        }
-                    }
-                }
-                if (executor == null) {
-                    val modelValue = if (inheritModel) stringResource(R.string.expert_follow_app_default_model)
-                        else selectedModel?.name ?: originalModelSelection?.let { stringResource(R.string.expert_model_unavailable, it) } ?: stringResource(R.string.chat_no_model_selected)
-                    ExpertDropdownField(
-                        value = stringResource(R.string.room_agent_model, modelValue), expanded = modelMenu, enabled = !busy, tag = "expert.editor.model",
-                        onOpen = { finishTextEntry(); modelMenu = true }, onDismiss = { modelMenu = false },
-                    ) {
-                        DropdownMenuItem({ Text(stringResource(R.string.expert_follow_app_default_model)) }, { inheritModel = true; modelSelectionTouched = true; modelMenu = false })
-                        models.forEach { m ->
-                            DropdownMenuItem({ Text(m.name) }, { inheritModel = false; modelID = "${m.source}:${m.selectionId}"; modelSelectionTouched = true; modelMenu = false })
-                        }
-                    }
-                }
+                if (executor == null && effort != "automatic" && effort !in declaredEfforts) Text(stringResource(R.string.expert_effort_unavailable),
+                    Modifier.padding(horizontal = NolaSpacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 val parameterKey = effectiveModel?.let(::conversationModelIdentity)
                 val savedOverrides = directory?.agents?.singleOrNull { it.id == editingID }?.defaults?.get("modelOverrides") as? JsonObject
                 if (executor == null && parameterKey != null && (savedOverrides?.get(parameterKey) as? JsonObject)?.isNotEmpty() == true) {
@@ -393,46 +379,25 @@ internal fun ExpertManagementPanel(
                         Text(stringResource(R.string.chat_use_model_default))
                     }
                 }
-                if (roles.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        items(roles, key = { it.id }, contentType = { "role_chip" }) { role ->
-                            NolaChoiceFilterChip(templateID == role.id, {
-                                finishTextEntry(); templateID = role.id; templateSelectionTouched = true
+                // Choosing a role fills in its prompt and tools, and the name while that is still empty.
+                NolaGroup {
+                    val roleIds = roles.mapTo(mutableSetOf()) { it.id }
+                    NolaChoiceRow(
+                        stringResource(R.string.expert_template_label), templateID,
+                        listOf<Pair<String?, String>>(null to stringResource(R.string.expert_template_default)) + roles.map { it.id to expertRoleText(it.name, language) } +
+                            templateCatalog?.templates.orEmpty().filter { it.id !in roleIds && (!it.builtin || it.id == templateID) }.map { it.id to it.name },
+                        { id ->
+                            templateID = id; templateSelectionTouched = true
+                            roles.firstOrNull { it.id == id }?.let { role ->
                                 if (name.isBlank()) name = expertRoleText(role.name, language)
                                 if (description.isBlank()) description = expertRoleText(role.description, language)
                                 systemPrompt = role.prompt; selectedTools = role.toolPack.tools
-                            }, { Text(expertRoleText(role.name, language), maxLines = 1) }, enabled = !busy)
-                        }
-                    }
-                }
-                val selectedName = templateID?.let { id -> roles.firstOrNull { it.id == id }?.let { expertRoleText(it.name, language) } ?: templateCatalog?.templates?.firstOrNull { it.id == id }?.name }
-                val templateValue = if (templateID == null) stringResource(R.string.expert_template_default) else selectedName ?: stringResource(R.string.expert_template_unavailable, templateID!!)
-                ExpertDropdownField(
-                    value = stringResource(R.string.expert_template_label, templateValue), expanded = templateMenu, enabled = !busy, tag = "expert.editor.template",
-                    onOpen = { finishTextEntry(); templateMenu = true }, onDismiss = { templateMenu = false },
-                ) {
-                    DropdownMenuItem({ Text(stringResource(R.string.expert_template_default)) }, { templateID = null; templateSelectionTouched = true; templateMenu = false })
-                    roles.forEach { role ->
-                        DropdownMenuItem({ Text(expertRoleText(role.name, language)) }, {
-                            templateID = role.id; templateSelectionTouched = true; templateMenu = false; systemPrompt = role.prompt; selectedTools = role.toolPack.tools
-                        }, modifier = Modifier.testTag("expert.template.${role.id}"))
-                    }
-                    templateCatalog?.templates?.filter { item -> roles.none { it.id == item.id } }?.forEach { t ->
-                        DropdownMenuItem({ Text(t.name) }, { templateID = t.id; templateSelectionTouched = true; templateMenu = false }, modifier = Modifier.testTag("expert.template.${t.id}"))
-                    }
-                    if (templateCatalogFailed) DropdownMenuItem({ Text(stringResource(R.string.expert_template_catalog_unavailable)) }, {}, enabled = false)
-                }
-                if (executor == null) {
-                    ExpertDropdownField(
-                        value = reasoningEffortLabel(effort), label = stringResource(R.string.models_reasoning_effort),
-                        expanded = effortMenu, enabled = !busy, tag = "expert.editor.effort",
-                        onOpen = { finishTextEntry(); effortMenu = true }, onDismiss = { effortMenu = false },
-                    ) {
-                        (listOf("automatic") + declaredEfforts).distinct().forEach { v ->
-                            DropdownMenuItem({ Text(reasoningEffortLabel(v)) }, { effort = v; effortMenu = false }, modifier = Modifier.testTag("expert.effort.$v"))
-                        }
-                    }
-                    if (effort != "automatic" && effort !in declaredEfforts) Text(stringResource(R.string.expert_effort_unavailable), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        },
+                        Modifier.testTag("expert.editor.template"), enabled = !busy, optionTag = { "expert.template.$it" }, onOpen = ::finishTextEntry,
+                        placeholder = templateID?.let { stringResource(R.string.expert_template_unavailable, it) }.orEmpty(),
+                        detail = if (templateCatalogFailed) stringResource(R.string.expert_template_catalog_unavailable) else null,
+                    )
                 }
                 val activeRoleTemplate = roles.firstOrNull { it.id == templateID }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -442,64 +407,55 @@ internal fun ExpertManagementPanel(
                             TextButton({ systemPrompt = activeRoleTemplate.prompt }, enabled = !busy) { Text(stringResource(R.string.common_refresh)) }
                         }
                     }
-                    OutlinedTextField(systemPrompt, { systemPrompt = it }, Modifier.fillMaxWidth().testTag("expert.editor.prompt"), enabled = !busy,
-                        minLines = 3, maxLines = 7, shape = RoundedCornerShape(12.dp), placeholder = { Text(stringResource(R.string.expert_role_prompt)) })
+                    NolaTextField(systemPrompt, { systemPrompt = it }, Modifier.fillMaxWidth().testTag("expert.editor.prompt"), enabled = !busy,
+                        minLines = 3, maxLines = 7, placeholder = { Text(stringResource(R.string.expert_role_prompt)) })
                 }
                 if (editorScope?.remote == false && (availableSets.isNotEmpty() || selectedSets.isNotEmpty())) {
-                    Text(stringResource(R.string.toolset_ui_sets), style = MaterialTheme.typography.titleSmall)
-                    (availableSets.map { it.id } + selectedSets).distinct().forEach { id ->
-                        val item = availableSets.find { it.id == id }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(id in selectedSets, { on -> selectedSets = if (on) selectedSets + id else selectedSets - id }, enabled = !busy)
-                            Text((item?.localizedTitle() ?: "${stringResource(R.string.toolset_ui_unavailable)} · $id") +
-                                if (item?.readOnlyOnly == true) " · ${stringResource(R.string.custom_tools_badge_read_only)}" else "")
+                    NolaGroup(stringResource(R.string.toolset_ui_sets)) {
+                        (availableSets.map { it.id } + selectedSets).distinct().forEachIndexed { index, id ->
+                            val item = availableSets.find { it.id == id }
+                            if (index > 0) NolaGroupDivider()
+                            NolaToggleRow(
+                                item?.localizedTitle() ?: stringResource(R.string.toolset_ui_unavailable), id in selectedSets,
+                                { on -> finishTextEntry(); selectedSets = if (on) selectedSets + id else selectedSets - id }, enabled = !busy,
+                                detail = if (item == null) id else if (item.readOnlyOnly) stringResource(R.string.custom_tools_badge_read_only) else null,
+                            )
                         }
                     }
                     Text(
                         stringResource(if (selectedSets.isNotEmpty()) R.string.toolset_ui_strict else R.string.toolset_ui_inherit),
-                        style = MaterialTheme.typography.bodySmall,
+                        Modifier.padding(horizontal = NolaSpacing.xs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 var showTools by rememberSaveable(editingID) { mutableStateOf(false) }
-                TextButton({ showTools = !showTools }) { Text("${stringResource(R.string.toolset_ui_advanced)} · ${stringResource(R.string.expert_role_tools)} (${selectedTools.size})") }
-                if (showTools) {
-                    val toolLocale = LocalConfiguration.current.locales[0]
-                    val availableToolIds = remember(activeRoleTemplate, selectedTools) { (ANDROID_EXPERT_STANDARD_TOOLS + activeRoleTemplate?.toolPack?.tools.orEmpty() + selectedTools).distinct() }
-                    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(if (selectedTools.isEmpty()) stringResource(R.string.expert_role_tools) else "${stringResource(R.string.expert_role_tools)} (${selectedTools.size})",
-                                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                if (selectedTools.isNotEmpty()) TextButton({ selectedTools = emptyList() }, enabled = !busy) { Text(stringResource(R.string.expert_template_default)) }
+                NolaGroup {
+                    NolaToggleRow(
+                        stringResource(R.string.expert_subagent_callable_title), subagentCallable, { subagentCallable = it },
+                        Modifier.testTag("expert.editor.subagent"), detail = stringResource(R.string.expert_role_next_introduction), enabled = !busy,
+                    )
+                    NolaGroupDivider()
+                    NolaValueRow(stringResource(R.string.expert_role_tools), selectedTools.size.toString(), { finishTextEntry(); showTools = !showTools }, Modifier.testTag("expert.editor.tools"))
+                    if (showTools) {
+                        val toolLocale = LocalConfiguration.current.locales[0]
+                        val availableToolIds = remember(activeRoleTemplate, selectedTools) { (ANDROID_EXPERT_STANDARD_TOOLS + activeRoleTemplate?.toolPack?.tools.orEmpty() + selectedTools).distinct() }
+                        FlowRow(Modifier.padding(start = NolaSpacing.lg, end = NolaSpacing.lg, bottom = NolaSpacing.md), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            availableToolIds.forEach { toolId ->
+                                val checked = toolId in selectedTools
+                                NolaChoiceFilterChip(
+                                    checked, { finishTextEntry(); selectedTools = if (checked) selectedTools - toolId else selectedTools + toolId },
+                                    { Text(BuiltinToolNames.label(toolId, null, toolLocale) ?: toolId, maxLines = 1) },
+                                    Modifier.testTag("expert.editor.tool.$toolId"), enabled = !busy,
+                                )
                             }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                items(availableToolIds, key = { it }, contentType = { "tool_chip" }) { toolId ->
-                                    val checked = toolId in selectedTools
-                                    NolaChoiceFilterChip(
-                                        checked, { finishTextEntry(); selectedTools = if (checked) selectedTools - toolId else selectedTools + toolId },
-                                        { Text(BuiltinToolNames.label(toolId, null, toolLocale) ?: toolId, maxLines = 1) },
-                                        Modifier.testTag("expert.editor.tool.$toolId"), enabled = !busy,
-                                        leadingIcon = if (checked) ({ Icon(Icons.Filled.Check, null, Modifier.size(15.dp)) }) else null,
-                                    )
-                                }
-                            }
+                            if (selectedTools.isNotEmpty()) TextButton({ selectedTools = emptyList() }, enabled = !busy) { Text(stringResource(R.string.expert_template_default)) }
                         }
-                    }
-                }
-                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(stringResource(R.string.expert_subagent_callable_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(stringResource(R.string.expert_role_next_introduction), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        NolaSwitch(subagentCallable, { subagentCallable = it }, Modifier.testTag("expert.editor.subagent"), enabled = !busy)
                     }
                 }
             } else {
                 val agents = directory?.agents.orEmpty()
                 val needle = searchQuery.trim()
                 val filteredAgents = remember(agents, needle) {
-                    if (needle.isEmpty()) agents else agents.filter { it.name.contains(needle, true) || it.description.contains(needle, true) }
+                    if (needle.isEmpty()) agents else agents.filter { it.matches(needle, language) }
                 }
                 val filteredRoles = remember(roles, needle, language) {
                     if (needle.isEmpty()) roles else roles.filter { expertRoleText(it.name, language).contains(needle, true) || expertRoleText(it.description, language).contains(needle, true) }
@@ -518,17 +474,17 @@ internal fun ExpertManagementPanel(
                             val tint = ExpertBubbleColor.entries[idx % ExpertBubbleColor.entries.size]
                             val roleTitle = expertRoleText(role.name, language)
                             Surface(
-                                shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(NolaRadius.panel), color = MaterialTheme.colorScheme.surface,
                                 modifier = Modifier.width(224.dp).clickable(enabled = !busy) { beginCreate(role, tint) }.testTag("expert.starter.${role.id}"),
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(tint.background(darkAppearance))
-                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                                        Box(Modifier.size(28.dp).clip(RoundedCornerShape(NolaRadius.sm)).background(tint.background(darkAppearance))
+                                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.sm)), contentAlignment = Alignment.Center) {
                                             Text(roleTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "R", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                         }
                                         Text(roleTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        Icon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                        Icon(NolaIcons.Plus, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                                     }
                                     Text(expertRoleText(role.description, language), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
@@ -538,41 +494,41 @@ internal fun ExpertManagementPanel(
                 }
                 when {
                     directory != null && filteredAgents.isEmpty() && !busy && needle.isNotEmpty() && agents.isNotEmpty() ->
-                        NolaEmptyState(Icons.Filled.Search, stringResource(R.string.chat_no_matching_experts))
+                        NolaEmptyState(NolaIcons.Search, stringResource(R.string.chat_no_matching_experts))
                     directory != null && filteredAgents.isEmpty() && !busy -> NolaEmptyState(
-                        Icons.Filled.Person, stringResource(R.string.expert_empty_title), stringResource(R.string.expert_empty_message),
+                        NolaIcons.Person, stringResource(R.string.expert_empty_title), stringResource(R.string.expert_empty_message),
                         action = if (catalogReady) ({
-                            Button({ beginCreate() }, shape = CircleShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
+                            Button({ beginCreate() }, shape = NolaDialogTokens.buttonShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
                                 elevation = nolaFlatButtonElevation(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp), modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text(stringResource(R.string.room_create_agent))
                             }
                         }) else null,
                     )
                     else -> LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = (if (isFullScreen) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp)).fillMaxWidth().testTag("expert.directory.list"),
                     ) {
-                        items(filteredAgents, key = PersistentAgent::id, contentType = { "expert_row" }) { agent ->
+                        itemsIndexed(filteredAgents, key = { _, agent -> agent.id }, contentType = { _, _ -> "expert_row" }) { position, agent ->
                             val bubbleColor = rememberExpertBubbleColor(agent.id)
                             val roleId = agent.defaults["selectedPromptTemplateID"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
                             val roleLabel = roleId?.let { id -> roles.firstOrNull { it.id == id }?.let { expertRoleText(it.name, language) } ?: templateCatalog?.templates?.firstOrNull { it.id == id }?.name }
-                            Surface(color = Color.Transparent, modifier = Modifier.fillMaxWidth().testTag("expert.row.${agent.id}").clickable(enabled = !busy && catalogReady) { editAgent(agent) }) {
-                                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(bubbleColor.background(darkAppearance))
-                                        .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                                        Text(agent.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            Column(Modifier.nolaGroupItem(position == 0, position == filteredAgents.lastIndex).testTag("expert.row.${agent.id}").clickable(enabled = !busy && catalogReady) { editAgent(agent) }) {
+                                if (position > 0) NolaGroupDivider(inset = 68.dp)
+                                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(NolaRadius.md)).background(bubbleColor.background(darkAppearance))
+                                        .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(NolaRadius.md)), contentAlignment = Alignment.Center) {
+                                        Text(agent.shownName(language).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "E", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(agent.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(agent.shownName(language), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (agent.availability == "archived") NolaBadge(stringResource(R.string.expert_archived), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         if (!roleLabel.isNullOrBlank()) NolaBadge(roleLabel, tint = MaterialTheme.colorScheme.primary)
-                                        if (agent.description.isNotBlank()) Text(agent.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        if (agent.description.isNotBlank()) Text(agent.shownDescription(language), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     Box {
                                         IconButton({ actionsID = agent.id }, Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).testTag("expert.actions.${agent.id}"), enabled = !busy) {
-                                            Icon(Icons.Filled.MoreVert, stringResource(R.string.expert_actions, agent.name))
+                                            Icon(NolaIcons.More, stringResource(R.string.expert_actions, agent.shownName(language)))
                                         }
                                         DropdownMenu(actionsID == agent.id, { actionsID = null }) {
                                             DropdownMenuItem({ Text(stringResource(R.string.expert_color_action)) }, { actionsID = null; colorID = agent.id }, enabled = !busy)
@@ -605,7 +561,7 @@ internal fun ExpertManagementPanel(
         }
         if (editing) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton({ back() }, Modifier.heightIn(min = 48.dp).testTag("expert.editor.cancel"), enabled = !busy, shape = RoundedCornerShape(12.dp)) {
+                OutlinedButton({ back() }, Modifier.heightIn(min = 48.dp).testTag("expert.editor.cancel"), enabled = !busy, shape = RoundedCornerShape(NolaRadius.md)) {
                     Text(stringResource(R.string.common_cancel))
                 }
                 val saveEnabled = !busy && catalogReady && name.isNotBlank() && directory != null &&
@@ -663,16 +619,5 @@ internal fun ExpertManagementPanel(
                 ) { Text(stringResource(R.string.common_save)) }
             }
         }
-    }
-}
-
-@Composable
-private fun ExpertDropdownField(
-    value: String, expanded: Boolean, enabled: Boolean, tag: String,
-    label: String? = null, onOpen: () -> Unit, onDismiss: () -> Unit, menuContent: @Composable ColumnScope.() -> Unit,
-) {
-    Box(Modifier.fillMaxWidth()) {
-        NolaDropdownBar(value, expanded, onOpen, Modifier.testTag(tag), label, enabled)
-        DropdownMenu(expanded, onDismissRequest = onDismiss, content = menuContent)
     }
 }

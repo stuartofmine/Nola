@@ -108,12 +108,12 @@
         --btn-ghost-pressed-fill: rgba(99, 102, 241, 0.22);
         --btn-ghost-fg: #E2E8F0;
         --btn-ghost-disabled-fg: rgba(226, 232, 240, 0.42);
-        --btn-choice-fill: #151D30;
-        --btn-choice-selected-fill: #2563EB;
-        --btn-choice-border: rgba(148, 179, 255, 0.18);
-        --btn-choice-selected-border: rgba(96, 165, 250, 0.65);
-        --btn-choice-fg: #CBD5E1;
-        --btn-choice-selected-fg: #FFFFFF;
+        --btn-choice-fill: #26262A;
+        --btn-choice-selected-fill: #F5F5F7;
+        --btn-choice-border: rgba(255, 255, 255, 0.11);
+        --btn-choice-selected-border: #F5F5F7;
+        --btn-choice-fg: #F5F5F7;
+        --btn-choice-selected-fg: #000000;
     }
 }
 
@@ -159,10 +159,10 @@
     --btn-ghost-pressed-fill: rgba(99, 102, 241, 0.22);
     --btn-ghost-fg: #E2E8F0;
     --btn-ghost-disabled-fg: rgba(226, 232, 240, 0.42);
-    --btn-choice-fill: #151D30;
-    --btn-choice-selected-fill: #2563EB;
-    --btn-choice-border: rgba(148, 179, 255, 0.18);
-    --btn-choice-selected-border: rgba(96, 165, 250, 0.65);
-    --btn-choice-fg: #CBD5E1;
-    --btn-choice-selected-fg: #FFFFFF;
+    --btn-choice-fill: #26262A;
+    --btn-choice-selected-fill: #F5F5F7;
+    --btn-choice-border: rgba(255, 255, 255, 0.11);
+    --btn-choice-selected-border: #F5F5F7;
+    --btn-choice-fg: #F5F5F7;
+    --btn-choice-selected-fg: #000000;
 }

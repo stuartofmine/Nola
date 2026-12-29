@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_permission_state_saving">権限を変更中…</string>
-    <string name="chat_permission_state_saved">権限を保存しました</string>
     <string name="chat_permission_state_pending">保存済み・実行中のタスクの反映待ち</string>
     <string name="chat_permission_state_checking">タスクの権限を確認しています…</string>
-    <string name="chat_permission_state_active">実行中のタスクに適用済み</string>
     <string name="chat_permission_state_failed">権限を確認できません。送信前に再試行するか、選び直してください。</string>
     <string name="chat_context_estimated_request">次のリクエストの推定</string>
     <string name="chat_context_measured_request">リクエストの実測コンテキスト</string>

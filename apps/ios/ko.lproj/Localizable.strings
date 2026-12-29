@@ -2828,12 +2828,6 @@
 "chat.action.automationCount" = "자동화 %d개";
 "chat.action.toolCount" = "찾은 도구 %d개";
 "chat.action.activatedCount" = "활성화 %d개";
-"skills.builtin.code-review" = "코드의 보안, 정확성, 유지 관리 용이성을 검토합니다.";
-"skills.builtin.debugging" = "최소 예제로 버그를 재현하고 근본 원인을 찾아 수정합니다.";
-"skills.builtin.tdd" = "테스트 주도 개발 방식으로 실패하는 테스트 작성, 통과, 리팩터링을 반복합니다.";
-"skills.builtin.deep-research" = "여러 출처를 조사하고 결과를 종합해 인용을 검증합니다.";
-"skills.builtin.writing-polish" = "문서와 메시지를 명확하고 간결하게 다듬고 어조를 조정합니다.";
-"skills.builtin.meeting-summary" = "메모와 논의에서 결정 사항, 담당자, 할 일을 정리합니다.";
 
 "chat.execution.stage.skill.active" = "스킬 불러오는 중…";
 "chat.execution.stage.skill.group" = "스킬";
@@ -3037,7 +3031,6 @@
 "scheduled.timeline.noUpcomingRun" = "자동화를 열어 활성화 여부와 실행 일정이 설정되어 있는지 확인하세요.";
 "personal.capabilities.plugins.computer" = "채팅에서 컴퓨터의 플러그인 사용";
 "personal.capabilities.mcp.empty" = "아직 추가한 MCP 서버가 없어요";
-"skills.builtin.nola-plugin-builder" = "Nola 플러그인 패키지를 만들고 구성, 업데이트, 검증합니다.";
 "sources.file.missing" = "‘%@’을(를) 찾을 수 없습니다. 파일이나 폴더를 다시 선택하세요.";
 "sources.folder.unreadable" = "‘%@’을(를) 읽을 수 없습니다. 폴더를 다시 선택하세요.";
 "sources.editor.name_hint" = "예: 주간 보고서";

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +39,7 @@ internal fun expertInitials(name: String): String = name.trim().split(Regex("\\s
 /** Decorative initials; the adjacent full name supplies the accessible identity. */
 @Composable
 internal fun ExpertReplyAvatar(name: String) {
-    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainer,
+    Surface(shape = RoundedCornerShape(NolaRadius.control), color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.size(30.dp).clearAndSetSemantics { }) {
         Box(contentAlignment = Alignment.Center) {
             val initial = expertInitials(name).let { String(Character.toChars(it.codePointAt(0))) }

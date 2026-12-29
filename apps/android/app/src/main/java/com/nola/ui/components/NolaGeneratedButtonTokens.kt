@@ -193,12 +193,12 @@ object NolaButtonTokens {
             ),
         choice =
             NolaChoiceButtonTokens(
-                fill = Color(0xFF151D30),
-                selectedFill = Color(0xFF2563EB),
-                border = Color(0x2E94B3FF),
-                selectedBorder = Color(0xA660A5FA),
-                foreground = Color(0xFFCBD5E1),
-                selectedForeground = Color(0xFFFFFFFF),
+                fill = Color(0xFF26262A),
+                selectedFill = Color(0xFFF5F5F7),
+                border = Color(0x1CFFFFFF),
+                selectedBorder = Color(0xFFF5F5F7),
+                foreground = Color(0xFFF5F5F7),
+                selectedForeground = Color(0xFF000000),
             ),
     )
 

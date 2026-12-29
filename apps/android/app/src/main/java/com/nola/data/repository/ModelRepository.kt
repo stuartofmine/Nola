@@ -23,9 +23,10 @@ import javax.inject.Singleton
 
 interface ModelRepository {
     suspend fun listDirectModels(): List<ModelInfo>
-    suspend fun botModelChoices(): List<Pair<String, String>> = listDirectModels().map {
-        val label = if (it.name == it.selectionId) it.name else it.name + " · " + it.selectionId
-        it.selectionId to label
+    /** The internal id only helps to tell two models with the same name apart. */
+    suspend fun botModelChoices(): List<Pair<String, String>> = listDirectModels().let { models ->
+        val repeated = models.groupingBy { it.name }.eachCount()
+        models.map { it.selectionId to if (repeated[it.name] == 1) it.name else it.name + " · " + it.selectionId }
     }
     suspend fun listConfiguredModels(): List<ModelInfo>
     suspend fun getApiModelConfig(): ApiModelConfig?

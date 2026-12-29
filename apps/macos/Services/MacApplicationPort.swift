@@ -2382,6 +2382,8 @@ nonisolated struct MacBotRecord: Decodable, Identifiable, Equatable, Sendable {
     let workspace_path: String
     let execution_backend: String?
     let model_override: String?
+    /// Core: the chosen model was removed or turned off.
+    let model_missing: Bool?
     let reasoning_effort: String?
     let permission_profile: String?
     let enabled: Bool

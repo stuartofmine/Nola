@@ -39,7 +39,7 @@ if (useOpenAI || useDeepSeek) delete process.env.NOLA_E2E_LLAMA_PORT;
 const runChatTools = useOpenAI || Boolean(process.env.NOLA_E2E_LLAMA_PORT);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../..');
-const CHROME_BIN = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME_BIN = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const EXPECTED_LOCALES = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
 const qId = (id) => `#${id}, [data-workspace-id="${id}"]`;
 
@@ -348,9 +348,13 @@ async function withRealNolaChrome(t, run, { openAI = false, deepSeek = false } =
     let cdp = null;
     try {
         await waitForHttp(`${baseUrl}/api/health`);
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -705,13 +709,13 @@ test('Real Chrome E2E for a narrow library in nine locales and retrying interrup
         await cdp.navigate(library);
         await ready(query('.hub-failure') + '?.innerText.includes("数据源") && ' + query('.hub-failure') + '?.innerText.includes("记忆")');
         assert.equal(await cdp.evalJson('document.querySelectorAll(".hub-failure").length'), 1);
-        await fill('.hub-search-pill input', 'unmatched-245');
+        await fill('.mobile-overview .search-field input', 'unmatched-245');
         assert.equal(await cdp.evalJson('!!document.querySelector(".hub-search-empty")'), false);
         await screenshot(cdp, 'library-interrupted-phone');
         await cdp.send('Network.setBlockedURLs', { urls: [] });
         await tap('.hub-failure button');
         await ready('!' + query('.hub-failure') + ' && ' + query('.hub-search-empty'));
-        await tap('.hub-search-clear');
+        await tap('.mobile-overview .search-clear');
         await ready(query(add));
     });
 });
@@ -841,7 +845,7 @@ test('Real Chrome E2E for saved knowledge, wiki-only chats and returning to the 
         await save(both, '周五交付', '发布前确认文档');
         await cdp.navigate(baseUrl + '/data-sources');
         await ready(count + " === '2'");
-        await fill('.hub-search-pill input', 'LIME-4241');
+        await fill('.mobile-overview .search-field input', 'LIME-4241');
         const result = '.hub-source-row[href*="knowledge="]';
         await ready(query(result) + "?.textContent.includes('首发准备')");
         await click(result);
@@ -915,7 +919,8 @@ test('Real Chrome E2E for memory overview and editing the same Core records', as
         await cdp.evalJson(query(note) + ".scrollIntoView({ block: 'center' });true");
         await screenshot(cdp, 'memory-list-dark');
         await viewport(1050, 750);
-        await click('.memory-center article .actions button:not(.danger)');
+        await click('.memory-center article .action-disclosure > summary');
+        await click('.memory-center article .disclosed-actions button:not(.danger)');
         await fill(dialog + ' textarea', '修订后的项目记录');
         await screenshot(cdp, 'memory-revise-dark');
         await click(save);
@@ -1404,7 +1409,9 @@ test('Real Chrome E2E for the capability catalog, MCP edits and clearing filters
         assert.equal(await cdp.evalJson(query(edit + 'input[role=switch]') + '.checked'), false);
         await click(edit + 'button[type=submit]');
         await ready(query(list) + "?.textContent.includes('Catalog QA')");
-        assert.equal(await cdp.evalJson(`performance.getEntriesByName(${JSON.stringify(endpoint)}).length`), 2);
+        // Opening an editor reads nothing. A save reads once, and again when Core announces it.
+        const reads = await cdp.evalJson(`performance.getEntriesByName(${JSON.stringify(endpoint)}).length`);
+        assert.ok(reads === 2 || reads === 3, 'Unexpected catalog reads: ' + reads);
         const view = await (await fetch(endpoint)).json();
         assert.equal(view.mcp_servers.length, 1);
         assert.equal(view.mcp_servers[0].endpoint, address);
@@ -4296,6 +4303,90 @@ test('Real Chrome E2E for localized model setup and provider changes', async t =
     });
 });
 
+test('Real Chrome E2E for edits begun while a page follows a change made elsewhere', async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
+        const { query, ready, fill, viewport } = pageActions(cdp);
+        const send = async (resource, method, data) => {
+            const response = await fetch(baseUrl + resource, {
+                method, headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+            });
+            assert.ok(response.ok, method + ' ' + resource + ' returned ' + response.status);
+            return response.json();
+        };
+        // The real answer is read at once and handed to the page only when released.
+        const holdReads = resource => cdp.evalJson(`(() => {
+            const real = window.fetch;
+            window.held = 0;
+            window.release = () => {};
+            const gate = new Promise(done => { window.release = () => { window.fetch = real; done(); }; });
+            window.fetch = async (input, init) => {
+                const response = await real(input, init);
+                const url = new URL(input?.url ?? input, location.href), method = init?.method ?? input?.method ?? 'GET';
+                if (method === 'GET' && url.pathname === ${JSON.stringify(resource)}) { window.held++; await gate; }
+                return response;
+            };
+            return true;
+        })()`);
+        const keepsFocus = async selector => {
+            assert.equal(await cdp.evalJson(query(selector) + '.matches(":enabled") && !' + query(selector) + '.closest("[inert]")'
+                + ' && document.activeElement === ' + query(selector)), true, selector + ' lost focus or was disabled');
+        };
+        await viewport(1190, 940);
+
+        const { bot } = await send('/api/bots', 'POST', { name: 'Shared Bot', description: 'First' });
+        const name = 'input[value="Shared Bot"], .bot-detail input[type=text]';
+        await cdp.navigate(baseUrl + '/bots');
+        await ready(query(name) + '?.value === "Shared Bot"');
+        await cdp.evalJson(query(name) + '.focus();true');
+        await holdReads('/api/bots');
+        await send('/api/bots/' + bot.id, 'PATCH', { description: 'Second' });
+        await ready('window.held > 0');
+        await keepsFocus(name);
+        await fill(name, 'My unsaved name');
+        await cdp.evalJson('window.release();true');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        assert.equal(await cdp.evalJson(query(name) + '.value'), 'My unsaved name');
+        // Undoing the edit lets the change from elsewhere in; it was not dropped.
+        await fill(name, 'Shared Bot');
+        await ready('document.body.innerText.includes("Second") || [...document.querySelectorAll("textarea")].some(el => el.value === "Second")');
+
+        const prefixes = '.security-center textarea';
+        await cdp.navigate(baseUrl + '/settings?section=permissions');
+        await ready('Boolean(' + query('.security-center') + ')');
+        await cdp.evalJson('[...document.querySelectorAll(".security-center [role=tab]")].forEach(tab => { if (!document.querySelector(".security-center textarea")) tab.click(); });true');
+        await ready(query(prefixes) + '?.matches(":enabled")');
+        const original = await cdp.evalJson(query(prefixes) + '.value');
+        await cdp.evalJson(query(prefixes) + '.focus();true');
+        await holdReads('/api/security/policy');
+        await send('/api/security/policy', 'PATCH', { pii_redaction_mode: 'always' });
+        await ready('window.held > 0');
+        await keepsFocus(prefixes);
+        await fill(prefixes, 'git status');
+        await cdp.evalJson('window.release();true');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        assert.equal(await cdp.evalJson(query(prefixes) + '.value'), 'git status');
+        await cdp.evalJson(query(prefixes) + '.value = ' + JSON.stringify(original) + ';' + query(prefixes) + '.dispatchEvent(new Event("input", { bubbles: true }));true');
+        await cdp.evalJson(query('[id$=security-subtab-data_boundary]') + '.click();true');
+        await ready('[...document.querySelectorAll(".security-center select")].some(el => el.value === "always")');
+
+        const project = '.im-worker-form [name=project_root]';
+        await cdp.navigate(baseUrl + '/settings?section=messaging');
+        await cdp.evalJson('document.querySelector(".im-worker-disclosure > summary")?.click();true');
+        await ready(query(project) + '?.matches(":enabled")');
+        await cdp.evalJson('document.querySelector(".im-worker-disclosure").open || document.querySelector(".im-worker-disclosure > summary").click();true');
+        await ready(query(project) + '.checkVisibility()');
+        await cdp.evalJson(query(project) + '.focus();true');
+        await holdReads('/api/messaging-channel-worker');
+        await send('/api/messaging-channels', 'PUT', { connection_id: 'telegram_local', display_name: 'Support', kind: 'telegram', enabled: false });
+        await ready('window.held > 0');
+        await keepsFocus(project);
+        await fill(project, wsDir);
+        await cdp.evalJson('window.release();true');
+        await ready('document.body.innerText.includes("Support")');
+        assert.equal(await cdp.evalJson(query(project) + '.value'), wsDir);
+    });
+});
+
 test('Real Chrome E2E for messaging worker, concurrent approvals and unavailable channels', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl, wsDir }) => {
         const { query, ready, click, fill, viewport, appearance } = pageActions(cdp);
@@ -4995,7 +5086,10 @@ test('Real Chrome E2E for Bot avatars, identity, concurrent memory edits and com
         assert.equal((await read()).bot.enabled, false);
         await cdp.evalJson("localStorage.setItem('nola.web.locale','de')");
         await cdp.reload();
-        await ready('document.querySelector(".bot-tabs")');
+        await ready(query('.bot-item:not(:disabled)'));
+        assert.equal(await cdp.evalJson(query('.bot-detail') + '.offsetWidth'), 0);
+        await click('.bot-item');
+        await ready(query('.bot-tabs') + '?.offsetWidth > 0');
         await click('.bot-advanced-summary');
         await cdp.evalJson("document.querySelector('.bot-advanced').scrollIntoView()");
         await snap('de-narrow');
@@ -5278,7 +5372,7 @@ test('Web phone connections and workspace tabs retain sections, searches and pro
         const section = name => '[data-mobile-section=' + name + ']';
         const modelSetup = '[data-testid="model-new-endpoint"]';
         const activitySearch = '.activity-list.full .act-search';
-        const librarySearch = '.hub-search-pill input';
+        const librarySearch = '.mobile-overview .search-field input';
         const rootHeading = async () => {
             await ready(query('.mobile-root-heading h1'));
             return cdp.evalJson('(' + (() => {
@@ -7831,9 +7925,13 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
         // =========================================================================
         // 2. Connect Headless Chrome via CDP against the live populated `nola web`
         // =========================================================================
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -8506,9 +8604,13 @@ test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive prev
         });
         assert.equal(cfgSeedRes.status, 200, `POST /api/models/config failed: ${await cfgSeedRes.clone().text()}`);
 
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -8881,9 +8983,13 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
             );
         }
 
-        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
-        const targets = await targetsRes.json();
-        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        // Chrome answers here before its first page exists.
+        let pageTarget;
+        for (let attempt = 0; !pageTarget && attempt < 50; attempt++) {
+            const targets = await (await waitForHttp(`http://127.0.0.1:${cdpPort}/json`)).json();
+            pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+            if (!pageTarget) await new Promise(resolve => setTimeout(resolve, 100));
+        }
         assert.ok(pageTarget, 'Expected an open headless Chrome page target');
 
         cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
@@ -8901,7 +9007,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
                 const card = cards.find((c) => c.innerText.includes('E2E One-Shot Reminder'));
                 if (!card) return null;
                 const text = card.innerText;
-                const editBtn = card.querySelector('.heading > button');
+                const editBtn = card.querySelector('.disclosed-actions > button');
                 const timeEl = card.querySelector('time.scheduled-at');
                 return {
                     text,
@@ -9399,7 +9505,8 @@ test('Web chat handoff, temporary side question and paged text export', async t 
         // Exercise an actual OS file-lock collision with another process.
         // A busy runner is not a device handoff. The chat stays readable.
         if (process.platform !== 'win32') {
-            await ready(query(row + ' .conversation'));
+            // A phone returns to the list after giving the chat back.
+            await ready("location.pathname === '/conversations' && " + query('.conversation-list-page ' + row + ' .conversation'));
             await click(row + ' .conversation');
             const folder = path.join(tmpDir, '.nola-turns');
             const files = fs.readdirSync(folder);

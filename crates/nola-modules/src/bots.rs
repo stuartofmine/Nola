@@ -713,8 +713,11 @@ impl ToolHandler for BotMemoryWriteTool {
                 Some(bot) => PathBuf::from(bot.workspace_path),
                 None => return err_tool("bot_not_found", format!("Bot '{bot_id}' not found.")),
             }
-        } else {
+        } else if list_bots(&self.suite.store).iter().any(|bot| Path::new(&bot.workspace_path) == ctx.workspace_root) {
             ctx.workspace_root.clone()
+        } else {
+            // An ordinary project is not a Bot: never leave a memory.md in it.
+            return err_tool("bot_required", "This conversation has no Bot. Use memory_save for long-term memory.");
         };
 
         match action.as_str() {

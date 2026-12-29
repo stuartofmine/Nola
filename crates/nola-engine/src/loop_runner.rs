@@ -334,6 +334,19 @@ struct PersistedSessionState {
     effective_context_window: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effective_context_model: Option<String>,
+    /// The configured window this limit was learned under. A limit without one,
+    /// or learned under another setting, says nothing about the current setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effective_context_configured: Option<usize>,
+}
+
+impl PersistedSessionState {
+    fn learned_window(&self, route: &ModelRouteConfig) -> Option<usize> {
+        resolve_learned_window(
+            self.effective_context_window, self.effective_context_model.as_deref(),
+            self.effective_context_configured, &route.model, configured_window(route),
+        )
+    }
 }
 
 fn deserialize_persisted_session_state(raw: Value) -> Result<(PersistedSessionState, bool), serde_json::Error> {
@@ -394,6 +407,8 @@ struct PersistedSessionStateRef<'a> {
     effective_context_window: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     effective_context_model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effective_context_configured: Option<usize>,
 }
 
 fn private_tool_result(name: &str) -> bool {
@@ -431,6 +446,10 @@ pub fn load_session_usage(store: &Store, session_id: &str) -> TokenUsage {
         .map(|s| s.usage).unwrap_or_default()
 }
 
+/// A provider limit found below the configured window, and that window.
+#[derive(Clone, Copy)]
+struct LearnedWindow { tokens: usize, configured: usize }
+
 fn build_route_budget(route: &ModelRouteConfig, window: usize, auto_compact_percent: Option<u8>) -> ContextBudget {
     ContextBudget::for_window(window, route.capabilities.reasoning)
         .with_explicit_output_limit(route.max_output_tokens)
@@ -438,11 +457,20 @@ fn build_route_budget(route: &ModelRouteConfig, window: usize, auto_compact_perc
         .with_explicit_compact_threshold(route.compact_threshold_tokens)
 }
 
-pub fn session_budget(store: &Store, route: Option<&ModelRouteConfig>, saved: Option<usize>, model: Option<&str>) -> ContextBudget {
-    let percent = store.get_auto_compact_percent();
+fn configured_window(route: &ModelRouteConfig) -> usize {
+    resolve_context_window((route.context_window >= 512).then_some(route.context_window))
+}
+
+/// The one budget for a saved conversation: compaction and every usage display
+/// read it, so a changed model setting reaches both at once.
+pub fn session_budget(percent: Option<u8>, route: Option<&ModelRouteConfig>, state: &Value) -> ContextBudget {
+    let tokens = |key: &str| state[key].as_u64().map(|n| n as usize);
+    let saved = tokens("effective_context_window");
     if let Some(r) = route {
-        let window = resolve_context_window(Some(r.context_window));
-        let learned = resolve_learned_window(saved, model, &r.model, window);
+        let window = configured_window(r);
+        let learned = resolve_learned_window(
+            saved, state["effective_context_model"].as_str(), tokens("effective_context_configured"), &r.model, window,
+        );
         build_route_budget(r, learned.unwrap_or(window), percent)
     } else {
         let window = saved.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS).unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
@@ -458,9 +486,11 @@ fn calibrate_budget(budget: ContextBudget, calibration: f64) -> ContextBudget {
     }
 }
 
-fn resolve_learned_window(saved_window: Option<usize>, saved_model: Option<&str>, route_model: &str, configured: usize) -> Option<usize> {
-    saved_window.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
-        .filter(|_| saved_model.is_none_or(|m| m == route_model))
+fn resolve_learned_window(
+    saved: Option<usize>, saved_model: Option<&str>, learned_under: Option<usize>, route_model: &str, configured: usize,
+) -> Option<usize> {
+    saved.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
+        .filter(|_| learned_under == Some(configured) && saved_model.is_none_or(|m| m == route_model))
 }
 
 fn apply_live_workspace_switch(
@@ -583,15 +613,17 @@ impl SessionStatePersister {
     #[allow(clippy::too_many_arguments)]
     fn save(
         &mut self, store: &Store, history: &[HistoryMessage], policy: &EffectivePolicy, activated_tools: &[String],
-        usage: &TokenUsage, token_calibration: f64, effective_context_window: Option<usize>, model: &str,
+        usage: &TokenUsage, token_calibration: f64, learned: Option<LearnedWindow>, model: &str,
     ) -> Result<(), AgentError> {
         let next_revision = self.revision.saturating_add(1);
         SavedDocument::reconcile(&mut self.documents, history);
         let val = serde_json::to_value(PersistedSessionStateRef {
             attachment_documents: &self.documents, run_id: self.run_id.as_deref(), history, policy,
             activated_tools, usage, accounting: &self.accounting, revision: next_revision,
-            token_calibration: token_calibration.clamp(1.0, 2.5), effective_context_window,
-            effective_context_model: effective_context_window.map(|_| model),
+            token_calibration: token_calibration.clamp(1.0, 2.5),
+            effective_context_window: learned.map(|w| w.tokens),
+            effective_context_model: learned.map(|_| model),
+            effective_context_configured: learned.map(|w| w.configured),
         }).unwrap_or(json!({}));
         if !store.set_kv_cas_json_revision(&self.key, &val, Some(self.revision))? {
             return Err(AgentError::ConcurrentSessionConflict {
@@ -607,7 +639,7 @@ impl SessionStatePersister {
     fn save_with_partial(
         &mut self, store: &Store, history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str,
         policy: &EffectivePolicy, activated_tools: &[String], usage: &TokenUsage,
-        token_calibration: f64, effective_context_window: Option<usize>, model: &str,
+        token_calibration: f64, learned: Option<LearnedWindow>, model: &str,
     ) -> Result<(), AgentError> {
         let has_partial = !text.is_empty() || !reasoning.is_empty();
         if has_partial {
@@ -616,7 +648,7 @@ impl SessionStatePersister {
                 tool_calls: Vec::new(), continuation: None,
             });
         }
-        let res = self.save(store, history, policy, activated_tools, usage, token_calibration, effective_context_window, model);
+        let res = self.save(store, history, policy, activated_tools, usage, token_calibration, learned, model);
         if has_partial { history.pop(); }
         res
     }
@@ -629,10 +661,10 @@ pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option
         "after_messages": count, "tokens_before": tokens, "tokens_after": tokens, "summary": "", "checkpoint_revision": rev,
     }));
     let Some(raw_state) = store.get_kv(&state_key).map_err(|e| e.to_string())? else { return unchanged(0, 0, 0); };
-    let (mut state, _) = deserialize_persisted_session_state(raw_state)
+    let (mut state, _) = deserialize_persisted_session_state(raw_state.clone())
         .map_err(|e| format!("invalid persisted session state for '{session_id}': {e}"))?;
     let before_messages = state.history.len();
-    let budget = session_budget(store, route, state.effective_context_window, state.effective_context_model.as_deref());
+    let budget = session_budget(store.get_auto_compact_percent(), route, &raw_state);
     let report = if let (Some(client), Some(r)) = (llm, route) {
         compact_history_budgeted(&mut state.history, budget, 0, &|slice, limit| summarize_history_with_llm_client(client, r, slice, limit), true)
     } else {
@@ -704,6 +736,10 @@ impl AgentEngine {
             id: "host_calendar".into(),
             text: format!("Host local date: {}. Resolve relative dates against this date. Distinguish a source's publication date from the date of this request.", chrono::Local::now().format("%Y-%m-%d (%:z)")),
         });
+        cfg.frozen_system_blocks.retain(|b| b.id != "tools_withheld");
+        if let Some(reason) = self.registry.withheld {
+            cfg.frozen_system_blocks.push(FrozenSystemBlock { id: "tools_withheld".into(), text: reason.into() });
+        }
         let started_at = now_ms();
         let cancel = Arc::clone(&cfg.cancel);
         let session_key = format!("cancel_requested:{session_id}");
@@ -772,7 +808,7 @@ impl AgentEngine {
         let mut accounting = SessionAccounting::default();
         let mut state_revision: u64 = 0;
         let mut token_calibration: f64 = 1.0;
-        let configured_context_window = resolve_context_window((cfg.route.context_window >= 512).then_some(cfg.route.context_window));
+        let configured_context_window = configured_window(&cfg.route);
         let mut learned_context_window: Option<usize> = None;
         let mut documents = Vec::new();
         let mut history: Vec<HistoryMessage> = if cfg.resume {
@@ -781,12 +817,12 @@ impl AgentEngine {
                     Ok((saved, recovered_legacy)) => {
                         let _ = &saved.policy;
                         catalog.restore_activated(&saved.activated_tools, &self.registry);
+                        learned_context_window = saved.learned_window(&cfg.route);
                         session_usage = saved.usage;
                         accounting = saved.accounting;
                         accounting.last = None;
                         state_revision = saved.revision;
                         if saved.token_calibration.is_finite() { token_calibration = saved.token_calibration.clamp(1.0, 2.5); }
-                        learned_context_window = resolve_learned_window(saved.effective_context_window, saved.effective_context_model.as_deref(), &cfg.route.model, configured_context_window);
                         documents = saved.attachment_documents;
                         if recovered_legacy && saved.history.is_empty() { hydrate_history_from_events(&self.store, &session_id, user_prompt) } else { saved.history }
                     }
@@ -943,7 +979,7 @@ impl AgentEngine {
         };
         macro_rules! save_state {
             () => {
-                persister.save(&self.store, &history, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)?
+                persister.save(&self.store, &history, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)?
             };
         }
         save_state!();
@@ -1106,7 +1142,7 @@ impl AgentEngine {
                     })
                 };
                 let mut checkpoint = |hist: &mut Vec<HistoryMessage>, txt: &str, rsn: &str| {
-                    persister.save_with_partial(&self.store, hist, txt, rsn, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)
+                    persister.save_with_partial(&self.store, hist, txt, rsn, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)
                 };
                 let response = self.caller.call_cancellable(&active_route, &request, &call_params, cfg.stream, &mut |delta| {
                     if checkpoint_error.is_some() { return; }
@@ -1197,7 +1233,7 @@ impl AgentEngine {
                             if effective_context_window == prev_window && !same_win { break; }
                         }
                         if !made_progress {
-                            persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)?;
+                            persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window.map(|tokens| LearnedWindow { tokens, configured: configured_context_window }), &active_route.model)?;
                             return Err(AgentError::Llm(error));
                         }
                         if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }

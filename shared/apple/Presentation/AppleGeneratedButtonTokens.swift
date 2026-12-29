@@ -186,12 +186,12 @@ public enum AppleButtonTokens {
             ),
         choice:
             AppleChoiceButtonTokens(
-                fill: Color(red: 0.0824, green: 0.1137, blue: 0.1882),
-                selectedFill: Color(red: 0.1451, green: 0.3882, blue: 0.9216),
-                border: Color(red: 0.5804, green: 0.7020, blue: 1.0000, opacity: 0.1800),
-                selectedBorder: Color(red: 0.3765, green: 0.6471, blue: 0.9804, opacity: 0.6500),
-                foreground: Color(red: 0.7961, green: 0.8353, blue: 0.8824),
-                selectedForeground: Color(red: 1.0000, green: 1.0000, blue: 1.0000)
+                fill: Color(red: 0.1490, green: 0.1490, blue: 0.1647),
+                selectedFill: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
+                border: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.1100),
+                selectedBorder: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
+                foreground: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
+                selectedForeground: Color(red: 0.0000, green: 0.0000, blue: 0.0000)
             )
     )
 

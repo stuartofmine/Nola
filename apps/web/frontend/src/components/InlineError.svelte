@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { locale, t } from '../lib/i18n';
 
     let {
@@ -57,7 +58,7 @@
         title={t($locale, 'shell.dismiss')}
         aria-label={t($locale, 'shell.dismiss')}
         onclick={ondismiss}
-    >×</button>
+    ><PrototypeIcon name="close" size={13} /></button>
     {/if}
 </div>
 

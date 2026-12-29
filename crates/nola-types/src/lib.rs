@@ -11,6 +11,7 @@
 //! 4. One unified UTF-8/CJK `TokenEstimator` and `ContextBudget` across the workspace.
 
 pub mod budget;
+pub mod changes;
 pub mod conversation_access;
 pub mod error;
 pub mod external_agents;
@@ -22,6 +23,7 @@ pub mod presentation;
 pub mod tool;
 
 pub use budget::*;
+pub use changes::ChangeTopic;
 pub use error::{CanonicalError, ErrorCategory, RecoveryAction};
 pub use external_agents::{
     canonical_execution_backend_id, display_execution_backend_name, extract_semver,

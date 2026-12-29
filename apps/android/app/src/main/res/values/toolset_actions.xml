@@ -2,14 +2,8 @@
 <resources>
     <string name="toolset_ui_edit">Edit</string>
     <string name="toolset_ui_duplicate">Duplicate</string>
-    <string name="toolset_ui_advanced">Advanced settings</string>
     <string name="toolset_ui_search">Search tools</string>
     <string name="toolset_ui_excluded">Excluded tools</string>
-    <string name="toolset_ui_newexpert">New expert</string>
-    <string name="toolset_ui_templates">Built-in experts</string>
-    <string name="toolset_ui_mine">My experts</string>
-    <string name="toolset_ui_name">Name</string>
-    <string name="toolset_ui_responsibility">Responsibilities</string>
     <string name="toolset_ui_sets">Toolsets</string>
     <string name="toolset_ui_default_set">Default tools</string>
     <string name="toolset_ui_inherit">Use default tools</string>

@@ -1,5 +1,6 @@
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -42,7 +43,7 @@ internal fun UnknownEffectRecoveryCard(snapshot: UnknownEffectRecoveryPresentati
                         )
                     }
                 }
-                OutlinedTextField(value = reason, onValueChange = { reason = it }, enabled = !busy,
+                NolaTextField(value = reason, onValueChange = { reason = it }, enabled = !busy,
                     label = { Text(stringResource(R.string.chat_unknown_reason)) }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
                 if (allowsRiskRetry) OutlinedButton(onClick = { confirmation = inspection.decision(selected, reason) },
                     enabled = !busy && inspection.retryAllowed && validReason && selected != null) {

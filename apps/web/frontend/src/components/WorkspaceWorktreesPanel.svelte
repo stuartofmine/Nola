@@ -202,7 +202,7 @@
                     {#if current && tree !== current && !tree.prunable}
                         <div class="wt-actions">
                             <button type="button" class="wt-btn" disabled={editingDisabled}
-                                onclick={() => void switchWorktree(tree)}>{t($locale, 'chatInspector.worktreeSwitch') !== 'chatInspector.worktreeSwitch' ? t($locale, 'chatInspector.worktreeSwitch') : ({ 'zh-Hans': '切换', 'zh-Hant': '切換', en: 'Switch', ja: '切替', ko: '전환', de: 'Wechseln', es: 'Cambiar', fr: 'Basculer', ru: 'Переключить' }[$locale] ?? 'Switch')}</button>
+                                onclick={() => void switchWorktree(tree)}>{t($locale, 'chatInspector.worktreeSwitch')}</button>
                             {#if !tree.isMain && !tree.locked}
                                 {#if !tree.detached}
                                     <button type="button" class="wt-btn" disabled={editingDisabled || tree.dirty}

@@ -244,6 +244,7 @@ struct MacModelCenterView: View {
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in preference.scheduleReload() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacLocalModelRuntimeDidChange)) { _ in preference.scheduleReload() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in preference.scheduleReload() }
+        .onCoreChange([.models, .settings]) { preference.scheduleReload() }
     }
 
     private func tabLayer<Content: View>(_ tab: MacModelCenterNavigationState.Tab, @ViewBuilder content: () -> Content) -> some View {

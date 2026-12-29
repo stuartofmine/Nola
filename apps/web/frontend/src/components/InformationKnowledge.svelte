@@ -9,6 +9,7 @@
     import RefreshButton from './RefreshButton.svelte';
     import Markdown from './Markdown.svelte';
     import InformationEmpty from './InformationEmpty.svelte';
+    import SearchField from './SearchField.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let { entries, requested, loading, loaded, failed, refresh }: {
@@ -38,11 +39,7 @@
 <section class="knowledge-overview card" aria-busy={loading}>
     <div class="knowledge-controls">
         {#if entries.length}
-            <label>
-                <span aria-hidden="true"><PrototypeIcon name="search" size={16} /></span>
-                <input type="search" bind:value={query} maxlength="256" aria-label={t($locale, 'shell.informationKnowledgeSearch')}
-                    placeholder={t($locale, 'shell.informationKnowledgeSearch')} />
-            </label>
+            <SearchField bind:value={query} maxlength={256} label={t($locale, 'shell.informationKnowledgeSearch')} />
         {/if}
         <RefreshButton {loading} {refresh} />
     </div>
@@ -90,9 +87,6 @@
 <style>
     .knowledge-overview { min-width: 0; }
     .knowledge-controls { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
-    .knowledge-controls label { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; color: var(--muted); }
-    .knowledge-controls label span { position: absolute; inset-inline-start: 12px; pointer-events: none; display: inline-flex; }
-    .knowledge-controls input { width: 100%; min-width: 0; padding-inline-start: 36px; font-size: 1rem; }
     article { min-width: 0; overflow-wrap: anywhere; }
     article + article { border-top: 1px solid var(--border); }
     .knowledge-header {

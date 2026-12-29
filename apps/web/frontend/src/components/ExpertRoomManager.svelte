@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onDestroy, onMount } from 'svelte';
     import { api, ApiError, errorMessage } from '../lib/api';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -11,12 +12,13 @@
     import { locale, localizedReasoningEffort, localizedToolName, t } from '../lib/i18n';
     import { expertAccentPalette, expertBubbleColor } from '../lib/expertBubbleColors';
     import { randomId } from '../lib/randomId';
-    import { deleteV2Expert, expertDisplay, fetchV2ExpertCatalog, type ExpertLabels, listV2ModelChoices, upsertV2Expert, type V2AgentRoom } from '../lib/v2Chat';
+    import { deleteV2Expert, expertDisplay, fetchV2AgentRoomsDirectory, listV2ModelChoices, upsertV2Expert, type V2AgentRoom } from '../lib/v2Chat';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import SearchField from './SearchField.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let { open = false, standalone = false, conversationId: _conversationId = null, attachedRoomId: _attachedRoomId = null, onclose, onupdated, onattachRoom: _onattachRoom }: {
-        open?: boolean; standalone?: boolean; conversationId?: string | null; attachedRoomId?: string | null; onclose?: () => void; onupdated?: (experts: V2Expert[], rooms: V2AgentRoom[], labels: ExpertLabels) => void; onattachRoom?: (room: V2AgentRoom | null) => void;
+        open?: boolean; standalone?: boolean; conversationId?: string | null; attachedRoomId?: string | null; onclose?: () => void; onupdated?: (experts: V2Expert[], rooms: V2AgentRoom[]) => void; onattachRoom?: (room: V2AgentRoom | null) => void;
     } = $props();
 
     const STANDARD_TOOL_SUITE = ['web_search', 'web_fetch', 'read_file', 'edit_file', 'write_file', 'grep', 'codebase_search', 'git', 'bash', 'memory_search', 'skill_load'];
@@ -25,7 +27,6 @@
 
     let dialog = $state<HTMLDialogElement>(), confirmation = $state<ConfirmationHandle>();
     let experts = $state<V2Expert[]>([]);
-    let expertLabels = $state.raw<ExpertLabels>(new Map());
     let roleTemplates = $state<V2RoleTemplate[]>([]);
     let executionBackends = $state<V2ExecutionBackendOption[]>([]);
     let models = $state<V2ModelChoice[]>([]);
@@ -61,7 +62,7 @@
     const filteredExperts = $derived.by(() => {
         const q = searchQuery.trim().toLowerCase();
         return !q ? experts : experts.filter(exp => {
-            const display = expertDisplay(exp, expertLabels, $locale);
+            const display = expertDisplay(exp, $locale);
             return [exp.name, exp.description, exp.role, display.name, display.description].some(v => v?.toLowerCase().includes(q));
         });
     });
@@ -75,29 +76,31 @@
         directoryRequest = undefined;
         loading = false;
     }
-    async function loadDirectory() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function loadDirectory(quiet = false) {
         cancelDirectoryRead();
         directoryRequest = new AbortController();
         const { signal } = directoryRequest;
         loading = true;
-        error = '';
+        if (!quiet || readFailed) error = '';
+        readFailed = false;
         try {
             const [directory, modelList, catalog] = await Promise.allSettled([
-                fetchV2ExpertCatalog(signal).then(dir => {
+                fetchV2AgentRoomsDirectory(signal).then(dir => {
                     if (signal.aborted) return;
                     experts = dir.experts;
-                    expertLabels = dir.labels;
                     roleTemplates = dir.roleTemplates;
                     executionBackends = dir.executionBackends ?? [];
                     loaded = true;
-                    onupdated?.(dir.experts, dir.rooms, dir.labels);
+                    onupdated?.(dir.experts, dir.rooms);
                 }),
                 listV2ModelChoices(signal),
                 api<{ toolsets: ToolsetOption[] }>('/api/toolsets', { signal }),
             ]);
             if (signal.aborted) return;
             const failed = [directory, modelList, catalog].find(r => r.status === 'rejected');
-            if (failed?.status === 'rejected') error = errorMessage(failed.reason);
+            if (failed?.status === 'rejected') { readFailed = true; error = errorMessage(failed.reason); }
             if (catalog.status === 'fulfilled') setOptions = catalog.value.toolsets.filter(s => s.enabled);
             if (modelList.status === 'fulfilled') models = modelList.value;
         } finally {
@@ -107,6 +110,7 @@
             }
         }
     }
+    onCoreChange(['agents', 'models', 'capabilities'], () => loadDirectory(true), () => loading || saving || editorOpen);
     function resetExpertForm() { editorOpen = false; expertSaveError = ''; editingExpertId = null; editingExpert = undefined; form = defaultForm(); formBaseline = expertFormSnapshot(); }
     async function editExpert(exp: V2Expert) {
         if (editingExpertId !== exp.id && !(await confirmDiscardForm())) return;
@@ -159,7 +163,7 @@
                 allowedTools: form.tools, subagentCallable: form.subagentCallable, ...(editingExpert?.color ? { color: editingExpert.color } : {}),
             });
             if (disposed) return;
-            experts = dir.experts; onupdated?.(dir.experts, dir.rooms, expertLabels);
+            experts = dir.experts; onupdated?.(dir.experts, dir.rooms);
             searchQuery = '';
             notice = t($locale, 'chatKnowledge.saved'); resetExpertForm();
         } catch (cause) {
@@ -177,7 +181,7 @@
             if (disposed) return;
             experts = dir.experts;
             if (editingExpertId === exp.id) resetExpertForm();
-            onupdated?.(dir.experts, dir.rooms, expertLabels);
+            onupdated?.(dir.experts, dir.rooms);
         } catch (cause) { if (!disposed) error = errorMessage(cause); }
         finally { if (!disposed) saving = false; }
     }
@@ -203,7 +207,7 @@
         <div class="mgr-header-actions">
             {#if !editorOpen}
                 <button type="button" class="primary compact-btn" onclick={() => { resetExpertForm(); editorOpen = true; }}>{t($locale, 'customTools.newExpert')}</button>
-                <button type="button" class="compact-btn" onclick={() => void loadDirectory()} disabled={loading || saving}>{t($locale, 'rooms.refresh')}</button>
+                {#if error}<button type="button" class="compact-btn" onclick={() => void loadDirectory()} disabled={loading || saving}>{t($locale, 'rooms.refresh')}</button>{/if}
             {/if}
             {#if !standalone && onclose}<button type="button" class="icon-close-btn" aria-label={t($locale, 'rooms.close')} onclick={() => void requestClose()}><PrototypeIcon name="close" size={16} /></button>{/if}
         </div>
@@ -237,8 +241,7 @@
             {#if loaded && experts.length > 0}
                 <div class="section-head-row">
                     <h3 class="section-label">{t($locale, 'customTools.mine')} <span class="mgr-count-badge">{filteredExperts.length}</span></h3>
-                    <input type="search" class="mgr-search" placeholder={t($locale, 'rooms.searchPlaceholder')}
-                        aria-label={t($locale, 'rooms.searchPlaceholder')} bind:this={filterInput} bind:value={searchQuery} />
+                    <div class="mgr-search-box"><SearchField class="mgr-search" label={t($locale, 'rooms.searchPlaceholder')} bind:input={filterInput} bind:value={searchQuery} /></div>
                 </div>
             {/if}
             {#if !loaded}
@@ -255,9 +258,10 @@
             {:else}
                 <ul class="entity-list">
                     {#each filteredExperts as exp (exp.id)}
-                        {@const display = expertDisplay(exp, expertLabels, $locale)}
+                        {@const display = expertDisplay(exp, $locale)}
                         {@const secondary = display.name !== exp.name ? '@' + exp.name : exp.role === 'specialist' ? '' : exp.role}
-                        {@const metadata = [secondary, exp.modelOverride].filter(Boolean)}
+                        {@const modelName = models.find(m => m.id === exp.modelOverride)?.displayName ?? exp.modelOverride}
+                        {@const metadata = [secondary, modelName].filter(Boolean)}
                         {@const expAccent = accentFor(exp.id || exp.name, exp.color)}
                         <li class="entity-card" class:selected={editingExpertId === exp.id} style:--expert-accent={expAccent}>
                             <div class="entity-head">
@@ -267,6 +271,7 @@
                                     {#if metadata.length}<small class="mgr-muted">{metadata.join(' · ')}</small>{/if}
                                 </div>
                             </div>
+                            {#if exp.modelMissing}<p class="model-missing" role="status">{t($locale, 'botEditor.modelUnavailable')}</p>{/if}
                             {#if display.description}<p class="entity-desc">{display.description}</p>{/if}
                             <div class="member-chips">
                                 {#if exp.enabled === false}<span class="member-chip">{t($locale, 'rooms.inactive')}</span>{:else if exp.subagentCallable !== false}<span class="attached-pill">{t($locale, 'rooms.subagentBadge')}</span>{/if}
@@ -316,7 +321,7 @@
                     <label class="field"><span>{t($locale, 'rooms.expertRoleKey')}</span><input type="text" bind:value={form.role} maxlength="64" placeholder="specialist" disabled={saving} /></label>
                     <label class="field"><span>{t($locale, 'rooms.executionBackend')}</span><select bind:value={form.executionBackend} disabled={saving}><option value="">{t($locale, 'rooms.executionBackendNola')}</option>{#each executionBackends.filter(b => b.id !== 'nola') as backend (backend.id)}<option value={backend.id}>{backend.displayName}</option>{/each}</select></label>
                     {#if !form.executionBackend || form.executionBackend === 'nola'}
-                        <label class="field"><span>{t($locale, 'rooms.model')}</span><select bind:value={form.model} disabled={saving} onchange={() => (form.effort = '')}>{#if form.model && !models.some(m => m.id === form.model)}<option value={form.model}>{form.model}</option>{/if}<option value="">{t($locale, 'rooms.useConversationModel')}</option>{#each models as m (m.id)}<option value={m.id}>{m.displayName}</option>{/each}</select></label>
+                        <label class="field"><span>{t($locale, 'rooms.model')}</span><select bind:value={form.model} disabled={saving} onchange={() => (form.effort = '')}>{#if form.model && !models.some(m => m.id === form.model)}<option value={form.model}>{form.model}</option>{/if}<option value="">{t($locale, 'rooms.useConversationModel')}</option>{#each models as m (m.id)}<option value={m.id}>{m.displayName}</option>{/each}</select>{#if editingExpert?.modelMissing && form.model === editingExpert.modelOverride}<small class="model-missing" role="status">{t($locale, 'botEditor.modelUnavailable')}</small>{/if}</label>
                         {#if effortOptions.length || form.effort || editingExpert?.defaults?.expertReasoningEffort}
                             <label class="field"><span>{t($locale, 'chatSession.reasoning')}</span><select bind:value={form.effort} disabled={saving}><option value="">{t($locale, 'chatSession.inherit')}</option>{#each [...new Set([...effortOptions, ...(form.effort ? [form.effort] : [])])] as effort (effort)}<option value={effort}>{localizedReasoningEffort($locale, effort)}</option>{/each}</select></label>
                         {/if}
@@ -341,7 +346,7 @@
                             {#each availableToolOptions as toolId (toolId)}
                                 {@const active = form.tools.includes(toolId)}
                                 <button type="button" class="tool-chip" class:selected={active} aria-pressed={active} title={toolId} disabled={saving} onclick={() => (form.tools = toggleListItem(form.tools, toolId))}>
-                                    {#if active}<svg class="chip-check-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>{/if}{localizedToolName($locale, toolId)}
+                                    {#if active}<PrototypeIcon name="check" size={12} />{/if}{localizedToolName($locale, toolId)}
                                 </button>
                             {/each}
                         </div>
@@ -357,11 +362,11 @@
             {/if}
             {#if expertSaveError}<p class="mgr-error" role="alert">{expertSaveError}</p>{/if}
             <div class="form-actions">
-                <button type="submit" class="primary compact-btn" disabled={saving || !formDirty || !form.name.trim()}>{saving ? t($locale, 'rooms.saving') : t($locale, 'rooms.saveAgent')}</button>
-                <button type="button" class="compact-btn" onclick={async () => { if (await confirmDiscardForm()) resetExpertForm(); }} disabled={saving}>{t($locale, 'shell.cancel')}</button>
                 {#if formDirty && !saving}
                     <span class="dirty-indicator"><span class="dirty-dot" aria-hidden="true"></span>{t($locale, 'rooms.expertUnsaved')}</span>
                 {/if}
+                <button type="button" class="compact-btn" onclick={async () => { if (await confirmDiscardForm()) resetExpertForm(); }} disabled={saving}>{t($locale, 'shell.cancel')}</button>
+                <button type="submit" class="primary compact-btn" disabled={saving || !formDirty || !form.name.trim()}>{saving ? t($locale, 'rooms.saving') : t($locale, 'rooms.saveAgent')}</button>
             </div>
         </form>
         {/if}
@@ -382,7 +387,7 @@
     .mgr-standalone { box-sizing: border-box; width: 100%; max-width: 1180px; min-width: 0; container-type: inline-size; margin: 0 auto; padding: clamp(16px, 2vw, 24px); display: flex; flex-direction: column; gap: 14px; }
     .mgr-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 4px; }
     .mgr-title-group { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; } .mgr-title-line { display: flex; align-items: center; gap: 8px; } .mgr-title-group h2 { margin: 0; font-size: 16px; }
-    .mgr-subtitle { margin: 5px 0 0; font-size: var(--text-panel); color: var(--content); line-height: 1.55; text-wrap: pretty; }
+    .mgr-subtitle { margin: 5px 0 0; font-size: var(--text-panel); color: var(--muted); line-height: 1.55; text-wrap: pretty; }
     .expert-templates { border-radius: var(--panel-radius); background: var(--surface); }
     .expert-templates summary {
         width: 100%; cursor: pointer; display: flex; align-items: center; gap: 8px;
@@ -411,7 +416,7 @@
     .mgr-form-col :is(input, textarea, select, button, summary) { scroll-margin-block-end: calc(5rem + var(--mobile-navigation-clearance, 0px)); }
     .mgr-list-col, .mgr-form-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
     .mgr-form-col { gap: 16px; padding: 16px; border-radius: 18px; background: var(--surface); }
-    .mgr-form-col .form-actions { position: sticky; bottom: 0; background: var(--surface); padding-block: 10px; }
+    .mgr-form-col .form-actions { justify-content: flex-end; position: sticky; bottom: 0; background: var(--surface); padding-block: 10px; }
     .field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; } .field span { font-weight: 550; color: var(--content); }
     .field :is(input, select, textarea) { width: 100%; min-width: 0; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--field-radius); background-color: var(--input-bg); color: var(--content); font-size: 14px; }
     .field select { padding-inline-end: 32px; }
@@ -432,16 +437,12 @@
     .entity-actions { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--row-divider); }
     .entity-actions, .form-actions, .tool-suite-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .member-chips { display: flex; flex-wrap: wrap; gap: 5px; }
     .section-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-    .section-head-row .mgr-search {
-        flex: 1 1 12rem; min-width: 0; max-width: 22rem; min-height: var(--control-hit-size);
-        padding: 8px 12px; border-radius: var(--field-radius); border: 1px solid var(--input-border);
-        background: var(--input-bg); color: var(--content); font-size: var(--text-panel);
-    }
+    .mgr-search-box { flex: 1 1 12rem; min-width: 0; max-width: 22rem; }
     .mgr-empty-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 36px 18px; border-radius: var(--panel-radius); background: var(--surface); text-align: center; }
     .form-preview-banner { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--expert-accent, var(--primary)) 28%, var(--glass-rim)); border-radius: 14px; background: color-mix(in srgb, var(--expert-accent, var(--primary)) 7%, var(--canvas)); }
     .form-preview-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
     .form-preview-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; }
-    .dirty-indicator { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: auto; font-size: 11.5px; color: var(--muted); }
+    .dirty-indicator { display: inline-flex; align-items: center; gap: 5px; margin-inline-end: auto; font-size: 11.5px; color: var(--muted); }
     .dirty-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--warning); }
     .member-chip, .attached-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-variant-numeric: tabular-nums; } .member-chip { border: 1px solid var(--chip-accent, var(--border)); }
     .attached-pill { background: var(--accent-subtle); color: var(--content); font-weight: 600; }
@@ -464,7 +465,6 @@
     .starter-copy small { font-size: var(--text-panel); color: var(--content); font-weight: 400; line-height: 1.5; text-wrap: pretty; overflow-wrap: anywhere; }
     .tool-suite-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; } .link-btn { background: none; border: none; padding: 0; font-size: 11px; color: var(--accent); cursor: pointer; }
     .tool-chip { display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--choice-border); background: var(--choice-bg); color: var(--content); font-size: 11.5px; cursor: pointer; }
-    .chip-check-icon { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
     .tool-chip:hover:not(:disabled) { background: var(--choice-hover-bg); border-color: var(--choice-hover-border); }
     .tool-chip.selected { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; }
     .tool-chip.selected:hover:not(:disabled), .tool-chip.selected:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
@@ -479,5 +479,5 @@
     @container (max-width: 680px) { .mgr-grid { grid-template-columns: minmax(0, 1fr); overflow: visible; } .field { font-size: 14px; } }
     @media (min-width: 761px) { .starter-rail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr)); overflow: visible; } .starter-card { min-width: 0; } }
     @media (pointer: coarse), (max-width: 760px) { .compact-btn, .tool-chip { min-height: 44px; } .icon-close-btn { width: 44px; height: 44px; } }
-    @media (max-width: 760px) { .mgr-standalone { padding-bottom: 24px; } .mgr-header { border-bottom: none; padding-bottom: 2px; } .mgr-form-col { padding: 14px; } .mgr-search, .field :is(input, textarea, select) { font-size: 16px; min-width: 0; } .mgr-standalone .form-actions { bottom: var(--mobile-navigation-clearance, env(safe-area-inset-bottom, 0px)); } }
+    @media (max-width: 760px) { .mgr-standalone { padding: 4px var(--mobile-gutter, 16px) 24px; } .mgr-standalone .mgr-subtitle { font-size: var(--text-section); } .mgr-header { border-bottom: none; padding-bottom: 2px; } .mgr-form-col { padding: 14px; } .field :is(input, textarea, select) { font-size: 16px; min-width: 0; } .mgr-standalone .form-actions { bottom: var(--mobile-navigation-clearance, env(safe-area-inset-bottom, 0px)); } }
 </style>

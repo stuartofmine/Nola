@@ -1,4 +1,6 @@
 <script lang="ts">
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import { onCoreChange } from '../lib/changes';
     import type { LocalTestModel } from '../lib/modelTest';
     import type { RemoteProfile } from '../lib/modelProfiles';
     import { navigateTabs, slideTabs } from '../lib/slideTabs';
@@ -94,18 +96,17 @@
         pageLocation.replace(url);
         void load();
     }
-    async function load() {
+    /** `quiet` keeps the last test result and its message. */
+    async function load(quiet = false) {
         catalogRequest?.abort();
         catalogRequest = new AbortController();
         const { signal } = catalogRequest;
-        loading = true;
-        catalogError = '';
-        error = '';
-        inventory = undefined;
+        if (!quiet) { loading = true; error = catalogError = ''; inventory = undefined; }
         try {
             if (target === 'cloud') {
                 const remote = await api<{ profiles?: RemoteProfile[] }>('/api/model-profiles', { signal });
                 if (signal.aborted) return;
+                catalogError = '';
                 profiles = remote.profiles ?? [];
                 if (availableRemoteProfiles.length) void refreshCapabilities();
                 if (!selectedRemoteId) selectedRemoteId = activeRemote?.id ?? '';
@@ -114,12 +115,14 @@
             }
             const local = await api<{ models?: LocalTestModel[] }>('/api/local-models', { signal });
             if (signal.aborted) return;
+            catalogError = '';
             localModels = local.models ?? [];
             if (!selectedLocalId) selectedLocalId = activeLocal?.id ?? '';
             if (installedLocalModels.length) target = 'local';
         } catch (cause) { if (!signal.aborted) catalogError = errorMessage(cause); }
         finally { if (!signal.aborted) loading = false; }
     }
+    onCoreChange(['models'], () => load(true), () => busy || startingLocal || loading);
     async function run() {
         if (!canRun) return;
         const model = target === 'local' ? activeLocal : activeRemote;
@@ -234,7 +237,7 @@
 <div class="model-test-page">
     <header class="page-header">
         <div class="header-title-group">
-            <a class="button back-btn" href={backHref} data-testid="model-test-back"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg><span>{t($locale, 'modelTest.back')}</span></a>
+            <a class="button back-btn" href={backHref} data-testid="model-test-back"><PrototypeIcon name="back" size={14} /><span>{t($locale, 'modelTest.back')}</span></a>
             <div><h1>{t($locale, 'modelTest.title')}</h1><p class="muted">{t($locale, 'modelTest.subtitle')}</p></div>
         </div>
         {#if !catalogError && !loading && (target === 'local' ? activeLocal : activeRemote)}
@@ -301,7 +304,7 @@
                 <div class="output-actions">
                     {#if busy}{@render runButton('compact-stop')}{/if}
                     <button type="button" class="output-icon-btn" class:copied={copiedOutput} aria-label={t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')} title={t($locale, copiedOutput ? 'modelTest.copied' : 'modelTest.copyOutput')} onclick={() => void copyOutput()} disabled={!output}>
-                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedOutput ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedOutput}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                        <PrototypeIcon name={copiedOutput ? 'check' : 'copy'} size={15} />
                     </button>
                     <button type="button" onclick={clear} disabled={busy || (!output && !error)}>{t($locale, 'modelTest.clear')}</button>
                 </div>

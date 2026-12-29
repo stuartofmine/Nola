@@ -3071,12 +3071,6 @@
 "chat.action.automationCount" = "Automatisations : %d";
 "chat.action.toolCount" = "Outils trouvés : %d";
 "chat.action.activatedCount" = "Outils activés : %d";
-"skills.builtin.code-review" = "Vérifie la sécurité, l’exactitude et la maintenabilité du code.";
-"skills.builtin.debugging" = "Reproduit le problème avec un exemple minimal et en identifie la cause avant correction.";
-"skills.builtin.tdd" = "Suit le cycle du développement piloté par les tests, du rouge au vert puis à la refactorisation.";
-"skills.builtin.deep-research" = "Croise plusieurs sources, synthétise les résultats et vérifie les citations.";
-"skills.builtin.writing-polish" = "Améliore la clarté, la concision et le ton des documents et messages.";
-"skills.builtin.meeting-summary" = "Dégage les décisions, les responsables et les actions à mener à partir des notes et des échanges.";
 
 "chat.execution.stage.skill.active" = "Chargement de la compétence…";
 "chat.execution.stage.skill.group" = "Compétences";
@@ -3280,7 +3274,6 @@
 "scheduled.timeline.noUpcomingRun" = "Ouvrez une automatisation pour vérifier qu’elle est activée et qu’un horaire est défini.";
 "personal.capabilities.plugins.computer" = "Utiliser les extensions de votre ordinateur dans le chat";
 "personal.capabilities.mcp.empty" = "Aucun serveur MCP pour le moment";
-"skills.builtin.nola-plugin-builder" = "Créez, configurez, mettez à jour et vérifiez les extensions Nola.";
 "sources.file.missing" = "« %@ » est introuvable. Sélectionnez à nouveau le fichier ou le dossier.";
 "sources.folder.unreadable" = "Impossible de lire « %@ ». Sélectionnez à nouveau le dossier.";
 "sources.editor.name_hint" = "Ex. : rapport hebdomadaire";

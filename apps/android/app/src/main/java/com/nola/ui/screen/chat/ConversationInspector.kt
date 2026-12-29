@@ -12,9 +12,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +34,7 @@ import com.nola.ui.components.*
 import com.nola.ui.screen.scheduled.ScheduleTimeFields
 import com.nola.ui.screen.scheduled.ScheduleTimeValidation
 import com.nola.ui.screen.scheduled.validateScheduleTime
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonObject
 import java.io.File
@@ -254,7 +252,7 @@ internal fun ConversationProgressPanel(
     }
     Column(Modifier.fillMaxSize()) {
         NolaTopAppBar(title = stringResource(R.string.inspector_progress), onBack = onClose) {
-            IconButton(onClick = { refresh++ }, enabled = !loading && !submitting) { Icon(Icons.Filled.Refresh, stringResource(R.string.common_refresh)) }
+            IconButton(onClick = { refresh++ }, enabled = !loading && !submitting) { Icon(NolaIcons.Refresh, stringResource(R.string.common_refresh)) }
         }
         Column(Modifier.weight(1f).imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (loading || submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -327,7 +325,7 @@ internal fun ConversationProgressPanel(
                                         enabled = !submitting,
                                         onClick = { scheduleRequest = observed },
                                     ) {
-                                        Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(NolaIcons.Clock, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text(stringResource(R.string.scheduled_schedule))
                                     }
@@ -345,19 +343,19 @@ internal fun ConversationProgressPanel(
                             modifier = Modifier.fillMaxWidth().testTag("goal.new"),
                             onClick = { showComposer = !showComposer }, enabled = !submitting,
                         ) {
-                            Icon(Icons.Filled.Flag, contentDescription = null)
+                            Icon(NolaIcons.Goal, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.goal_feedback_new), modifier = Modifier.weight(1f))
-                            Icon(if (showComposer) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null)
+                            Icon(if (showComposer) NolaIcons.ChevronUp else NolaIcons.ChevronDown, contentDescription = null)
                         }
                         if (showComposer) {
                             Text(stringResource(R.string.goal_guidance), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (!local) Text(stringResource(R.string.goal_feedback_host_model),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            OutlinedTextField(objective, { objective = it }, label = { Text(stringResource(R.string.goal_objective)) },
+                            NolaTextField(objective, { objective = it }, label = { Text(stringResource(R.string.goal_objective)) },
                                 placeholder = { Text(stringResource(R.string.goal_example)) }, minLines = 3, maxLines = 8,
                                 enabled = !submitting, modifier = Modifier.fillMaxWidth().testTag("goal.objective"))
-                            OutlinedTextField(constraintsText, { constraintsText = it }, label = { Text(stringResource(R.string.goal_constraints)) },
+                            NolaTextField(constraintsText, { constraintsText = it }, label = { Text(stringResource(R.string.goal_constraints)) },
                                 placeholder = { Text(stringResource(R.string.goal_constraints_hint)) }, minLines = 1, maxLines = 4,
                                 enabled = !submitting, modifier = Modifier.fillMaxWidth())
                             NolaActionButton(onClick = { submit("start") }, enabled = !submitting && objective.isNotBlank(),
@@ -388,7 +386,7 @@ private fun GoalProgressCard(
     NolaCard(modifier = Modifier.testTag("inspector.goal.card"), plain = false) {
         if (progress.objective != null || progress.status != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                Icon(NolaIcons.Goal, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 Text(stringResource(R.string.goal_objective), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 progress.status?.let { NolaBadge(progressStatusText(it), tint = progressStatusTint(it)) }
@@ -483,9 +481,9 @@ private fun FocusAndDelegationOverview(
         formatTaskExecutionTarget(activeSubagent?.executionBackend, activeSubagent?.resolvedModel)?.let { TaskExecutionTargetPill(it) }
         val activeProgress = activeSubagent?.progress
         if (activeSubagent != null && activeProgress != null && !activeSubagent.state.isTerminal) {
-            LinearProgressIndicator(progress = { activeProgress.toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)))
+            LinearProgressIndicator(progress = { activeProgress.toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(NolaRadius.pill)))
         } else if (totalTodos > 0) {
-            LinearProgressIndicator(progress = { completedTodos.toFloat() / totalTodos.coerceAtLeast(1).toFloat() }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)))
+            LinearProgressIndicator(progress = { completedTodos.toFloat() / totalTodos.coerceAtLeast(1).toFloat() }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(NolaRadius.pill)))
             Text("$completedTodos / $totalTodos", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -499,12 +497,12 @@ private fun FocusAndDelegationOverview(
             )
         }
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)).padding(12.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)).padding(12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(NolaDialogTokens.primaryCtaContainerColor)
-                .border(0.75.dp, NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(NolaRadius.sm)).background(NolaDialogTokens.primaryCtaContainerColor)
+                .border(0.75.dp, NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(NolaRadius.sm)), contentAlignment = Alignment.Center) {
                 Text("n", style = MaterialTheme.typography.labelLarge, color = NolaDialogTokens.primaryCtaContentColor)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -526,9 +524,9 @@ private fun FocusAndDelegationOverview(
                 Row(Modifier.fillMaxWidth().padding(start = if (hasParentInList) 16.dp else 0.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.width(12.dp).height(1.5.dp).background(MaterialTheme.colorScheme.outlineVariant))
                     Row(
-                        Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
+                        Modifier.weight(1f).clip(RoundedCornerShape(NolaRadius.card))
                             .background(if (isFocused) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surface)
-                            .border(1.dp, if (isFocused) MaterialTheme.colorScheme.primary else NolaColors.glassBorder, RoundedCornerShape(20.dp))
+                            .border(1.dp, if (isFocused) MaterialTheme.colorScheme.primary else NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card))
                             .clickable(role = Role.Button) { selectedFocusTaskId = task.id }.semantics { this.selected = isFocused }
                             .testTag("inspector.delegation.task.${task.id}").padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -547,7 +545,7 @@ private fun FocusAndDelegationOverview(
                             }
                             formatTaskExecutionTarget(task.executionBackend, task.resolvedModel)?.let { TaskExecutionTargetPill(it) }
                             task.progress?.takeIf { !task.state.isTerminal }?.let { p ->
-                                LinearProgressIndicator({ p.toFloat().coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp).clip(RoundedCornerShape(99.dp)))
+                                LinearProgressIndicator({ p.toFloat().coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp).clip(RoundedCornerShape(NolaRadius.pill)))
                             }
                         }
                         NolaBadge(progressStatusText(task.state.wireValue), tint = progressStatusTint(task.state.wireValue))
@@ -598,9 +596,9 @@ internal fun ProgressItems(title: String, entries: List<ConversationProgressItem
             if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             val tint = progressStatusTint(item.status)
             val icon = when (item.status) {
-                "completed", "succeeded", "audited" -> Icons.Filled.CheckCircle
-                "executing", "running" -> Icons.Filled.Schedule
-                else -> Icons.Filled.RadioButtonUnchecked
+                "completed", "succeeded", "audited" -> NolaIcons.CheckCircle
+                "executing", "running" -> NolaIcons.Clock
+                else -> NolaIcons.Circle
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(icon, null, tint = tint, modifier = Modifier.padding(top = 2.dp).size(18.dp))
@@ -643,11 +641,11 @@ internal fun ConversationResourcesPanel(
         NolaTopAppBar(title = stringResource(R.string.inspector_resources), onBack = onClose)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (parts.isEmpty() && sources.isEmpty() && attachments.isEmpty() && selectedDataSources.isEmpty()) {
-                NolaEmptyState(icon = Icons.Filled.FolderOpen, title = stringResource(R.string.inspector_no_resources))
+                NolaEmptyState(icon = NolaIcons.Folder, title = stringResource(R.string.inspector_no_resources))
             }
             if (parts.isNotEmpty() || sources.isNotEmpty()) {
                 NolaCard {
-                    NolaSectionTitle(icon = Icons.Filled.FolderOpen, title = stringResource(R.string.chat_sources_title))
+                    NolaSectionTitle(icon = NolaIcons.Folder, title = stringResource(R.string.chat_sources_title))
                     messages.forEach { message ->
                         key(message.conversationId, message.id) {
                             val messageParts = message.canonicalParts.filter(isResourcePart)
@@ -661,7 +659,7 @@ internal fun ConversationResourcesPanel(
             }
             if (attachments.isNotEmpty()) {
                 NolaCard {
-                    NolaSectionTitle(icon = Icons.Filled.AttachFile, title = stringResource(R.string.inspector_resources))
+                    NolaSectionTitle(icon = NolaIcons.Attach, title = stringResource(R.string.inspector_resources))
                     attachments.forEachIndexed { index, attachment ->
                         if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         val canOpen = canPreviewAttachmentUri(attachment.uri)
@@ -684,7 +682,7 @@ internal fun ConversationResourcesPanel(
             }
             if (selectedDataSources.isNotEmpty()) {
                 NolaCard {
-                    NolaSectionTitle(icon = Icons.Filled.Storage, title = stringResource(R.string.data_sources_screen_title))
+                    NolaSectionTitle(icon = NolaIcons.Data, title = stringResource(R.string.data_sources_screen_title))
                     selectedDataSources.forEachIndexed { index, source ->
                         if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
                         Text(source.name, style = MaterialTheme.typography.bodyMedium)
@@ -721,7 +719,7 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
             IconButton(
                 onClick = { openAttachmentPreview(context, activePreview.uri, activePreview.mimeType, activePreview.title) },
                 modifier = Modifier.size(48.dp),
-            ) { Icon(Icons.AutoMirrored.Filled.OpenInNew, activePreview.title, tint = MaterialTheme.colorScheme.onSurface) }
+            ) { Icon(NolaIcons.External, activePreview.title, tint = MaterialTheme.colorScheme.onSurface) }
         }
         HorizontalDivider(thickness = 0.5.dp, color = NolaColors.hairlineBorder)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -731,22 +729,22 @@ private fun InlineResourcePreview(context: Context, activePreview: AndroidInline
             when {
                 previewPdfPages.isNotEmpty() -> previewPdfPages.forEachIndexed { idx, pageBitmap ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White).border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card)).background(Color.White).border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)), contentAlignment = Alignment.Center) {
                             Image(pageBitmap.asImageBitmap(), "${activePreview.title} (${idx + 1})", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
                         }
                         Text("${idx + 1} / ${previewPdfPages.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.End))
                     }
                 }
                 currentBitmap != null -> Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)).padding(12.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)).padding(12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Image(currentBitmap.asImageBitmap(), activePreview.title, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 460.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Fit)
+                    Image(currentBitmap.asImageBitmap(), activePreview.title, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 460.dp).clip(RoundedCornerShape(NolaRadius.md)), contentScale = ContentScale.Fit)
                 }
                 currentText != null -> Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)).horizontalScroll(rememberScrollState()).padding(14.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.card)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)).horizontalScroll(rememberScrollState()).padding(14.dp),
                 ) {
                     SelectionContainer { Text(currentText, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface, softWrap = false) }
                 }

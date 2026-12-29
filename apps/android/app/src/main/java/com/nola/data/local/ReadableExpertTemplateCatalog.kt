@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 @Serializable
-data class ReadableExpertTemplateChoice(val id: String, val name: String)
+data class ReadableExpertTemplateChoice(val id: String, val name: String, val builtin: Boolean = false)
 @Serializable
 data class ReadableExpertTemplateCatalog(val revision: Long?, val templates: List<ReadableExpertTemplateChoice>)
 

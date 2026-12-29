@@ -15,6 +15,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onDestroy, onMount, untrack, tick } from 'svelte';
     import { mobileWorkspaceFilters } from '../lib/mobileWorkspace';
     import { displayConversationTitle } from '../lib/chatConversations';
@@ -31,6 +32,7 @@
     import { workspaceDialog, workspacePageLocation } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
+    import SearchField from './SearchField.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     const ownDialog = workspaceDialog();
@@ -56,7 +58,7 @@
     let entries = $state<ActivityEntry[]>(initialCached?.entries ?? []), cursor = $state<ActivityCursor | null>(initialCached?.cursor ?? null);
     let hasCached = $state(Boolean(initialCached)), attentionCount = $state(initialCached?.attentionCount ?? 0);
     let detail = $state<ActivityDetail | null>(null), detailError = $state(''), detailLoading = $state(false), retryMore = $state(false);
-    let searchInput: HTMLInputElement;
+    let searchInput = $state<HTMLInputElement>();
     let selected = $state<ActivityOwner | null>(null), dialog = $state<HTMLDialogElement>();
     const filtered = $derived(Boolean(activeTab !== 'all' || query.trim()));
     const attentionEntries = $derived(entries.filter(e => e.section === 'attention'));
@@ -199,6 +201,7 @@
         lastRequestedOwner = owner;
         untrack(() => { void showDetail(owner); });
     });
+    onCoreChange(['activity', 'automations', 'goals'], () => { if (entries.length <= 40) return load(); }, () => loading || !!selected);
     onMount(() => () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); });
 </script>
 
@@ -213,14 +216,10 @@
             {/each}
         </div>
         <div class="act-search-wrap">
-            <span class="act-search-icon"><PrototypeIcon name="search" size={16} /></span>
-            <input type="search" class="act-search" bind:this={searchInput} bind:value={query} maxlength="512"
-                aria-label={t($locale, 'activity.canonicalSearch')} title={t($locale, 'activity.canonicalSearch')} placeholder={t($locale, 'activity.search')} />
+            <SearchField class="act-search" bind:input={searchInput} bind:value={query} maxlength={512} title={t($locale, 'activity.canonicalSearch')} label={t($locale, 'activity.canonicalSearch')} placeholder={t($locale, 'activity.search')} />
             <button type="button" class="act-refresh" onclick={() => { onrefresh?.(); void load(false, true); }} disabled={loading}
                 aria-label={t($locale, 'activity.refresh')} title={t($locale, 'activity.refresh')}>
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M20 10a8.2 8.2 0 1 0-.5 5M20 4v6h-6"/>
-                </svg>
+                <PrototypeIcon name="refresh" size={17} />
             </button>
         </div>
     </div>
@@ -270,7 +269,7 @@
             <div class="act-section-bar">
                 <h2 class="act-section-head">{t($locale, 'activity.section.briefings')}</h2>
                 <a class="act-manage-rules" href="/automations" onclick={openAutomations}>
-                    {t($locale, 'activity.briefings.manageRules')}<span class="act-chevron" aria-hidden="true">›</span>
+                    {t($locale, 'activity.briefings.manageRules')}<span class="act-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                 </a>
             </div>
             <div class="act-glass-card act-briefing-list">
@@ -283,7 +282,7 @@
                             <span class="act-briefing-top">
                                 <strong class="act-briefing-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
                                 <span class="act-briefing-time">{relativeTime(entry.created_at_ms)}</span>
-                                <span class="act-chevron" aria-hidden="true">›</span>
+                                <span class="act-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                             </span>
                             {#if summary}<span class="act-briefing-summary">{summary}</span>{/if}
                         </span>
@@ -324,7 +323,7 @@
 </div>
 {#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={close} oncancel={e => { e.preventDefault(); close(); }} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
-        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" class="detail-close-btn" aria-label={t($locale, 'activity.close')} title={t($locale, 'activity.close')} onclick={close}><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" class="detail-close-btn" aria-label={t($locale, 'activity.close')} title={t($locale, 'activity.close')} onclick={close}><PrototypeIcon name="close" size={14} /></button></div>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
         {#if detailError}<p role="alert" class="error">{t($locale, detailError)}</p>{#if selected}<button type="button" onclick={() => { if (selected) void showDetail(selected); }}>{t($locale, 'activity.retry')}</button>{/if}{/if}
         {#if detail}
@@ -363,10 +362,7 @@
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; position: relative; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); }
     .full .act-search-wrap { flex-basis: 100%; }
-    .act-search-icon { display: inline-flex; position: absolute; inset-inline-start: 13px; color: var(--muted); pointer-events: none; }
-    .act-search, .act-refresh { min-height: max(38px, var(--control-hit-size)); border-radius: 999px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); }
-    .act-search { min-width: 0; flex: 1; padding: 6px 14px; padding-inline-start: 36px; }
-    .act-search:focus-visible { border-color: var(--input-focus-border); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
+    .act-refresh { min-height: max(38px, var(--control-hit-size)); border-radius: 999px; border: 1px solid var(--input-border); background: var(--input-bg); color: var(--content); }
     .act-refresh { flex: none; width: max(38px, var(--control-hit-size)); display: grid; place-items: center; padding: 0; box-shadow: none; }
     .act-section { display: grid; gap: 10px; }
     .act-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 2px; }
@@ -374,7 +370,7 @@
     .act-section-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
     .act-manage-rules { display: inline-flex; align-items: center; gap: 3px; font-size: 13px; font-weight: 500; color: var(--muted); white-space: nowrap; }
     .act-manage-rules:hover { color: var(--content); }
-    .act-chevron { color: var(--muted); font-size: 15px; line-height: 1; flex: none; opacity: 0.75; }
+    .act-chevron { display: inline-flex; color: var(--ink-muted); flex: none; }
     .act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
     .act-dot.is-warn { background: var(--warning); }
     .act-dot.is-danger { background: var(--danger); }

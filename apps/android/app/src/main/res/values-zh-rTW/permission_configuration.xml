@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_permission_state_saving">正在切換權限…</string>
-    <string name="chat_permission_state_saved">權限已儲存</string>
     <string name="chat_permission_state_pending">已儲存，等待目前任務生效</string>
     <string name="chat_permission_state_checking">正在確認任務權限…</string>
-    <string name="chat_permission_state_active">目前任務已生效</string>
     <string name="chat_permission_state_failed">權限尚未確認。請重試或重新選擇後再傳送。</string>
     <string name="chat_context_estimated_request">預估下次請求</string>
     <string name="chat_context_measured_request">請求實測上下文</string>

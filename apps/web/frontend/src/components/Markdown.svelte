@@ -22,6 +22,7 @@
 </script>
 
 <script lang="ts">
+    import PrototypeIcon from './PrototypeIcon.svelte';
     import { untrack, setContext, tick, onDestroy } from 'svelte';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { genericLinkLabels } from '../lib/corePresentationPolicy';
@@ -163,15 +164,15 @@
         <span>{t($locale, 'shell.markdown.table_label')}</span>
         <div class="table-actions">
             <button type="button" class:copied={copiedBlockKey === tKey} aria-label={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === tKey ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => copy(serializeTableToMarkdown(node.header, node.rows, node.align), tKey)}>
-                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === tKey ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === tKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                <PrototypeIcon name={copiedBlockKey === tKey ? 'check' : 'copy'} size={15} />
             </button>
             {#if expanded}
                 <button type="button" aria-label={t($locale, 'a2ui.close')} title={t($locale, 'a2ui.close')} onclick={event => event.currentTarget.closest('dialog')?.close()}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                    <PrototypeIcon name="close" size={15} />
                 </button>
             {:else}
                 <button type="button" aria-haspopup="dialog" onclick={() => expandedTableKey = tKey} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>
-                    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
+                    <PrototypeIcon name="expand" size={15} />
                 </button>
             {/if}
         </div>
@@ -230,7 +231,7 @@
                     <span>{node.language || t($locale, 'shell.markdown.code')}</span>
                     <button type="button" aria-pressed={wrapped} aria-label={t($locale, 'chatInspector.reviewWrapLines')} title={t($locale, 'chatInspector.reviewWrapLines')} onclick={() => (wrapOverrides[key] = !wrapped)}><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M3 18h4" /></svg></button>
                     <button type="button" class="code-copy-btn" class:copied={copiedBlockKey === key} aria-label={t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')} title={t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')} onclick={() => copy(node.text, key)}>
-                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={copiedBlockKey === key ? '2.1' : '1.85'} stroke-linecap="round" stroke-linejoin="round">{#if copiedBlockKey === key}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg>
+                        <PrototypeIcon name={copiedBlockKey === key ? 'check' : 'copy'} size={15} />
                     </button>
                 </div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll code.) -->

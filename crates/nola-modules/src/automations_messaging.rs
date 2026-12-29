@@ -1116,9 +1116,18 @@ impl ToolHandler for AutomationManageTool {
             }
             "list" => match self.suite.list_records::<Value>(KIND_AUTOMATION) {
                 Ok(raw_items) => {
-                    let items: Vec<AutomationRecord> = raw_items
+                    let items: Vec<Value> = raw_items
                         .iter()
-                        .filter_map(|raw| crate::scheduler::parse_automation_value(raw, &self.suite.workspace_root))
+                        .filter_map(|raw| {
+                            let mut item = json!(crate::scheduler::parse_automation_value(raw, &self.suite.workspace_root)?);
+                            // The cron alone does not say which clock it uses or that it runs once.
+                            for key in ["frequency", "time", "weekday", "timezone", "one_shot", "run_at_ms"] {
+                                if let Some(value) = raw.get(key).filter(|value| !value.is_null()) {
+                                    item[key] = value.clone();
+                                }
+                            }
+                            Some(item)
+                        })
                         .collect();
                     let count = items.len();
                     ok_json(json!({"count": count, "automations": items}), format!("Listed {count} automation(s)"))

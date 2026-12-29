@@ -591,6 +591,7 @@ struct IOSInformationView: View {
             refreshPairedHost()
             await loadSummary(force: false)
         }
+        .onCoreChange([.dataSources, .memory, .conversations, .capabilities]) { Task { await loadSummary(force: true) } }
         .refreshable {
             refreshPairedHost()
             await loadSummary(force: true)
@@ -1228,6 +1229,7 @@ private struct IOSKnowledgePointsView: View {
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .searchable(text: $searchText, prompt: Text(NSLocalizedString("information.knowledge.search", value: "Search knowledge points", comment: "Search knowledge points")))
         .task { await reload() }
+        .onCoreChange([.conversations]) { Task { await reload() } }
         .refreshable { await reload() }
         .accessibilityIdentifier("information.knowledge.list")
     }

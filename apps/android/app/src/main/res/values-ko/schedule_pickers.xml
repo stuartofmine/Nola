@@ -3,9 +3,9 @@
     <string name="scheduled_saving">저장 중…</string>
     <string name="scheduled_save_failed">저장할 수 없습니다. 초안이 그대로 유지되니 다시 시도하세요.</string>
     <string name="scheduled_save_partial">작업은 저장되었지만 일정 예약에 실패했습니다. 초안이 유지되니 다시 시도하여 일정을 적용하세요.</string>
-    <string name="scheduled_pick_date">날짜: %1$s</string>
-    <string name="scheduled_pick_time">시간: %1$s</string>
-    <string name="scheduled_pick_zone">시간대: %1$s</string>
+    <string name="scheduled_pick_date">날짜</string>
+    <string name="scheduled_pick_time">시간</string>
+    <string name="scheduled_pick_zone">시간대</string>
     <string name="scheduled_not_selected">선택…</string>
     <string name="scheduled_zone_wall_time">시간대를 변경해도 표시된 날짜와 시각은 유지되며, 실제 실행 시점이 달라집니다.</string>
     <string name="scheduled_recurring_dst">현지 시각을 기준으로 합니다. 시계 조정으로 사라진 시각은 건너뛰고, 반복되는 시각은 두 번 예약합니다.</string>
@@ -19,4 +19,5 @@
     <string name="scheduled_zone_selected">선택됨: %1$s</string>
     <string name="scheduled_zone_no_matches">일치하는 시간대가 없습니다.</string>
     <string name="scheduled_frequency_unsupported">이 편집기에서는 “%1$s”을(를) 지원하지 않습니다. 기존 일정은 변경되지 않았습니다. 지원하는 주기를 선택하여 대체하세요.</string>
+    <string name="scheduled_next_run">다음 %1$s</string>
 </resources>

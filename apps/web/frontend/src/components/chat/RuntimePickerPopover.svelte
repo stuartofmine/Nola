@@ -200,7 +200,7 @@
         {#if !missingModel && reasoningEffort !== 'automatic'}
             <span class="runtime-effort-badge">{effortLabel(reasoningEffort)}</span>
         {/if}
-        <svg class="runtime-caret" data-open={open || undefined} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        <span class="runtime-caret" data-open={open || undefined}><PrototypeIcon name="chevron-down" size={12} /></span>
     </button>
 
     {#if open}
@@ -340,7 +340,7 @@
     .runtime-model-icon { display: inline-flex; flex: none; }
     @media (max-width: 460px) { .runtime-model-icon { display: none; } }
     .runtime-effort-badge { font-size: .7rem; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--runtime-tone, var(--accent)) 14%, transparent); color: var(--runtime-tone, var(--accent)); font-weight: 600; white-space: nowrap; }
-    .runtime-caret { flex: none; color: var(--muted); transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .runtime-caret { display: inline-flex; flex: none; color: var(--muted); transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
     .runtime-caret[data-open] { transform: rotate(180deg); }
     .runtime-popover { overflow-y: auto; overscroll-behavior: contain; position: fixed; z-index: 1000; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; gap: 12px; padding: 14px; border-radius: 16px; border: 1px solid var(--glass-rim); background: var(--surface); box-shadow: var(--shadow-float); transform-origin: bottom right; animation: runtimePopoverIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both; }
     .runtime-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }

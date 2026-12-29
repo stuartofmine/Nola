@@ -2,6 +2,8 @@
 //! SQLite WAL + FTS5 unified store with per-scope event retention,
 //! atomic `VACUUM INTO` backup, and generic typed business-module CRUD.
 
+mod changes;
+pub use changes::ChangeSet;
 mod remote;
 pub use remote::ConversationSourceOwner;
 pub mod organization;
@@ -1459,6 +1461,7 @@ impl Store {
             );
             conn.execute_batch(&schema_batch)?;
         }
+        changes::install(&conn)?;
 
         let read_pool_path = if journal_mode.eq_ignore_ascii_case("wal") {
             conn.path()
@@ -2723,6 +2726,7 @@ impl Store {
             if has_sessions == 0 {
                 return Err(StoreError::IncompatibleSchema("backup database is missing required 'sessions' table".into()));
             }
+            changes::reset_epoch(&conn)?;
             Ok(())
         })();
         remove_sqlite_sidecars(&tmp_dest);

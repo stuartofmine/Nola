@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.data.local
 
+import com.nola.core.NolaJson
 import android.content.Context
 import com.nola.core.AgentCoreResourcePrincipal
 import com.nola.core.AgentCoreResourcePrincipalKind
@@ -35,7 +36,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
     fun pendingAdmission(conversation: String): AndroidPendingExpertAdmission? {
         require(runtime.conversationSourceOwner(conversation) == ConversationSourceOwner.Local) { "The expert source Store is unavailable" }
         return runtime.pendingExpertHostOperations(authority()).filter { it.operation["kind"] == JsonPrimitive("admit") }
-            .map { AndroidPendingExpertAdmission(it.requestId, Json.decodeFromJsonElement<AndroidAdmitExpertMessage>(it.operation.getValue("input"))) }
+            .map { AndroidPendingExpertAdmission(it.requestId, NolaJson.Default.decodeFromJsonElement<AndroidAdmitExpertMessage>(it.operation.getValue("input"))) }
             .filter { it.input.conversationId == conversation }
             .also { require(it.size <= 1) { "The pending expert source is not unique" } }.singleOrNull()
     }
@@ -43,7 +44,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
     fun pendingEdit(conversation: String, message: String): AndroidPendingExpertEdit? {
         require(runtime.conversationSourceOwner(conversation) == ConversationSourceOwner.Local) { "The expert source Store is unavailable" }
         return runtime.pendingExpertHostOperations(authority()).filter { it.operation["kind"] == JsonPrimitive("prepare_edited_resend") }
-            .map { AndroidPendingExpertEdit(it.requestId, Json.decodeFromJsonElement<AndroidPrepareEditedResend>(it.operation.getValue("input"))) }
+            .map { AndroidPendingExpertEdit(it.requestId, NolaJson.Default.decodeFromJsonElement<AndroidPrepareEditedResend>(it.operation.getValue("input"))) }
             .filter { it.input.sourceConversationId == conversation && it.input.sourceMessageId == message }
             .also { require(it.size <= 1) { "The pending expert edit is not unique" } }.singleOrNull()
     }
@@ -55,7 +56,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
             }
         require(original.operation["kind"] == JsonPrimitive("admit") &&
             original.operation["input"] == Json.encodeToJsonElement(pending.input)) { "The original native Host request changed" }
-        return Json.decodeFromJsonElement(runtime.executeExpertHostMutation(original.operation))
+        return NolaJson.Default.decodeFromJsonElement(runtime.executeExpertHostMutation(original.operation))
     }
 
     fun manifest(conversation: String, message: String): AndroidExpertMessageManifest? =
@@ -81,7 +82,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
             require(prior.input == input) { "The original expert intent differs from this request" }
             return prior
         }
-        val preview = Json.decodeFromJsonElement<AndroidExpertCapturePreview>(runtime.executeExpertHostQuery(buildJsonObject {
+        val preview = NolaJson.Default.decodeFromJsonElement<AndroidExpertCapturePreview>(runtime.executeExpertHostQuery(buildJsonObject {
             put("kind", "preview_capture"); put("input", encoded); put("authority", actor)
         }))
         require(preview.participants.map { it.participant } == input.selectedParticipants) {
@@ -114,7 +115,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
     }
 
     private fun decodeAdmission(input: AndroidAdmitExpertMessage, operation: JsonObject): AndroidExpertMessageManifest = try {
-        Json.decodeFromJsonElement(runtime.executeExpertHostMutation(operation))
+        NolaJson.Default.decodeFromJsonElement(runtime.executeExpertHostMutation(operation))
     } catch (pending: AndroidApplicationRuntime.ExpertHostPending) {
         throw AndroidExpertAdmissionOutcomePending(AndroidPendingExpertAdmission(pending.requestId, input), pending.reopenRequired)
     }
@@ -129,7 +130,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
         val operation = runtime.pendingExpertHostMutation("prepare_edited_resend", encoded, actor) ?: buildJsonObject {
             put("kind", "prepare_edited_resend"); put("input", encoded); put("authority", actor)
         }
-        return Json.decodeFromJsonElement(runtime.executeExpertHostMutation(operation))
+        return NolaJson.Default.decodeFromJsonElement(runtime.executeExpertHostMutation(operation))
     }
 
     fun childInstructions(conversation: String, expectedRun: String): List<AndroidExpertPromptDefinition>? =
@@ -138,7 +139,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
             put("expected_run_id", expectedRun); put("authority", authority())
         }))
 
-    fun readableTemplates(): ReadableExpertTemplateCatalog = Json.decodeFromJsonElement(
+    fun readableTemplates(): ReadableExpertTemplateCatalog = NolaJson.Default.decodeFromJsonElement(
         runtime.executeExpertHostQuery(buildJsonObject { put("kind", "readable_templates"); put("authority", authority()) }))
 
     /** The shared admission preview is the only model-selection authority. The
@@ -170,7 +171,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
     }
 
     private inline fun <reified T> decodeOptional(value: JsonElement): T? =
-        if (value == JsonNull) null else Json.decodeFromJsonElement<T>(value)
+        if (value == JsonNull) null else NolaJson.Default.decodeFromJsonElement<T>(value)
 }
 
 @Serializable

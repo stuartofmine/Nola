@@ -93,19 +93,19 @@ pub(super) fn check(
     assert!(bots.iter().any(|b| b["bot_id"] == reviewer));
     for id in [A, B] {
         assert!(nodes["workers"].as_array().unwrap().iter().any(|n| {
-            n["node_id"] == id && n["target"] == "macos:headless" && n["assignment_protocol"] == 1
+            n["node_id"] == id && n["target"] == format!("{}:headless", std::env::consts::OS) && n["assignment_protocol"] == 1
         }));
     }
 
     let command =
-        json!({"target_os":"macos","target_cap":"headless","command":"cat src/hello.txt"});
+        json!({"target_os":std::env::consts::OS,"target_cap":"headless","command":"cat src/hello.txt"});
     let pin = json!({"kind":"node","target_node_id":A});
     let mut pinned = command.clone();
     pinned["assignment"] = pin.clone();
     let dispatch = |check: &Value| json!({"action":"dispatch","checks":[check]});
     let goal = |assignment: Value| {
         json!({
-            "target_os":"macos","target_cap":"headless","goal":"Review this label.","assignment":assignment
+            "target_os":std::env::consts::OS,"target_cap":"headless","goal":"Review this label.","assignment":assignment
         })
     };
     // Lineage must be checked in the store even for a mobile-style UUID and
@@ -225,7 +225,7 @@ pub(super) fn check(
     assert!(pull(true).is_null());
     let manual_spec = json!({
         "mode":"deterministic_job","access":"read_only","subtask_id":"manual-v2",
-        "target_os":"macos","target_cap":"headless","command":"cat src/hello.txt"
+        "target_os":std::env::consts::OS,"target_cap":"headless","command":"cat src/hello.txt"
     });
     let manual: Value = client
         .post(format!("{host}/api/verify/runs"))
@@ -256,8 +256,9 @@ pub(super) fn check(
     let path = format!("{host}/api/verify/runs/{}", run_id.as_str().unwrap());
     let log = client
         .get(format!(
-            "{path}/blobs/{}/macos-0.log",
-            job["job_id"].as_str().unwrap()
+            "{path}/blobs/{}/{}-0.log",
+            job["job_id"].as_str().unwrap(),
+            std::env::consts::OS
         ))
         .bearer_auth(host_token)
         .send()
@@ -285,7 +286,7 @@ pub(super) fn check(
         .post(format!("{host}/api/verify/tokens"))
         .bearer_auth(host_token)
         .json(
-            &json!({"node_id":DEVICE,"os":"macos","allowed_caps":["headless"],
+            &json!({"node_id":DEVICE,"os":std::env::consts::OS,"allowed_caps":["headless"],
                       "runner_protocol":3,"model_source":"delegated"}),
         )
         .send()

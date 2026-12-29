@@ -14245,64 +14245,6 @@
         }
       }
     },
-    "Analyze Data" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Daten analysieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Analyze Data"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Analizar datos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Analyser les données"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "データを分析"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "데이터 분석"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Анализ данных"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分析数据"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分析資料"
-          }
-        }
-      }
-    },
     "Another local model is running. Stop it before starting the selected model." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -15945,122 +15887,6 @@
         }
       }
     },
-    "Assist with Email" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bei E-Mails unterstützen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Assist with Email"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ayudar con el correo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Assister la messagerie"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "メールを支援"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이메일 지원"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Помощь с электронной почтой"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "邮件助手"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "郵件助理"
-          }
-        }
-      }
-    },
-    "Assist with Meetings" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bei Besprechungen unterstützen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Assist with Meetings"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ayudar con reuniones"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Assister les réunions"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会議を支援"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "회의 지원"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Помощь со встречами"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会议助手"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "會議助理"
-          }
-        }
-      }
-    },
     "Attach Files" : {
       "localizations" : {
         "de" : {
@@ -16174,122 +16000,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需要注意"
-          }
-        }
-      }
-    },
-    "Audit statistical design and reporting for transparent, reproducible manuscript claims." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Prüft statistisches Design und Berichterstattung für transparente, reproduzierbare Aussagen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Audit statistical design and reporting for transparent, reproducible manuscript claims."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Audita diseño e informes estadísticos para afirmaciones transparentes y reproducibles."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Audite le plan et le rapport statistiques pour des affirmations transparentes et reproductibles."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "透明で再現可能な主張のため、統計設計と報告を監査します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "투명하고 재현 가능한 주장을 위해 통계 설계와 보고를 검토합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверяет статистический дизайн и отчётность для воспроизводимых выводов."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审查统计设计与报告，使论文主张透明且可复现。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審查統計設計與報告，使論文主張透明且可重現。"
-          }
-        }
-      }
-    },
-    "Audit Statistical Reporting" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Statistische Berichterstattung prüfen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Audit Statistical Reporting"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auditar informes estadísticos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auditer la présentation statistique"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "統計報告を監査"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "통계 보고 검토"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверять статистическую отчётность"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "统计报告审查"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "統計報告審查"
           }
         }
       }
@@ -23826,122 +23536,6 @@
         }
       }
     },
-    "Build conflict-aware plans and safely manage authorized calendars, tasks, and reminders." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Konfliktbewusste Pläne erstellen und autorisierte Kalender, Aufgaben und Erinnerungen sicher verwalten."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Build conflict-aware plans and safely manage authorized calendars, tasks, and reminders."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crea planes conscientes de conflictos y gestiona con seguridad calendarios, tareas y recordatorios autorizados."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Créer des plans tenant compte des conflits et gérer en sécurité calendriers, tâches et rappels autorisés."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "競合を考慮した計画を作成し、許可されたカレンダー、タスク、リマインダーを安全に管理します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "충돌을 고려한 계획을 세우고 승인된 캘린더, 작업 및 미리 알림을 안전하게 관리합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создание планов с учетом конфликтов и безопасное управление разрешенными календарями, задачами и напоминаниями."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "制定考虑冲突的计划，并安全管理已授权的日历、任务与提醒。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "制定考慮衝突的計畫，並安全管理已授權的行事曆、任務與提醒。"
-          }
-        }
-      }
-    },
-    "Build editable Excel workbooks with formulas, formatting, charts, and validation." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erstellt bearbeitbare Excel-Arbeitsmappen mit Formeln, Formatierung, Diagrammen und Validierung."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Build editable Excel workbooks with formulas, formatting, charts, and validation."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crea libros de Excel editables con fórmulas, formato, gráficos y validación."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crée des classeurs Excel modifiables avec formules, mise en forme, graphiques et validation."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "数式、書式、グラフ、検証を備えた編集可能なExcelブックを作成します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "수식, 서식, 차트와 검증을 포함한 편집 가능한 Excel 통합 문서를 만듭니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создаёт редактируемые книги Excel с формулами, форматированием, диаграммами и проверкой."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建包含公式、格式、图表和验证流程的可编辑 Excel 工作簿。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建立包含公式、格式、圖表和驗證流程的可編輯 Excel 活頁簿。"
-          }
-        }
-      }
-    },
     "Build Mode" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -24056,64 +23650,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "執行模式：啟用完整的編輯與執行工具，並自動建立每輪檢查點。點擊可切換為唯讀的規劃模式。"
-          }
-        }
-      }
-    },
-    "Build point-by-point reviewer responses with action tracking and evidence boundaries." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erstellt punktweise Gutachterantworten mit Maßnahmenverfolgung und Evidenzgrenzen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Build point-by-point reviewer responses with action tracking and evidence boundaries."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crea respuestas punto por punto con seguimiento de acciones y límites de evidencia."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Construit des réponses point par point avec suivi des actions et limites de preuve."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "対応状況と根拠の境界を追跡できる逐条回答を作成します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "조치 추적과 근거 경계를 포함한 항목별 심사 답변을 작성합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Готовит ответы рецензентам с отслеживанием действий и границ доказательств."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "构建逐点审稿回复，并跟踪修改动作和证据边界。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建立逐點審稿回覆，並追蹤修改動作和證據邊界。"
           }
         }
       }
@@ -30483,64 +30019,6 @@
         }
       }
     },
-    "Classify and organize workspace files through reversible plans and verified operations." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Arbeitsbereichsdateien mit umkehrbaren Plänen und geprüften Vorgängen klassifizieren und organisieren."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Classify and organize workspace files through reversible plans and verified operations."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clasifica y organiza archivos del espacio de trabajo mediante planes reversibles y operaciones verificadas."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Classer et organiser les fichiers de l’espace de travail avec des plans réversibles et des opérations vérifiées."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元に戻せる計画と検証済み操作によりワークスペースのファイルを分類・整理します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "되돌릴 수 있는 계획과 검증된 작업으로 작업 공간 파일을 분류하고 정리합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Классификация и организация файлов рабочей области с обратимым планом и проверенными операциями."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通过可逆计划和经过验证的操作分类并整理工作区文件。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "透過可逆計畫和經過驗證的操作分類並整理工作區檔案。"
-          }
-        }
-      }
-    },
     "Clean All" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30596,64 +30074,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部清理"
-          }
-        }
-      }
-    },
-    "Clean, analyze, visualize, and explain datasets with reproducible methods and validation." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Datensätze mit reproduzierbaren Methoden und Prüfungen bereinigen, analysieren, visualisieren und erklären."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Clean, analyze, visualize, and explain datasets with reproducible methods and validation."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Limpia, analiza, visualiza y explica conjuntos de datos con métodos reproducibles y validación."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nettoyer, analyser, visualiser et expliquer les jeux de données avec des méthodes reproductibles et une validation."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "再現可能な手法と検証によりデータセットを整理、分析、可視化、説明します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "재현 가능한 방법과 검증을 통해 데이터세트를 정리, 분석, 시각화하고 설명합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Очистка, анализ, визуализация и объяснение данных воспроизводимыми методами с проверкой."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用可复现的方法和验证流程清洗、分析、可视化并解释数据集。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用可重現的方法和驗證流程清理、分析、視覺化並解釋資料集。"
           }
         }
       }
@@ -31649,64 +31069,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉搜尋"
-          }
-        }
-      }
-    },
-    "Collaborate in Figma" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In Figma zusammenarbeiten"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Collaborate in Figma"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Colaborar en Figma"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Collaborer dans Figma"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Figmaで共同作業"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Figma에서 협업"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Совместная работа в Figma"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Figma 设计协作"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Figma 設計協作"
           }
         }
       }
@@ -34053,64 +33415,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "簡潔"
-          }
-        }
-      }
-    },
-    "Conduct Deep Research" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tiefgehende Recherche durchführen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conduct Deep Research"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Realizar una investigación profunda"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mener une recherche approfondie"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "詳細な調査を実施"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "심층 조사"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Глубокое исследование"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "深度研究"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "深度研究"
           }
         }
       }
@@ -38721,64 +38025,6 @@
         }
       }
     },
-    "Create Excel Workbook" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Excel-Arbeitsmappe erstellen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create Excel Workbook"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crear libro de Excel"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Créer un classeur Excel"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Excelブックを作成"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Excel 통합 문서 만들기"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создать книгу Excel"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建 Excel 工作簿"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建立 Excel 活頁簿"
-          }
-        }
-      }
-    },
     "Create expert" : {
       "localizations" : {
         "de" : {
@@ -38892,122 +38138,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "建立獨立工作樹"
-          }
-        }
-      }
-    },
-    "Create polished, editable Word documents with structured headings, tables, and verified output." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erstellt hochwertige, bearbeitbare Word-Dokumente mit strukturierten Überschriften, Tabellen und geprüfter Ausgabe."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create polished, editable Word documents with structured headings, tables, and verified output."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crea documentos de Word editables y cuidados, con títulos estructurados, tablas y resultados verificados."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crée des documents Word soignés et modifiables avec des titres structurés, des tableaux et un résultat vérifié."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "構造化された見出しや表を備え、検証済みの編集可能なWord文書を作成します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "구조화된 제목과 표를 포함하고 결과가 검증된 편집 가능한 Word 문서를 만듭니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создаёт аккуратные редактируемые документы Word со структурированными заголовками, таблицами и проверенным результатом."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建结构清晰、包含标题和表格且经过验证的可编辑 Word 文档。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建立結構清晰、包含標題和表格且經過驗證的可編輯 Word 文件。"
-          }
-        }
-      }
-    },
-    "Create PowerPoint Presentation" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PowerPoint-Präsentation erstellen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create PowerPoint Presentation"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crear presentación de PowerPoint"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Créer une présentation PowerPoint"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PowerPointプレゼンテーションを作成"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PowerPoint 프레젠테이션 만들기"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создать презентацию PowerPoint"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建 PowerPoint 演示文稿"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建立 PowerPoint 簡報"
           }
         }
       }
@@ -39189,180 +38319,6 @@
         }
       }
     },
-    "Create visual art" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Visuelle Kunst erstellen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create visual art"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crear arte visual"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Créer une œuvre visuelle"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ビジュアルアート作成"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "비주얼 아트 제작"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создание визуального искусства"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "视觉艺术创作"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "視覺藝術創作"
-          }
-        }
-      }
-    },
-    "Create Word Document" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Word-Dokument erstellen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Create Word Document"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Crear documento de Word"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Créer un document Word"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Word文書を作成"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Word 문서 만들기"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создать документ Word"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "创建 Word 文档"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建立 Word 文件"
-          }
-        }
-      }
-    },
-    "Cross-check academic references and report field-level conflicts without inventing metadata." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gleicht Quellen ab und meldet Feldkonflikte, ohne Metadaten zu erfinden."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cross-check academic references and report field-level conflicts without inventing metadata."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contrasta referencias e informa conflictos por campo sin inventar metadatos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Recoupe les références et signale les conflits de champs sans inventer de métadonnées."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "メタデータを捏造せず、参考文献を照合して項目単位の矛盾を報告します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "메타데이터를 만들지 않고 참고문헌을 교차 확인해 필드별 충돌을 보고합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверяет ссылки и сообщает о конфликтах полей, не выдумывая метаданные."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "交叉核验学术参考文献，报告字段级冲突且不虚构元数据。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "交叉核驗學術參考文獻，報告欄位級衝突且不虛構中繼資料。"
-          }
-        }
-      }
-    },
     "Cross-conversation memory" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -39418,122 +38374,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跨對話長期記憶"
-          }
-        }
-      }
-    },
-    "Curate durable personal knowledge with consent, provenance, correction, and expiry controls." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dauerhaftes persönliches Wissen mit Einwilligung, Herkunft, Korrektur und Ablaufkontrollen verwalten."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Curate durable personal knowledge with consent, provenance, correction, and expiry controls."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gestiona conocimiento personal duradero con consentimiento, procedencia, corrección y controles de caducidad."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gérer les connaissances personnelles durables avec consentement, provenance, correction et expiration."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同意、出典、訂正、期限管理を備えた永続的な個人知識を整理します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "동의, 출처, 수정 및 만료 제어를 통해 지속 가능한 개인 지식을 관리합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Управление долговременными личными знаниями с согласием, происхождением, исправлением и сроком действия."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通过同意、来源、纠正和过期控制管理持久的个人知识。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "透過同意、來源、修正和到期控制管理持久的個人知識。"
-          }
-        }
-      }
-    },
-    "Curate Knowledge and Memory" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wissen und Erinnerungen verwalten"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Curate Knowledge and Memory"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gestionar conocimiento y memoria"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gérer les connaissances et la mémoire"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "知識とメモリを管理"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "지식 및 기억 관리"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Управление знаниями и памятью"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理知识和记忆"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理知識和記憶"
           }
         }
       }
@@ -42744,180 +41584,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "設計與簡報"
-          }
-        }
-      }
-    },
-    "Design Automations" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Automatisierungen entwerfen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Design Automations"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diseñar automatizaciones"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Concevoir des automatisations"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自動化を設計"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "자동화 설계"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проектирование автоматизаций"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设计自动化"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設計自動化"
-          }
-        }
-      }
-    },
-    "Design editable PowerPoint presentations with clear narrative, consistent layouts, and verified output." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gestaltet bearbeitbare PowerPoint-Präsentationen mit klarer Erzählung, konsistenten Layouts und geprüfter Ausgabe."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Design editable PowerPoint presentations with clear narrative, consistent layouts, and verified output."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diseña presentaciones de PowerPoint editables con narrativa clara, diseños coherentes y resultados verificados."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Conçoit des présentations PowerPoint modifiables avec un récit clair, des mises en page cohérentes et un résultat vérifié."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "明確なストーリー、一貫したレイアウト、検証済みの出力を備えた編集可能なPowerPointを作成します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "명확한 흐름과 일관된 레이아웃을 갖추고 결과가 검증된 편집 가능한 PowerPoint를 만듭니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Создаёт редактируемые презентации PowerPoint с ясным повествованием, едиными макетами и проверенным результатом."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设计叙事清晰、版式一致且经过验证的可编辑 PowerPoint 演示文稿。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設計敘事清晰、版式一致且經過驗證的可編輯 PowerPoint 簡報。"
-          }
-        }
-      }
-    },
-    "Design observable, permission-aware automations with safe testing and failure handling." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Beobachtbare, berechtigungsbewusste Automatisierungen mit sicheren Tests und Fehlerbehandlung entwerfen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Design observable, permission-aware automations with safe testing and failure handling."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diseña automatizaciones observables y conscientes de permisos con pruebas seguras y gestión de fallos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Concevoir des automatisations observables et respectueuses des autorisations, avec tests sûrs et gestion des échecs."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安全なテストと障害処理を備え、権限を考慮した観測可能な自動化を設計します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "안전한 테스트와 실패 처리를 갖춘 관찰 가능하고 권한을 고려한 자동화를 설계합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проектирование наблюдаемых автоматизаций с учетом разрешений, безопасным тестированием и обработкой сбоев."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设计可观测、权限明确并具备安全测试和故障处理的自动化。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "設計可觀測、權限明確並具備安全測試和故障處理的自動化。"
           }
         }
       }
@@ -50434,122 +49100,6 @@
         }
       }
     },
-    "Extract and verify structured text, tables, and fields from images and scans." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Strukturierten Text, Tabellen und Felder aus Bildern und Scans extrahieren und prüfen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extract and verify structured text, tables, and fields from images and scans."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extrae y verifica texto estructurado, tablas y campos de imágenes y escaneos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extraire et vérifier le texte structuré, les tableaux et les champs des images et numérisations."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画像やスキャンから構造化テキスト、表、項目を抽出して検証します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이미지와 스캔에서 구조화된 텍스트, 표 및 필드를 추출하고 검증합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Извлечение и проверка структурированного текста, таблиц и полей из изображений и сканов."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从图片和扫描件中提取并验证结构化文本、表格与字段。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "從圖片和掃描件中擷取並驗證結構化文字、表格與欄位。"
-          }
-        }
-      }
-    },
-    "Extract Text from Images" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Text aus Bildern extrahieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extract Text from Images"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extraer texto de imágenes"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extraire le texte des images"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "画像からテキストを抽出"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이미지에서 텍스트 추출"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Извлечение текста из изображений"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从图片提取文本"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "從圖片擷取文字"
-          }
-        }
-      }
-    },
     "Extraction failed" : {
       "localizations" : {
         "de" : {
@@ -51244,64 +49794,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "篩選"
-          }
-        }
-      }
-    },
-    "Find a hardware-compatible model variant, then download, configure, and validate it safely." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eine hardwarekompatible Modellvariante finden und sicher herunterladen, konfigurieren und validieren."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Find a hardware-compatible model variant, then download, configure, and validate it safely."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Encuentra una variante compatible con el hardware y descárgala, configúrala y valídala de forma segura."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trouvez une variante compatible avec le matériel, puis téléchargez-la, configurez-la et validez-la en toute sécurité."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ハードウェアに適合するモデルを見つけ、安全にダウンロード、設定、検証します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "하드웨어에 맞는 모델 변형을 찾아 안전하게 다운로드하고 구성한 뒤 검증합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Найдите совместимый с оборудованием вариант модели, затем безопасно загрузите, настройте и проверьте его."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "查找符合硬件条件的模型版本，并安全地下载、配置和验证。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尋找符合硬體條件的模型版本，並安全地下載、設定和驗證。"
           }
         }
       }
@@ -55373,64 +53865,6 @@
         }
       }
     },
-    "Implement code" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Code implementieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Implement code"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Implementar código"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Écrire du code"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "コード実装"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "코드 구현"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Разработка кода"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "代码编写"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "程式碼編寫"
-          }
-        }
-      }
-    },
     "Import Template" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -56004,64 +54438,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "輸入"
-          }
-        }
-      }
-    },
-    "Inspect and improve Figma designs while preserving components, variables, and layout behavior." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Figma-Designs prüfen und verbessern und dabei Komponenten, Variablen und Layoutverhalten bewahren."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inspect and improve Figma designs while preserving components, variables, and layout behavior."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Inspecciona y mejora diseños de Figma conservando componentes, variables y comportamiento del diseño."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Examiner et améliorer les designs Figma en préservant composants, variables et comportement de mise en page."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "コンポーネント、変数、レイアウト動作を保ちながらFigmaデザインを確認・改善します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "컴포넌트, 변수 및 레이아웃 동작을 유지하면서 Figma 디자인을 검사하고 개선합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверка и улучшение дизайнов Figma с сохранением компонентов, переменных и поведения макета."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检查并改进 Figma 设计，同时保留组件、变量和布局行为。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "檢查並改進 Figma 設計，同時保留元件、變數和版面行為。"
           }
         }
       }
@@ -56828,64 +55204,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請在此 Mac 上安裝 %@ 以管理其套件。"
-          }
-        }
-      }
-    },
-    "Install Open-Source Model" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Open-Source-Modell installieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Install Open-Source Model"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Instalar modelo de código abierto"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Installer un modèle open source"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オープンソースモデルをインストール"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "오픈 소스 모델 설치"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Установить модель с открытым исходным кодом"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安装开源模型"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "安裝開源模型"
           }
         }
       }
@@ -150862,64 +149180,6 @@
         }
       }
     },
-    "Organize Files" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dateien organisieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Organize Files"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Organizar archivos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Organiser les fichiers"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ファイルを整理"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "파일 정리"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Организация файлов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "整理文件"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "整理檔案"
-          }
-        }
-      }
-    },
     "Other" : {
       "localizations" : {
         "de" : {
@@ -152870,64 +151130,6 @@
         }
       }
     },
-    "Plan and draft evidence-bounded scientific manuscripts and submission materials." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Plant und verfasst evidenzgebundene Manuskripte und Einreichungsunterlagen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Plan and draft evidence-bounded scientific manuscripts and submission materials."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Planifica y redacta manuscritos y materiales de envío limitados por la evidencia."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Planifie et rédige des manuscrits et dossiers de soumission bornés par les preuves."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エビデンスの範囲を守って科学論文と投稿資料を構成・執筆します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "근거 범위를 지키며 과학 논문과 투고 자료를 기획하고 작성합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Планирует и пишет рукописи и материалы для подачи в границах доказательств."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在证据边界内规划和起草科研论文及投稿材料。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在證據邊界內規劃和起草科研論文及投稿材料。"
-          }
-        }
-      }
-    },
     "Plan and execute" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -153159,64 +151361,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "規劃模式（唯讀）：僅檢視檔案並擬定方案，不會修改工作區。點擊可切換為執行模式。"
-          }
-        }
-      }
-    },
-    "Plan Schedule and Tasks" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeitplan und Aufgaben planen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Plan Schedule and Tasks"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Planificar agenda y tareas"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Planifier le calendrier et les tâches"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "予定とタスクを計画"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "일정 및 작업 계획"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Планирование расписания и задач"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "规划日程和任务"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "規劃行程和任務"
           }
         }
       }
@@ -154387,122 +152531,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要點"
-          }
-        }
-      }
-    },
-    "Polish academic prose without changing claims, evidence strength, or author intent." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Überarbeitet akademische Prosa, ohne Aussagen, Evidenzstärke oder Absicht zu verändern."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Polish academic prose without changing claims, evidence strength, or author intent."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pule prosa académica sin cambiar afirmaciones, evidencia ni intención."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Polit la prose académique sans modifier les affirmations, les preuves ni l’intention."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主張、エビデンスの強さ、著者の意図を変えずに学術文章を推敲します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "주장, 근거의 강도, 저자 의도를 바꾸지 않고 학술 문장을 다듬습니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Редактирует текст, не меняя утверждения, силу доказательств и замысел автора."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在不改变主张、证据强度和作者意图的前提下润色学术文本。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在不改變主張、證據強度和作者意圖的前提下潤飾學術文本。"
-          }
-        }
-      }
-    },
-    "Polish Academic Writing" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wissenschaftliche Texte überarbeiten"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Polish Academic Writing"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pulir textos académicos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Polir la rédaction académique"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "学術文章を推敲"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "학술 문장 다듬기"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Редактировать академический текст"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "学术英文润色"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "學術英文潤色"
           }
         }
       }
@@ -160612,64 +158640,6 @@
         }
       }
     },
-    "Read complete scientific papers with bilingual, figure-aware, source-grounded output." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Liest vollständige Fachartikel zweisprachig, abbildungsbezogen und quellengebunden."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Read complete scientific papers with bilingual, figure-aware, source-grounded output."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lee artículos científicos completos con salida bilingüe, sensible a figuras y basada en fuentes."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lit des articles scientifiques complets avec un rendu bilingue, illustré et ancré dans les sources."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科学論文全文を、図表と出典に対応した対訳形式で読み解きます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "과학 논문 전체를 도표와 출처에 근거한 이중 언어 형식으로 읽습니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Разбирает научные статьи целиком с двуязычным выводом, иллюстрациями и привязкой к источнику."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "完整精读科研论文，生成双语、图表感知且可追溯原文的结果。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "完整精讀科研論文，產生雙語、圖表感知且可追溯原文的結果。"
-          }
-        }
-      }
-    },
     "Read file" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -160788,64 +158758,6 @@
         }
       }
     },
-    "Read Scientific Papers" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wissenschaftliche Arbeiten lesen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Read Scientific Papers"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Leer artículos científicos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lire des articles scientifiques"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科学論文を精読"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "과학 논문 정독"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Читать научные статьи"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科研论文精读"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科研論文精讀"
-          }
-        }
-      }
-    },
     "Read tool output" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -160960,64 +158872,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "閱讀網頁"
-          }
-        }
-      }
-    },
-    "Read, transform, OCR, redact, and validate PDF files without compromising the original." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PDF-Dateien lesen, umwandeln, per OCR erfassen, schwärzen und prüfen, ohne das Original zu beeinträchtigen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Read, transform, OCR, redact, and validate PDF files without compromising the original."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lee, transforma, aplica OCR, oculta y valida archivos PDF sin comprometer el original."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lire, transformer, OCRiser, caviarder et valider des PDF sans compromettre l’original."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元のファイルを損なわずにPDFの読み取り、変換、OCR、墨消し、検証を行います。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "원본을 손상하지 않고 PDF를 읽고 변환하며 OCR, 가림 처리 및 검증을 수행합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Чтение, преобразование, OCR, редактирование и проверка PDF без изменения оригинала."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在不影响原文件的情况下读取、转换、OCR、脱敏并验证 PDF。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在不影響原始檔案的情況下讀取、轉換、OCR、遮蔽並驗證 PDF。"
           }
         }
       }
@@ -165407,64 +163261,6 @@
         }
       }
     },
-    "Research complex questions with current primary sources, cross-checking, and precise citations." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Komplexe Fragen mit aktuellen Primärquellen, Gegenprüfung und präzisen Zitaten recherchieren."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Research complex questions with current primary sources, cross-checking, and precise citations."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Investiga preguntas complejas con fuentes primarias actuales, verificación cruzada y citas precisas."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rechercher des questions complexes à partir de sources primaires actuelles, avec recoupement et citations précises."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "最新の一次情報、相互検証、正確な引用により複雑な問いを調査します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "최신 1차 자료, 교차 검증 및 정확한 인용을 통해 복잡한 질문을 조사합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Исследование сложных вопросов по актуальным первичным источникам с перепроверкой и точными ссылками."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用最新一手来源、交叉验证和精确引用研究复杂问题。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用最新第一手來源、交叉驗證和精確引用研究複雜問題。"
-          }
-        }
-      }
-    },
     "Resend admission is not confirmed. The prepared operation was retained; retry checks it before sending." : {
       "localizations" : {
         "de" : {
@@ -165806,64 +163602,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "資源"
-          }
-        }
-      }
-    },
-    "Respond to Peer Review" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auf Peer-Review antworten"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Respond to Peer Review"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Responder a la revisión por pares"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Répondre à l’évaluation par les pairs"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "査読コメントに回答"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "동료 심사에 답변"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Отвечать на рецензии"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审稿意见回复"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審稿意見回覆"
           }
         }
       }
@@ -167621,64 +165359,6 @@
         }
       }
     },
-    "Review and compare important documents with traceable findings, risks, and revisions." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wichtige Dokumente mit nachvollziehbaren Befunden, Risiken und Überarbeitungen prüfen und vergleichen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Review and compare important documents with traceable findings, risks, and revisions."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisa y compara documentos importantes con hallazgos, riesgos y revisiones rastreables."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Examiner et comparer des documents importants avec des constats, risques et révisions traçables."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重要文書をレビュー・比較し、追跡可能な指摘、リスク、修正案を提示します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "중요 문서를 검토하고 비교하여 추적 가능한 발견 사항, 위험 및 수정안을 제공합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверка и сравнение важных документов с отслеживаемыми выводами, рисками и правками."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审阅和比较重要文档，提供可追溯的发现、风险与修订建议。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審閱和比較重要文件，提供可追溯的發現、風險與修訂建議。"
-          }
-        }
-      }
-    },
     "Review Changes" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -167738,122 +165418,6 @@
         }
       }
     },
-    "Review code" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Code prüfen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Review code"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisar código"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Réviser le code"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "コードレビュー"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "코드 리뷰"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверка кода"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "代码审查"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "程式碼審查"
-          }
-        }
-      }
-    },
-    "Review Documents" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dokumente prüfen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Review Documents"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisar documentos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Examiner des documents"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文書をレビュー"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "문서 검토"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверка документов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "审阅文档"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "審閱文件"
-          }
-        }
-      }
-    },
     "Review live authorization and freshness for contacts, calendars, reminders, notifications, and iPhone health sync." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -167909,64 +165473,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "檢視聯絡人、行事曆、提醒事項、通知與 iPhone 健康同步的即時授權和資料新鮮度。"
-          }
-        }
-      }
-    },
-    "Review Scientific Manuscripts" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wissenschaftliche Manuskripte begutachten"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Review Scientific Manuscripts"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revisar manuscritos científicos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Évaluer des manuscrits scientifiques"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科学論文を査読"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "과학 논문 심사"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Рецензировать научные рукописи"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科研论文模拟审稿"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科研論文模擬審稿"
           }
         }
       }
@@ -168847,64 +166353,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請執行具備 iCloud 鍵值儲存能力的簽署 Nola 版本，以接收來自 iPhone 的健康摘要。"
-          }
-        }
-      }
-    },
-    "Run a traceable pre-submission review across novelty, rigor, evidence, and readability." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Führt eine nachvollziehbare Vorabprüfung zu Neuheit, Methodik, Evidenz und Lesbarkeit durch."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Run a traceable pre-submission review across novelty, rigor, evidence, and readability."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Realiza una revisión previa trazable de novedad, rigor, evidencia y legibilidad."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Réalise une pré-évaluation traçable de la nouveauté, rigueur, preuve et lisibilité."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新規性、厳密性、根拠、可読性を追跡可能な形で投稿前査読します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "참신성, 엄밀성, 근거, 가독성을 추적 가능한 방식으로 사전 심사합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проводит трассируемую проверку новизны, строгости, доказательств и читаемости."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "围绕创新性、严谨性、证据和可读性进行可追溯的投稿前审查。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "圍繞創新性、嚴謹性、證據和可讀性進行可追溯的投稿前審查。"
           }
         }
       }
@@ -180973,64 +178421,6 @@
         }
       }
     },
-    "Summarize threads and prepare grounded email drafts, sending only after confirmation." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "E-Mail-Verläufe zusammenfassen und fundierte Entwürfe vorbereiten; Versand nur nach Bestätigung."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Summarize threads and prepare grounded email drafts, sending only after confirmation."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Resume hilos y prepara borradores de correo fundamentados; solo envía tras confirmación."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Résumer les fils et préparer des brouillons d’e-mail fondés, avec envoi uniquement après confirmation."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スレッドを要約し、根拠のあるメール下書きを作成します。送信は確認後のみ行います。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "스레드를 요약하고 근거 있는 이메일 초안을 작성하며 확인 후에만 전송합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сводка переписки и подготовка обоснованных черновиков с отправкой только после подтверждения."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "总结邮件线程并准备有依据的草稿，仅在确认后发送。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "總結郵件討論串並準備有依據的草稿，僅在確認後傳送。"
-          }
-        }
-      }
-    },
     "Summary" : {
       "localizations" : {
         "de" : {
@@ -184174,64 +181564,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "測試模型…"
-          }
-        }
-      }
-    },
-    "Test software" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Software testen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Test software"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Probar software"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tester le logiciel"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ソフトウェアテスト"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "소프트웨어 테스트"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Тестирование ПО"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "软件测试"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "軟體測試"
           }
         }
       }
@@ -200339,64 +197671,6 @@
         }
       }
     },
-    "Transform papers into editable, evidence-linked presentations with slide-level QA." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verwandelt Fachartikel in bearbeitbare, evidenzverknüpfte Präsentationen mit Folienprüfung."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Transform papers into editable, evidence-linked presentations with slide-level QA."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Convierte artículos en presentaciones editables vinculadas a evidencias y verificadas por diapositiva."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Transforme des articles en présentations modifiables liées aux preuves et vérifiées par diapositive."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "論文を根拠に紐づく編集可能なスライドへ変換し、各ページを検証します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "논문을 근거와 연결된 편집 가능한 발표 자료로 변환하고 슬라이드별로 검증합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Преобразует статьи в редактируемые презентации с привязкой к доказательствам."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将论文转为可编辑、证据可追溯并经过逐页质检的演示文稿。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將論文轉為可編輯、證據可追溯並經過逐頁質檢的簡報。"
-          }
-        }
-      }
-    },
     "Try another name, prompt, workspace, or status filter." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -200510,122 +197784,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "星期二"
-          }
-        }
-      }
-    },
-    "Turn meeting material into reliable summaries, decisions, actions, and follow-ups." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Besprechungsmaterial in verlässliche Zusammenfassungen, Entscheidungen, Aufgaben und Nachverfolgungen umwandeln."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Turn meeting material into reliable summaries, decisions, actions, and follow-ups."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Convierte material de reuniones en resúmenes, decisiones, acciones y seguimientos fiables."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Transformer les contenus de réunion en résumés, décisions, actions et suivis fiables."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "会議資料を信頼できる要約、決定事項、アクション、フォローアップに整理します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "회의 자료를 신뢰할 수 있는 요약, 결정, 실행 항목 및 후속 조치로 정리합니다."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Преобразование материалов встреч в достоверные итоги, решения, задачи и последующие действия."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将会议材料转化为可靠的摘要、决策、行动项与跟进事项。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將會議資料轉化為可靠的摘要、決策、行動項目與後續事項。"
-          }
-        }
-      }
-    },
-    "Turn Papers into Presentations" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fachartikel in Präsentationen umwandeln"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Turn Papers into Presentations"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Convertir artículos en presentaciones"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Transformer des articles en présentations"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "論文をプレゼンに変換"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "논문을 프레젠테이션으로 변환"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Превращать статьи в презентации"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "论文转演示文稿"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "論文轉簡報"
           }
         }
       }
@@ -204873,64 +202031,6 @@
         }
       }
     },
-    "Verify Academic References" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wissenschaftliche Quellen prüfen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verify Academic References"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verificar referencias académicas"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vérifier les références académiques"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "学術参考文献を検証"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "학술 참고문헌 검증"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Проверять научные ссылки"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "学术参考文献核验"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "學術參考文獻核驗"
-          }
-        }
-      }
-    },
     "Verify Responses route" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -206492,64 +203592,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "處理文件"
-          }
-        }
-      }
-    },
-    "Work with PDF" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit PDFs arbeiten"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Work with PDF"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trabajar con PDF"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Travailler avec des PDF"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PDFを操作"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "PDF 작업"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Работа с PDF"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "处理 PDF"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "處理 PDF"
           }
         }
       }
@@ -208669,64 +205711,6 @@
         }
       }
     },
-    "Write Scientific Manuscripts" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wissenschaftliche Manuskripte verfassen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Write Scientific Manuscripts"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Redactar manuscritos científicos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rédiger des manuscrits scientifiques"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科学論文を執筆"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "과학 논문 작성"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Писать научные рукописи"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科研论文写作"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "科研論文寫作"
-          }
-        }
-      }
-    },
     "Write the conversation Wiki in Markdown…" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -209827,6 +206811,64 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移除工作樹失敗"
+          }
+        }
+      }
+    },
+    "mac.workspace.worktrees.removed" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree entfernt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree removed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Árbol de trabajo eliminado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arbre de travail supprimé"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークツリーを削除しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "워크트리를 제거했습니다"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Рабочее дерево удалено"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除工作树"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已移除工作樹"
           }
         }
       }

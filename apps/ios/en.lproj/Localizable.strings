@@ -3190,12 +3190,6 @@
 "chat.action.automationCount" = "Automations: %d";
 "chat.action.toolCount" = "Tools found: %d";
 "chat.action.activatedCount" = "Activated: %d";
-"skills.builtin.code-review" = "Review code for security, correctness and maintainability.";
-"skills.builtin.debugging" = "Reproduce the bug with a minimal example and identify its cause before fixing it.";
-"skills.builtin.tdd" = "Follow the test-driven development cycle of red, green and refactor.";
-"skills.builtin.deep-research" = "Research multiple sources, synthesize findings and verify citations.";
-"skills.builtin.writing-polish" = "Make documents and messages clearer and more concise, and adjust the tone.";
-"skills.builtin.meeting-summary" = "Extract decisions, owners and action items from notes and discussions.";
 
 "chat.execution.stage.skill.active" = "Loading skill…";
 "chat.execution.stage.skill.group" = "Skills";
@@ -3399,7 +3393,6 @@
 "scheduled.timeline.noUpcomingRun" = "Open an automation to check that it’s enabled and has a schedule.";
 "personal.capabilities.plugins.computer" = "Use your computer’s plugins in chat";
 "personal.capabilities.mcp.empty" = "No MCP servers yet";
-"skills.builtin.nola-plugin-builder" = "Build, configure, update and verify Nola plugin bundles.";
 "sources.file.missing" = "Couldn’t find “%@”. Choose the file or folder again.";
 "sources.folder.unreadable" = "Can’t read “%@”. Choose the folder again.";
 "sources.editor.name_hint" = "For example, Weekly report";

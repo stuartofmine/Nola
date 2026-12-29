@@ -1,5 +1,6 @@
 package com.nola.ui.screen.models
 
+import com.nola.ui.components.NolaRadius
 import android.Manifest
 import android.content.ContentResolver
 import android.content.pm.PackageManager
@@ -20,9 +21,6 @@ import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -49,6 +47,7 @@ import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import com.nola.R
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,7 +100,7 @@ internal fun HostQrActions(
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("models.host.scan"),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            Icon(Icons.Filled.QrCodeScanner, null, Modifier.size(19.dp))
+            Icon(NolaIcons.Scan, null, Modifier.size(19.dp))
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.models_host_scan), textAlign = TextAlign.Center)
         }
@@ -110,7 +109,7 @@ internal fun HostQrActions(
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("models.host.photo"),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            Icon(Icons.Filled.PhotoLibrary, null, Modifier.size(19.dp))
+            Icon(NolaIcons.Image, null, Modifier.size(19.dp))
             Spacer(Modifier.width(6.dp))
             Text(stringResource(R.string.models_host_photo), textAlign = TextAlign.Center)
         }
@@ -120,11 +119,11 @@ internal fun HostQrActions(
         onDismissRequest = { cameraOpen = false },
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
-        Surface(shape = RoundedCornerShape(24.dp), modifier = Modifier.testTag("models.host.scanner")) {
+        Surface(shape = RoundedCornerShape(NolaRadius.message), modifier = Modifier.testTag("models.host.scanner")) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.models_host_scan_guide), style = MaterialTheme.typography.bodyLarge)
                 CameraPreview(
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).aspectRatio(1f).clip(RoundedCornerShape(14.dp)),
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false).aspectRatio(1f).clip(RoundedCornerShape(NolaRadius.md)),
                     onResult = { code ->
                         if (cameraOpen) {
                             cameraOpen = false

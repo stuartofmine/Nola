@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount, tick, untrack } from 'svelte';
     import { fade, fly, slide } from 'svelte/transition';
     import { SvelteMap } from 'svelte/reactivity';
@@ -65,7 +66,7 @@
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
         cancelV2Turn, compactV2Conversation, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
-        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, fetchV2ExpertCatalog, expertDisplay, type ExpertLabels, formatPermissionSummary,
+        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, expertDisplay, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
@@ -950,7 +951,6 @@
 
     // @ Expert mention picker & Rooms
     let availableExperts = $state<V2Expert[]>([]);
-    let expertLabels = $state.raw<ExpertLabels>(new Map());
     let availableRooms = $state<V2AgentRoom[]>([]);
     let attachedRoom = $state<V2AgentRoom | null>(null);
     let hostId = $state('local');
@@ -1020,6 +1020,7 @@
         const set = availableToolsets.find(s => s.id === id);
         return set ? localizedChatToolset(set, 'name') : t($locale, 'customTools.unavailable');
     }));
+    const toolsetMissing = $derived(toolsetsLoaded && activeToolsetIds.some(id => !availableToolsets.some(s => s.id === id)));
     const toolsetSummary = $derived(selectedSetNames.join(' · ') || t($locale, 'customTools.defaultSet'));
     const accessSummary = $derived([accessLabel, toolsetSummary].join(' · '));
     const hasReadOnlySet = $derived(availableToolsets.some(s => s.read_only_only && activeToolsetIds.includes(s.id)));
@@ -1204,7 +1205,7 @@
         return availableExperts.filter(exp => {
             if (exp.enabled === false || selectedIds.has(exp.id)) return false;
             if (!q) return true;
-            const display = expertDisplay(exp, expertLabels, $locale);
+            const display = expertDisplay(exp, $locale);
             return [exp.name, exp.id, exp.description, display.name, display.description].some(v => v?.toLowerCase().includes(q));
         });
     });
@@ -1917,9 +1918,8 @@
         const { signal } = expertDirectoryRequest;
         expertDirectoryFailed = false;
         try {
-            const dir = forceRefresh ? await fetchV2ExpertCatalog(signal) : await fetchV2AgentRoomsDirectory(signal);
+            const dir = await fetchV2AgentRoomsDirectory(signal);
             if (signal.aborted) return;
-            if ('labels' in dir && dir.labels instanceof Map) expertLabels = dir.labels;
             hostId = dir.hostId;
             availableExperts = dir.experts;
             availableRooms = dir.rooms;
@@ -2463,7 +2463,7 @@
 
     function toggleAccess() {
         accessOpen = !accessOpen;
-        setsExpanded = false;
+        setsExpanded = toolsetMissing;
         if (accessOpen) {
             closeSlashPicker();
             void tick().then(() => accessPanel?.querySelector<HTMLElement>('select:enabled, summary')?.focus({ preventScroll: true }));
@@ -2487,8 +2487,11 @@
         } finally { if (serial === generation) toolsetSaving = false; }
     }
 
-    const toggleConversationToolset = (id: string) =>
-        void updateActiveToolsets(activeToolsetIds.includes(id) ? activeToolsetIds.filter(i => i !== id) : [...activeToolsetIds, id]);
+    // Choosing a set also drops one that was removed since; keeping it would leave the model without tools.
+    const toggleConversationToolset = (id: string) => {
+        const kept = activeToolsetIds.filter(i => i !== id && availableToolsets.some(set => set.id === i));
+        void updateActiveToolsets(activeToolsetIds.includes(id) ? kept : [...kept, id]);
+    };
 
     async function handlePermissionModeChange(nextMode: V2PermissionProfile) {
         if (permissionSaving || loading || hydratingControls || slashExecuting || (sending && !streaming)) return;
@@ -3702,7 +3705,7 @@
             hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
         }
         if (name === '/model' && active) {
-            selectedModelId = control.model_override || fallbackModelId(modelChoices);
+            selectedModelId = control.model_override || '';
             active = {...active, selectedModelId, selectedModelSource: resolveModelSource(selectedModelId)};
         }
         if (name === '/plan') conversationPlan = { ...conversationPlan, enabled: control.plan_mode };
@@ -4091,6 +4094,49 @@
         void refreshHostIdentity();
     }
 
+    /**
+     * Bring the open conversation up to date with Core without reopening it.
+     * Another module may have changed its Bot, model, sources or permissions,
+     * and an automation or another client may have added a turn.
+     */
+    async function syncActiveConversation() {
+        const id = active?.conversationId, serial = generation;
+        if (!id) return;
+        const [conv, snap, page] = await Promise.all([
+            getV2Conversation(id), getV2ConversationRuntimeSnapshot(id), refreshMessages(id),
+        ]);
+        if (!isCurrentConversation(id, serial) || conversationHeld()) return;
+        active = conv;
+        applyRuntimeSnapshot(snap);
+        if (handoff.locked) return;
+        const backend = normalizeExecutionBackendId(conv.executionBackend);
+        selectedExecutionBackend = backend;
+        // Empty means automatic. Naming a model here would pin the conversation to it on the next send.
+        if (backend === 'nola') selectedModelId = snap.control.model_override || conv.selectedModelId || '';
+        else selectedExternalModelId = conv.selectedModelId || selectedExternalModelId;
+        reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+        hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
+        if (!toolsetSaving) activeToolsetIds = [...(snap.control.active_toolset_ids ?? [])];
+        if (page.eventSequence !== historySequence) applyCanonicalMessages(page.messages);
+        applyHistoryUsage(page);
+        if (isActiveConversationPhase(snap.phase)) {
+            if (snap.live_turn && !messages.some(m => m.streaming)) appendLiveTurn(snap.live_turn, conv);
+            void reconnectActiveTurn(id, serial);
+        }
+    }
+    const conversationHeld = () => streaming || sending || loading || hydratingControls || modelSaving
+        || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
+
+    onCoreChange(['conversations', 'agents'], () => conversationManager?.refresh());
+    onCoreChange(['models', 'settings'], () => Promise.all([refreshModelChoices(), refreshHostIdentity()]));
+    onCoreChange(['agents'], () => { if (expertsLoaded) return ensureExpertsLoaded(true); });
+    onCoreChange(['capabilities'], () => { if (toolsetsLoaded) return ensureToolsetsLoaded(true); });
+    onCoreChange(
+        ['conversation_state', 'conversations', 'activity', 'models', 'agents', 'permissions', 'data_sources', 'goals'],
+        syncActiveConversation,
+        () => !!active && conversationHeld(),
+    );
+
     onMount(() => {
         if (!pickerEntry) loadChatSources();
         const listeners: Array<[string, EventListener]> = [
@@ -4336,11 +4382,10 @@
             await tick();
             if (!expertManagerOpen) expertToggleBtnEl?.focus({ preventScroll: true });
         }}
-        onupdated={(nextExperts, nextRooms, labels) => {
+        onupdated={(nextExperts, nextRooms) => {
             expertDirectoryRequest?.abort();
             expertDirectoryRequest = undefined;
             expertDirectoryFailed = false;
-            expertLabels = labels;
             availableExperts = nextExperts;
             availableRooms = nextRooms;
             expertsLoaded = true;
@@ -4352,9 +4397,7 @@
 {/if}
 
 {#snippet folderIcon(size = 14)}
-    <svg class="inline-icon-svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-    </svg>
+    <PrototypeIcon name="folder" size={size} />
 {/snippet}
 
 {#snippet latestButton()}
@@ -4390,9 +4433,10 @@
                         <path d="m8.5 12 2.5 2.5 4.5-5" />
                     {/if}
                 </svg>
-                <span class="permission-name">{accessLabel}{#if selectedExecutionBackend === 'nola'} ·{/if}</span>
+                <span class="permission-name">{accessLabel}</span>
                 {#if selectedExecutionBackend === 'nola'}
-                    <span class="set-name">{selectedSetNames[0] ?? toolsetSummary}</span>
+                    <span class="permission-extra" aria-hidden="true">·</span>
+                    <span class="set-name" class:missing={toolsetMissing}>{selectedSetNames[0] ?? toolsetSummary}</span>
                     {#if selectedSetNames.length > 1}<span class="permission-extra">+{selectedSetNames.length - 1}</span>{/if}
                 {/if}
             </button>
@@ -4419,6 +4463,7 @@
                                 {#if hasReadOnlySet}<small>{t($locale, 'customTools.readOnly')}</small>{/if}
                             </span>
                         </summary>
+                        {#if toolsetMissing}<p class="toolset-note missing" role="status">{t($locale, 'customTools.missingHint')}</p>{/if}
                         <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.length === 0}
                             aria-pressed={activeToolsetIds.length === 0} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
                             onclick={() => { void updateActiveToolsets([]); accessOpen = false; }}>
@@ -4625,10 +4670,7 @@
                                 onclick={() => { moreActions?.close(true); openManagementTab('/connections?section=remoteHost'); }}
                             >
                                 <span class="host-status-dot" aria-hidden="true"></span>
-                                <svg class="topbar-svg-icon host-monitor-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                    <rect x="2" y="3" width="20" height="14" rx="2" />
-                                    <path d="M8 21h8M12 17v4" />
-                                </svg>
+                                <PrototypeIcon name="host" size={14} />
                                 <span class="host-status-text">
                                     {hostDisplayName || t($locale, 'chatPage.localHost')} · {t($locale, 'chatPage.hostOnline')}
                                 </span>
@@ -4644,6 +4686,7 @@
                             class="topbar-pill topbar-icon-pill"
                             data-testid="active-bot-pill"
                             title={t($locale, 'chatPage.editTopBot', { name: topBotName })}
+                            aria-label={t($locale, 'chatPage.editTopBot', { name: topBotName })}
                             onclick={() => openManagementTab('/bots')}
                         >
                             <span
@@ -4667,7 +4710,7 @@
                                     {botAvatarInitial(topBotName)}
                                 {/if}
                             </span>
-                            <span>{topBotName}</span>
+                            <span class="topbar-bot-name">{topBotName}</span>
                         </button>
                     {/if}
                     {#if active && !inspectorOpen && activeBackgroundTaskCount > 0}
@@ -4682,11 +4725,11 @@
                             <button type="button" class="topbar-icon-btn"
                                 data-testid="open-side-question" title={t($locale, 'chatConversations.sideTitle') + ' · /btw'}
                                 aria-label={t($locale, 'chatConversations.sideTitle')} onclick={() => openSideQuestion()}>
-                                <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18l-2 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H5Z"/><path d="M10 8a2 2 0 1 1 3 1.8c-.7.4-1 1-1 1.7M12 14h.01"/></svg>
+                                <PrototypeIcon name="question" size={16} />
                             </button>
                         {/if}
                         <button type="button" class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"} class:active={transcriptSearchOpen} data-testid="transcript-search-toggle" title={t($locale, 'chatPage.searchConversation')} aria-label={t($locale, 'chatPage.searchConversation')} aria-pressed={transcriptSearchOpen} onclick={() => { if (compact) moreActions?.close(); if (transcriptSearchOpen) closeTranscriptSearch(); else openTranscriptSearch(); }}>
-                            <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                            <PrototypeIcon name="search" size={compact ? 14 : 16} />
                             {#if compact}<span class="topbar-btn-label">{t($locale, 'chatPage.searchConversation')}</span>{/if}
                         </button>
                     {/snippet}
@@ -4718,7 +4761,7 @@
                                 {@const regionLabel = t($locale, region.labelKey)}
                                 <button type="button" id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined} class={compact ? "topbar-pill topbar-icon-pill" : "topbar-inspector-seg"} class:active={activeRegion} data-testid={`inspector-toggle-${region.id}`} title={regionLabel} aria-label={regionLabel} aria-pressed={activeRegion} onclick={() => { if (compact) moreActions?.close(); toggleInspectorRegion(region.id); }}>
                                     <PrototypeIcon name={region.id === 'tasks' ? 'progress' : region.id === 'artifacts' ? 'artifacts' : 'overview'} size={14} />
-                                    {#if compact || inspectorOpen}
+                                    {#if compact || (inspectorOpen && !inspectorOverlay)}
                                         <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
                                     {/if}
                                 </button>
@@ -4732,7 +4775,7 @@
                                 {#if newChatInMenu}
                                     <button type="button" class="topbar-pill topbar-icon-pill" data-testid="new-chat-compact"
                                         onclick={() => { moreActions?.close(); startNewChat(); }}>
-                                        <PrototypeIcon name="plus" size={18} />
+                                        <PrototypeIcon name="plus" size={14} />
                                         <span class="topbar-btn-label">{t($locale, 'shell.conversations.new')}</span>
                                     </button>
                                 {/if}
@@ -4741,9 +4784,7 @@
                                 {#if active}
                                     <button type="button" class="topbar-pill topbar-icon-pill"
                                         onclick={() => { moreActions?.close(); void contentTitle?.beginRename(); }}>
-                                        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
-                                            <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" />
-                                        </svg>
+                                        <PrototypeIcon name="edit" size={14} />
                                         <span class="topbar-btn-label">{t($locale, 'chatConversations.rename')}</span>
                                     </button>
                                 {/if}
@@ -4801,7 +4842,7 @@
                             </span>
                             <button type="button" class="transcript-search-btn" disabled={!transcriptSearchMatches.length} title={t($locale, 'chatPage.searchPrev')} aria-label={t($locale, 'chatPage.searchPrev')} onclick={() => stepTranscriptSearch(-1)}>↑</button>
                             <button type="button" class="transcript-search-btn" disabled={!transcriptSearchMatches.length} title={t($locale, 'chatPage.searchNext')} aria-label={t($locale, 'chatPage.searchNext')} onclick={() => stepTranscriptSearch(1)}>↓</button>
-                            <button type="button" class="transcript-search-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={closeTranscriptSearch}>×</button>
+                            <button type="button" class="transcript-search-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={closeTranscriptSearch}><PrototypeIcon name="close" size={15} /></button>
                         </div>
                     {/if}
                     <div class="transcript-stage" inert={externalTerminalVisible}>
@@ -4943,7 +4984,7 @@
                                                 }}>
                                                 <PrototypeIcon name="copy" size={13} />
                                             </button>
-                                            <button type="button" class="slash-result-close" aria-label={t($locale, 'chatInspector.close')} onclick={() => (slashCommandResult = null)}>×</button>
+                                            <button type="button" class="slash-result-close" aria-label={t($locale, 'chatInspector.close')} onclick={() => (slashCommandResult = null)}><PrototypeIcon name="close" size={15} /></button>
                                         </div>
                                     </div>
                                     <pre class="slash-result-body">{slashCommandResult.output}</pre>
@@ -4978,7 +5019,7 @@
                             {/if}
                             {#if expertPickerOpen}
                                 <ChatExpertPicker
-                                    experts={filteredExperts} labels={expertLabels} hasFilter={!!expertQuery.trim()}
+                                    experts={filteredExperts} hasFilter={!!expertQuery.trim()}
                                     loading={!!expertDirectoryRequest} failed={expertDirectoryFailed}
                                     highlightIdx={expertHighlightIdx} resolveAccent={resolveExpertAccent}
                                     bind:popupEl={expertPopupEl} onselect={selectExpert}
@@ -4993,7 +5034,7 @@
                                     <div class="attachment-chips composer-staged-chips">
                                         {#if importingFiles}<span role="status" class="attachment-chip">{t($locale, 'chatTextAttachment.reading')}</span>{/if}
                                         {#each selectedExperts as exp (exp.id)}
-                                            <span class="attachment-chip expert-chip">@{exp.name}<button type="button" class="chip-remove" aria-label={t($locale, 'chatInspector.clearExperts')} onclick={() => removeSelectedExpert(exp.id)}>×</button></span>
+                                            <span class="attachment-chip expert-chip">@{exp.name}<button type="button" class="chip-remove" aria-label={t($locale, 'chatInspector.clearExperts')} onclick={() => removeSelectedExpert(exp.id)}><PrototypeIcon name="close" size={11} /></button></span>
                                         {/each}
                                         {#each attachments as att, idx (stagedAttachmentKey(att))}
                                             <span class="attachment-chip" class:has-thumb={Boolean(att.dataUrl)}>
@@ -5001,7 +5042,7 @@
                                                     {#if att.dataUrl}<img class="attachment-thumb" src={att.dataUrl} alt={att.name} />{/if}
                                                     <span>{att.name}</span>
                                                 </button>
-                                                <button type="button" class="chip-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: att.name })} title={t($locale, 'chatTextAttachment.remove', { name: att.name })} onclick={() => removeAttachment(idx)}>×</button>
+                                                <button type="button" class="chip-remove" aria-label={t($locale, 'chatTextAttachment.remove', { name: att.name })} title={t($locale, 'chatTextAttachment.remove', { name: att.name })} onclick={() => removeAttachment(idx)}><PrototypeIcon name="close" size={11} /></button>
                                             </span>
                                         {/each}
                                     </div>
@@ -5020,14 +5061,14 @@
                                             <span class="composer-quote-label">{t($locale, 'chatPage.quotingReply')}</span>
                                             <span class="composer-quote-excerpt">{quotedMessage.excerpt.slice(0, 140)}</span>
                                         </div>
-                                        <button type="button" class="chip-remove" title={t($locale, 'chatPage.removeQuote')} aria-label={t($locale, 'chatPage.removeQuote')} onclick={clearQuotedMessage}>×</button>
+                                        <button type="button" class="chip-remove" title={t($locale, 'chatPage.removeQuote')} aria-label={t($locale, 'chatPage.removeQuote')} onclick={clearQuotedMessage}><PrototypeIcon name="close" size={11} /></button>
                                     </div>
                                 {/if}
                                 <textarea id="chat-composer" bind:this={composerEl} bind:value={draft} rows="2" placeholder={composerPlaceholder} aria-label={composerPlaceholder} disabled={loading || shielded} oncompositionend={() => (lastCompositionEndMs = Date.now())} oninput={handleDraftInput} onkeydown={onComposerKeydown} onpaste={event => void handleComposerPaste(event)}></textarea>
                                 <div class="composer-footer">
                                     <input bind:this={fileInputEl} type="file" multiple hidden onchange={handleFileSelect} />
                                     <button type="button" class="toolbar-btn composer-plus-btn" title={t($locale, 'chatInspector.attach')} aria-label={t($locale, 'chatInspector.attach')} disabled={draftToolsDisabled} onclick={() => fileInputEl?.click()}>
-                                        <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+                                        <PrototypeIcon name="plus" size={18} />
                                     </button>
                                     <button type="button" class="toolbar-btn composer-plus-btn composer-slash-btn" class:active={slashPickerOpen}
                                         data-testid="composer-slash-btn"
@@ -5068,11 +5109,11 @@
                                             {#if commandDraft}
                                                 {@const commandLabel = t($locale, commandDraft.name === '/now' ? 'chatPage.interruptAndSend' : 'chatPage.send')}
                                                 <button type="submit" class="primary composer-send-btn" title={commandLabel} aria-label={commandLabel} disabled={slashExecuting || queueBusy || hydratingControls || permissionBlocked || (commandDraft.name === '/now' && (!!queueHint || cancelling))}>
-                                                    <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                                                    <PrototypeIcon name="arrow" size={18} />
                                                 </button>
                                             {:else if draft.trim() && active}
                                                 <button type="button" class="primary composer-send-btn composer-queue-btn" title={t($locale, 'chatPage.queueSend')} aria-label={t($locale, 'chatPage.queueSend')} disabled={queueBusy || permissionBlocked || queueHasExtras} onclick={() => void send()}>
-                                                    <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                                                    <PrototypeIcon name="arrow" size={18} />
                                                 </button>
                                             {/if}
                                             {@const stopLabel = t($locale, cancellationNotice ?? 'chatPage.stop')}
@@ -5098,7 +5139,7 @@
                 </div>
 
                 {#if inspectorOpen}
-                    <div class="inspector-split-wrap" transition:fade={{ duration: 150 }}>
+                    <div class="inspector-split-wrap" class:overlay={inspectorOverlay} transition:fade={{ duration: 150 }}>
                         {#if !inspectorOverlay}
                             <PanelResizeHandle label={t($locale, 'shell.resizeInspector')} controls="conversation-inspector-panel" value={panelLayout.inspector} min={320} max={panelLayout.inspectorMax} defaultValue={layoutDefaults.inspector} reverse={true} onchange={next => setWorkspaceWidth('inspector', next)} />
                         {/if}
@@ -5137,9 +5178,7 @@
             {#if workspaceListing}
                 {#if workspaceListing.isScratchWorkspace}
                     <div class="workspace-sandbox-banner" role="note">
-                        <svg class="inline-icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" /><path d="M12 9v4M12 17h.01" />
-                        </svg>
+                        <PrototypeIcon name="warning" size={15} />
                         <span>{t($locale, 'chatWorkspace.sandboxWarning')}</span>
                     </div>
                 {/if}
@@ -5250,8 +5289,10 @@
     .access-mode select { max-width: 60%; }
     .access-mode + details { border-top: 1px solid var(--hairline); }
     .toolset-popover summary { cursor: pointer; }
-    .toolset-popover summary small { display: block; margin: 4px 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
+    .toolset-popover summary small { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
     .toolset-note { padding: 4px 10px; font-size: 12px; color: var(--muted); }
+    p.toolset-note { margin: 0 0 4px; line-height: 1.5; }
+    .toolset-note.missing, .permission-control .set-name.missing { color: var(--warning); }
     .composer-permission-anchor { position: relative; display: inline-flex; align-items: center; flex: none; }
 
     /* Shared floating popover surface */
@@ -5302,7 +5343,6 @@
     .composer-plus-btn:not(:disabled):active,
     .composer-send-btn:not(:disabled):active,
     .composer-stop-btn:not(:disabled):active { transform: scale(0.94); }
-    .inline-icon-svg { flex-shrink: 0; display: block; }
 
     /* Shared single-line truncation */
     .workspace-pill-label,
@@ -5326,6 +5366,7 @@
     .topbar-svg-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
     .composer-icon-svg { width: 16px; height: 16px; stroke-width: 2.2; }
     .topbar-svg-icon { width: 16px; height: 16px; flex-shrink: 0; stroke-width: 1.5; }
+    .topbar-bot-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .topbar-icon-pill { display: inline-flex; align-items: center; gap: 6px; }
     .topbar-pill:hover:not(:disabled) { border-color: var(--border); background: var(--sidebar-hover-bg); }
     .bg-tasks-pill { gap: 6px; padding-inline: 10px; font-variant-numeric: tabular-nums; color: var(--content); background: var(--surface-elevated); border-color: var(--border); }
@@ -5359,6 +5400,8 @@
     .handoff-mask[aria-busy=true] .handoff-note { animation-delay: var(--motion-fast); animation-fill-mode: backwards; }
     @keyframes reveal-handoff { from { transform: translateY(6px); opacity: 0; } }
     .chat-stage-columns { flex: 1; min-height: 0; display: flex; flex-direction: row; }
+    /* Fading creates a stacking context. Without its own level the composer shows through the drawer. */
+    .inspector-split-wrap.overlay { position: relative; z-index: 50; }
     .chat-conversation-column { --transcript-width: 960px; --transcript-inset: 28px; min-width: 0; position: relative; }
     .transcript-stage { position: relative; }
     .transcript { --reply-detail-limit: max(3lh, 100cqh * var(--reply-detail-fraction)); overflow-y: auto; overflow-anchor: none; padding: 24px var(--transcript-inset) 32px; contain: layout style; container-type: size; }
@@ -5557,6 +5600,8 @@
         .workspace-topbar { padding: 4px 8px; gap: 4px; flex-wrap: nowrap; height: auto; min-height: 52px; }
         .topbar-actions { gap: 4px; flex-shrink: 0; overflow: visible; }
         .topbar-actions .topbar-icon-pill { flex: none; }
+        /* The transcript names the Bot; the toolbar keeps its avatar. */
+        .topbar-bot-name { display: none; }
         .topbar-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
         .workspace-topbar .icon-btn,
         .workspace-topbar .topbar-icon-pill { width: 40px; min-width: 40px; min-height: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }

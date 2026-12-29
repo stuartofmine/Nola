@@ -1,5 +1,7 @@
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaToggleRow
+import com.nola.ui.components.NolaRadius
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -7,8 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nola.R
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -102,7 +103,7 @@ internal fun ConversationAccessSheet(
             )
             if (remote) {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(NolaRadius.card),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                 ) {
@@ -114,14 +115,14 @@ internal fun ConversationAccessSheet(
                             contentPadding = PaddingValues(horizontal = 4.dp),
                         ) {
                             Text(stringResource(R.string.chat_manage_host_connection), Modifier.weight(1f))
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                            Icon(NolaIcons.Chevron, contentDescription = null)
                         }
                     }
                 }
             } else {
                 if (!agentMode || !supportsTools) {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(NolaRadius.card),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                     ) {
@@ -135,7 +136,7 @@ internal fun ConversationAccessSheet(
                                 if (!agentMode) {
                                     FilledTonalButton(
                                         onClick = openSettings,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(NolaRadius.pill),
                                         colors = com.nola.ui.components.nolaOptionButtonColors(),
                                         border = com.nola.ui.components.nolaOptionButtonBorder(),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -144,7 +145,7 @@ internal fun ConversationAccessSheet(
                                 if (!supportsTools) {
                                     FilledTonalButton(
                                         onClick = openModels,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(NolaRadius.pill),
                                         colors = com.nola.ui.components.nolaOptionButtonColors(),
                                         border = com.nola.ui.components.nolaOptionButtonBorder(),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -167,7 +168,7 @@ internal fun ConversationAccessSheet(
                 }
                 if (failed) {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(NolaRadius.card),
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
                     ) {
@@ -203,7 +204,7 @@ internal fun ConversationAccessSheet(
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(NolaRadius.card),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                         ) {
@@ -244,7 +245,7 @@ internal fun ConversationAccessSheet(
                                 modifier = Modifier.weight(1f),
                             )
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                imageVector = NolaIcons.Chevron,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 modifier = Modifier.size(18.dp),
@@ -252,7 +253,7 @@ internal fun ConversationAccessSheet(
                         }
                         if (sources.isNotEmpty()) {
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(NolaRadius.card),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
                             ) {
@@ -299,20 +300,5 @@ internal fun ConversationAccessSheet(
 }
 
 @Composable
-private fun AccessSwitchRow(tag: String, title: String, checked: Boolean, enabled: Boolean, detail: String? = null, change: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .testTag(tag)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = change)
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        }
-        com.nola.ui.components.NolaSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
-    }
-}
+private fun AccessSwitchRow(tag: String, title: String, checked: Boolean, enabled: Boolean, detail: String? = null, change: (Boolean) -> Unit) =
+    NolaToggleRow(title, checked, change, Modifier.testTag(tag), detail, enabled)

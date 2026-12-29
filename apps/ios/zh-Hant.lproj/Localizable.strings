@@ -2828,12 +2828,6 @@
 "chat.action.automationCount" = "共 %d 個自動化任務";
 "chat.action.toolCount" = "找到 %d 個工具";
 "chat.action.activatedCount" = "已啟用 %d 個";
-"skills.builtin.code-review" = "系統性檢查程式碼的安全性、正確性和可維護性。";
-"skills.builtin.debugging" = "用最小範例重現問題，找出根本原因後再修正。";
-"skills.builtin.tdd" = "依測試驅動開發流程，先寫失敗測試，再讓測試通過，最後重構。";
-"skills.builtin.deep-research" = "查閱多個來源，彙整研究結果並查核引用。";
-"skills.builtin.writing-polish" = "精簡文件和訊息，讓表達更清楚、語氣更恰當。";
-"skills.builtin.meeting-summary" = "從筆記和討論中整理決策、負責人與待辦事項。";
 
 "chat.execution.stage.skill.active" = "正在讀取技能…";
 "chat.execution.stage.skill.group" = "技能";
@@ -3037,7 +3031,6 @@
 "scheduled.timeline.noUpcomingRun" = "打開一項自動化，檢查是否已啟用並設定了執行時間。";
 "personal.capabilities.plugins.computer" = "在對話中使用電腦上的外掛";
 "personal.capabilities.mcp.empty" = "還沒加入 MCP 伺服器";
-"skills.builtin.nola-plugin-builder" = "建立、設定、更新並驗證 Nola 外掛套件。";
 "sources.file.missing" = "找不到「%@」。請重新選擇檔案或資料夾。";
 "sources.folder.unreadable" = "無法讀取「%@」。請重新選擇資料夾。";
 "sources.editor.name_hint" = "例如，專案週報";

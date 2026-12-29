@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.data.remote.api
 
+import com.nola.core.NolaJson
 import com.nola.data.local.AndroidExpertMessageManifest
 import kotlinx.serialization.json.*
 
@@ -10,7 +11,7 @@ internal fun decodeRemoteExpertAdmission(response: JsonObject, host: String, cli
     require(response["host_id"]?.jsonPrimitive?.content == host && response["client_id"]?.jsonPrimitive?.content == client)
     val raw = response["manifest"] ?: error("Expert manifest response is incomplete")
     if (raw == JsonNull) { require(response["parent_admission"] == JsonNull); return null }
-    val manifest = Json.decodeFromJsonElement<AndroidExpertMessageManifest>(raw)
+    val manifest = NolaJson.Default.decodeFromJsonElement<AndroidExpertMessageManifest>(raw)
     require(manifest.version == 1 && manifest.input.conversationId == parent && manifest.input.userMessageId == message &&
         manifest.entries.map { it.participant } == manifest.input.selectedParticipants)
     val admission = response.getValue("parent_admission").jsonObject

@@ -116,6 +116,7 @@ struct AppleNotificationCenterView: View {
         }
         .background(MacPageBackground())
         .task { await store.refresh() }
+        .onCoreChange([.notifications]) { Task { await store.refresh() } }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacNotificationsDidChange)) { _ in Task { await store.refresh() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await store.refresh() } }
         .onChange(of: filter) { _, _ in selection = nil; compactDetailIsPresented = false }

@@ -113,10 +113,6 @@ nonisolated public func appleTaskRoutingPillText(
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
 }
 
-extension Notification.Name {
-    nonisolated static let appleSubagentRoutingDidChange = Notification.Name("appleSubagentRoutingDidChange")
-}
-
 nonisolated extension AppleApplicationCommandExecutor {
     func loadSubagentRoutingConfig() throws -> SubagentRoutingConfig {
         guard let setting = try productSetting(key: SubagentRoutingConfig.settingKey) else {

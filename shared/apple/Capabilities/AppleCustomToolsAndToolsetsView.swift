@@ -46,6 +46,7 @@ struct AppleCustomToolsAndToolsetsView: View {
 
     var body: some View {
         platformContent.disabled(isMutating).task { await reloadAll() }
+            .onCoreChange([.capabilities]) { if !isMutating { Task { await reloadAll() } } }
             #if os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("macDesktopPluginsChanged"))) { _ in
                 Task { @MainActor in await reloadAll() }

@@ -151,12 +151,23 @@ nonisolated public struct ChatMemoryProfile: Codable, Equatable {
     public func replacingMemoryText(longTermMemory newLongTermMemory: String, userPreferences newUserPreferences: String,
                                     mcpServers: [UserMCPServer], uploadedSkills: [UserUploadedContextItem], uploadedDocuments: [UserUploadedContextItem],
                                     provenance: ChatMemoryProvenance, observedAt: Date) -> ChatMemoryProfile {
-        let existingByKey = Dictionary(memoryRecords.map { (Self.logicalKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         var reconciled: [ChatMemoryRecord] = []
         func append(_ value: String, namespace: ChatMemoryNamespace, kind: ChatMemoryRecordKind) {
-            for text in Self.memoryLines(value) {
-                let key = Self.logicalKey(namespace: namespace, kind: kind, text: text)
-                reconciled.append(existingByKey[key] ?? ChatMemoryRecord(id: "memory:\(UUID().uuidString)", namespace: namespace, kind: kind, text: text, confidence: nil, provenance: provenance, observedAt: observedAt, retention: .durable))
+            var lines = Self.memoryLines(value)
+            // An entry can have several lines. It stays one record while all of them are still there.
+            for record in memoryRecords where record.namespace == namespace {
+                var remaining = lines
+                let parts = Self.memoryLines(record.text)
+                guard !parts.isEmpty, parts.allSatisfy({ part in
+                    guard let index = remaining.firstIndex(of: part) else { return false }
+                    remaining.remove(at: index)
+                    return true
+                }) else { continue }
+                lines = remaining
+                reconciled.append(record)
+            }
+            for text in lines {
+                reconciled.append(ChatMemoryRecord(id: "memory:\(UUID().uuidString)", namespace: namespace, kind: kind, text: text, confidence: nil, provenance: provenance, observedAt: observedAt, retention: .durable))
             }
         }
         append(newLongTermMemory, namespace: .longTerm, kind: .semantic)
@@ -229,11 +240,11 @@ nonisolated protocol ChatSkillEditingStore: AnyObject, Sendable {
 nonisolated struct ChatCapabilityLibrarySnapshot: Sendable {
     let uploadedSkills: [UserUploadedContextItem]
     let mcpServers: [UserMCPServer]
-    var builtInSkillKeys: [UUID: String] = [:]
+    /// Core's translations of built-in summaries, for display only.
+    var shownSkillSummaries: [UUID: String] = [:]
 
     func skillSummary(_ item: UserUploadedContextItem) -> String {
-        guard let key = builtInSkillKeys[item.id] else { return item.description }
-        return NSLocalizedString("skills.builtin." + key, value: item.description, comment: "Built-in skill summary")
+        shownSkillSummaries[item.id] ?? item.description
     }
 
     static let empty = ChatCapabilityLibrarySnapshot(uploadedSkills: [], mcpServers: [])
@@ -282,12 +293,10 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
 
     func loadCapabilityLibrary() throws -> ChatCapabilityLibrarySnapshot {
         try queue.sync {
-            var builtInKeys: [UUID: String] = [:]
+            var shownSummaries: [UUID: String] = [:]
             let skills = try applicationRuntime.listSkills().compactMap { record -> UserUploadedContextItem? in
                 if let item = record.uploadedContextItem {
-                    if record.source == .builtIn, record.instructionsRef.hasPrefix("builtin://") {
-                        builtInKeys[item.id] = String(record.instructionsRef.dropFirst("builtin://".count))
-                    }
+                    if record.localized != nil { shownSummaries[item.id] = record.displaySummary }
                     return item
                 }
                 if record.source == .builtIn {
@@ -301,7 +310,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                 }
                 return item
             }
-            return ChatCapabilityLibrarySnapshot(uploadedSkills: skills, mcpServers: servers, builtInSkillKeys: builtInKeys)
+            return ChatCapabilityLibrarySnapshot(uploadedSkills: skills, mcpServers: servers, shownSkillSummaries: shownSummaries)
         }
     }
 
@@ -430,7 +439,12 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                 observedAt: Date()
             )
             let normalized = try Self.validated(memoryOnly, maxCharacters: maxCharacters)
+            // A record the user left alone goes back as it is, whoever wrote it.
+            let originals = Dictionary(expected.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var desired = try normalized.memoryRecords.map { record in
+                if let original = originals[record.id], original.record.content.trimmingCharacters(in: .whitespacesAndNewlines) == record.text {
+                    return IOSCanonicalMemoryCandidate(record: original.record, quality: nil, proposedAtMs: original.updatedAtMs)
+                }
                 guard let candidate = record.canonicalRecord else {
                     throw IOSApplicationRuntimeError.rejected("Invalid memory record: \(record.id)")
                 }

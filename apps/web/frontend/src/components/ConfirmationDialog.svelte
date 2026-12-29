@@ -75,7 +75,7 @@
 <style>
     dialog { max-width: 440px; }
     .confirmation { display: grid; gap: 16px; }
-    h2 { margin: 0; font-size: 1.05rem; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+    h2 { margin: 0; overflow-wrap: anywhere; }
     .confirmation-desc { margin: 0; font-size: 0.92rem; line-height: 1.55; color: var(--content); overflow-wrap: anywhere; }
     .with-details { min-width: 0; grid-template-columns: minmax(0, 1fr); }
     .confirmation-details { max-height: min(42dvh, 340px); overflow: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--surface-subtle); }

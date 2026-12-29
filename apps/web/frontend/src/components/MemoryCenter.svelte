@@ -7,11 +7,14 @@
     import RefreshButton from './RefreshButton.svelte';
     import InformationEmpty from './InformationEmpty.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import ActionDisclosure from './ActionDisclosure.svelte';
+    import { menuOpener } from '../lib/dismissibleDisclosure';
+    import SearchField from './SearchField.svelte';
     import MemoryEditor from './MemoryEditor.svelte';
     const pageLocation = workspacePageLocation(), api = workspacePageApi(unscopedApi), acceptsWorkspaceUnload = workspaceUnloadScope();
     const pageSize = 50;
     let confirmation: ConfirmationDialog;
-    let refreshButton = $state<HTMLButtonElement>(), editorOpener: HTMLButtonElement | undefined;
+    let refreshButton = $state<HTMLButtonElement>(), editorOpener: HTMLElement | undefined;
     let editing = $state(false), editRecord = $state<MemoryRecord>();
     let removing = $state(false), deletionFailed = $state(false), promoting = $state(false), promotionFailed = $state(false);
     let { records, coreProfileItems, loading, loaded, readFailed, load, ondeleted, showHeading }: {
@@ -25,7 +28,7 @@
     const actionLocked = $derived(loading || consolidating || removing || promoting || editing);
     const percent = $derived(new Intl.NumberFormat($locale, { style: 'percent', maximumFractionDigits: 0 }));
     const visible = $derived(memoryView(records, query, $locale).filter(r => !selectedKind || r.kind === selectedKind));
-    function edit(record: MemoryRecord | undefined, opener: HTMLButtonElement) {
+    function edit(record: MemoryRecord | undefined, opener: HTMLElement) {
         if (actionLocked) return;
         editRecord = record ? $state.snapshot(record) : undefined; editorOpener = opener; editing = true;
     }
@@ -54,7 +57,7 @@
         } catch { if (!disposed) promotionFailed = true; }
         finally { if (!disposed) promoting = false; }
     }
-    async function remove(target: MemoryRecord, opener: HTMLButtonElement) {
+    async function remove(target: MemoryRecord, opener: HTMLElement) {
         const id = target.id;
         if (actionLocked || !records.some(r => r.id === id)) return;
         removing = true; deletionFailed = false;
@@ -93,6 +96,19 @@
         if (s === 'auto_extracted' || s === 'extracted' || s === 'automatic') return t($locale, 'memoryCenter.sourceAuto');
         return source;
     };
+    // How sure Nola is only means something for what it worked out by itself.
+    const facts = (record: MemoryRecord) => {
+        const typed = formatMemorySource(record.source) === t($locale, 'memoryCenter.sourceManual');
+        return [
+            memoryKinds.includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind,
+            ...(record.scope === 'global' ? [] : [formatMemoryScope(record.scope)]),
+            ...(record.summary && record.summary !== record.content ? [record.summary] : []),
+            ...record.tags,
+            formatMemorySource(record.source),
+            ...(typed ? [] : [`${t($locale, 'memoryCenter.confidence')} ${percent.format(record.confidence)}`]),
+            new Intl.DateTimeFormat($locale, { dateStyle: 'medium' }).format(new Date(record.updated_at)),
+        ].join(' · ');
+    };
 </script>
 <svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && (removing || promoting)) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
@@ -111,24 +127,20 @@
         </div>
     </header>
     {#if consolidateNotice}<p role="status" class="consolidate-notice">{consolidateNotice}</p>{/if}
-    {#if loaded && (records.length || coreProfileItems.length)}
+    {#if loaded && coreProfileItems.length}
         <section class="core-profile-card">
             <div class="row between"><strong>{t($locale, 'memoryCenter.coreProfileTitle')}</strong><span class="muted">{coreProfileItems.length}</span></div>
-            {#if coreProfileItems.length > 0}
-                <p class="core-profile-hint">{t($locale, 'memoryCenter.coreProfileHint')}</p>
-                <ul class="core-profile-list">{#each coreProfileItems.slice(0, 8) as item (item.id)}<li><strong>{item.title}</strong>: {item.content}</li>{/each}</ul>
-            {:else if !readFailed}
-                <p class="core-profile-hint">{t($locale, 'memoryCenter.coreProfileEmpty')}</p>
-            {/if}
+            <p class="core-profile-hint">{t($locale, 'memoryCenter.coreProfileHint')}</p>
+            <ul class="core-profile-list">{#each coreProfileItems.slice(0, 8) as item (item.id)}<li><strong>{item.title}</strong>: {item.content}</li>{/each}</ul>
         </section>
     {/if}
     {#if records.length}
         <div class="memory-filters">
-            <label>{t($locale, 'memoryCenter.search')}<input type="search" bind:value={query} oninput={() => (shown = pageSize)} /></label>
-            <label>{t($locale, 'memoryCenter.kind')}<select bind:value={selectedKind} onchange={() => (shown = pageSize)}>
+            <SearchField label={t($locale, 'memoryCenter.search')} bind:value={query} oninput={() => (shown = pageSize)} />
+            <select aria-label={t($locale, 'memoryCenter.kind')} bind:value={selectedKind} onchange={() => (shown = pageSize)}>
                 <option value="">{t($locale, 'memoryCenter.allKinds')}</option>
                 {#each memoryKinds as kind}{#if kind === selectedKind || records.some(r => r.kind === kind)}<option value={kind}>{t($locale, `memoryCenter.kind.${kind}`)}</option>{/if}{/each}
-            </select></label>
+            </select>
         </div>
     {/if}
     {#if loading && !loaded}<p role="status">{t($locale, 'memoryCenter.loading')}</p>{/if}
@@ -138,16 +150,15 @@
     {#if loaded}
         {#each visible.slice(0, shown) as record (record.id)}
             <article>
-                <div class="row between"><strong>{formatMemoryScope(record.scope)} · {memoryKinds.includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind}</strong></div>
-                <p class="memory-content">{record.content}</p>
-                {#if record.summary}<p>{record.summary}</p>{/if}
-                <p class="muted">{t($locale, 'memoryCenter.source')}: {formatMemorySource(record.source)} · {t($locale, 'memoryCenter.confidence')}: {percent.format(record.confidence)}</p>
-                {#if record.tags.length}<p class="muted">{record.tags.join(' · ')}</p>{/if}
-                <div class="actions">
-                    {#if record.scope !== 'global'}<button type="button" disabled={actionLocked} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>{/if}
-                    <button type="button" disabled={actionLocked} onclick={event => edit(record, event.currentTarget)}>{t($locale, 'memoryCenter.revise')}</button>
-                    <button type="button" class="danger" disabled={actionLocked} onclick={event => remove(record, event.currentTarget)}>{t($locale, 'memoryCenter.delete')}</button>
+                <div class="memory-row">
+                    <p class="memory-content">{record.content}</p>
+                    <ActionDisclosure iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                        {#if record.scope !== 'global'}<button type="button" disabled={actionLocked} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>{/if}
+                        <button type="button" disabled={actionLocked} onclick={event => edit(record, menuOpener(event.currentTarget))}>{t($locale, 'memoryCenter.revise')}</button>
+                        <button type="button" class="danger" disabled={actionLocked} onclick={event => remove(record, menuOpener(event.currentTarget))}>{t($locale, 'memoryCenter.delete')}</button>
+                    </ActionDisclosure>
                 </div>
+                <p class="muted memory-facts">{facts(record)}</p>
             </article>
         {:else}
             {#if (query.trim() || selectedKind) && records.length > 0}
@@ -165,14 +176,16 @@
     .memory-heading p { font-size: .9375rem; line-height: 1.5; text-wrap: pretty; }
     .memory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
     .memory-actions :global(button) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-    section, article, label { display: grid; min-width: 0; }
-    section { gap: 20px; }
-    article { gap: 8px; }
-    label { gap: 5px; }
+    section, article { display: grid; min-width: 0; }
+    section { gap: 12px; }
+    article { gap: 2px; }
+    .memory-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .memory-row .memory-content { flex: 1; min-width: 0; padding-top: 4px; }
+    .memory-facts { font-size: 12.5px; }
     .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
     @media (max-width: 560px) { .memory-center .memory-filters { grid-template-columns: minmax(0, 1fr); } .memory-actions :global(button) { flex: 1 1 auto; } }
-    input, select { width: 100%; min-width: 0; box-sizing: border-box; } section { overflow-wrap: anywhere; }
-    article { border-top: 1px solid var(--row-divider); padding-top: 16px; overflow-wrap: anywhere; }
+    select { width: 100%; min-width: 0; box-sizing: border-box; } section { overflow-wrap: anywhere; }
+    article { border-top: 1px solid var(--row-divider); padding-top: 10px; overflow-wrap: anywhere; }
     .memory-content { white-space: pre-wrap; user-select: text; line-height: 1.6; max-width: 65ch; } p { margin: 0; }
     .empty-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .consolidate-notice { padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--hairline); font-size: 13px; }

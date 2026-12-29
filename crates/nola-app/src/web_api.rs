@@ -730,15 +730,18 @@ fn cached_conversation_preview(store: &Store, id: &str, preloaded_stamp: Option<
         if let Ok(guard) = preview_cache().lock() {
             if let Some((cached_stamp, cached_preview)) = guard.get(&key) { if *cached_stamp == stamp { return cached_preview.clone(); } }
         }
-        let prev = conversation_preview(store, id);
-        let computed = prev["messages"].as_array().and_then(|arr| arr.last()).and_then(|m| m.str_non_empty(&["content"]))
-            .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty());
+        let computed = conversation_preview_text(store, id);
         if let Ok(mut guard) = preview_cache().lock() {
             if guard.len() >= 2048 { guard.clear(); }
             guard.insert(key, (stamp, computed.clone()));
         }
         return computed;
     }
+    conversation_preview_text(store, id)
+}
+
+/// The one-line plain text every conversation list shows for its latest message.
+pub(crate) fn conversation_preview_text(store: &Store, id: &str) -> Option<String> {
     let prev = conversation_preview(store, id);
     prev["messages"].as_array().and_then(|arr| arr.last()).and_then(|m| m.str_non_empty(&["content"]))
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty())
@@ -1923,6 +1926,18 @@ fn project_store_mcp_server(row: &nola_store::db::McpRecord) -> Value {
 
 use crate::model_control::remote::load_enabled_selection_set;
 
+/// The model's limits and sampling, named as clients edit them.
+fn entry_parameters(m: &crate::config::ModelEntry) -> serde_json::Map<String, Value> {
+    let mut params = serde_json::Map::new();
+    if let Some(t) = m.temperature { params.insert("temperature".into(), json!(t)); }
+    if let Some(p) = m.top_p { params.insert("topP".into(), json!(p)); }
+    if let Some(k) = m.top_k { params.insert("topK".into(), json!(k)); }
+    if let Some(max_out) = m.max_output_tokens { params.insert("maxOutputTokens".into(), json!(max_out)); }
+    if let Some(ctx) = m.context_window { params.insert("maxContextLength".into(), json!(ctx)); }
+    if let Some(ct) = m.compact_threshold_tokens { params.insert("compactThresholdTokens".into(), json!(ct)); }
+    params
+}
+
 pub(crate) fn project_connection_model_profile(
     conn: &crate::config::ConnectionConfig,
     ep_idx: usize,
@@ -1945,13 +1960,7 @@ pub(crate) fn project_connection_model_profile(
         "toolCalls": caps.tool_calls, "imageInput": caps.image_input, "reasoning": caps.reasoning,
         "samplingParameters": caps.sampling_parameters, "samplingRequiresNoReasoning": false, "chatOutputTokenField": "auto"
     });
-    let mut params = serde_json::Map::new();
-    if let Some(t) = m.temperature { params.insert("temperature".into(), json!(t)); }
-    if let Some(p) = m.top_p { params.insert("topP".into(), json!(p)); }
-    if let Some(k) = m.top_k { params.insert("topK".into(), json!(k)); }
-    if let Some(max_out) = m.max_output_tokens { params.insert("maxOutputTokens".into(), json!(max_out)); }
-    if let Some(ctx) = m.context_window { params.insert("maxContextLength".into(), json!(ctx)); }
-    if let Some(ct) = m.compact_threshold_tokens { params.insert("compactThresholdTokens".into(), json!(ct)); }
+    let params = entry_parameters(m);
     let reasoning_obj = if caps.reasoning {
         json!({
             "control": "automatic", "supportedLevels": caps.supported_reasoning_levels, "efforts": caps.supported_reasoning_levels,
@@ -2044,7 +2053,11 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
         if prune_removed && live.get(ep_id.as_str()).is_none_or(|models| active && !models.contains(model_name.as_str())) { continue; }
         if !p.is_object() { continue; }
         p["selected"] = json!(active && default_sel.is_some_and(|d| ep_id == d.connection && model_name == d.model));
-        if let Some(sel_set) = enabled_for(&ep_id) {
+        // The native picker only holds chat models of enabled endpoints. For
+        // anything else the saved switch stays as the user left it.
+        let selectable = p["endpoint"]["enabled"] != false
+            && p["capabilities"].as_array().is_none_or(|items| items.iter().any(|item| item == "chat"));
+        if let Some(sel_set) = enabled_for(&ep_id).filter(|_| selectable) {
             let wire_proto = p.get("protocol").or_else(|| p.pointer("/endpoint/wireProtocol")).and_then(|v| v.as_str())
                 .unwrap_or("chat_completions");
             let wire_proto = crate::model_catalog::wire_protocol(wire_proto);
@@ -2054,6 +2067,13 @@ fn build_merged_model_profiles(store: &Store, cfg: &AppliedConfig, prune_removed
                 obj.insert("enabled".into(), json!(is_en));
                 if !is_en { obj.insert("selected".into(), json!(false)); }
             }
+        }
+        // The catalog entry owns limits and sampling; the saved draft keeps the rest.
+        if let Some(m) = cfg.llm.connections.iter().find(|c| c.id == ep_id).and_then(|c| c.models.iter().find(|m| m.id == model_name)) {
+            let mut params = p["parameters"].as_object().cloned().unwrap_or_default();
+            for key in ["maxContextLength", "compactThresholdTokens", "maxOutputTokens", "temperature", "topP", "topK"] { params.remove(key); }
+            params.extend(entry_parameters(m));
+            p["parameters"] = Value::Object(params);
         }
         if !ep_id.is_empty() && !model_name.is_empty() { seen_pairs.insert((ep_id, model_name)); }
         out.push(p);
@@ -2145,7 +2165,10 @@ fn projected_model_profiles(store: &Store, cfg: &AppliedConfig) -> Vec<Value> {
 }
 
 pub fn build_model_profiles_response(store: &Store) -> Value {
-    let cfg = load_active_config(store); json!({"profiles": projected_model_profiles(store, &cfg), "llm": redacted_llm_config(&cfg.llm)})
+    let cfg = load_active_config(store);
+    let mut llm = redacted_llm_config(&cfg.llm);
+    llm["missing_routing_slots"] = json!(crate::model_control::routing::missing_routing_slots(store, &cfg));
+    json!({"profiles": projected_model_profiles(store, &cfg), "llm": llm})
 }
 
 fn ensure_profile_snake_case_aliases(p: &mut Value) {

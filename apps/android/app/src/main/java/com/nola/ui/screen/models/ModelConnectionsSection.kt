@@ -3,23 +3,28 @@ package com.nola.ui.screen.models
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import com.nola.ui.components.NolaDisclosureBar
+import com.nola.ui.components.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nola.R
-import com.nola.ui.components.nolaDisclosureEnter
-import com.nola.ui.components.nolaDisclosureExit
 
 @Composable
 internal fun ModelConnectionsSection(
@@ -30,14 +35,11 @@ internal fun ModelConnectionsSection(
 ) {
     var showAccountDetails by rememberSaveable { mutableStateOf(false) }
     val showInventory = !state.connectionInventory?.connections.isNullOrEmpty() || state.connectionInventoryFailed
-    ConnectionFormGroup {
-        if (showInventory) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.model_connections_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) { Text(stringResource(R.string.model_connections_refresh)) }
-            }
-        }
-        if (state.connectionInventoryFailed) Text(stringResource(R.string.model_connections_failed), color = MaterialTheme.colorScheme.error)
+    NolaGroup(stringResource(R.string.model_connections_title)) {
+        if (state.connectionInventoryFailed) Text(
+            stringResource(R.string.model_connections_failed), Modifier.padding(NolaSpacing.lg),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+        )
         state.connectionInventory?.let { inventory ->
             inventory.connections.forEach { connection ->
                 val sourceLabel = when (connection.source.lowercase()) {
@@ -53,41 +55,44 @@ internal fun ModelConnectionsSection(
                     "goose", "goose_cli", "goose-cli" -> "Goose"
                     else -> connection.source.replace('_', ' ').replaceFirstChar { it.uppercase() }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(connection.name, style = MaterialTheme.typography.titleSmall)
-                    Text(connection.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(sourceLabel, style = MaterialTheme.typography.labelMedium)
-                    inventory.accounts.find { it.id == connection.accountId }?.let { account ->
-                        val accountState = account.state.replace('_', ' ').replaceFirstChar { it.uppercase() }
-                        Text("${account.name} · $accountState", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    connection.models.forEach { name -> Text(name, style = MaterialTheme.typography.bodyMedium) }
+                val account = inventory.accounts.find { it.id == connection.accountId }?.let {
+                    "${it.name} · " + it.state.replace('_', ' ').replaceFirstChar { c -> c.uppercase() }
                 }
+                Column(Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(connection.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sourceLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    listOfNotNull(connection.address, account, connection.models.joinToString(" · ")).filter { it.isNotBlank() }.forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                NolaGroupDivider()
             }
         }
-        NolaDisclosureBar(
-            title = stringResource(
-                if (showAccountDetails) R.string.canonical_hide_details
-                else R.string.model_connections_account_details
-            ),
-            expanded = showAccountDetails,
-            onToggle = { showAccountDetails = !showAccountDetails }
-        )
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button) { showAccountDetails = !showAccountDetails }
+                .heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(if (showAccountDetails) R.string.canonical_hide_details else R.string.model_connections_account_details),
+                Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            NolaDisclosureChevron(showAccountDetails, Modifier.size(14.dp))
+        }
         AnimatedVisibility(
             visible = showAccountDetails,
             enter = nolaDisclosureEnter(),
             exit = nolaDisclosureExit(),
         ) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val note = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg).padding(bottom = NolaSpacing.sm), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!showInventory) {
-                    if (state.connectionInventoryLoading) Text(stringResource(R.string.model_connections_loading))
-                    else if (state.connectionInventory != null) Text(stringResource(R.string.model_connections_empty))
-                    TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) {
-                        Text(stringResource(R.string.model_connections_refresh))
-                    }
+                    if (state.connectionInventoryLoading) Text(stringResource(R.string.model_connections_loading), style = note)
+                    else if (state.connectionInventory != null) Text(stringResource(R.string.model_connections_empty), style = note)
                 }
-                Text(stringResource(R.string.model_connections_source_boundary), style = MaterialTheme.typography.bodyMedium)
-                Text(stringResource(R.string.model_connections_host_hint), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.model_connections_source_boundary), style = note)
+                Text(stringResource(R.string.model_connections_host_hint), style = note)
+                TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) { Text(stringResource(R.string.model_connections_refresh)) }
                 if (state.webHostUrl.isBlank() || state.webHostToken.isBlank()) {
                     TextButton(onClick = connectHost) { Text(stringResource(R.string.chat_setup_host)) }
                 } else if (isRelayLogicalOrigin(state.webHostUrl)) {

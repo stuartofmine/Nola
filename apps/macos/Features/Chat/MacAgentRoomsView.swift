@@ -567,14 +567,14 @@ struct MacExpertDirectoryManagementView: View {
                                 let agentTint = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
                                 Button { requestNavigation(.select(agent)) } label: {
                                     HStack(spacing: 10) {
-                                        AppleExpertAvatar(name: agent.name, size: 28, tint: agentTint)
+                                        AppleExpertAvatar(name: agent.displayName, size: 28, tint: agentTint)
                                         VStack(alignment: .leading, spacing: 2) {
-                                            Text(agent.name)
+                                            Text(agent.displayName)
                                                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
                                             if !agent.description.isEmpty {
-                                                Text(agent.description)
+                                                Text(agent.displayDescription)
                                                     .font(.system(size: 11))
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
@@ -839,6 +839,7 @@ struct MacExpertDirectoryManagementView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in refreshModelOptions() }
+            .onCoreChange([.models]) { refreshModelOptions() }
             .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in
                 if configuration.modelID.isEmpty { refreshReasoningEfforts() }
             }
@@ -1443,6 +1444,7 @@ struct MacBotsCenterView: View {
     private var botCopy: AppleBotText { AppleBotText(locale) }
     @State private var nameFocusRequest = 0
     @State private var bots: [MacBotRecord] = []
+    @State private var models: [AppleCanonicalModelProfile] = []
     private enum Destination { case create, existing(String), start, conversation(String) }
     private struct DocumentChange: Identifiable {
         let doc: AppleBotWorkspaceDocs.Document
@@ -1804,10 +1806,14 @@ struct MacBotsCenterView: View {
                                                 Text(botCopy("modelOverride"))
                                                     .font(.callout.weight(.medium))
                                                     .foregroundStyle(.primary)
-                                                MacBotAppKitTextField(
-                                                    text: $form.model,
-                                                    placeholder: botCopy("modelPlaceholder")
-                                                )
+                                                if form.backend.isEmpty {
+                                                    modelPicker
+                                                } else {
+                                                    MacBotAppKitTextField(
+                                                        text: $form.model,
+                                                        placeholder: botCopy("modelPlaceholder")
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -1965,6 +1971,8 @@ struct MacBotsCenterView: View {
             Text(botCopy("removeConfirmMessage"))
         }
         .task { if selectedBot == nil && !isCreating { loadBots() } }
+        .task { await loadModels() }
+        .onCoreChange([.agents, .models]) { followCore() }
     }
 
     private func requestDestination(_ destination: Destination) {
@@ -2030,6 +2038,61 @@ struct MacBotsCenterView: View {
                 errorMessage = error.localizedDescription
                 isBusy = false
             }
+        }
+    }
+
+    /// The same catalog a conversation chooses from. A removed choice stays visible.
+    private var modelPicker: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Picker(botCopy("modelOverride"), selection: $form.model) {
+                Text(botCopy("followDefault")).tag("")
+                if !form.model.isEmpty, !models.contains(where: { $0.id == form.model }) {
+                    Text(verbatim: form.model).tag(form.model)
+                }
+                ForEach(models, id: \.id) { model in
+                    Text(verbatim: model.displayName).tag(model.id)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if selectedBot?.model_missing == true, form.model == savedForm.model {
+                Label(botCopy("missingModel"), systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func loadModels() async {
+        let loaded = await Task.detached(priority: .userInitiated) { try? port.listModelProfiles() }.value
+        guard let loaded, !Task.isCancelled else { return }
+        models = loaded.filter { $0.enabled && $0.deletedAtMs == nil }
+    }
+
+    /// Another module changed a Bot or a model. Update the list in place and the
+    /// open Bot only while it has no edits to keep.
+    private func followCore() {
+        let version = selectionVersion
+        let openID = selectedBot?.id
+        Task {
+            await loadModels()
+            let latest = await Task.detached(priority: .userInitiated) { () -> ([MacBotRecord], MacBotDetailResponse?)? in
+                guard let list = try? port.botsList() else { return nil }
+                guard let openID, list.contains(where: { $0.id == openID }) else { return (list, nil) }
+                return (list, try? port.botGet(botID: openID))
+            }.value
+            guard let latest else { return }
+            bots = latest.0
+            guard let detail = latest.1, version == selectionVersion, !isBusy, !isCreating,
+                  selectedBot?.id == openID, !hasSettingsEdits, !hasDocEdits else { return }
+            selectedBot = detail.bot
+            docs = detail.docs
+            docDrafts = detail.docs
+            recentConversations = detail.recent_conversations ?? []
+            conversationCount = detail.conversation_count ?? recentConversations.count
+            form = MacBotSettingsDraft(detail.bot)
+            savedForm = form
         }
     }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { onDestroy, onMount } from 'svelte';
     import { initializeAppearance } from '../lib/appearance';
     import { locale, t } from '../lib/i18n';
@@ -107,10 +108,7 @@
             <h1 id="invite-title">{t($locale, 'settings.connections.review.title')}</h1>
             <p>{t($locale, 'settings.connections.review.body')}</p>
             <div class="number" data-testid="invitation-id">
-                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
-                    stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2" y="3.5" width="20" height="13" rx="2.5"/><path d="M12 17v3.5M7.5 20.5h9"/>
-                </svg>
+                <PrototypeIcon name="host" size={22} />
                 {t($locale, 'settings.connections.share.mobile.number', {id: invitation.id})}
             </div>
             {#if failed}
@@ -172,7 +170,6 @@
     h1, p { margin: 0; }
     h1 { font: 650 1.35rem/1.35 var(--font-display); text-wrap: balance; }
     .number { background: var(--group-bg); font-variant-numeric: tabular-nums; padding: 14px; border-radius: var(--field-radius); }
-    .number svg { flex: none; }
     .failure { padding: 12px; border-radius: var(--field-radius); background: var(--danger-bg); }
     footer { display: flex; gap: 10px; flex-wrap: wrap; }
     button { min-height: 44px; height: auto; white-space: normal; flex: 1 1 5rem; font: inherit; font-weight: 550; }

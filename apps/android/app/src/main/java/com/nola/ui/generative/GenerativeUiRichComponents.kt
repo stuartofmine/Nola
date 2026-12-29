@@ -1,5 +1,7 @@
 package com.nola.ui.generative
 
+import com.nola.ui.components.NolaRadius
+import com.nola.ui.components.NolaTextField
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -12,15 +14,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.nola.R
 import com.nola.data.local.UiNodeSnapshot
 import com.nola.ui.components.NolaColors
+import com.nola.ui.theme.NolaIcons
 import kotlinx.serialization.json.*
 import java.util.Locale
 import kotlin.math.abs
@@ -145,7 +139,7 @@ private fun RichCard(
     border: BorderStroke = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (NolaColors.isDark) 0.72f else 0.85f)),
     content: @Composable () -> Unit,
 ) {
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = color, border = border, content = content)
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(NolaRadius.md), color = color, border = border, content = content)
 }
 
 @Composable
@@ -233,16 +227,16 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (searchable) {
-            OutlinedTextField(
+            NolaTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.common_search)) },
-                leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
+                leadingIcon = { Icon(NolaIcons.Search, null, Modifier.size(18.dp)) },
                 trailingIcon = if (searchQuery.isNotEmpty()) ({
                     IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Filled.Close, stringResource(R.string.notifications_clear_search), Modifier.size(18.dp))
+                        Icon(NolaIcons.Close, stringResource(R.string.notifications_clear_search), Modifier.size(18.dp))
                     }
                 }) else null,
             )
@@ -294,7 +288,7 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
                                         if (isSorted) {
                                             Spacer(Modifier.width(4.dp))
                                             Icon(
-                                                imageVector = if (sortAscending) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                                                imageVector = if (sortAscending) NolaIcons.ChevronUp else NolaIcons.ChevronDown,
                                                 contentDescription = null, tint = accentTone.accent, modifier = Modifier.size(15.dp),
                                             )
                                         }
@@ -709,7 +703,7 @@ internal fun GenerativeUiAccordion(node: UiNodeSnapshot, content: @Composable ()
                         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Icon(Icons.Filled.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp).rotate(chevronRotation))
+                Icon(NolaIcons.ChevronDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp).rotate(chevronRotation))
             }
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -728,10 +722,10 @@ internal fun GenerativeUiCallout(node: UiNodeSnapshot) {
     val tone = node.richText("tone").lowercase(Locale.ROOT).ifEmpty { "info" }
     val tonePalette = resolveSemanticTone(tone)
     val icon = when (tone) {
-        "success" -> Icons.Filled.CheckCircle
-        "warning" -> Icons.Filled.Warning
-        "danger", "error" -> Icons.Filled.Error
-        else -> Icons.Filled.Info
+        "success" -> NolaIcons.CheckCircle
+        "warning" -> NolaIcons.Warning
+        "danger", "error" -> NolaIcons.Error
+        else -> NolaIcons.Info
     }
 
     RichCard(color = tonePalette.fill, border = BorderStroke(1.dp, tonePalette.border)) {

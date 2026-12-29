@@ -1,5 +1,6 @@
 package com.nola.ui.screen.scheduled
 
+import com.nola.ui.components.NolaTextField
 import com.nola.ui.components.dismissImeOnBlankTap
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.*
@@ -15,7 +16,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nola.R
-import com.nola.ui.components.NolaDropdownBar
+import com.nola.ui.components.NolaGroup
+import com.nola.ui.components.NolaGroupDivider
+import com.nola.ui.components.NolaSpacing
+import com.nola.ui.components.NolaValueRow
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -38,6 +42,9 @@ internal fun ScheduleTimeFields(
     value: String,
     zone: String,
     enabled: Boolean = true,
+    title: String? = null,
+    leading: @Composable ColumnScope.() -> Unit = {}, // Rows of the same panel, each with its own divider.
+    onOpen: () -> Unit = {},
     onChange: (String, String) -> Unit,
 ) {
     var picker by rememberSaveable { mutableStateOf<String?>(null) }
@@ -49,39 +56,21 @@ internal fun ScheduleTimeFields(
     val fallback = remember(zone) { LocalDateTime.now(zoneId ?: ZoneId.systemDefault()).withSecond(0).withNano(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (frequency == "once") {
-            NolaDropdownBar(
-                value = stringResource(
-                    R.string.scheduled_pick_date,
-                    date?.format(SCHEDULE_LOCALIZED_DATE_FMT)
-                        ?: stringResource(R.string.scheduled_not_selected)
-                ),
-                expanded = picker == "date",
-                onClick = { picker = "date" },
-                enabled = enabled,
-                modifier = Modifier.testTag("schedule-date")
-            )
+        val unset = stringResource(R.string.scheduled_not_selected)
+        NolaGroup(title) {
+            leading()
+            if (frequency == "once") {
+                NolaValueRow(stringResource(R.string.scheduled_pick_date), date?.format(SCHEDULE_LOCALIZED_DATE_FMT) ?: unset,
+                    { onOpen(); picker = "date" }, Modifier.testTag("schedule-date"), enabled)
+                NolaGroupDivider()
+            }
+            if (automationFrequencyNeedsTime(frequency)) {
+                NolaValueRow(stringResource(R.string.scheduled_pick_time), time?.format(SCHEDULE_LOCALIZED_TIME_FMT) ?: unset,
+                    { onOpen(); picker = "time" }, Modifier.testTag("schedule-time"), enabled)
+                NolaGroupDivider()
+            }
+            NolaValueRow(stringResource(R.string.scheduled_pick_zone), zone, { onOpen(); picker = "zone" }, Modifier.testTag("schedule-zone"), enabled)
         }
-        if (automationFrequencyNeedsTime(frequency)) {
-            NolaDropdownBar(
-                value = stringResource(
-                    R.string.scheduled_pick_time,
-                    time?.format(SCHEDULE_LOCALIZED_TIME_FMT)
-                        ?: stringResource(R.string.scheduled_not_selected)
-                ),
-                expanded = picker == "time",
-                onClick = { picker = "time" },
-                enabled = enabled,
-                modifier = Modifier.testTag("schedule-time")
-            )
-        }
-        NolaDropdownBar(
-            value = stringResource(R.string.scheduled_pick_zone, zone),
-            expanded = picker == "zone",
-            onClick = { picker = "zone" },
-            enabled = enabled,
-            modifier = Modifier.testTag("schedule-zone")
-        )
         val infoNote = if (frequency != "once") {
             stringResource(R.string.scheduled_zone_wall_time) + " " + stringResource(R.string.scheduled_recurring_dst)
         } else {
@@ -89,7 +78,8 @@ internal fun ScheduleTimeFields(
         }
         Text(
             infoNote,
-            style = MaterialTheme.typography.labelSmall,
+            Modifier.padding(horizontal = NolaSpacing.xs),
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         when {
@@ -181,7 +171,7 @@ private fun ScheduleZoneDialog(zone: String, onDismiss: () -> Unit, onConfirm: (
         modifier = Modifier.dismissImeOnBlankTap().imePadding(),
         onDismissRequest = onDismiss, title = { Text(stringResource(R.string.scheduled_timezone)) }, text = {
         Column {
-            OutlinedTextField(query, onValueChange = { query = it }, singleLine = true,
+            NolaTextField(query, onValueChange = { query = it }, singleLine = true,
                 label = { Text(stringResource(R.string.scheduled_zone_search)) }, modifier = Modifier.fillMaxWidth().testTag("schedule-zone-search"))
             TextButton(onClick = { selected = ZoneId.systemDefault().id }) { Text(stringResource(R.string.scheduled_zone_device, ZoneId.systemDefault().id)) }
             Text(stringResource(R.string.scheduled_zone_selected, selected), style = MaterialTheme.typography.bodySmall)

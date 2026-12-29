@@ -1979,7 +1979,7 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
 
     // Create a Git repo at workspace root and launch TUI inside `scripts/` subdirectory!
     assert!(Command::new("git")
-        .args(["init", "-q"])
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
         .current_dir(&env.workspace)
         .status()
         .unwrap()
@@ -2075,7 +2075,7 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     env.write_and_apply_mock_config(&mock.v1_endpoint());
 
     assert!(Command::new("git")
-        .args(["init", "-q"])
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
         .current_dir(&env.workspace)
         .status()
         .unwrap()
@@ -2282,7 +2282,7 @@ fn cli_help_never_creates_sessions_and_git_add_stage_e2e() {
 
     // 2. Native `git` tool `add`/`stage` works cleanly in a real repo
     assert!(Command::new("git")
-        .args(["init", "-q"])
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
         .current_dir(&env.workspace)
         .status()
         .unwrap()

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
+import com.nola.ui.components.NolaTextField
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,8 +12,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,6 +31,7 @@ import com.nola.data.remote.dto.VerifyRunSummary
 import com.nola.data.remote.dto.WorkerTask
 import com.nola.data.remote.dto.WorkerTaskIssue
 import com.nola.ui.components.rememberWorkerPairingStrings
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.supervisorScope
@@ -174,7 +175,7 @@ internal fun WorkerTaskEditor(
             if (preview == null) IconButton(
                 onClick = { issue = null; revision++ },
                 enabled = !busy && !loading, modifier = Modifier.testTag("worker.task.refresh"),
-            ) { Icon(Icons.Filled.Refresh, contentDescription = copy("refresh")) }
+            ) { Icon(NolaIcons.Refresh, contentDescription = copy("refresh")) }
             TextButton(onClick = ::back, enabled = !busy, modifier = Modifier.testTag("worker.task.back")) {
                 Text(copy(if (preview == null) "workerCancel" else "backToEdit"))
             }
@@ -236,9 +237,9 @@ internal fun WorkerTaskEditor(
                 }
                 if (forModel) {
                     item("goal") {
-                        OutlinedTextField(
+                        NolaTextField(
                             draft.goal, { draft.goal = it }, label = { Text(copy("goal")) },
-                            minLines = 2, maxLines = 5, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().testTag("worker.task.goal"),
+                            minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth().testTag("worker.task.goal"),
                         )
                     }
                     item("files") {
@@ -300,10 +301,10 @@ private fun TaskHeading(text: String) {
 
 @Composable
 private fun TaskInput(value: String, onChange: (String) -> Unit, label: String, tag: String) {
-    OutlinedTextField(
+    NolaTextField(
         value, onChange, label = { Text(label) },
         modifier = Modifier.fillMaxWidth().testTag(tag),
-        minLines = 2, maxLines = 6, shape = RoundedCornerShape(14.dp),
+        minLines = 2, maxLines = 6,
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
     )
@@ -334,7 +335,7 @@ private fun TaskDestination(group: VerifyDestination, selected: Boolean, onSelec
             else com.nola.ui.components.NolaColors.hairlineBorder),
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth().padding(vertical = if (onSelect == null) 8.dp else 0.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(NolaRadius.panel),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth()

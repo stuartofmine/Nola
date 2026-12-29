@@ -1,5 +1,6 @@
 package com.nola.data.local
 
+import com.nola.core.NolaJson
 import com.nola.data.remote.api.RemoteRunKey
 import com.nola.data.remote.api.RemoteSubmissionIdentity
 import kotlinx.serialization.json.*
@@ -56,7 +57,7 @@ internal fun readPermissionConfigurationOwner(conversationId: String, hostId: St
         "inactive" -> PermissionConfigurationOwner.Inactive
         "local" -> PermissionConfigurationOwner.Local(RemoteRunKey(conversationId,
             owner.journalString("run_id"), owner.journalString("assistant_message_id")))
-        "remote" -> PermissionConfigurationOwner.Remote(Json.decodeFromJsonElement<RemoteSubmissionIdentity>(
+        "remote" -> PermissionConfigurationOwner.Remote(NolaJson.Default.decodeFromJsonElement<RemoteSubmissionIdentity>(
             owner.getValue("identity")).also { it.validate() })
         else -> error("Invalid permission configuration owner")
     }

@@ -112,6 +112,7 @@ struct MacDataCenterView: View {
         } message: { source in
             Text(source.name)
         }
+        .onCoreChange([.dataSources]) { registry.reloadCanonicalSources() }
         .task {
             async let platformRefresh: Void = service.refresh()
             async let scheduledReads: Void = webSources.refreshDueSources()

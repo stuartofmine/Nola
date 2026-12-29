@@ -3,12 +3,14 @@
     import type { V2ExecutionBackendUsageItem, V2ModelChoice } from '../lib/v2Chat';
 
     type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
-    type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
+    type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; runningContextTokens?: number | null; restartRequired?: boolean; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
     type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { slideTabs } from '../lib/slideTabs';
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { untrack, setContext } from 'svelte';
     import { innerWidth } from 'svelte/reactivity/window';
     setContext('nola.modelCenterToolbar', true);
@@ -462,7 +464,9 @@
         { key: 'threads', label: 'models.threads', min: 0, max: 256, step: 1 },
         { key: 'gpuLayers', label: 'models.gpu', min: 0, max: 999, step: 1 },
     ];
-    async function refresh() {
+    // A refresh nobody asked for keeps the message about the user's last action.
+    let readFailed = false;
+    async function refresh(quiet = false) {
         if (disposed || !pageLocation.active()) return;
         clearTimeout(timer);
         try {
@@ -470,7 +474,8 @@
             if (disposed || !result) return;
             recordDownloadSpeeds(result.downloads ?? (result.acquisition ? [result.acquisition] : []));
             catalog = result;
-            error = '';
+            if (!quiet || readFailed) error = '';
+            readFailed = false;
             if (tab === 'local' && linkedModelId) {
                 const linked = result.models.find(model => model.id === linkedModelId && model.installed);
                 if (linked) {
@@ -478,12 +483,13 @@
                     configure(linked);
                 }
             }
-            if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(result)) timer = setTimeout(refresh, 1000);
+            if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(result)) timer = setTimeout(() => void refresh(true), 1000);
             return result;
         } catch (cause) {
             if (!disposed) {
+                readFailed = true;
                 error = errorMessage(cause);
-                if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(catalog)) timer = setTimeout(refresh, 3000);
+                if (pageLocation.active() && !document.hidden && tab === 'local' && hasActiveDownload(catalog)) timer = setTimeout(() => void refresh(true), 3000);
             }
         }
     }
@@ -587,6 +593,7 @@
         } else resume();
     }
     let desktopRuntime = $state('');
+    onCoreChange(['models'], () => Promise.all([loadModelChoices(), tab === 'local' ? refresh(true) : undefined]), () => !!busy || defaultModelSaving);
     onMount(() => {
         try {
             if (localStorage.getItem('nola.localModel.engine') === 'vllm') engine = 'vllm';
@@ -794,7 +801,7 @@
         </div>
     </div>
     <div id="panel-local" role="tabpanel" aria-labelledby="tab-local" hidden={tab !== 'local'}>
-        {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={refresh} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
+        {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={() => void refresh()} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
         {#if actionError}<div class="notice error" role="alert"><strong>{actionError.name}</strong> {actionError.message}</div>{/if}
         {#if !catalog}{#if !error}<p class="initial-load-status" role="status">{t($locale, 'models.loading')}</p>{/if}
         {:else}
@@ -895,6 +902,7 @@
                                         {#if model.estimatedRuntimeBytes}<span>{t($locale, 'local.runtime')} · {formatUnifiedGb(model.estimatedRuntimeBytes, $locale)}</span>{/if}
                                         <span>{engineName(modelEngine)}</span>
                                     </p>
+                                    {#if model.running && model.restartRequired}<p class="restart-hint" role="status">{t($locale, 'local.restartForContext', { size: formatContext(model.runningContextTokens ?? undefined) })}</p>{/if}
                                     {#if isModelDownloadActive(model.download?.status)}
                                         <progress aria-label={t($locale, 'models.downloadProgress')} value={(model.download?.totalBytes ?? 0) > 0 ? model.download?.downloadedBytes : undefined} max={model.download?.totalBytes || undefined}></progress>
                                     {/if}
@@ -1039,9 +1047,9 @@
                                     onclick={() => void copyInstallCommand(item.id, primaryInstall.command)}
                                 >
                                     {#if copiedInstallId === item.id}
-                                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.25 8.5 6.5 11.75 12.75 4.75"/></svg>
+                                        <PrototypeIcon name="check" size={14} />
                                     {:else}
-                                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.6"/><path d="M10.5 5.5V4.1A1.6 1.6 0 0 0 8.9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1v4.8a1.6 1.6 0 0 0 1.6 1.6h1.4"/></svg>
+                                        <PrototypeIcon name="copy" size={14} />
                                     {/if}
                                 </button>
                             </div>
@@ -1076,7 +1084,7 @@
                                         onclick={() => toggleExternalAgentModels(item.id)}
                                     >
                                         <span>{t($locale, 'models.title')} · {allItemModels.length}</span>
-                                        <span class="toggle-chevron" data-open={isExpanded || undefined} aria-hidden="true">›</span>
+                                        <span class="toggle-chevron" data-open={isExpanded || undefined} aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                                     </button>
                                 {/if}
                             </div>
@@ -1138,7 +1146,7 @@
                                 aria-label={`${item.display_name || item.id} · ${t($locale, 'models.cliTitle')}`}
                                 onclick={() => toggleExternalAgentProfile(item.id)}>
                                 <span>{t($locale, 'models.cliTitle')}</span>
-                                <span class="toggle-chevron" data-open={profileOpen || undefined} aria-hidden="true">›</span>
+                                <span class="toggle-chevron" data-open={profileOpen || undefined} aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                             </button>
                         </div>
                         {#if profileOpen}
@@ -1266,12 +1274,13 @@
     .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
+    .restart-hint { margin: 6px 0 0; font-size: .8125rem; color: var(--warning); }
     .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .storage-card h2 { font-size: .875rem; }
     .storage-card p { overflow-wrap: anywhere; }
     .check { width: auto; }
-    dialog { max-width: 720px; padding: 32px; }
-    dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
+    dialog { max-width: 720px; }
+    dialog form > div:first-child h2 { overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
     .default-model-picker {
         max-width: 100%; min-width: 0; display: inline-flex; align-items: center;
@@ -1343,9 +1352,10 @@
     .effort-chip[data-active] { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
     .models-toggle-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; min-height: 32px; font-size: var(--text-detail); color: var(--content); background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
     .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); border-color: transparent; color: var(--content); }
-    .toggle-chevron { display: inline-block; font-size: .95rem; line-height: 1; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .toggle-chevron { display: inline-flex; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
     .toggle-chevron[data-open] { transform: rotate(90deg); }
     .external-models-drawer { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
+    .external-models-drawer:not([data-open]) { margin-top: -14px; }
     .external-models-drawer[data-open] { grid-template-rows: 1fr; opacity: 1; }
     .external-models-drawer-inner { overflow: hidden; }
     .external-models-search { padding: 8px 0 2px; }
@@ -1412,7 +1422,7 @@
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
-    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
+    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .models-toolbar-actions { width: 100%; } .default-model-picker { flex: 1 1 200px; padding-inline: 0; } .models-toolbar-actions:has(> :nth-child(3)) .default-model-picker { flex-basis: 100%; } .models-toolbar-actions:has(> :nth-child(3)) :is(button, a.button) { flex: 1 1 auto; justify-content: center; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
     @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn, .models-toolbar-actions :is(button, a.button), .models-header-actions a.button, .effort-chip, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     .models-content.mobile-section {
         padding-inline: var(--mobile-gutter, 16px); gap: 16px;

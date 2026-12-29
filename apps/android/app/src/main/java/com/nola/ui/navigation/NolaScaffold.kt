@@ -25,7 +25,9 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import com.nola.R
+import com.nola.data.local.OnCoreChange
 import com.nola.ui.components.*
+import com.nola.ui.screen.scheduled.AutomationFollowViewModel
 import com.nola.ui.screen.activity.*
 import com.nola.ui.screen.chat.*
 import com.nola.ui.screen.home.*
@@ -78,6 +80,11 @@ fun NolaScaffold(
     val pendingActivityCount = activityState.pendingCount
     LaunchedEffect(activityViewModel, welcomeSection) {
         if (welcomeSection == null) activityViewModel.resumeCurrent()
+    }
+    if (welcomeSection == null) {
+        val automations: AutomationFollowViewModel = hiltViewModel()
+        OnCoreChange("activity") { activityViewModel.follow() }
+        OnCoreChange("automations") { automations.follow() }
     }
     var chatDetailVisible by rememberSaveable { mutableStateOf(false) }
     var settingsDetailVisible by rememberSaveable { mutableStateOf(false) }
@@ -204,8 +211,8 @@ private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center,
                 ) {
                     Box(
-                        Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(NolaDialogTokens.primaryCtaContainerColor)
-                            .border(0.75.dp, NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(11.dp)),
+                        Modifier.size(34.dp).clip(RoundedCornerShape(NolaRadius.md)).background(NolaDialogTokens.primaryCtaContainerColor)
+                            .border(0.75.dp, NolaDialogTokens.primaryCtaBorderColor, RoundedCornerShape(NolaRadius.md)),
                         contentAlignment = Alignment.Center,
                     ) { Text("n", color = NolaDialogTokens.primaryCtaContentColor, fontWeight = FontWeight.Bold) }
                     AnimatedVisibility(expanded, enter = fadeIn(tween(NolaMotion.base, easing = NolaMotion.emphasizedEasing)), exit = fadeOut(tween(NolaMotion.fast))) {
@@ -236,7 +243,7 @@ private fun NolaWideNavigation(selectedTab: NolaTab, onSelect: (NolaTab) -> Unit
 private fun NolaSideNavigationItem(tab: NolaTab, selected: Boolean, expanded: Boolean, showBadgeDot: Boolean = false, onClick: () -> Unit) {
     val selectionBackground by animateColorAsState(if (selected) NolaColors.sideNavSelectionPill else Color.Transparent, tween(NolaMotion.fast), label = "sideNavigationBackground")
     val contentColor = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
-    val pillShape = RoundedCornerShape(999.dp)
+    val pillShape = RoundedCornerShape(NolaRadius.pill)
     val interactionSource = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 3.dp).nolaTactilePress(interactionSource, pressedScale = 0.93f)

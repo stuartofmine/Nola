@@ -161,10 +161,7 @@
         {#if !selected}
             <button type="button" class="refresh" disabled={loading} onclick={() => load()}
                 title={t($locale, 'chatConversations.refresh')} aria-label={t($locale, 'chatConversations.refresh')}>
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none"
-                    stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
-                </svg>
+                <PrototypeIcon name="refresh" size={19} />
             </button>
             <button type="button" class="close" aria-label={t($locale, 'a2ui.close')} onclick={onclose}><PrototypeIcon name="close" size={18} /></button>
         {/if}

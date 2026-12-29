@@ -114,12 +114,14 @@ struct ApplePermissionsAndDataView: View {
         }
         #if os(macOS)
         content.task { await loadPolicy() }
+        .onCoreChange([.permissions]) { Task { await loadPolicy() } }
         #else
         content
             .background(NolaPageBackground())
             .navigationTitle(applePermText("settings.navigation.permissionsAndData", "Permissions & Data"))
             .navigationBarTitleDisplayMode(.inline)
             .task { refreshLocalDataSize(); await loadPolicy() }
+            .onCoreChange([.permissions]) { Task { await loadPolicy() } }
             .refreshable { refreshLocalDataSize(); await loadPolicy() }
             .alert(L10n.settingsClearAllData, isPresented: $showingClearDataAlert) {
                 Button(L10n.cancel, role: .cancel) {}

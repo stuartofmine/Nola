@@ -111,7 +111,7 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
     let source = match rec.str_or(&["source"], default_source) { "builtin" | "built_in" => "built_in", "user" => "user", _ => default_source };
     let updated_at_ms = rec.i64_any(&["updated_at_ms"]).unwrap_or(ts);
     let revision = pick_u64(&[raw, rec], &["revision"]).unwrap_or(fallback_rev).max(1);
-    json!({
+    let mut editor = json!({
         "record": {
             "id": id, "source": source, "display_name": rec.str_non_empty(&["display_name", "name"]).unwrap_or(&id),
             "summary": rec.str_or(&["summary", "description"], ""), "category": rec.str_non_empty(&["category"]).unwrap_or("general"),
@@ -123,7 +123,9 @@ fn canonical_skill_editor_envelope(raw: &Value, fallback_id: Option<&str>, fallb
             "updated_at_ms": updated_at_ms, "deleted_at_ms": rec.get("deleted_at_ms").cloned().unwrap_or(Value::Null)
         },
         "revision": revision
-    })
+    });
+    if let Some(text) = rec.get("localized").filter(|text| text.is_object()) { editor["record"]["localized"] = text.clone(); }
+    editor
 }
 
 fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) -> Value {
@@ -199,7 +201,7 @@ pub(crate) fn mutate_source(
         if let Err(e) = finalize(&mut rec) { return Ok(Err(e)); }
         if !create && (rec["kind"] != before.0 || rec["configuration"] != before.1) {
             if let Some(meta) = rec["metadata"].as_object_mut() {
-                for k in ["indexed_files", "indexed_chunks", "indexed_at_ms", "total_messages", "redacted_security_emails"] { meta.remove(k); }
+                for k in ["indexed_files", "indexed_chunks", "indexed_at_ms", "index_version", "total_messages", "redacted_security_emails"] { meta.remove(k); }
             }
             tx.delete_source_chunks(&id)?;
         }
@@ -389,6 +391,7 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
         ("skill", "list" | "list_editors") => {
             let items: Vec<_> = skill_catalog(store).storage_err()?.iter().map(|raw| {
                 let mut editor = canonical_skill_editor_envelope(raw, None, 1);
+                if let Some(text) = nola_modules::skills::localized_skill_text(raw) { editor["record"]["localized"] = text; }
                 if op == "list_editors" { editor } else { editor["record"].take() }
             }).collect();
             Ok(json!({"kind": "skill", "items": items, "skills": items}))
@@ -419,6 +422,10 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             }
             let mut row = canonical_skill_editor_envelope(record, Some(&id), 1)["record"].take();
             if let Some(created) = prev.and_then(|v| v.get("created_at_ms")) { row["created_at_ms"] = created.clone(); }
+            // Translations describe the shipped text. They never follow text the user wrote.
+            if let Some(fields) = row.as_object_mut() { fields.remove("localized"); }
+            if let Some(kept) = prev.filter(|v| v["summary"] == row["summary"] && v["display_name"] == row["display_name"])
+                .and_then(|v| v.get("localized")) { row["localized"] = kept.clone(); }
             let editor = batch.stage(&id, row, now_ms())?;
             batch.commit(store, None)?;
             Ok(json!({"ok": true, "id": id, "revision": editor["revision"], "record": editor["record"], "skill": editor["record"]}))
@@ -733,7 +740,13 @@ fn dispatch_automation_definition(suite: &ModulesSuite, op: &str, payload: &Valu
     let expected = pick_val(&layers, &["expected_revision", "expectedRevision"]);
     let change = match op {
         "list" => {
-            let items: Vec<Value> = suite.list_records("automation").storage_err()?;
+            let mut items: Vec<Value> = suite.list_records("automation").storage_err()?;
+            // Definitions come from several writers with different shapes. Native
+            // clients read the resolved form instead of deriving it again.
+            for item in &mut items {
+                let view = crate::web_api::normalize_automation_record(item);
+                if let Some(fields) = item.as_object_mut() { fields.insert("view".into(), view); }
+            }
             return Ok(json!({"kind": "automation", "items": items, "definitions": items}));
         }
         "get" => return Ok(suite.get_record::<Value>("automation", id.ok_or(("invalid_argument", "missing 'id'".into()))?).storage_err()?.unwrap_or(Value::Null)),

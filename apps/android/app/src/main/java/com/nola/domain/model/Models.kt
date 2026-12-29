@@ -155,6 +155,8 @@ data class StructuredMemoryRecord(
     val createdAt: Long = System.currentTimeMillis(), val updatedAt: Long = createdAt, val retention: String = "permanent",
     val expiresAt: Long? = null, val supersedes: List<String> = emptyList(), val tags: List<String> = emptyList(),
     val contentHash: String? = null, val previousVersionId: String? = null,
+    /** Where the profile page shows it, as decided by Core: `long_term`, `user_preferences` or nowhere. */
+    val profileSection: String? = null,
 )
 
 @Serializable

@@ -13,7 +13,7 @@
     let cachedPluginHooksEnabled = false;
     let cachedExternalAgentMcpBridgeEnabled = true;
     let cachedHooksCount = 0;
-    let cachedAppVersion = '2.0.0';
+    let cachedAppVersion = '';
 </script>
 
 <script lang="ts">
@@ -374,7 +374,7 @@
 <svelte:window onresize={resize} onpopstate={restoreSection} />
 <ConfirmationDialog bind:this={confirmation} />
 <div class="settings-container">
-{#if narrow && !overview}<div class="settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
+{#if narrow && !overview}<div class="mobile-back settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
 {#if !hostedInWorkspace || narrow}
 <header class="page-header" class:mobile-root-heading={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
 {:else}
@@ -387,14 +387,14 @@
             {#each mobileCategories as category (category)}
                 <a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}>
                     <PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span>
-                    <span class="settings-chevron" aria-hidden="true">›</span>
+                    <span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                 </a>
             {/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
-            <a href="/bots"><PrototypeIcon name="person" /><span><strong>{t($locale, 'shell.nav.bots')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
-            <a href="/capabilities"><PrototypeIcon name="puzzle" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
-            <a href="/scheduled-actions"><PrototypeIcon name="automation" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            <a href="/bots"><PrototypeIcon name="person" /><span><strong>{t($locale, 'shell.nav.bots')}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
+            <a href="/capabilities"><PrototypeIcon name="puzzle" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
+            <a href="/scheduled-actions"><PrototypeIcon name="automation" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
         </nav>
     </div>
     {/if}
@@ -623,6 +623,9 @@
         font-size: 1.0625rem; font-weight: 600; line-height: 1.4;
     }
     .settings-panels .section-title :global(svg) { color: var(--muted); }
+    /* One text scale for every group: rows, then headings, then explanations. */
+    .settings-panels :global(.card :is(h2, h3)) { font-size: var(--text-section); font-weight: 600; line-height: 1.4; }
+    .settings-panels :global(.card p) { font-size: var(--text-panel); }
     .settings-panels > .settings-grouped :global(.card) {
         background: var(--group-bg); border: 0; border-radius: var(--panel-radius);
         box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
@@ -645,7 +648,7 @@
         margin: -2px 0 10px; font-size: var(--text-panel); line-height: 1.45;
     }
     .preference-hint {
-        color: var(--content); margin: 0 0 12px; line-height: 1.5;
+        color: var(--muted); margin: 0 0 12px; line-height: 1.5;
         font-size: var(--text-panel); text-wrap: pretty; overflow-wrap: anywhere;
     }
     .preferences-card > :global(label select) {
@@ -735,9 +738,7 @@
     .settings-overview a > span:not(.settings-chevron) { flex: 1; min-width: 0; display: grid; gap: 4px; }
     .settings-overview a:hover { background: var(--row-hover); }
     .settings-overview strong { font-size: 16px; line-height: 22px; font-weight: 550; }
-    .settings-chevron { flex: none; color: var(--ink-muted, var(--muted)); font-size: 20px; line-height: 1; font-weight: 400; }
-    .settings-back { padding: 4px 16px 0; }
-    .settings-back button { min-height: 44px; padding: 4px; background: transparent; box-shadow: none; border: 0; display: flex; gap: 8px; align-items: center; }
+    .settings-chevron { display: inline-flex; flex: none; color: var(--ink-muted); }
     @container settings (max-width: 720px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
         .settings-sidebar { position: static; }

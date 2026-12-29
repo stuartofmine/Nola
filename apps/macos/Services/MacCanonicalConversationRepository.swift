@@ -430,6 +430,8 @@ final class MacCanonicalConversationRepository {
     // Historical reads return their payload to the caller, but must not retain
     // a second full transcript solely to reject an older asynchronous result.
     private var projectionSequences: [String: UInt64] = [:]
+    /// What each sidebar row looked like when it was last read.
+    private var sidebarStamps: [String: String] = [:]
     private var projectionSequenceOrder: [String] = []
     private let maximumTrackedProjectionSequences = 2
 
@@ -616,6 +618,7 @@ final class MacCanonicalConversationRepository {
     private func loadArchives(eagerConversationID: String?, loadsAllTranscripts: Bool) throws -> [MacStoredConversation] {
         var archives: [MacStoredConversation] = []
         for summary in try store.listConversations(rootsOnly: !loadsAllTranscripts) {
+            if !loadsAllTranscripts { sidebarStamps[summary.id] = Self.sidebarStamp(summary) }
             do {
                 let configuration = try store.loadConversationMetadata(summary.id)
                 if !loadsAllTranscripts, eagerConversationID != summary.id,
@@ -641,6 +644,42 @@ final class MacCanonicalConversationRepository {
             }
         }
         return archives
+    }
+
+    /// Core lists at most this many conversations, so a full list says nothing about older ones.
+    private static let sidebarLimit = 200
+
+    nonisolated private static func sidebarStamp(_ summary: MacCanonicalConversationSummary) -> String {
+        "\(summary.revision)/\(summary.updatedAtMs)/\(summary.title)"
+    }
+
+    /// Rows that differ from the last read, and the ids Core still lists. The ids
+    /// are nil when the list is full and a missing row may just be an old one.
+    func sidebarChanges() async throws -> (changed: [MacConversation], present: Set<String>?) {
+        let known = sidebarStamps
+        let (summaries, metadata) = try await readAsync(priority: .utility) { store in
+            let summaries = try store.listConversations(rootsOnly: true)
+            var metadata: [String: MacCanonicalConversationMetadata] = [:]
+            for summary in summaries where known[summary.id] != Self.sidebarStamp(summary) {
+                try Task.checkCancellation()
+                metadata[summary.id] = try? store.loadConversationMetadata(summary.id)
+            }
+            return (summaries, metadata)
+        }
+        var changed: [MacConversation] = []
+        for summary in summaries where known[summary.id] != Self.sidebarStamp(summary) {
+            sidebarStamps[summary.id] = Self.sidebarStamp(summary)
+            let configuration = metadata[summary.id]
+            // Expert contexts belong to their room and never get a row of their own.
+            if let settings = configuration?.settingsJSON,
+               let object = try? JSONSerialization.jsonObject(with: Data(settings.utf8)) as? [String: Any],
+               object["agentRoomOwner"] != nil { continue }
+            if let row = try? buildStoredConversation(id: summary.id, title: summary.title, summary: summary,
+                                                      configuration: configuration, messages: [], contextUsage: nil) {
+                changed.append(row.conversation)
+            }
+        }
+        return (changed, summaries.count < Self.sidebarLimit ? Set(summaries.map(\.id)) : nil)
     }
 
     private func buildStoredConversation(

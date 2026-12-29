@@ -2,14 +2,8 @@
 <resources>
     <string name="toolset_ui_edit">Изменить</string>
     <string name="toolset_ui_duplicate">Создать копию</string>
-    <string name="toolset_ui_advanced">Дополнительные настройки</string>
     <string name="toolset_ui_search">Найти инструмент</string>
     <string name="toolset_ui_excluded">Исключённые инструменты</string>
-    <string name="toolset_ui_newexpert">Создать эксперта</string>
-    <string name="toolset_ui_templates">Встроенные эксперты</string>
-    <string name="toolset_ui_mine">Мои эксперты</string>
-    <string name="toolset_ui_name">Название</string>
-    <string name="toolset_ui_responsibility">Обязанности</string>
     <string name="toolset_ui_sets">Наборы инструментов</string>
     <string name="toolset_ui_default_set">По умолчанию</string>
     <string name="toolset_ui_inherit">По умолчанию</string>

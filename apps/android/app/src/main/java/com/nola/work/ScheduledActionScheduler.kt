@@ -33,14 +33,26 @@ class ScheduledActionScheduler @Inject constructor(
     // Prepare on IO before changing either the definition or existing work.
     fun prepare(action: ScheduledActionEntity): suspend () -> Unit {
         if (!action.enabled || action.scheduleFrequency == "manual") return { cancel(action.id) }
-        return prepareEnqueue(action, ExistingWorkPolicy.REPLACE)
+        return prepareEnqueue(action, ExistingWorkPolicy.REPLACE, nextOccurrence(action))
     }
 
     suspend fun schedule(action: ScheduledActionEntity) = prepare(action).invoke()
 
     suspend fun scheduleNext(action: ScheduledActionEntity) {
         if (!action.enabled || action.scheduleFrequency !in RECURRING_AUTOMATION_FREQUENCIES) return
-        prepareEnqueue(action, ExistingWorkPolicy.KEEP).invoke()
+        prepareEnqueue(action, ExistingWorkPolicy.KEEP, nextOccurrence(action)).invoke()
+    }
+
+    /**
+     * Queues a definition that changed in Core, for example from a chat. It never
+     * cancels, because the change can come from this automation's own run. A one-time
+     * task that became due before the app saw it still runs once.
+     */
+    suspend fun follow(action: ScheduledActionEntity) {
+        if (action.scheduleFrequency != "once") return scheduleNext(action)
+        if (!action.enabled) return
+        val target = onceTarget(action) ?: return
+        prepareEnqueue(action, ExistingWorkPolicy.KEEP, target).invoke()
     }
 
     suspend fun runNow(action: ScheduledActionEntity) {
@@ -59,8 +71,7 @@ class ScheduledActionScheduler @Inject constructor(
         workManager.enqueueUniqueWork("scheduled_manual_$occurrenceID", ExistingWorkPolicy.KEEP, request).await()
     }
 
-    private fun prepareEnqueue(action: ScheduledActionEntity, policy: ExistingWorkPolicy): suspend () -> Unit {
-        val occurrence = nextOccurrence(action)
+    private fun prepareEnqueue(action: ScheduledActionEntity, policy: ExistingWorkPolicy, occurrence: ZonedDateTime): suspend () -> Unit {
         val occurrenceMillis = occurrence.toInstant().toEpochMilli()
         val occurrenceID = "${action.id}:$occurrenceMillis"
         val inputData = workDataOf(
@@ -139,9 +150,9 @@ internal fun isValidCronExpression(expression: String): Boolean =
 
 // Preview and WorkManager must agree on both the instant and the occurrence ID.
 internal fun nextScheduledOccurrence(action: ScheduledActionEntity, now: Instant): ZonedDateTime? {
-    val zone = runCatching { ZoneId.of(action.timezone.ifBlank { "UTC" }) }.getOrDefault(ZoneOffset.UTC)
+    val zone = scheduleZone(action)
     val frequency = action.scheduleFrequency
-    if (frequency == "once") return parseOnceTarget(action.scheduledTimeIso, zone)?.takeIf { it.toInstant() > now }
+    if (frequency == "once") return onceTarget(action)?.takeIf { it.toInstant() > now }
     if (frequency !in RECURRING_AUTOMATION_FREQUENCIES) return null
     val time = parseScheduleClock(action.scheduledTimeIso)
     if (frequency in setOf("daily", "weekdays", "weekly", "monthly") && time == null) return null
@@ -157,6 +168,12 @@ internal fun nextScheduledOccurrence(action: ScheduledActionEntity, now: Instant
     }) ?: return null
     return Instant.ofEpochMilli(next).atZone(zone)
 }
+
+private fun scheduleZone(action: ScheduledActionEntity): ZoneId =
+    runCatching { ZoneId.of(action.timezone.ifBlank { "UTC" }) }.getOrDefault(ZoneOffset.UTC)
+
+internal fun onceTarget(action: ScheduledActionEntity): ZonedDateTime? =
+    parseOnceTarget(action.scheduledTimeIso, scheduleZone(action))
 
 private fun parseOnceTarget(value: String?, zone: ZoneId): ZonedDateTime? {
     if (value.isNullOrBlank()) return null
@@ -174,7 +191,7 @@ private fun parseLocalScheduleTime(value: String?): LocalTime? {
     }
 }
 
-private fun parseScheduleClock(value: String?): LocalTime? {
+internal fun parseScheduleClock(value: String?): LocalTime? {
     parseLocalScheduleTime(value)?.let { return it }
     val match = Regex("""(\d{1,2}):(\d{2})""").findAll(value.orEmpty()).lastOrNull() ?: return null
     val hour = match.groupValues[1].toIntOrNull()?.takeIf { it in 0..23 } ?: return null

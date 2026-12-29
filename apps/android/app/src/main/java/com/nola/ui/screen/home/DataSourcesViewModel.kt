@@ -114,6 +114,11 @@ class DataSourcesViewModel internal constructor(
         loadData(refreshSources = true, silent = false)
     }
 
+    /** Show what Core now holds, without reading the sources again. */
+    fun reload() {
+        loadData(refreshSources = false, silent = true)
+    }
+
     private fun Throwable.displayMessage(): String =
         localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
 

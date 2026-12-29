@@ -148,29 +148,15 @@ fn configured_turn_policy(
         .or_else(|| conv_id.and_then(|id| load_conversation_memory_override(store, id)))
         .unwrap_or(security_policy.data_boundary.auto_recall_memory_default);
 
-    let explicit_store_profile = store
-        .get_kv("security_policy")
-        .ok()
-        .flatten()
-        .and_then(|v| v.pointer("/tool_policy/default_permission_profile").and_then(Value::as_str).map(str::to_owned))
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            store
-                .get_kv("agent_settings")
-                .ok()
-                .flatten()
-                .and_then(|v| {
-                    v.get("permission_profile")
-                        .or_else(|| v.get("permissionProfile"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .filter(|s| !s.trim().is_empty())
-        });
+    // The security page saves its default profile here too.
+    let has_saved_profile = store.get_kv("agent_settings").ok().flatten().is_some_and(|v| {
+        v.get("permission_profile").or_else(|| v.get("permissionProfile")).and_then(Value::as_str)
+            .is_some_and(|profile| !profile.trim().is_empty())
+    });
     let env_profile = std::env::var("NOLA_PERMISSION_PROFILE")
         .ok()
         .and_then(|s| PermissionProfile::parse_strict(&s).ok());
-    let default_profile = if explicit_store_profile.is_some() {
+    let default_profile = if has_saved_profile {
         PermissionProfile::parse_strict(&security_policy.tool_policy.default_permission_profile)
             .unwrap_or(PermissionProfile::WorkspaceAuto)
     } else {

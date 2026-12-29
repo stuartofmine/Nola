@@ -153,6 +153,7 @@ struct MacServerRelayWorkspacePage: View {
                 latestWorkerPair = nil
             }
         }
+        .onCoreChange([.devices]) { followDevices() }
     }
 
     private var serverReadyKey: String {
@@ -574,6 +575,19 @@ struct MacServerRelayWorkspacePage: View {
             }
         } catch {
             failedKey = "loadFailed"
+        }
+    }
+
+    /// A phone finished pairing or another client changed the relay. Text being
+    /// typed stays, and an action in progress already returns the new status.
+    private func followDevices() {
+        guard !busy, !loading, case .ready(let info) = managedServer.state else { return }
+        Task {
+            let ep = endpoint(info)
+            guard let latest = try? await AppleRemoteHostHTTP.sendDecodable(
+                MacRelayStatusPayload.self, endpoint: ep, url: ep.url(path: "relay/status"), timeout: 10
+            ), !busy, !loading, case .ready(let current) = managedServer.state, current.hostID == info.hostID else { return }
+            status = latest
         }
     }
 

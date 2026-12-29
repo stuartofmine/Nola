@@ -2,7 +2,10 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaTextField
+import com.nola.data.local.OnCoreChange
 import com.nola.data.local.QueuedMessageItem
+import com.nola.ui.theme.NolaIcons
 import com.nola.ui.theme.toComposeFontFamily
 
 import android.content.ClipData
@@ -74,42 +77,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FormatQuote
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.NorthEast
-import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.QuestionAnswer
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Timeline
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -123,7 +90,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -295,11 +261,11 @@ private fun CommandResult(result: CommandDisplay, onExpand: () -> Unit, onDismis
             }
             if (!result.expanded) {
                 IconButton(onClick = onExpand, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.OpenInFull, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(18.dp))
+                    Icon(NolaIcons.Expand, contentDescription = stringResource(R.string.common_expand), modifier = Modifier.size(18.dp))
                 }
             }
             IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp).testTag("chat.command.result.close")) {
-                Icon(Icons.Rounded.Close, stringResource(R.string.common_dismiss))
+                Icon(NolaIcons.Close, stringResource(R.string.common_dismiss))
             }
         }
     }
@@ -317,7 +283,7 @@ private fun CommandResult(result: CommandDisplay, onExpand: () -> Unit, onDismis
     } else {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(NolaRadius.md),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
         ) {
             Column(Modifier.padding(horizontal = 12.dp)) {
@@ -740,6 +706,17 @@ internal fun ChatScreen(
     val selectedExpertIds = inlineMentions.map { it.agentId }.toSet()
     val pickerMembers by viewModel.pickerMembers.collectAsStateWithLifecycle()
     var editor by remember(composerDraft) { mutableStateOf(TextFieldValue(inputText, TextRange((composerDraft.caret ?: inputText.length).coerceIn(0, inputText.length)))) }
+    val quoteMessage: ((String) -> Unit)? = if (state.expertContextOwner == null && state.taskChildOwner == null) { quotedText ->
+        if (canMutateDraft()) {
+            val snippet = quotedText.trim().take(240).let { s -> if (quotedText.trim().length > 240) "$s…" else s }
+            val blockquote = snippet.lines().joinToString("\n") { "> $it" } + "\n\n"
+            val merged = if (composerDraft.text.value.isBlank()) blockquote else "$blockquote${composerDraft.text.value}"
+            composerDraft.text.value = merged
+            editor = TextFieldValue(merged, TextRange(merged.length))
+            composerDraft.caret = editor.selection.end
+            focusComposer()
+        }
+    } else null
     val editorValue = if (editor.text == inputText) editor else TextFieldValue(inputText, TextRange((composerDraft.caret ?: inputText.length).coerceIn(0, inputText.length)))
     fun applyEdit(edit: MentionEdit) {
         editor = edit.value
@@ -755,14 +732,14 @@ internal fun ChatScreen(
     val queryRange = expertQuery(editorValue, inlineMentions)
     val mentionQuery = queryRange?.text
     var mentionDirectoryReady by remember(composerDraft) { mutableStateOf(false) }
-    val mentionCandidates = remember(availableExperts, expertSourceAvailable, mentionDirectoryReady, mentionQuery, pickerMembers) {
+    val expertLanguage = LocalConfiguration.current.locales[0].toLanguageTag()
+    val mentionCandidates = remember(expertLanguage, availableExperts, expertSourceAvailable, mentionDirectoryReady, mentionQuery, pickerMembers) {
         if (!expertSourceAvailable || !mentionDirectoryReady) emptyList()
         else availableExperts?.agents.orEmpty().filter {
-            it.availability == "active" && (it.name.contains(mentionQuery.orEmpty(), ignoreCase = true) ||
-                it.description.contains(mentionQuery.orEmpty(), ignoreCase = true))
+            it.availability == "active" && it.matches(mentionQuery.orEmpty(), expertLanguage)
         }.sortedByDescending { it.id in pickerMembers }
     }
-    val mentionDetailsById = remember(availableExperts) { mentionDescriptions(availableExperts?.agents.orEmpty()) }
+    val mentionDetailsById = remember(availableExperts, expertLanguage) { mentionDescriptions(availableExperts?.agents.orEmpty(), expertLanguage) }
     val mentionsVisible = mentionFocused && mentionQuery != null && mentionDismissed != inputText &&
         (' ' !in mentionQuery || mentionCandidates.isNotEmpty())
     val context = LocalContext.current
@@ -1234,6 +1211,11 @@ internal fun ChatScreen(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onConversationBackground() }
+    OnCoreChange("models", "agents") { viewModel.onModelsOrBotsChanged() }
+    // Rows also show the name and avatar of their Bot and the model in use.
+    OnCoreChange("conversations", "agents", "models") { viewModel.loadConversations() }
+    OnCoreChange("data_sources", "capabilities") { viewModel.refreshDataSourceCatalog() }
+    OnCoreChange("agents") { viewModel.refreshConversationExperts() }
 
     BackHandler(enabled = inspector != null || showExpertPicker || showContextSheetOpen) {
         when {
@@ -1269,13 +1251,13 @@ internal fun ChatScreen(
                                 onClick = { selectMention(agent.id, editorValue.selection); showExpertPicker = false },
                                 label = {
                                     Column {
-                                        Text(agent.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(agent.shownName(expertLanguage), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         mentionDetailsById[agent.id]?.takeIf { it.isNotBlank() }?.let {
                                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 },
-                                leadingIcon = { Text(agent.name.take(1).uppercase(), fontWeight = FontWeight.Bold) },
+                                leadingIcon = { Text(agent.shownName(expertLanguage).take(1).uppercase(), fontWeight = FontWeight.Bold) },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                             )
                             @OptIn(ExperimentalLayoutApi::class)
@@ -1305,7 +1287,7 @@ internal fun ChatScreen(
             }
         }
         val inspectorSheetState = com.nola.ui.components.rememberGuardedEditorSheetState(sheetSaving, sheetDirty) { sheetDismissTick += 1 }
-        com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = requestSheetDismiss, sheetState = inspectorSheetState) {
+        com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = requestSheetDismiss, sheetState = inspectorSheetState, grouped = true) {
             Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().navigationBarsPadding()) {
                 when {
                     showContextSheetOpen -> {
@@ -1401,9 +1383,9 @@ internal fun ChatScreen(
             Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().navigationBarsPadding().padding(16.dp)) {
                 val query = imSearch.trim()
                 val matches = remember(surfaceMessages, query) { if (query.isEmpty()) emptyList() else surfaceMessages.filter { it.text.contains(query, ignoreCase = true) } }
-                OutlinedTextField(
+                NolaTextField(
                     value = imSearch, onValueChange = { imSearch = it }, label = { Text(stringResource(R.string.chat_search_loaded_title)) }, singleLine = true,
-                    trailingIcon = if (imSearch.isNotEmpty()) ({ IconButton(onClick = { imSearch = "" }) { Icon(Icons.Filled.Close, stringResource(R.string.common_dismiss)) } }) else null,
+                    trailingIcon = if (imSearch.isNotEmpty()) ({ IconButton(onClick = { imSearch = "" }) { Icon(NolaIcons.Close, stringResource(R.string.common_dismiss)) } }) else null,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(stringResource(R.string.chat_search_loaded_scope), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
@@ -1411,7 +1393,7 @@ internal fun ChatScreen(
                     Text(stringResource(R.string.chat_no_search_results), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
                 } else LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 480.dp)) {
                     items(matches, key = { it.id }, contentType = { "search_match_row" }) { matched ->
-                        Text(matched.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        Text(matched.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm))
                             .clickable(role = Role.Button) { pendingScrollToMessageId = matched.id; showIMSearch = false }
                             .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp),
                             style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis)
@@ -1678,7 +1660,7 @@ internal fun ChatScreen(
                             }
                         }
                         Icon(
-                            if (hostBot) Icons.Filled.Cloud else Icons.Filled.Settings,
+                            if (hostBot) NolaIcons.Cloud else NolaIcons.Settings,
                             contentDescription = com.nola.ui.components.rememberBotEditorStrings()(if (hostBot) "host" else "settings"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
@@ -1719,13 +1701,13 @@ internal fun ChatScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Icon(Icons.Filled.ExpandMore, contentDescription = null,
+                    Icon(NolaIcons.ChevronDown, contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
                 }
                 DropdownMenu(
                     expanded = showModelMenu, onDismissRequest = { showModelMenu = false },
-                    shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 296.dp).heightIn(max = 420.dp),
+                    shape = RoundedCornerShape(NolaRadius.panel), modifier = Modifier.widthIn(max = 296.dp).heightIn(max = 420.dp),
                 ) {
                     if (isWebHostModel) {
                         DropdownMenuItem(
@@ -1747,9 +1729,9 @@ internal fun ChatScreen(
                         .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE })
                     modelsBySource.forEach { (source, models) ->
                         val (icon, label) = when (source) {
-                            ModelInfo.ModelSource.Cloud -> Icons.Filled.Cloud to stringResource(R.string.models_official_models)
-                            ModelInfo.ModelSource.Local -> Icons.Filled.PhoneAndroid to stringResource(R.string.models_local_models)
-                            ModelInfo.ModelSource.WebHost -> Icons.Filled.Computer to stringResource(R.string.models_web_host)
+                            ModelInfo.ModelSource.Cloud -> NolaIcons.Cloud to stringResource(R.string.models_official_models)
+                            ModelInfo.ModelSource.Local -> NolaIcons.Phone to stringResource(R.string.models_local_models)
+                            ModelInfo.ModelSource.WebHost -> NolaIcons.Host to stringResource(R.string.models_web_host)
                         }
                         DropdownMenuItem(
                             text = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text(label, style = MaterialTheme.typography.labelSmall) } },
@@ -1773,7 +1755,7 @@ internal fun ChatScreen(
                                             }), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         if (isSelected) {
-                                            Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Icon(NolaIcons.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                         }
                                     }
                                 },
@@ -1790,12 +1772,12 @@ internal fun ChatScreen(
                                 R.string.chat_manage_host_connection
                             } else R.string.chat_setup_host))
                         },
-                        leadingIcon = { Icon(Icons.Filled.Computer, null, tint = MaterialTheme.colorScheme.primary) },
+                        leadingIcon = { Icon(NolaIcons.Host, null, tint = MaterialTheme.colorScheme.primary) },
                         onClick = { showModelMenu = false; onOpenHost() },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.bodyMedium) },
-                        leadingIcon = { Icon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.primary) },
+                        leadingIcon = { Icon(NolaIcons.Plus, null, tint = MaterialTheme.colorScheme.primary) },
                         onClick = { showModelMenu = false; onOpenModels() },
                     )
                     HorizontalDivider()
@@ -1820,76 +1802,60 @@ internal fun ChatScreen(
 
             Box {
                 TopBarActionIconButton(stringResource(R.string.common_more), "chat.topbar.more", onClick = { showActions = true }) {
-                    Icon(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    Icon(NolaIcons.More, stringResource(R.string.common_more), Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
                 }
-                DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
-                    if (handoff?.held != true) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.handoff_choose)) },
-                            enabled = !releasing,
-                            leadingIcon = { Icon(Icons.Filled.Computer, null) }, modifier = Modifier.testTag("chat.handoff.menu"),
-                            onClick = { showActions = false; chooseComputerConversation() })
-                    }
-                    if (state.conversationId != null && state.taskChildOwner == null && state.expertContextOwner == null) {
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_btw_title)) },
-                            leadingIcon = { Icon(Icons.Filled.QuestionAnswer, null) }, modifier = Modifier.testTag("chat.btw.menu"),
-                            enabled = presentationReady, onClick = {
-                                showActions = false; dismissNavigationKeyboard(); conversationTools.ask("")
-                            })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_export_transcript)) },
-                            leadingIcon = { Icon(Icons.Filled.Description, null) }, modifier = Modifier.testTag("chat.export.text"),
-                            enabled = presentationReady && !conversationTools.exporting,
-                            onClick = { showActions = false; conversationTools.export() })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_copy_session_id)) },
-                            leadingIcon = { Icon(Icons.Filled.ContentCopy, null) }, modifier = Modifier.testTag("chat.copy.id"),
-                            enabled = presentationReady, onClick = { showActions = false; conversationTools.copy() })
-                        HorizontalDivider()
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chat_search_loaded_title)) },
-                        leadingIcon = { Icon(painterResource(R.drawable.nola_search), null, Modifier.size(18.dp)) },
-                        modifier = Modifier.testTag("chat.topbar.search"), onClick = { showActions = false; showIMSearch = true },
+                DropdownMenu(
+                    showActions, { showActions = false }, shape = MaterialTheme.shapes.small,
+                    containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
+                ) {
+                    @Composable
+                    fun Item(label: Int, icon: ImageVector, tag: String? = null, enabled: Boolean = true, onClick: () -> Unit) = DropdownMenuItem(
+                        text = { Text(stringResource(label), style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) },
+                        modifier = tag?.let { Modifier.testTag(it) } ?: Modifier, enabled = enabled,
+                        onClick = { showActions = false; onClick() },
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.chat_access_title)) },
-                        leadingIcon = { Icon(Icons.Outlined.Shield, null, Modifier.size(18.dp)) },
-                        modifier = Modifier.testTag("chat.topbar.access"), enabled = presentationReady && !composerDrafts.initializing.value,
-                        onClick = { showActions = false; showAccess = true },
-                    )
+                    fun inspect(target: ConversationInspector) {
+                        if (target == ConversationInspector.Settings && inspector != target) viewModel.beginParameterEditing()
+                        showContextSheetOpen = false
+                        inspector = toggleInspector(inspector, target)
+                    }
+
+                    Item(R.string.chat_search_loaded_title, NolaIcons.Search, "chat.topbar.search") { showIMSearch = true }
+                    state.conversationId?.let { activeConversationId ->
+                        Item(R.string.chat_rename_conversation, NolaIcons.Edit, enabled = draftWritable) { renameTargetId = activeConversationId; renameDraft = conversationTitle }
+                        Item(R.string.chat_v2_branch_conversation, NolaIcons.Nodes, "chat.v2.branch", draftWritable && !state.processingState.blocksInput) { viewModel.branchConversation() }
+                    }
+                    ChatMenuDivider()
+                    Item(ConversationInspector.Progress.label, NolaIcons.Progress) { inspect(ConversationInspector.Progress) }
+                    Item(ConversationInspector.Resources.label, NolaIcons.Artifacts) { showContextSheet = ContextDisplayMode.Context; inspect(ConversationInspector.Resources) }
+                    if (state.conversationId != null) Item(R.string.chat_v2_workspace_review, NolaIcons.Review, "chat.v2.workspace_review", presentationReady) { viewModel.openWorkspaceReview() }
+                    ChatMenuDivider()
+                    Item(R.string.chat_experts, NolaIcons.Person, "chat.experts.open", draftWritable && !preparingExpertPicker) { openExpertPicker() }
+                    Item(R.string.context, NolaIcons.Brain, "chat.context.open", presentationReady) {
+                        inspector = null; showContextSheet = ContextDisplayMode.Context; showContextSheetOpen = true
+                    }
+                    Item(R.string.chat_access_title, NolaIcons.Shield, "chat.topbar.access", presentationReady && !composerDrafts.initializing.value) { showAccess = true }
+                    Item(ConversationInspector.Settings.label, NolaIcons.Tune) { inspect(ConversationInspector.Settings) }
                     if (isWebHostModel && handoff?.held != true && state.executionBackends.isNotEmpty()) {
                         ChatMenuDivider()
                         state.executionBackends.forEach { backend ->
                             DropdownMenuItem(
-                                text = { Text(backend.displayName) },
-                                trailingIcon = if (backend.id == state.currentExecutionBackend) ({ Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }) else null,
+                                text = { Text(backend.displayName, style = MaterialTheme.typography.bodyMedium) },
+                                leadingIcon = { Icon(NolaIcons.Chip, null, Modifier.size(18.dp)) },
+                                trailingIcon = if (backend.id == state.currentExecutionBackend) ({ Icon(NolaIcons.Check, null, Modifier.size(16.dp)) }) else null,
                                 onClick = { viewModel.selectExecutionBackend(backend.id); showActions = false },
                             )
                         }
                     }
-                    ChatMenuDivider()
-                    state.conversationId?.let { activeConversationId ->
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_rename_conversation)) }, enabled = draftWritable,
-                            onClick = { renameTargetId = activeConversationId; renameDraft = conversationTitle; showActions = false })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_v2_branch_conversation)) }, modifier = Modifier.testTag("chat.v2.branch"),
-                            enabled = draftWritable && !state.processingState.blocksInput, onClick = { showActions = false; viewModel.branchConversation() })
-                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_v2_workspace_review)) }, modifier = Modifier.testTag("chat.v2.workspace_review"),
-                            enabled = presentationReady, onClick = { showActions = false; viewModel.openWorkspaceReview() })
-                        ChatMenuDivider()
+                    val ownConversation = state.conversationId != null && state.taskChildOwner == null && state.expertContextOwner == null
+                    if (ownConversation || handoff?.held != true) ChatMenuDivider()
+                    if (ownConversation) {
+                        Item(R.string.chat_btw_title, NolaIcons.Chat, "chat.btw.menu", presentationReady) { dismissNavigationKeyboard(); conversationTools.ask("") }
+                        Item(R.string.chat_export_transcript, NolaIcons.Share, "chat.export.text", presentationReady && !conversationTools.exporting) { conversationTools.export() }
+                        Item(R.string.chat_copy_session_id, NolaIcons.Copy, "chat.copy.id", presentationReady) { conversationTools.copy() }
                     }
-                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_experts)) }, modifier = Modifier.testTag("chat.experts.open"),
-                        enabled = draftWritable && !preparingExpertPicker, onClick = { showActions = false; openExpertPicker() })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.expert_manage)) }, modifier = Modifier.testTag("chat.experts.manage.local"),
-                        onClick = { showActions = false; showExpertManagement = true; showExpertPicker = true; viewModel.refreshConversationExperts(restoreSelection = false) })
-                    ChatMenuDivider()
-                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_open_context_settings)) }, modifier = Modifier.testTag("chat.context.open"),
-                        enabled = presentationReady, onClick = { showActions = false; inspector = null; showContextSheet = ContextDisplayMode.Context; showContextSheetOpen = true })
-                    ConversationInspector.entries.forEach { target ->
-                        DropdownMenuItem(text = { Text(stringResource(target.label)) }, onClick = {
-                            showActions = false
-                            if (target == ConversationInspector.Settings && inspector != target) viewModel.beginParameterEditing()
-                            if (target == ConversationInspector.Resources) showContextSheet = ContextDisplayMode.Context
-                            showContextSheetOpen = false; inspector = toggleInspector(inspector, target)
-                        })
-                    }
+                    if (handoff?.held != true) Item(R.string.handoff_choose, NolaIcons.Host, "chat.handoff.menu", !releasing) { chooseComputerConversation() }
                 }
             }
         }
@@ -1952,7 +1918,7 @@ internal fun ChatScreen(
             // Keep Return available, but never expose a new-chat editor over a failed read.
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 NolaEmptyState(
-                    icon = Icons.Rounded.ErrorOutline,
+                    icon = NolaIcons.Error,
                     title = stringResource(R.string.handoff_history_unavailable),
                     message = state.hostConnectionErrorRes?.let { stringResource(it) },
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -2081,17 +2047,7 @@ internal fun ChatScreen(
                     viewModel.regenerateFromUserMessage(precedingUser)
                 }
             } else null,
-            onQuoteMessage = if (state.expertContextOwner == null && state.taskChildOwner == null) { quotedText ->
-                if (canMutateDraft()) {
-                    val snippet = quotedText.trim().take(240).let { s -> if (quotedText.trim().length > 240) "$s…" else s }
-                    val blockquote = snippet.lines().joinToString("\n") { "> $it" } + "\n\n"
-                    val merged = if (composerDraft.text.value.isBlank()) blockquote else "$blockquote${composerDraft.text.value}"
-                    composerDraft.text.value = merged
-                    editor = TextFieldValue(merged, TextRange(merged.length))
-                    composerDraft.caret = editor.selection.end
-                    focusComposer()
-                }
-            } else null,
+            onQuoteMessage = quoteMessage,
             expertReplies = expertReplies,
             resumableExpertMessages = resumableExpertMessages,
             resumingExpertMessage = resumingExpertMessage,
@@ -2252,7 +2208,7 @@ internal fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(
-                                Modifier.size(20.dp).clip(RoundedCornerShape(6.dp))
+                                Modifier.size(20.dp).clip(RoundedCornerShape(NolaRadius.xs))
                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -2299,10 +2255,10 @@ internal fun ChatScreen(
                             onClick = { selectMention(expert.id) },
                         ) {
                             Box(Modifier.size(32.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                                Text(expert.name.take(1).uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                Text(expert.shownName(expertLanguage).take(1).uppercase(), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                             Column(Modifier.weight(1f)) {
-                                Text(expert.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(expert.shownName(expertLanguage), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (!mentionDetailsById[expert.id].isNullOrBlank()) Text(mentionDetailsById[expert.id].orEmpty(), style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -2463,9 +2419,9 @@ internal fun ChatScreen(
                             permissionIcon = {
                                 Icon(
                                     imageVector = when (state.permissionMode) {
-                                        com.nola.core.AndroidAgentPermissionMode.Cautious -> Icons.Filled.Lock
-                                        com.nola.core.AndroidAgentPermissionMode.AllowAll -> Icons.Filled.Warning
-                                        com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> Icons.Filled.Security
+                                        com.nola.core.AndroidAgentPermissionMode.Cautious -> NolaIcons.Lock
+                                        com.nola.core.AndroidAgentPermissionMode.AllowAll -> NolaIcons.Warning
+                                        com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> NolaIcons.Shield
                                     },
                                     contentDescription = stringResource(R.string.chat_permission_mode) + ", " + permLabel,
                                     tint = when {
@@ -2489,7 +2445,7 @@ internal fun ChatScreen(
                                     text = { Text(stringResource(permissionModeLabel(mode))) },
                                     trailingIcon = {
                                         if (state.permissionMode == mode) {
-                                            Icon(Icons.Filled.Check, contentDescription = null)
+                                            Icon(NolaIcons.Check, contentDescription = null)
                                         }
                                     },
                                     enabled = !state.permissionSaving,
@@ -2658,6 +2614,7 @@ internal fun ChatScreen(
                     actionMessageId = null
                 }
             },
+            onQuote = quoteMessage?.let { quote -> { actionMessageId = null; quote(displayText) } },
             onSaveLearning = if (message.role == ChatRole.assistant && !state.processingState.isGenerating) {
                 { statement, appliesToFuture ->
                     val appContext = context.applicationContext
@@ -2685,7 +2642,7 @@ internal fun ChatScreen(
             onDismissRequest = { if (!submitting) v2EditTargetId = null },
             title = { Text(stringResource(R.string.chat_edit_resend)) },
             text = {
-                OutlinedTextField(
+                NolaTextField(
                     value = v2EditDraft, onValueChange = { v2EditDraft = it }, enabled = !submitting,
                     supportingText = state.error?.let { msg -> { Text(msg) } }, minLines = 2, maxLines = 8,
                     modifier = Modifier.fillMaxWidth().testTag("chat.v2.edit.input"),
@@ -3337,7 +3294,7 @@ internal fun ChatTranscript(
             ) {
                 Surface(Modifier.size(38.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), shadowElevation = 4.dp, border = BorderStroke(0.75.dp, NolaColors.glassBorder)) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.ArrowDownward, stringResource(R.string.room_latest), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(NolaIcons.ArrowDown, stringResource(R.string.room_latest), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
@@ -3397,16 +3354,16 @@ private fun HostConnectionNotice(
     openSettings: () -> Unit,
 ) {
     // Refreshing the queue outlives this notice, but must stop when its composer goes away.
-    val labels = com.nola.ui.components.rememberHostNoticeStrings()
+    val labels = com.nola.ui.components.rememberConnectionStrings("host")
     var checking by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
             .testTag("chat.host.disconnected"),
-        shape = RoundedCornerShape(12.dp), color = NolaColors.warning.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(NolaRadius.md), color = NolaColors.warning.copy(alpha = 0.10f),
     ) {
         Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(18.dp), tint = NolaColors.warning)
+            Icon(NolaIcons.Error, null, Modifier.size(18.dp), tint = NolaColors.warning)
             Text(state.hostConnectionErrorRes?.let { stringResource(it) } ?: labels("offline"),
                 Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
             TextButton(enabled = !checking, modifier = Modifier.testTag("chat.host.reconnect"), onClick = {
@@ -3419,7 +3376,7 @@ private fun HostConnectionNotice(
                 else Text(labels("retry"))
             }
             IconButton(onClick = openSettings) {
-                Icon(Icons.Filled.Settings, labels("settings"), tint = MaterialTheme.colorScheme.onSurface)
+                Icon(NolaIcons.Settings, labels("settings"), tint = MaterialTheme.colorScheme.onSurface)
             }
         }
     }
@@ -3436,21 +3393,21 @@ internal fun ChatErrorInlineRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+        Icon(NolaIcons.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
         Text(
             text = message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
             maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
         if (onRetry != null) {
             Box(
-                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onRetry).padding(horizontal = 8.dp),
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(NolaRadius.sm)).clickable(onClick = onRetry).padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(stringResource(R.string.common_retry), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1)
             }
         }
         IconButton(onClick = onDismiss, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.chat_error_dismiss), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Icon(NolaIcons.Close, contentDescription = stringResource(R.string.chat_error_dismiss), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -3756,9 +3713,9 @@ internal fun ChatComposerBar(
                     if (onAttachPhotos != null) {
                         DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
                             val attachLoc = LocalConfiguration.current.locales[0] ?: java.util.Locale.getDefault()
-                            DropdownMenuItem(text = { Text(nolaImageActionLabel("photos", attachLoc)) }, leadingIcon = { Icon(Icons.Filled.Image, null, Modifier.size(18.dp)) },
+                            DropdownMenuItem(text = { Text(nolaImageActionLabel("photos", attachLoc)) }, leadingIcon = { Icon(NolaIcons.Image, null, Modifier.size(18.dp)) },
                                 onClick = { showAttachMenu = false; onAttachPhotos() })
-                            DropdownMenuItem(text = { Text(stringResource(R.string.chat_host_tool_files)) }, leadingIcon = { Icon(Icons.Filled.Description, null, Modifier.size(18.dp)) },
+                            DropdownMenuItem(text = { Text(stringResource(R.string.chat_host_tool_files)) }, leadingIcon = { Icon(NolaIcons.File, null, Modifier.size(18.dp)) },
                                 onClick = { showAttachMenu = false; onAttach() })
                         }
                     }
@@ -3870,7 +3827,7 @@ private fun ComposerQueueTray(
                 if (overflow) {
                     Text(stringResource(if (atEnd) R.string.chat_queue_to_first else R.string.chat_queue_to_last),
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-                    Icon(if (atEnd) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    Icon(if (atEnd) NolaIcons.ChevronUp else NolaIcons.ChevronDown,
                         contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                 }
             }
@@ -3906,7 +3863,7 @@ private fun ComposerQueueTray(
                             enabled = !queueBusy && onRemoveQueued != null,
                             modifier = Modifier.testTag("chat.queue.remove.${item.id}"),
                         ) {
-                            Icon(Icons.Filled.Close, stringResource(R.string.chat_queue_remove),
+                            Icon(NolaIcons.Close, stringResource(R.string.chat_queue_remove),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -3918,7 +3875,7 @@ private fun ComposerQueueTray(
 
 @Composable
 private fun AttachmentChip(attachment: AndroidChatAttachment, enabled: Boolean, onRemove: () -> Unit) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(NolaRadius.pill)
     Row(
         modifier = Modifier
             .widthIn(max = 260.dp).clip(shape)
@@ -3928,7 +3885,7 @@ private fun AttachmentChip(attachment: AndroidChatAttachment, enabled: Boolean, 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(NolaIcons.File, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
         Text(
             attachment.name, modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -3937,7 +3894,7 @@ private fun AttachmentChip(attachment: AndroidChatAttachment, enabled: Boolean, 
             modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.chat_attachment_remove), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(NolaIcons.Close, contentDescription = stringResource(R.string.chat_attachment_remove), modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -3997,14 +3954,14 @@ fun ChatEmptyState(
                 ) {
                     Column {
                         NolaSetupRow(
-                            icon = Icons.Filled.Add,
+                            icon = NolaIcons.Plus,
                             title = stringResource(R.string.chat_add_model_cta),
                             detail = stringResource(R.string.chat_empty_no_models),
                             modifier = Modifier.testTag("chat.configureModel").clickable(role = Role.Button, onClick = onPrimaryAction),
                         )
                         HorizontalDivider(Modifier.padding(horizontal = NolaSpacing.lg), color = NolaColors.hairlineBorder)
                         NolaSetupRow(
-                            icon = Icons.Filled.Computer,
+                            icon = NolaIcons.Host,
                             title = stringResource(R.string.chat_setup_host),
                             detail = stringResource(R.string.chat_setup_host_body),
                             modifier = Modifier.testTag("chat.connectHost").clickable(role = Role.Button, onClick = onOpenHost),
@@ -4027,18 +3984,18 @@ fun ChatEmptyState(
             Text(stringResource(guidance), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (currentModel != null) {
                 Spacer(Modifier.height(24.dp))
-                val icons = listOf(Icons.Outlined.Timeline, Icons.Outlined.History, Icons.Outlined.CalendarToday)
+                val icons = listOf(NolaIcons.Activity, NolaIcons.Automation, NolaIcons.Calendar)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val visible = suggestions.take(3)
                     if (maxWidth > 620.dp && LocalDensity.current.fontScale <= 1.15f) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             visible.forEachIndexed { idx, (title, prompt) ->
-                                Surface(onClick = { onSuggestion(prompt) }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface,
+                                Surface(onClick = { onSuggestion(prompt) }, shape = RoundedCornerShape(NolaRadius.panel), color = MaterialTheme.colorScheme.surface,
                                     border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.weight(1f).heightIn(min = 112.dp)) {
                                     Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Icon(icons[idx % icons.size], null, Modifier.size(20.dp))
-                                            Icon(Icons.Filled.NorthEast, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
+                                            Icon(NolaIcons.External, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
                                         }
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(title, style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
@@ -4058,14 +4015,14 @@ fun ChatEmptyState(
                                     Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                     Text(prompt, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Icon(Icons.Filled.NorthEast, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(NolaIcons.External, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             } else {
                 Spacer(Modifier.height(20.dp))
-                Button(onClick = onPrimaryAction, shape = CircleShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
+                Button(onClick = onPrimaryAction, shape = NolaDialogTokens.buttonShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
                     elevation = nolaFlatButtonElevation(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp), modifier = Modifier.heightIn(min = 44.dp)) {
                     Text(stringResource(R.string.onboarding_choose_model), style = MaterialTheme.typography.labelLarge)
                 }
@@ -4201,10 +4158,10 @@ private fun V2CompactionSummaryBanner(summary: String, onDismiss: () -> Unit) {
         shape = RoundedCornerShape(NolaRadius.md),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Icon(NolaIcons.Info, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
             Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             IconButton(onClick = onDismiss, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_close), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                Icon(NolaIcons.Close, contentDescription = stringResource(R.string.common_close), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
             }
         }
     }
@@ -4272,14 +4229,14 @@ private fun UserQuestionCard(
                             if (isSubmitting && selectedOption == option) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             } else {
-                                Icon(Icons.AutoMirrored.Filled.Send, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Icon(NolaIcons.Arrow, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             }
             val canSubmit = !isSubmitting && answerText.isNotBlank()
-            OutlinedTextField(
+            NolaTextField(
                 value = answerText, onValueChange = { answerText = it }, enabled = !isSubmitting,
                 modifier = Modifier.fillMaxWidth().testTag("chat.v2.question.input"),
                 placeholder = { Text(stringResource(R.string.chat_v2_question_placeholder), style = MaterialTheme.typography.bodyMedium) },
@@ -4531,7 +4488,7 @@ fun MessageBubble(
                         .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    Icon(if (attachment.mimeType.startsWith("image/")) Icons.Filled.Image else Icons.Filled.Description, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                    Icon(if (attachment.mimeType.startsWith("image/")) NolaIcons.Image else NolaIcons.File, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                     Column(Modifier.weight(1f)) {
                         Text(attachment.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(listOf(attachment.type, attachment.sizeLabel).filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4659,14 +4616,12 @@ fun MessageBubble(
         FlowRow(Modifier.padding(top = if (isUser) 2.dp else 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
             if (copyText.isNotBlank()) {
                 MessageCopyAction(copyText, compact = true)
-                if (!isUser && !isStreaming) MessageRawOutputAction(copyText, messageId = message.id)
-                if (!readOnlyHistory && onQuote != null && !isStreaming) {
-                    MessageActionIconButton(Icons.Filled.FormatQuote, stringResource(R.string.chat_quote), "chat.message.quote.${message.id}") { onQuote(copyText) }
-                }
+                // Quoting and the selectable source live in the "more" sheet.
+                if (moreActions == null && !isUser && !isStreaming) MessageRawOutputAction(copyText, messageId = message.id)
             }
-            if (canRegenerate) MessageActionIconButton(Icons.Filled.Refresh, stringResource(R.string.chat_regenerate), "chat.message.regenerate.${message.id}", enabled = !isConversationGenerating, tint = LocalContentColor.current, onClick = onRegenerate)
+            if (canRegenerate) MessageActionIconButton(NolaIcons.Refresh, stringResource(R.string.chat_regenerate), "chat.message.regenerate.${message.id}", enabled = !isConversationGenerating, tint = LocalContentColor.current, onClick = onRegenerate)
             if (canEditResend) MessageEditAction(message, generating = isConversationGenerating, onResend = onResendEditedMessage)
-            if (moreActions != null) MessageActionIconButton(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), "chat.message.more.${message.id}", onClick = moreActions)
+            if (moreActions != null) MessageActionIconButton(NolaIcons.More, stringResource(R.string.common_more), "chat.message.more.${message.id}", onClick = moreActions)
         }
     }
     if (isActiveResponse) {
@@ -4714,8 +4669,8 @@ private fun ModelAttemptDisclosures(parts: List<ConversationProjectionV1.Part>) 
             colors = CardDefaults.cardColors(containerColor = if (presentation.isFailure)
                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.38f) else MaterialTheme.colorScheme.surfaceContainerLow)) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Icon(if (presentation.isFailure) Icons.Default.Error else if (presentation.kind == ModelAttemptPresentation.Kind.Cancelled)
-                    Icons.Default.Stop else Icons.Default.History, contentDescription = null,
+                Icon(if (presentation.isFailure) NolaIcons.Error else if (presentation.kind == ModelAttemptPresentation.Kind.Cancelled)
+                    NolaIcons.Stop else NolaIcons.Automation, contentDescription = null,
                     tint = if (presentation.isFailure) MaterialTheme.colorScheme.error else foreground)
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(stringResource(title), style = MaterialTheme.typography.labelLarge)
@@ -4798,10 +4753,10 @@ internal fun AgentCoreTaskCard(
     val stallTimeout = task.isStallTimeout
     val stallWarning = task.isStallWarning
     val terminalIcon = when (task.state) {
-        AgentCoreTaskState.Sealed -> Icons.Filled.Info
-        AgentCoreTaskState.Completed -> Icons.Filled.Check
-        AgentCoreTaskState.Failed -> Icons.Filled.Error
-        AgentCoreTaskState.Cancelled -> Icons.Filled.Close
+        AgentCoreTaskState.Sealed -> NolaIcons.Info
+        AgentCoreTaskState.Completed -> NolaIcons.Check
+        AgentCoreTaskState.Failed -> NolaIcons.Error
+        AgentCoreTaskState.Cancelled -> NolaIcons.Close
         else -> null
     }
     val statusBadgeText = when {
@@ -4836,8 +4791,8 @@ internal fun AgentCoreTaskCard(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when {
-                stallTimeout || stallWarning -> Icon(Icons.Filled.Warning, statusBadgeText, Modifier.size(18.dp), tint = if (stallTimeout) MaterialTheme.colorScheme.error else NolaColors.warning)
-                waitingForInput -> Icon(Icons.Filled.Info, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.tertiary)
+                stallTimeout || stallWarning -> Icon(NolaIcons.Warning, statusBadgeText, Modifier.size(18.dp), tint = if (stallTimeout) MaterialTheme.colorScheme.error else NolaColors.warning)
+                waitingForInput -> Icon(NolaIcons.Info, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.tertiary)
                 active -> CircularProgressIndicator(Modifier.size(18.dp).testTag("chat.task.running.${task.id}"), strokeWidth = 2.dp)
                 terminalIcon != null -> Icon(terminalIcon, null, Modifier.size(18.dp), tint = when (task.state) {
                     AgentCoreTaskState.Sealed -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -4895,7 +4850,7 @@ internal fun AgentCoreTaskCard(
                     Text(pending.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 if (active && control?.supportsGuidance == true && !control.parentRunId.isNullOrBlank() && !task.cancelRequested) {
-                    OutlinedTextField(
+                    NolaTextField(
                         value = draft, onValueChange = { draft = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
                         textStyle = MaterialTheme.typography.bodySmall, placeholder = { Text(stringResource(R.string.chat_task_guidance_placeholder)) },
                         trailingIcon = {
@@ -4905,7 +4860,7 @@ internal fun AgentCoreTaskCard(
                                     try { if (onSendGuidance(submitted.trim()) && draft == submitted) draft = "" }
                                     finally { sendingGuidance = false }
                                 }
-                            }) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.chat_task_guidance_send)) }
+                            }) { Icon(NolaIcons.Arrow, contentDescription = stringResource(R.string.chat_task_guidance_send)) }
                         },
                     )
                 }
@@ -4937,7 +4892,7 @@ internal fun TaskExecutionTargetPill(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(NolaRadius.pill)
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
@@ -4954,7 +4909,7 @@ internal fun TaskExecutionTargetPill(
 
 @Composable
 internal fun AnswerSourceRowCard(index: Int, title: String, uri: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
-    val rowShape = RoundedCornerShape(11.dp)
+    val rowShape = RoundedCornerShape(NolaRadius.md)
     val rowFill = if (NolaColors.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
     val hostLabel = remember(uri) { runCatching { Uri.parse(uri).host }.getOrNull()?.takeIf { it.isNotBlank() } }
     Row(
@@ -5012,6 +4967,7 @@ private fun ChatMessageActionSheet(
     displayText: String = visibleMessageDisplayText(message),
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
+    onQuote: (() -> Unit)?,
     onSaveLearning: ((String, Boolean) -> Unit)?,
 ) {
     var step by rememberSaveable(message.id) { mutableStateOf(MessageActionSheetStep.Actions) }
@@ -5062,9 +5018,10 @@ private fun ChatMessageActionSheet(
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    ChatMessageActionRow(Icons.Filled.ContentCopy, stringResource(R.string.chat_message_action_copy), onClick = onCopy)
+                    ChatMessageActionRow(NolaIcons.Copy, stringResource(R.string.chat_message_action_copy), onClick = onCopy)
+                    if (onQuote != null) ChatMessageActionRow(NolaIcons.Quote, stringResource(R.string.chat_quote), onClick = onQuote)
                     if (onSaveLearning != null) {
-                        ChatMessageActionRow(Icons.Filled.AutoAwesome, stringResource(R.string.chat_message_action_teach), tint = MaterialTheme.colorScheme.primary) {
+                        ChatMessageActionRow(NolaIcons.Sparkle, stringResource(R.string.chat_message_action_teach), tint = MaterialTheme.colorScheme.primary) {
                             step = MessageActionSheetStep.TeachFeedback
                         }
                     }
@@ -5108,7 +5065,7 @@ private fun ChatMessageActionSheet(
                         }
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).toggleable(value = appliesToFuture, role = Role.Switch, onValueChange = { appliesToFuture = it }),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm)).toggleable(value = appliesToFuture, role = Role.Switch, onValueChange = { appliesToFuture = it }),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -5192,14 +5149,14 @@ private fun AnswerContextFooter(message: ConversationMessage) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (sourceLabels.isNotEmpty()) {
                 AnswerContextPill(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f), onClick = { expanded = !expanded }) {
-                    Icon(Icons.Filled.Description, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(NolaIcons.File, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(sourceLabels.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(if (expanded) NolaIcons.ChevronUp else NolaIcons.ChevronDown, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (learnedCount > 0) {
                 AnswerContextPill(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), onClick = { showPersonalIntelligence = true }) {
-                    Icon(Icons.Filled.Check, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                    Icon(NolaIcons.Check, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
                     Text(stringResource(R.string.chat_answer_memory_updates, learnedCount), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -5354,8 +5311,8 @@ private fun ComposerCompletionPopup(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).padding(horizontal = 16.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(20.dp)),
+            .clip(RoundedCornerShape(NolaRadius.card)).background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(NolaRadius.card)),
         state = state,
         contentPadding = PaddingValues(6.dp),
         content = content,
@@ -5370,7 +5327,7 @@ private fun ComposerCompletionRow(
     content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(10.dp))
+        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(NolaRadius.control))
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -5402,7 +5359,7 @@ private fun ComposerToolbarPill(
     showChevron: Boolean = false,
     leading: @Composable () -> Unit,
 ) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(999.dp), color = containerColor, border = border, modifier = modifier) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(NolaRadius.pill), color = containerColor, border = border, modifier = modifier) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -5418,7 +5375,7 @@ private fun ComposerToolbarPill(
                 modifier = if (maxLabelWidth != androidx.compose.ui.unit.Dp.Unspecified) Modifier.widthIn(max = maxLabelWidth) else Modifier,
             )
             if (showChevron) {
-                Icon(Icons.Filled.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                Icon(NolaIcons.ChevronDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
             }
         }
     }

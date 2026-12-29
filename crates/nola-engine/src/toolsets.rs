@@ -153,6 +153,8 @@ pub fn list_toolsets(store: &Store) -> Result<Vec<ToolsetDef>, StoreError> {
 
 /// Apply after every provider has registered. Membership is a union, constraints
 /// accumulate. A missing/disabled selection must never expand the tool catalog.
+const MISSING_SET: &str = "No tools are available in this turn: a toolset chosen for this conversation was deleted or turned off. If the request needs tools, say so and ask the user to choose another toolset or the default tools in this conversation's access settings.";
+
 pub fn apply_active_toolsets(store: &Store, registry: &mut ToolRegistry, ids: &[String]) {
     if ids.is_empty() {
         return;
@@ -165,7 +167,9 @@ pub fn apply_active_toolsets(store: &Store, registry: &mut ToolRegistry, ids: &[
     let mut read_only = false;
     for id in ids {
         let Some(set) = sets.iter().find(|s| s.enabled && s.id == *id) else {
+            // Never fall back to every tool: the set may have been there to restrict them.
             *registry = ToolRegistry::default();
+            registry.withheld = Some(MISSING_SET);
             return;
         };
         builtin.extend(set.builtin_tools.iter().map(String::as_str));

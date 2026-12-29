@@ -1237,7 +1237,8 @@ pub fn execution_targets_prompt_summary(store: &Store) -> String {
     let cfg = load_active_config(store);
     let mut tier_parts = vec!["inherit (default)".to_string()];
     for (label, opt) in [("fast", &cfg.llm.fast_model), ("strong", &cfg.llm.strong_model), ("subagent", &cfg.llm.default_subagent_model)] {
-        if let Some(m) = opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(m) = opt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            .filter(|m| !crate::model_control::routing::model_choice_missing(store, &cfg, m)) {
             tier_parts.push(format!("{label}={m}"));
         }
     }

@@ -142,6 +142,19 @@ pub(crate) fn replace(store: &Store, payload: &Value) -> Result<Value, Failure> 
     Ok(Value::Array(rows.iter().map(envelope).collect()))
 }
 
+/// The part of the user's profile a memory belongs to. Every writer picks its own
+/// namespace, so pages must not guess from it: what an agent remembers is recalled
+/// in chats and has to be visible and removable next to what the user typed.
+fn profile_section(item: &MemoryItem, record: &Value) -> Option<&'static str> {
+    if record["scope"] != "global" || record["owner"]["kind"] != "profile" || !item.eligible_for_context_recall() { return None; }
+    match item.namespace.as_str() {
+        "user_preferences" => Some("user_preferences"),
+        "long_term" => Some("long_term"),
+        _ if record["kind"] == "preference" => Some("user_preferences"),
+        _ => Some("long_term"),
+    }
+}
+
 pub(crate) fn envelope((item, meta): &MemoryRow) -> Value {
     let meta = meta.as_ref();
     let mut rec = memory_record(item, meta);
@@ -161,8 +174,9 @@ pub(crate) fn envelope((item, meta): &MemoryRow) -> Value {
     if rec["provenance"]["item_ids"].is_null() {
         rec["provenance"]["item_ids"] = json!([]);
     }
+    let section = profile_section(item, &rec);
     json!({
-        "record":rec, "created_at_ms":item.created_at_ms, "updated_at_ms":item.updated_at_ms,
+        "record":rec, "profile_section":section, "created_at_ms":item.created_at_ms, "updated_at_ms":item.updated_at_ms,
         "last_used_at_ms":meta.and_then(|m| m.last_accessed_ms), "deleted_at_ms":Value::Null
     })
 }

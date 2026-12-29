@@ -177,17 +177,17 @@ struct AppleChatExpertPicker: View {
         } label: {
             HStack(spacing: 10) {
                 #if os(macOS)
-                AppleExpertAvatar(name: agent.name, size: 32, tint: tint)
+                AppleExpertAvatar(name: agent.displayName, size: 32, tint: tint)
                 #else
-                AppleExpertAvatar(name: agent.name, size: 32, tint: tint)
+                AppleExpertAvatar(name: agent.displayName, size: 32, tint: tint)
                 #endif
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(agent.name)
+                    Text(agent.displayName)
                         .font(.body.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if !agent.description.isEmpty {
-                        Text(agent.description)
+                        Text(agent.displayDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -214,7 +214,7 @@ struct AppleChatExpertPicker: View {
         #else
         .accessibilityIdentifier("experts.select." + agent.id)
         #endif
-        .accessibilityLabel(agent.name)
+        .accessibilityLabel(agent.displayName)
         .accessibilityValue(isSelected ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
     }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from '../PrototypeIcon.svelte';
     import { slide } from 'svelte/transition';
     import { locale, t } from '../../lib/i18n';
     import type { V2QueuedMessageItem } from '../../lib/v2Chat';
@@ -75,7 +76,7 @@
                         onclick={() => onSteer(item.id)}>{t($locale, streaming ? 'chatPage.interruptAndSend' : 'chatPage.steerNow')}</button>
                     <button type="button" class="chip-remove" title={t($locale, 'chatPage.queueRemove')}
                         aria-label={t($locale, 'chatPage.queueRemove')} disabled={busy}
-                        onclick={() => onRemove(item.id, item.content)}>×</button>
+                        onclick={() => onRemove(item.id, item.content)}><PrototypeIcon name="close" size={11} /></button>
                 </div>
             </div>
         {/each}

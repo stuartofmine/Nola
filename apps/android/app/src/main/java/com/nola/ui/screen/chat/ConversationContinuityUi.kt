@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.ui.screen.chat
 
+import com.nola.ui.components.NolaRadius
+import com.nola.ui.components.NolaTextField
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -15,8 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,6 +39,7 @@ import com.nola.R
 import com.nola.ui.components.MarkdownRenderer
 import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaModalBottomSheet
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,14 +93,14 @@ internal fun HandoffShield(status: ConversationLock?, back: () -> Unit, choose: 
             repeat(5) { index ->
                 Box(Modifier.align(if (index % 2 == 0) Alignment.End else Alignment.Start)
                     .fillMaxWidth(if (index % 2 == 0) .54f else .84f).height(60.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .4f), RoundedCornerShape(20.dp)))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .4f), RoundedCornerShape(NolaRadius.card)))
             }
         }
-        Surface(Modifier.padding(24.dp).testTag("chat.handoff.shield"), shape = RoundedCornerShape(22.dp),
+        Surface(Modifier.padding(24.dp).testTag("chat.handoff.shield"), shape = RoundedCornerShape(NolaRadius.message),
             color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Column(Modifier.padding(22.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(Icons.Filled.Lock, null, tint = MaterialTheme.colorScheme.onSurface)
+                Icon(NolaIcons.Lock, null, tint = MaterialTheme.colorScheme.onSurface)
                 val occupied = status.status?.active == true
                 Text(stringResource(if (occupied) R.string.handoff_busy else R.string.handoff_title),
                     style = MaterialTheme.typography.titleMedium)
@@ -119,7 +120,7 @@ internal fun HandoffShield(status: ConversationLock?, back: () -> Unit, choose: 
 internal fun HandoffBanner(computerName: String?, onReturn: () -> Unit) {
     Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
         .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.Computer, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Icon(NolaIcons.Host, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             if (!computerName.isNullOrBlank()) {
@@ -278,7 +279,7 @@ private fun SideQuestionSheet(
                             enabled = !result.promoting,
                             modifier = Modifier.heightIn(min = 44.dp).testTag("chat.btw.copy"),
                         ) {
-                            Icon(if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy, null, Modifier.size(16.dp))
+                            Icon(if (copied) NolaIcons.Check else NolaIcons.Copy, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(if (copied) R.string.chat_btw_copied else R.string.chat_btw_copy_answer))
                         }
@@ -290,7 +291,7 @@ private fun SideQuestionSheet(
                             if (result.promoting) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                             } else {
-                                Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp))
+                                Icon(NolaIcons.External, null, Modifier.size(16.dp))
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(if (result.promoting) R.string.chat_btw_promoting else R.string.chat_btw_promote))
@@ -299,9 +300,8 @@ private fun SideQuestionSheet(
                 }
             }
             if (!busy) {
-                OutlinedTextField(editor, { editor = it }, Modifier.fillMaxWidth().testTag("chat.btw.input"),
-                    label = { Text(stringResource(R.string.chat_btw_input)) }, minLines = 2, maxLines = 5,
-                    shape = RoundedCornerShape(14.dp))
+                NolaTextField(editor, { editor = it }, Modifier.fillMaxWidth().testTag("chat.btw.input"),
+                    label = { Text(stringResource(R.string.chat_btw_input)) }, minLines = 2, maxLines = 5,)
                 NolaActionButton({
                     focus.clearFocus()
                     submit(editor.text)

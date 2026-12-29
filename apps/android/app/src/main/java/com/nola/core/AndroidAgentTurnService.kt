@@ -4,6 +4,8 @@ import android.content.Context
 import com.nola.data.local.*
 import com.nola.data.local.datastore.*
 import com.nola.data.repository.ModelRepository
+import com.nola.data.repository.ScheduledActionRepository
+import com.nola.util.DiagnosticLog
 import com.nola.domain.model.*
 import com.nola.llm.ModelService
 import com.nola.llm.local.DeviceModelStore
@@ -54,7 +56,8 @@ class AndroidAgentTurnService @Inject constructor(
     private val openAiProvider: OpenAiProvider, private val localLlamaProvider: LocalLlamaProvider,
     private val deviceModelStore: DeviceModelStore, private val memoryProfileDataStore: MemoryProfileDataStore,
     private val memoryWorkerScheduler: MemoryWorkerScheduler, private val dataTools: AndroidConversationDataTools,
-    private val applicationRuntime: AndroidApplicationRuntime, @ApplicationContext context: Context,
+    private val applicationRuntime: AndroidApplicationRuntime, private val automations: ScheduledActionRepository,
+    @ApplicationContext context: Context,
 ) {
     internal val permissionBroker = AndroidAgentPermissionBroker(context)
     internal val hostExecutor = AndroidAgentHostExecutor(context, memoryProfileDataStore)
@@ -113,7 +116,18 @@ class AndroidAgentTurnService @Inject constructor(
         )
         return AndroidAgentTurnHandle(
             request.canonicalTurn.conversationId,
-            flow { emitAll(started.events); memoryWorkerScheduler.enqueue(request.canonicalTurn.conversationId) },
+            flow {
+                emitAll(started.events)
+                memoryWorkerScheduler.enqueue(request.canonicalTurn.conversationId)
+                // The turn may have written an automation while the app is in the background.
+                try {
+                    automations.sync()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    DiagnosticLog.w("ScheduledActions", "Automations could not be followed after a turn", error)
+                }
+            },
             started.sessionRef, started.cancelledFlag, started.interactionBridge,
         )
     }

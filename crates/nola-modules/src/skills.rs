@@ -65,6 +65,18 @@ pub fn builtin_skills() -> Vec<SkillDescriptor> {
     }).collect()
 }
 
+/// Translations of a built-in summary the user has not rewritten, for display only.
+/// The saved text stays in English because no client is known when it is created.
+pub fn localized_skill_text(record: &Value) -> Option<Value> {
+    static SUMMARIES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(||
+        serde_json::from_str(include_str!("skills/builtin_summaries.json")).expect("built-in skill summaries"));
+    // An app that ships its own Skills supplies their translations with them.
+    let Some(key) = builtin_key(record) else { return record.get("localized").filter(|text| text.is_object()).cloned() };
+    let original = builtin_skills().into_iter().find(|skill| skill.name == key)?;
+    let summary = SUMMARIES.get(key).filter(|_| record["summary"] == original.description)?;
+    Some(json!({"summary": summary}))
+}
+
 pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
     let all_persisted: Vec<Value> = store.list_module_records("skill")?;
     let mut known_keys = HashSet::new();
@@ -183,6 +195,7 @@ pub fn try_discover_skills(
         let mut item = json!({
             "id": id, "name": record["display_name"], "description": record["summary"], "enabled": record["enabled"]
         });
+        if let Some(text) = localized_skill_text(&record) { item["localized"] = text; }
         if detailed {
             let base_dir = record["instructions_ref"].as_str().unwrap_or("")
                 .strip_prefix("file://").and_then(|p| Path::new(p).parent()).map(|p| p.to_string_lossy().into_owned());
@@ -289,6 +302,9 @@ impl SkillChanges {
                     || description.is_some_and(|v| record["summary"] != v)
                     || content.is_some_and(|v| record["instructions_text"] != v)
                 {
+                    if record["display_name"] != name || description.is_some_and(|v| record["summary"] != v) {
+                        if let Some(fields) = record.as_object_mut() { fields.remove("localized"); }
+                    }
                     record["display_name"] = json!(name);
                     record["enabled"] = json!(enabled);
                     if let Some(v) = description { record["summary"] = json!(v); }

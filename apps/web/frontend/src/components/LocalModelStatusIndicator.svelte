@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { onMount } from 'svelte';
     import { api, errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
@@ -85,6 +86,8 @@
             // Non-fatal background status poll.
         }
     }
+
+    onCoreChange(['models'], refresh, () => stopping);
 
     async function stopActiveModel() {
         if (!activeModel || stopping) return;

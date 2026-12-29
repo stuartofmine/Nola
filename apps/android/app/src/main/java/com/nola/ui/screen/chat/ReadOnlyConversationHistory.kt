@@ -4,8 +4,6 @@ package com.nola.ui.screen.chat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -21,6 +19,7 @@ import com.nola.domain.model.ConversationMessage
 import com.nola.domain.projection.CanonicalConversationProjector
 import com.nola.domain.projection.ConversationProjectionWindowV1
 import com.nola.ui.components.NolaTopAppBar
+import com.nola.ui.theme.NolaIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -98,7 +97,7 @@ internal fun ReadOnlyConversationHistory(
                             onBack = { if (!continuing) onClose() },
                         ) {
                             IconButton(enabled = !continuing && !loading, onClick = { scope.launch { read(reset = true) } }) {
-                                Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.common_refresh))
+                                Icon(NolaIcons.Refresh, contentDescription = stringResource(R.string.common_refresh))
                             }
                         }
                         if (onContinue != null) {

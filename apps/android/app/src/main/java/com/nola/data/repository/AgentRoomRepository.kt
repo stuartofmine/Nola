@@ -44,7 +44,15 @@ data class ConversationRoomAssociation(
 data class PersistentAgent(
     val id: String, val name: String, val revision: Long,
     val availability: String, val defaults: JsonObject, val description: String,
-)
+    /** Core's translations of a built-in expert's untouched texts, by field and language. */
+    val localized: Map<String, Map<String, String>>? = null,
+) {
+    /** For display. Mentions and edits use [name], the saved handle. */
+    fun shownName(language: String): String = localized?.get("name")?.let { expertRoleText(it, language) }?.ifBlank { null } ?: name
+    fun shownDescription(language: String): String = localized?.get("description")?.let { expertRoleText(it, language) }?.ifBlank { null } ?: description
+    fun matches(query: String, language: String): Boolean =
+        listOf(name, description, shownName(language), shownDescription(language)).any { it.contains(query, ignoreCase = true) }
+}
 
 @Serializable
 data class AgentDirectory(val revision: Long?, val agents: List<PersistentAgent>)

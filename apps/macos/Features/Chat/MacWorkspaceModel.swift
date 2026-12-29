@@ -3902,6 +3902,37 @@ final class MacWorkspaceModel {
         }
     }
 
+    /// A Bot channel, an automation or another client changed the list. Only the
+    /// facts a row shows are taken over. Settings and drafts stay with their owner.
+    func followConversationDirectory() async {
+        guard let canonicalRepository else { return }
+        let listed = Set(conversations.filter(\.isPersisted).map(\.id))
+        guard let update = try? await canonicalRepository.sidebarChanges(), !Task.isCancelled else { return }
+        var rows = conversations
+        for var row in update.changed where !deletingConversationIDs.contains(row.id) {
+            if isDefaultConversationTitle(row.title) { row.title = String(localized: "New Conversation") }
+            if let index = rows.firstIndex(where: { $0.id == row.id }) {
+                // A rename in progress types into its own draft.
+                rows[index].title = row.title
+                // A pin set during a run is saved when the run ends.
+                if row.id != activeConversationID, !archiveScheduler.hasPending(conversationID: row.id) {
+                    rows[index].isPinned = row.isPinned
+                }
+                rows[index].updatedAt = max(rows[index].updatedAt, row.updatedAt)
+                rows[index].lastUserMessageAt = row.lastUserMessageAt
+            } else if !listed.contains(row.id) {
+                rows.append(row)
+            }
+        }
+        if let present = update.present {
+            // The open conversation stays until the user leaves it, with its draft.
+            rows.removeAll { listed.contains($0.id) && !present.contains($0.id)
+                && $0.id != selectedConversationID && $0.id != activeConversationID }
+        }
+        rows.sort { $0.isPinned != $1.isPinned ? ($0.isPinned && !$1.isPinned) : ($0.updatedAt > $1.updatedAt) }
+        if rows != conversations { conversations = rows }
+    }
+
     func beginRenaming(_ conversation: MacConversation) {
         renamingConversationID = conversation.id
         renameDraft = MacConversationTitlePolicy.displayTitle(conversation.title, conversationID: conversation.id)

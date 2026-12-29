@@ -1,5 +1,7 @@
 export type CapabilityMode = 'skills' | 'mcp';
-export type Capability = Record<string, unknown> & { name?: string; display_name?: string; server_id?: string; revision?: number; enabled?: boolean };
+export type Capability = Record<string, unknown> & { name?: string; display_name?: string; server_id?: string; revision?: number; enabled?: boolean;
+    /** Core's translations of built-in text the user has not changed. */
+    localized?: { display_name?: Record<string, string>; summary?: Record<string, string> } };
 export type CapabilitySettings = { skills: Capability[]; mcp_servers: Capability[]; skill_settings_backup_key?: string | null };
 export type ExecutionBackendSummary = { id: string; display_name: string; capabilities: { supports_permission_bridge: boolean } };
 export type CapabilitySnapshot = CapabilitySettings & { execution_backends: ExecutionBackendSummary[] };

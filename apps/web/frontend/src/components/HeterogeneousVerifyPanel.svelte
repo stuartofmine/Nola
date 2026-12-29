@@ -1,4 +1,6 @@
 <script lang="ts">
+    import FilePreviewModal from './FilePreviewModal.svelte';
+    import type { InspectorPreviewItem } from '../lib/inspectorPreview';
     import { onMount, tick, untrack } from 'svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
@@ -201,8 +203,7 @@
     let expandedLogs = $state<Record<string, string>>({});
     let loadingLogId = $state('');
     let logRequest: AbortController | undefined;
-    let lightboxUrl = $state<string | null>(null);
-    let lightboxTitle = $state('');
+    let screenshotPreview = $state<InspectorPreviewItem | null>(null);
 
 
     async function mintRelayWorker() {
@@ -1409,7 +1410,7 @@
                                     <button
                                         type="button"
                                         class="screenshot-thumb"
-                                        onclick={() => { lightboxUrl = url; lightboxTitle = `${osDisplay(job.target_os)} · ${img.name}`; }}
+                                        onclick={() => { screenshotPreview = { kind: 'image', title: `${osDisplay(job.target_os)} · ${img.name}`, imageUrl: url }; }}
                                     >
                                         <img src={url} alt={img.name} loading="lazy" />
                                         <span class="thumb-caption">{img.name}</span>
@@ -1501,30 +1502,7 @@
     {/if}
 </section>
 
-{#if lightboxUrl}
-    <div
-        class="verify-lightbox"
-        role="dialog"
-        aria-modal="true"
-        aria-label={lightboxTitle}
-        tabindex="-1"
-        onclick={() => (lightboxUrl = null)}
-        onkeydown={(e) => { if (e.key === 'Escape') lightboxUrl = null; }}
-    >
-        <div
-            class="lightbox-inner"
-            role="presentation"
-            onclick={(e) => e.stopPropagation()}
-            onkeydown={(e) => e.stopPropagation()}
-        >
-            <div class="lightbox-bar">
-                <span>{lightboxTitle}</span>
-                <button type="button" class="v-btn v-btn-ghost v-btn-sm" onclick={() => (lightboxUrl = null)}>✕</button>
-            </div>
-            <img src={lightboxUrl} alt={lightboxTitle} />
-        </div>
-    </div>
-{/if}
+<FilePreviewModal item={screenshotPreview} onclose={() => { screenshotPreview = null; }} />
 
 <style>
     .verify-workbench {
@@ -1981,30 +1959,6 @@
         .approval-buttons .v-btn { height: 44px; border-radius: 12px; font-size: 13.5px; font-weight: 600; }
     }
 
-    .verify-lightbox {
-        position: fixed;
-        inset: 0;
-        z-index: 1200;
-        background: rgba(2, 6, 23, 0.78);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
-    }
-    .lightbox-inner {
-        max-width: min(92vw, 1100px);
-        max-height: 88vh;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding: 12px;
-        border-radius: 12px;
-        background: var(--surface);
-        border: 1px solid var(--hairline);
-        color: var(--content);
-    }
-    .lightbox-bar { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
-    .lightbox-inner img { max-width: 100%; max-height: 76vh; object-fit: contain; border-radius: 8px; }
 
     .pair-card {
         display: grid;

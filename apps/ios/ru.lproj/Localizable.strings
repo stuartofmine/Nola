@@ -3054,12 +3054,6 @@
 "chat.action.automationCount" = "Автоматизаций: %d";
 "chat.action.toolCount" = "Найдено инструментов: %d";
 "chat.action.activatedCount" = "Активировано: %d";
-"skills.builtin.code-review" = "Проверяет безопасность, корректность и удобство сопровождения кода.";
-"skills.builtin.debugging" = "Воспроизводит ошибку на минимальном примере и находит причину перед исправлением.";
-"skills.builtin.tdd" = "Следует циклу разработки через тестирование от падающего теста к успешному и рефакторингу.";
-"skills.builtin.deep-research" = "Изучает несколько источников, обобщает выводы и проверяет ссылки.";
-"skills.builtin.writing-polish" = "Делает документы и сообщения яснее и короче, подбирает подходящий тон.";
-"skills.builtin.meeting-summary" = "Выделяет решения, ответственных и задачи из заметок и обсуждений.";
 
 "chat.execution.stage.skill.active" = "Загрузка навыка…";
 "chat.execution.stage.skill.group" = "Навыки";
@@ -3263,7 +3257,6 @@
 "scheduled.timeline.noUpcomingRun" = "Откройте автоматизацию и проверьте, включена ли она и настроено ли расписание.";
 "personal.capabilities.plugins.computer" = "Используйте плагины с компьютера в чате";
 "personal.capabilities.mcp.empty" = "Пока нет серверов MCP";
-"skills.builtin.nola-plugin-builder" = "Создавайте, настраивайте, обновляйте и проверяйте пакеты плагинов Nola.";
 "sources.file.missing" = "Не удалось найти «%@». Выберите файл или папку ещё раз.";
 "sources.folder.unreadable" = "Не удалось прочитать «%@». Выберите папку ещё раз.";
 "sources.editor.name_hint" = "Например, «Еженедельный отчёт»";

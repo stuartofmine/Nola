@@ -53,7 +53,7 @@ nonisolated func appleCoreExecuteWebTool(tool: String, arguments: [String: Any])
     #endif
 }
 
-nonisolated let appleCoreDefaultContextWindowTokens: Int = 262_144
+nonisolated public let appleCoreDefaultContextWindowTokens: Int = 262_144
 
 nonisolated func appleCoreContextBudget(
     contextWindowTokens: Int? = nil, reasoningEnabled: Bool = false, maxOutputTokens: Int? = nil,

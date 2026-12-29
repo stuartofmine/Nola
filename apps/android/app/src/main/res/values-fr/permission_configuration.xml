@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_permission_state_saving">Modification des autorisations…</string>
-    <string name="chat_permission_state_saved">Autorisations enregistrées</string>
     <string name="chat_permission_state_pending">Enregistrées ; en attente de la tâche</string>
     <string name="chat_permission_state_checking">Vérification des autorisations de la tâche…</string>
-    <string name="chat_permission_state_active">Actives pour la tâche en cours</string>
     <string name="chat_permission_state_failed">Autorisation non confirmée. Réessayez ou choisissez un mode avant l’envoi.</string>
     <string name="chat_context_estimated_request">Estimation de la prochaine requête</string>
     <string name="chat_context_measured_request">Contexte mesuré de la requête</string>

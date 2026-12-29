@@ -331,6 +331,11 @@ struct DataSourcesView: View {
             }
         }
         .onAppear { reloadPolicies() }
+        .onCoreChange([.dataSources]) {
+            reloadPolicies()
+            container.urlFetcher?.reloadCanonicalSources()
+            Task { await refreshDataSources(force: false, showErrors: false) }
+        }
         .task { await refreshDataSources(force: false, showErrors: false) }
         .onReceive(NotificationCenter.default.publisher(for: .nolaSystemDataSourcePolicyUpdated)) { _ in reloadPolicies() }
         .onChange(of: scenePhase) { _, newPhase in

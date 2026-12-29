@@ -282,6 +282,8 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         let isProjectionQuery = Self.isProjectionQuery(commandType: commandType, arguments: command)
         let ephemeral = commandType == "conversation_side_question" || commandType == "relay_client_start"
         guard queryCancellation == nil || isProjectionQuery else { throw MacApplicationServiceError.invalidResponse }
+        // An unclear outcome may still have written, so report every submission.
+        defer { if !isProjectionQuery { NotificationCenter.default.post(name: AppleCoreChanges.didWrite, object: nil) } }
         let request = makeEnvelope(requestID: requestID, commandType: commandType, arguments: command, expectedRevision: expectedRevision)
         var response: [String: Any]
         var attemptedReceiptRecovery = false

@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+    import { onCoreChange } from '../lib/changes';
     import { flip } from 'svelte/animate';
     import { onMount, tick, untrack } from 'svelte';
     import { api } from '../lib/api';
@@ -26,7 +27,6 @@
     import { refreshCorePreferences, saveCorePreference, readWorkspaceOrder } from '../lib/corePreferences';
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
-    import ConversationRowDetails from './ConversationRowDetails.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
@@ -310,6 +310,7 @@
         const currentActiveId = activeId; generation;
         if (mounted) untrack(() => { error = loadError = ''; if (currentActiveId && !conversations.some(i => i.conversationId === currentActiveId)) void refresh(); });
     });
+    onCoreChange(['settings'], () => refreshCorePreferences('conversations'));
     onMount(() => {
         mounted = true; void refresh();
         const onPrefsChanged = () => {
@@ -461,7 +462,7 @@
         <div class="search-row">
             <label class="conversation-search">
                 <span class="sr-only">{t($locale, 'chatConversations.search')}</span>
-                <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+                <PrototypeIcon name="search" size={16} />
                 <input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} />
             </label>
             {#if layout === 'sidebar'}{@render computerEntry()}{/if}
@@ -481,8 +482,8 @@
             {#if editing === conversation.conversationId && !protectedRow}
                 <form class="rename-form" onsubmit={e => { e.preventDefault(); void mutate('rename', undefined, conversation); }}>
                     <input bind:this={renameInput} bind:value={title} aria-label={t($locale, 'chatConversations.titleField')} disabled={metadataLocked} required oninput={() => { if (renameError) renameError = ''; }} oncompositionend={() => (renameCompositionEndMs = Date.now())} onblur={e => renameBlur(e, conversation)} onkeydown={e => { if (isImeComposingKeyEvent(e, renameCompositionEndMs)) { if (e.key === 'Enter') e.preventDefault(); return; } if (e.key === 'Escape' && !metadataLocked) { e.preventDefault(); void closeRename(); } }} />
-                    <button type="submit" class="rename-icon-btn primary" aria-label={t($locale, writing ? 'models.saving' : 'chatConversations.save')} title={t($locale, writing ? 'models.saving' : 'chatConversations.save')} disabled={metadataLocked}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.2 8.4 6.5 11.6 12.8 4.6" /></svg></button>
-                    <button type="button" class="rename-icon-btn cancel" aria-label={t($locale, 'chatConversations.cancel')} title={t($locale, 'chatConversations.cancel')} disabled={metadataLocked} onclick={closeRename}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" /></svg></button>
+                    <button type="submit" class="rename-icon-btn primary" aria-label={t($locale, writing ? 'models.saving' : 'chatConversations.save')} title={t($locale, writing ? 'models.saving' : 'chatConversations.save')} disabled={metadataLocked}><PrototypeIcon name="check" size={14} /></button>
+                    <button type="button" class="rename-icon-btn cancel" aria-label={t($locale, 'chatConversations.cancel')} title={t($locale, 'chatConversations.cancel')} disabled={metadataLocked} onclick={closeRename}><PrototypeIcon name="close" size={14} /></button>
                 </form>
                 {#if renameError}<p class="error rename-error" role="alert">{t($locale, renameError)}</p>{/if}
             {:else}
@@ -504,18 +505,17 @@
                                 <span class="conv-bot-name">{botDisplayName}</span>
                             </span>
                             {#if rowTitle.toLowerCase() !== botDisplayName.toLowerCase()}
-                                <span title={rowTitle}>{rowTitle}</span>
+                                <span class="bot-topic" title={rowTitle}>{rowTitle}</span>
                             {:else}
                                 {@const botTopic = protectedRow ? t($locale, 'chatConversations.locked') : conversation.preview || (activeId === conversation.conversationId ? activePreview : '') || t($locale, 'shell.conversations.new')}
-                                <span class="muted" title={botTopic}>{botTopic}</span>
+                                <span class="bot-topic muted" title={botTopic}>{botTopic}</span>
                             {/if}
                         {:else}
                             <span title={labelFor(conversation)}>{labelFor(conversation)}</span>
                         {/if}
                         <small title={conversationFullTime(conversation.updatedAt)}>{conversationTime(conversation.updatedAt)}</small>
                     </span>
-                    {#if layout === 'sidebar' && !protectedRow}{@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}{#if rowPreview}<span class="sidebar-preview">{rowPreview}</span>{/if}{/if}
-                    {#if layout === 'page' && !protectedRow}<ConversationRowDetails conversationId={conversation.conversationId} version={JSON.stringify([generation, loadVersion, conversation.updatedAt, conversation.revision])} />{/if}
+                    {#if !protectedRow}{@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}{#if rowPreview && rowPreview !== labelFor(conversation)}<span class="row-preview">{rowPreview}</span>{/if}{/if}
                 </button>
             {/if}
             <details class="row-actions" hidden={protectedRow || editing === conversation.conversationId} use:dismissibleDisclosure ontoggle={e => { if (e.currentTarget.open) e.currentTarget.closest('.conversation-row')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}>
@@ -654,7 +654,8 @@
     .conversation-manager { display: grid; gap: 12px; min-width: 0; }
     .list-heading, .list-actions { display: flex; align-items: center; }
     .list-heading { justify-content: space-between; gap: 8px; min-width: 0; }
-    .list-heading h1 { font-size: 1.375rem; line-height: 1.25; font-weight: 650; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    .list-heading h1 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+    @media (min-width: 761px) { .list-heading h1 { font-size: 1.375rem; line-height: 1.25; font-weight: 650; } }
     .list-actions { flex: none; gap: 2px; }
     .list-action {
         display: inline-grid; place-items: center; flex: none; min-width: 44px; min-height: 44px;
@@ -673,12 +674,11 @@
     .conversation-search input { min-height: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 13.5px; }
     .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; box-shadow: none; }
     .pin-indicator { width: 10px; height: 10px; flex: none; color: var(--muted); align-self: center; } .rename-error { margin: 4px 0 0 4px; font-size: 12px; }
-    .conv-bot-prefix { display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 56%; }
+    .conversation-heading > .conv-bot-prefix { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 26px; max-width: 48%; }
     .conv-bot-avatar { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-size: 10px; font-weight: 700; overflow: hidden; flex: none; }
     .conv-bot-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .conv-bot-name { font-size: 12px; font-weight: 650; color: var(--content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .conv-bot-name { font-size: inherit; font-weight: 600; color: var(--content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .group-title { display: flex; align-items: center; gap: 12px; font-size: 12px; line-height: 20px; color: var(--muted); margin: 12px 0 4px; font-weight: 600; }
-    .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
     .workspace-group-flip { min-width: 0; }
     .workspace-group-container { display: grid; gap: 3px; min-width: 0; border-radius: 10px; transition: opacity 150ms ease, transform 150ms ease, box-shadow 150ms ease; }
     .workspace-group-container.dragging { opacity: 0.45; transform: scale(0.985); }
@@ -714,27 +714,30 @@
     .conversation:hover:not(:disabled) { background: var(--sidebar-hover-bg); border-color: transparent; }
     .conversation[aria-current], .conversation[aria-current]:hover { background: var(--sidebar-active-bg); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 575; }
     .conversation[aria-current] .conversation-heading > span { font-weight: 575; }
-    .conversation-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+    .conversation-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .conversation-heading .bot-topic::before { content: '·'; margin-inline-end: 6px; color: var(--ink-muted); }
     .conversation-heading > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .conversation-heading small { flex-shrink: 0; max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-weight: 400; }
     .page-list { display: grid; gap: 8px; }
     .page-list .conversation-search { height: 44px; background: var(--surface); border-radius: 16px; }
     .page-list .conversation-search:hover { background: var(--surface-elevated); } .page-list .conversation-search:not(:focus-within) { border-color: transparent; }
     .page-list .conversation-search input { font-size: 16px; min-width: 0; }
-    .page-list .conversation-list { max-height: none; overflow: visible; gap: 3px; }
-    .page-list .conversation-row { border-bottom: 0; border-radius: 16px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--surface) 84%, transparent); box-shadow: var(--glass-inset-highlight); transition: background-color 140ms ease, border-color 140ms ease; }
-    .page-list .conversation-row:hover { background: color-mix(in srgb, var(--surface) 88%, transparent); }
-    .page-list .conversation-row .conversation { padding: 14px; border-radius: 15px; gap: 4px; min-height: 68px; align-content: start; }
+    .page-list .conversation-list { max-height: none; overflow: visible; gap: 0; }
+    /* A directory is one plain list. Hairlines separate rows; cards do not stack. */
+    .page-list .conversation-row { border-bottom: 1px solid var(--row-divider); }
+    .page-list .conversation-row:active { background: var(--row-hover); }
+    .page-list .conversation-row .conversation { padding: 11px 48px 11px 0; border-radius: 0; gap: 2px; min-height: 64px; align-content: center; }
+    .page-list .row-preview { font-size: .9375rem; line-height: 1.4; }
+    .page-list .conv-bot-avatar { width: 22px; height: 22px; font-size: 11px; }
     .page-list .conversation-row .conversation-heading small { font-variant-numeric: tabular-nums; }
-    .page-list .conversation-row .conversation[aria-current] { background: var(--accent-subtle); }
-    .page-list .conversation-row:has(.conversation[aria-current]) { border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-rim)); }
+    .page-list .conversation-row .conversation:is(:hover, :active, [aria-current]) { background: transparent; }
     .page-list .conversation-heading > span { font-size: 15px; line-height: 22px; font-weight: 550; }
-    .page-list .conversation :global(.row-details) { padding-right: 44px; }
+
     .sidebar-list .conversation { min-height: 44px; padding: 8px 12px; gap: 3px; border-radius: 10px; }
     .sidebar-list .conversation-heading > span { font-size: 14px; line-height: 19px; } .sidebar-list .conversation-heading small { font-size: 12px; font-variant-numeric: tabular-nums; }
-    .sidebar-preview { font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row-preview { font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
-    .sidebar-list .conversation-search { height: 36px; padding-left: 11px; gap: 7px; } .sidebar-list .conversation-search > svg { width: 15px; height: 15px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: 13px; }
+    .sidebar-list .conversation-search { height: 36px; padding-left: 11px; gap: 7px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: 13px; }
     .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
     .sidebar-list .row-actions { top: 6px; right: 4px; } .sidebar-list .row-actions > summary { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }
     .empty-state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 10px; text-align: center; }
@@ -761,7 +764,7 @@
     .row-actions > summary { position: relative; width: 36px; height: 36px; min-width: 36px; min-height: 36px; display: grid; place-items: center; cursor: pointer; list-style: none; border: 0; border-radius: 8px; color: var(--muted); transition: opacity var(--motion-fast) ease, background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
     .row-actions > summary:hover:not([aria-disabled='true']) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .row-actions > summary::-webkit-details-marker { display: none; } .row-actions > summary[aria-disabled='true'] { color: var(--muted); background: var(--panel); cursor: not-allowed; }
-    .page-list .row-actions { top: 24px; right: 8px; } .page-list .row-actions > summary { width: 40px; height: 40px; min-width: 40px; min-height: 40px; color: var(--muted); }
+    .page-list .row-actions { top: 50%; right: -8px; translate: 0 -50%; } .page-list .row-actions > summary { width: 40px; height: 40px; min-width: 40px; min-height: 40px; color: var(--muted); }
     .conversation-heading .lock-mark { display: inline-flex; flex: none; align-self: center; }
     .row-action-buttons { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: max-content; max-width: min(245px, calc(100vw - 32px)); min-width: 148px; max-height: min(400px, 55dvh); overflow-y: auto; scroll-padding-block: 6px; display: flex; flex-direction: column; gap: 2px; padding: 5px; border-radius: 12px; background: var(--dialog-bg, var(--surface)); border: 1px solid var(--dialog-border, var(--border)); box-shadow: var(--shadow-float); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
     .history-actions { display: flex; flex-direction: column; gap: 2px; width: 100%; border-top: 1px solid var(--hairline); padding-top: 4px; margin-top: 2px; }
@@ -775,7 +778,6 @@
     .rename-form input { flex: 1; min-width: 0; min-height: 0; padding: 0; font-size: 13.5px; font-weight: 500; color: var(--content); background: transparent; border: none; border-radius: 0; box-shadow: none; outline: none; }
     .rename-form input:hover, .rename-form input:focus { border: none; outline: none; box-shadow: none; }
     .rename-icon-btn { width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0; border: none; border-radius: 6px; box-shadow: none; display: inline-flex; align-items: center; justify-content: center; flex: none; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease; }
-    .rename-icon-btn svg { width: 14px; height: 14px; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .rename-icon-btn.primary { background: var(--primary-bg); border: 1px solid var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); padding-inline: 0; }
     .rename-icon-btn.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
     .rename-icon-btn.primary:active:not(:disabled) { background: var(--primary-active-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }

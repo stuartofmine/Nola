@@ -237,6 +237,7 @@ struct ModelsView: View {
         .onReceive(container.chatManager.$selectedModelInfo) { selectedModel = $0; IOSModelsViewCache.selectedModel = $0 }
         .onReceive(container.modelDownloader.$downloadedModels.removeDuplicates().dropFirst()) { _ in reloadModels() }
         .task { await reloadModelsAsync() }
+        .onCoreChange([.models]) { reloadModels() }
         .task(id: [hostModels.first?.baseURL ?? "", String(hostPairingRevision)]) { await refreshHostAgentSettings() }
         .sheet(item: $hostSheetInitialTab) { initialTab in
             if let model = hostModels.first, let connection = model.pairedHostConnection {

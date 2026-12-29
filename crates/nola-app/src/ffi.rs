@@ -324,6 +324,7 @@ pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_l
         let vault_path = crate::config::default_vault_path(&db_path);
         crate::config::bind_store_vault_path(&store, &vault_path)
             .map_err(|e| format!("failed to bind store vault path: {e}"))?;
+        if let Err(e) = crate::conversation_model::settle(&store) { eprintln!("[Nola] conversation models were not converted yet: {e}"); }
         crate::orchestrator::recover_interrupted_runs(&store);
         if let Err(e) = crate::daemon::recover_embedded_turns(&store) { eprintln!("Embedded turn recovery deferred: {e}"); }
         let ws = db_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
