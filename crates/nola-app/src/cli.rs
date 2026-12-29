@@ -123,6 +123,11 @@ const SHARED_VALUE_FLAGS: &[&str] = &[
     "--header",
 ];
 
+fn looks_like_option(word: &str) -> bool {
+    let name = word.trim_start_matches('-');
+    name.len() < word.len() && name.starts_with(|c: char| c.is_ascii_alphabetic()) && !word.contains(char::is_whitespace)
+}
+
 fn subcommand_wants_help(cmd: &str, rest: &[String], double_dash_pos: Option<usize>) -> bool {
     let limit = double_dash_pos.map_or(rest.len(), |pos| pos.saturating_sub(1));
     let scan = &rest[..limit.min(rest.len())];
@@ -322,7 +327,14 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "mcp-serve" => mcp_serve_cmd::handle_mcp_serve_cmd(&suite, &workspace, rest),
             "plugin" => handle_plugin_cmd(&store, &suite, &db_path, rest),
             "scheduler" => handle_scheduler_cmd(&store, &suite, &opts, rest),
-            "run" => handle_run_subcommand(&store, &suite, &db_path, &workspace, &home, &opts, rest),
+            "run" => {
+                // A mistyped option must not become part of the task.
+                let typed = opts.double_dash_pos.map_or(rest.len(), |at| at.saturating_sub(1).min(rest.len()));
+                match rest[..typed].iter().find(|word| looks_like_option(word)) {
+                    Some(flag) => Err(format!("unknown option '{flag}'. Run 'nola help run' for usage, or write -- before the task to send it as it is.")),
+                    None => handle_run_subcommand(&store, &suite, &db_path, &workspace, &home, &opts, rest),
+                }
+            }
             "server" => {
                 let wants_uds = rest.iter().any(|a| {
                     a == "--socket" || a.starts_with("--socket=")
