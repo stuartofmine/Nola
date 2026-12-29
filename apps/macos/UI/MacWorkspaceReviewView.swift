@@ -233,9 +233,9 @@ struct MacWorkspaceReviewView: View {
         .navigationTitle(macWorkspaceReviewText("mac.workspace.title", "Workspace Changes"))
         .task(id: activePath) {
             await loadSnapshot()
-            await dispatch.load(activePath, client: activityClient)
+            await dispatch.load(.workspace(activePath), client: activityClient)
         }
-        .onCoreChange([.activity]) { Task { await dispatch.load(activePath, client: activityClient) } }
+        .onCoreChange([.activity]) { Task { await dispatch.load(.workspace(activePath), client: activityClient) } }
         .onChange(of: selectedChangeID) { _, _ in
             dispatch.diff = nil
             Task { await loadDiff(force: false) }
@@ -768,7 +768,7 @@ struct MacWorkspaceReviewView: View {
         Task {
             guard !mutationBlocked else { return }
             await loadSnapshot()
-            await dispatch.load(activePath, client: activityClient)
+            await dispatch.load(.workspace(activePath), client: activityClient)
         }
     }
 

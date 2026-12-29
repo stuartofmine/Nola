@@ -413,6 +413,7 @@ struct MacChatWorkspaceView: View {
     @AppStorage("nola.mac.sidebar.width") private var storedSidebarWidth = Double(
         MacWorkspaceColumnMetrics.preferredSidebarWidth)
     @State private var showsInspector = false
+    @State private var dispatch = MacDispatchModel()
     @AppStorage("nola.mac.inspector.width") private var storedInspectorWidth = Double(
         MacWorkspaceColumnMetrics.preferredInspectorWidth)
     @State private var layoutMode = MacWorkspaceLayoutMode.threeColumn
@@ -1440,6 +1441,11 @@ struct MacChatWorkspaceView: View {
                         },
                         expertWorkspace: roomWorkspace, modelSetupRequired: modelSetupRequired,
                         hostNotice: remoteConnectionNotice, checkHost: checkComposerHost,
+                        conversationControls: AnyView(MacDispatchHint(model: dispatch) {
+                            inspectorNavigation.selectedTab = .task
+                            showsInspector = true
+                            activeOverlay = layoutMode == .threeColumn ? nil : .inspector
+                        }),
                         leadingComposerControls: AnyView(composerLeadingControls),
                         trailingComposerControls: AnyView(composerTrailingControls),
                         modelControls: AnyView(composerModelControls),
@@ -1471,6 +1477,8 @@ struct MacChatWorkspaceView: View {
                             }
                         }
                     )
+                    .task(id: model.selectedConversationID) { await loadDispatch() }
+                    .onCoreChange([.activity]) { Task { await loadDispatch() } }
                     .opacity(terminalVisible ? 0 : 1)
                     .allowsHitTesting(!terminalVisible)
                     .accessibilityHidden(terminalVisible)
@@ -1976,6 +1984,11 @@ struct MacChatWorkspaceView: View {
             onOpenHostChats: { openHostChats() },
             onOpenSettings: { openSettings() }
         )
+    }
+
+    private func loadDispatch() async {
+        guard let owner = model.selectedConversationID else { return }
+        await dispatch.load(.conversation(owner), client: activityClient)
     }
 
     private func inspectorButtons(showsLabels: Bool) -> some View {

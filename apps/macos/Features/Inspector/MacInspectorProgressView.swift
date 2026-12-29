@@ -82,6 +82,8 @@ struct MacInspectorProgressView: View {
     @State private var isGoalComposerExpanded = false
     @State private var isScheduleExpanded = false
     @State private var controlPending = false
+    @State private var dispatch = MacDispatchModel()
+    @Environment(\.macActivityApplicationClient) private var activityClient
     @Environment(\.scenePhase) private var scenePhase
     var draftStore: MacInspectorGoalDraftStore? = nil
 
@@ -121,10 +123,12 @@ struct MacInspectorProgressView: View {
                     if mode != .progress, let goal = snapshot?.active {
                         goalCard(goal)
                     }
+                    if mode != .goal, !dispatch.runs.isEmpty { delegatedWork }
                     if mode != .goal || snapshot?.active != nil {
                         MacInspectorProgressContent(
                             snapshot: mode == .progress ? nil : snapshot,
-                            todos: mode == .goal ? [] : todos, tasks: mode == .goal ? [] : tasks,
+                            todos: mode == .goal ? [] : todos, tasks: mode == .goal ? [] : ownTasks,
+                            showsEmptyState: dispatch.runs.isEmpty,
                             mainSessionTitle: model.selectedConversationDisplayTitle,
                             mainSessionRunning: model.inspectorSelectedConversationIsRunning
                         ).equatable().id(refresh.owner)
@@ -151,7 +155,34 @@ struct MacInspectorProgressView: View {
             if scenePhase == .background && refresh.controlsConfirmed && refresh.owner == model.selectedConversationID { return }
             await pollProgress()
         }
+        .task(id: model.selectedConversationID) { await loadDispatch() }
+        .onCoreChange([.activity]) { Task { await loadDispatch() } }
         .onCoreChange([.activity, .goals, .conversationState]) { retry += 1 }
+        .sheet(item: $dispatch.diff) { diff in
+            MacDispatchDiffDetail(diff: diff) { dispatch.diff = nil }.frame(minWidth: 640, idealWidth: 860, minHeight: 420, idealHeight: 620)
+        }
+    }
+
+    /// Work handed to other agents has its own list with the next steps. A chat on another computer has only the rows below.
+    private var ownTasks: [MacInspectorProgressSnapshot.Tasks.Item] {
+        dispatch.runs.isEmpty ? tasks : tasks.filter { $0.view == nil }
+    }
+
+    private func loadDispatch() async {
+        guard let owner = model.selectedConversationID else { return }
+        await dispatch.load(.conversation(owner), client: activityClient)
+    }
+
+    private var delegatedWork: some View {
+        let shape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(dispatchText("title")).font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .medium))
+                .foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            MacDispatchPanel(model: dispatch, client: activityClient, scrolls: false) { retry += 1 }
+                .background(MacDesignColor.panel, in: shape)
+                .overlay(shape.strokeBorder(MacDesignColor.glassRim))
+        }
+        .accessibilityIdentifier("mac-inspector-dispatch")
     }
 
     private func pollProgress() async {
@@ -351,6 +382,7 @@ struct MacInspectorProgressContent: View, Equatable {
     let snapshot: MacInspectorProgressSnapshot?
     let todos: [MacInspectorProgressSnapshot.Todo]
     let tasks: [MacInspectorProgressSnapshot.Tasks.Item]
+    var showsEmptyState = true
     var mainSessionTitle: String = "Nola"
     var mainSessionRunning: Bool = false
 
@@ -367,6 +399,7 @@ struct MacInspectorProgressContent: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.snapshot == rhs.snapshot && lhs.todos == rhs.todos && lhs.tasks == rhs.tasks
+            && lhs.showsEmptyState == rhs.showsEmptyState
             && lhs.mainSessionTitle == rhs.mainSessionTitle && lhs.mainSessionRunning == rhs.mainSessionRunning
     }
 
@@ -464,7 +497,7 @@ struct MacInspectorProgressContent: View, Equatable {
                     }
                 }
             }
-            if snapshot?.active == nil && todos.isEmpty && tasks.isEmpty && !mainSessionRunning {
+            if showsEmptyState && snapshot?.active == nil && todos.isEmpty && tasks.isEmpty && !mainSessionRunning {
                 MacInspectorEmptyState(symbol: "checklist", message: String(localized: "inspector.no_plan", table: "ConversationInspector"))
             }
         }
@@ -572,7 +605,7 @@ struct MacInspectorProgressContent: View, Equatable {
         let isExpanded = expandedTaskIDs.contains(task.id), isFocused = focusedTask?.id == task.id
         let title = taskDisplayTitle(task)
         let expertName = task.displayedExpertName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stepText = task.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stepText = (task.view?.notice?.text ?? task.current_step)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let primaryInk = colorScheme == .dark ? Color.white : Color.primary
         let secondaryInk = colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary
         let badgeInk = colorScheme == .dark ? Color.white.opacity(0.80) : Color.secondary
@@ -586,7 +619,9 @@ struct MacInspectorProgressContent: View, Equatable {
                         .foregroundStyle(task.isActive ? MacDesignColor.brand : secondaryInk)
                     Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(primaryInk).lineLimit(isExpanded ? 4 : 1)
                     Spacer(minLength: 4)
-                    if task.waiting_for_coordinator != true { status(task.state) }
+                    if let view = task.view {
+                        Text(verbatim: view.status).font(.caption.weight(.medium)).foregroundStyle(dispatchTone(view.tone))
+                    } else if task.waiting_for_coordinator != true { status(task.state) }
                 }
                 AppleTaskAssignmentLabel(detail: task.assignmentDetail(locale: locale))
                 if task.waiting_for_coordinator == true {

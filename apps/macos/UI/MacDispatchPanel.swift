@@ -16,6 +16,9 @@ nonisolated struct MacDispatchItem: Decodable, Identifiable, Equatable, Sendable
     let insertions, deletions: Int
     let view: Presentation
 
+    /// It works or waits for a decision.
+    var isOpen: Bool { ["active", "waiting", "attention"].contains(view.tone) }
+
     func offers(_ action: String) -> AppleCoreAction? { view.actions.first { $0.id == action } }
 }
 
@@ -36,8 +39,20 @@ nonisolated struct MacDispatchRun: Decodable, Identifiable, Equatable, Sendable 
     var id: String { run.id }
 }
 
+/// Whose delegated work a list shows.
+nonisolated enum MacDispatchScope: Equatable, Sendable {
+    case workspace(String), conversation(String)
+
+    var arguments: [String: String] {
+        switch self {
+        case .workspace(let path): ["workspace_root": path]
+        case .conversation(let id): ["conversation_id": id]
+        }
+    }
+}
+
 /// The changes of one item, by file.
-nonisolated struct MacDispatchDiff: Equatable, Sendable {
+nonisolated struct MacDispatchDiff: Identifiable, Equatable, Sendable {
     struct File: Identifiable, Equatable, Sendable {
         let id: Int
         let path: String
@@ -46,6 +61,7 @@ nonisolated struct MacDispatchDiff: Equatable, Sendable {
 
     let itemID, title, fallback: String
     let files: [File]
+    var id: String { itemID }
 
     init(itemID: String, title: String, patch: String, fallback: String) {
         (self.itemID, self.title, self.fallback) = (itemID, title, fallback)
@@ -62,12 +78,12 @@ final class MacDispatchModel {
     private(set) var busyID: String?
     private(set) var failure: (id: String, text: String)?
     var diff: MacDispatchDiff?
-    private var workspace = ""
+    private var scope: MacDispatchScope?
     private var revision = 0
 
     /// Something runs or waits for a decision.
     var needsAttention: Bool {
-        runs.contains { $0.work_items.contains { ["active", "waiting", "attention"].contains($0.view.tone) } }
+        runs.contains { $0.work_items.contains(where: \.isOpen) }
     }
 
     private nonisolated static func command(_ type: String, _ arguments: [String: String]) throws -> Data {
@@ -77,13 +93,13 @@ final class MacDispatchModel {
         return try JSONSerialization.data(withJSONObject: body)
     }
 
-    func load(_ path: String, client: any MacActivityApplicationClient) async {
-        if workspace != path { (workspace, runs, diff, failure) = (path, [], nil, nil) }
+    func load(_ next: MacDispatchScope, client: any MacActivityApplicationClient) async {
+        if scope != next { (scope, runs, diff, failure) = (next, [], nil, nil) }
         revision += 1
         let expected = revision
         struct Page: Decodable, Sendable { let runs: [MacDispatchRun] }
         let page = try? await Task.detached {
-            try JSONDecoder().decode(Page.self, from: client.executeRawCommand(Self.command("orchestration_list", ["workspace_root": path])))
+            try JSONDecoder().decode(Page.self, from: client.executeRawCommand(Self.command("orchestration_list", next.arguments)))
         }.value
         // Keep what is shown when a read fails. The next change reads again.
         guard expected == revision, !Task.isCancelled, let page else { return }
@@ -120,16 +136,16 @@ final class MacDispatchModel {
             failure = (id, error.localizedDescription)
             return false
         }
-        await load(workspace, client: client)
+        if let scope { await load(scope, client: client) }
         return true
     }
 }
 
-private func dispatchText(_ key: String) -> String {
+func dispatchText(_ key: String) -> String {
     Bundle.main.localizedString(forKey: "mac.dispatch.\(key)", value: nil, table: nil)
 }
 
-private func dispatchTone(_ tone: String) -> Color {
+func dispatchTone(_ tone: String) -> Color {
     switch tone {
     case "active": MacDesignColor.info
     case "waiting", "attention": MacDesignColor.warning
@@ -142,7 +158,9 @@ private func dispatchTone(_ tone: String) -> Color {
 struct MacDispatchPanel: View {
     let model: MacDispatchModel
     let client: any MacActivityApplicationClient
-    let isBlocked: Bool
+    var isBlocked = false
+    /// In a pane of its own the list scrolls. In the inspector it is part of the page.
+    var scrolls = true
     let onMerged: () async -> Void
 
     @State private var continuingID: String?
@@ -151,24 +169,30 @@ struct MacDispatchPanel: View {
     @State private var confirmingID = ""
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(model.runs) { run in
-                    VStack(alignment: .leading, spacing: 0) {
-                        runHeader(run.run)
-                        ForEach(run.work_items) { item in
-                            Divider().padding(.leading, 17)
-                            row(item)
-                        }
+        Group {
+            if scrolls {
+                ScrollView { list }
+                    .scrollBounceBehavior(.basedOnSize)
+                    // As high as its rows, and scrolling beyond that.
+                    .frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
+            } else { list }
+        }
+        .confirmsCoreAction($confirming) { perform($0.id, confirmingID) }
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(model.runs) { run in
+                VStack(alignment: .leading, spacing: 0) {
+                    runHeader(run.run)
+                    ForEach(run.work_items) { item in
+                        Divider().padding(.leading, 17)
+                        row(item)
                     }
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        // As high as its rows, and scrolling beyond that.
-        .frame(maxHeight: 360).fixedSize(horizontal: false, vertical: true)
-        .confirmsCoreAction($confirming) { perform($0.id, confirmingID) }
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
     private func perform(_ action: String, _ id: String, prompt: String? = nil) {
@@ -298,6 +322,35 @@ struct MacDispatchPanel: View {
 
     private func failureText(_ text: String) -> some View {
         Text(text).font(.system(size: 11)).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    }
+}
+
+/// Above the composer: other agents still work, or a result waits for a decision.
+struct MacDispatchHint: View {
+    let model: MacDispatchModel
+    let open: () -> Void
+
+    private var run: MacDispatchRun.Head.Presentation? {
+        model.runs.first { $0.work_items.contains(where: \.isOpen) }?.run.view
+    }
+
+    var body: some View {
+        if let run {
+            Button(action: open) {
+                HStack(spacing: 6) {
+                    Circle().fill(dispatchTone(run.tone)).frame(width: 6, height: 6)
+                    Text(verbatim: dispatchText("title") + " " + (run.count ?? run.status)).lineLimit(1).monospacedDigit()
+                }
+                .font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).frame(height: 26)
+                .background(MacDesignColor.panel, in: Capsule(style: .continuous))
+                .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim))
+                .contentShape(Capsule(style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("mac-composer-dispatch")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.opacity)
+        }
     }
 }
 
