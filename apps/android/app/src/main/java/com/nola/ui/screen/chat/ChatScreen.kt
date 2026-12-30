@@ -2044,10 +2044,7 @@ internal fun ChatScreen(
 
                     if (trimmed.startsWith("content://", ignoreCase = true)) {
                         return@withContext runCatching {
-                            context.contentResolver.openInputStream(android.net.Uri.parse(trimmed))?.use { input ->
-                                cacheFile.outputStream().use { out -> input.copyTo(out); out.flush() }
-                            }
-                            cacheFile.takeIf { it.isFile && it.length() > 0L }
+                            context.contentResolver.openInputStream(android.net.Uri.parse(trimmed))?.use { saveVideo(it, cacheFile) }
                         }.getOrNull()
                     }
                     val isRelativeApi = trimmed.startsWith("/api/") || trimmed.startsWith("api/")
@@ -2086,10 +2083,7 @@ internal fun ChatScreen(
                             conn.connectTimeout = 8_000; conn.readTimeout = 30_000; conn.instanceFollowRedirects = false
                             try {
                                 if (conn.responseCode !in 200..299) return@runCatching null
-                                conn.inputStream.use { input ->
-                                    cacheFile.outputStream().use { out -> input.copyTo(out); out.flush() }
-                                }
-                                cacheFile.takeIf { it.isFile && it.length() > 0L }
+                                conn.inputStream.use { saveVideo(it, cacheFile) }
                             } finally { conn.disconnect() }
                         }.getOrNull()
                         else -> null
@@ -2234,14 +2228,6 @@ internal fun ChatScreen(
                     }
                 }
             }
-        }
-
-        if (foldable.isTabletop) {
-            Box(
-                Modifier.fillMaxWidth().height(foldable.hingeSpacerHeightDp())
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                    .testTag("chat.foldable.tabletopHinge"),
-            )
         }
 
         val dockBg = MaterialTheme.colorScheme.background

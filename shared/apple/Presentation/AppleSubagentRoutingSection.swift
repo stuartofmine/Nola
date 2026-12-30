@@ -19,19 +19,16 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
     typealias Slot = SubagentRoutingConfig.CodingKeys
 
     @Published private(set) var config = SubagentRoutingConfig()
-    @Published private(set) var defaultImageModel: String?
-    @Published private(set) var defaultVideoModel: String?
+    @Published private(set) var media: AppleMediaModels?
     @Published private(set) var hasLoaded = false
     @Published private(set) var isSaving = false
     @Published private(set) var error: String?
 
-    var hasAnyConfiguredSlot: Bool {
-        config.hasAnyConfiguredSlot || defaultImageModel != nil || defaultVideoModel != nil
+    var totalConfiguredSlotCount: Int {
+        config.configuredSlotCount + [media?.image, media?.video].filter { $0?.selected.isEmpty == false }.count
     }
 
-    var totalConfiguredSlotCount: Int {
-        config.configuredSlotCount + (defaultImageModel != nil ? 1 : 0) + (defaultVideoModel != nil ? 1 : 0)
-    }
+    var hasAnyConfiguredSlot: Bool { totalConfiguredSlotCount > 0 }
 
     #if os(macOS)
     let application: MacApplicationPort
@@ -81,13 +78,8 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
                   !self.isSaving,
                   self.pendingSlots.isEmpty,
                   self.saveGeneration == capturedSaveGeneration else { return }
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<(SubagentRoutingConfig, String?, String?), Error> in
-                Result {
-                    let subagent = try backend.loadSubagentRoutingConfig()
-                    let img = (try? backend.loadDefaultImageModel()) ?? nil
-                    let vid = (try? backend.loadDefaultVideoModel()) ?? nil
-                    return (subagent, img, vid)
-                }
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<(SubagentRoutingConfig, AppleMediaModels), Error> in
+                Result { (try backend.loadSubagentRoutingConfig(), try backend.loadMediaModels()) }
             }.value
             guard !Task.isCancelled,
                   self.loadGeneration == generation,
@@ -95,11 +87,10 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
                   self.pendingSlots.isEmpty,
                   self.saveGeneration == capturedSaveGeneration else { return }
             switch result {
-            case .success(let (loaded, img, vid)):
+            case .success(let (loaded, media)):
                 self.lastPersistedConfig = loaded
                 self.config = loaded
-                self.defaultImageModel = img
-                self.defaultVideoModel = vid
+                self.media = media
                 self.hasLoaded = true
                 self.error = nil
             case .failure(let err):
@@ -143,43 +134,31 @@ final class AppleSubagentRoutingPresentation: ObservableObject {
         }
     }
 
-    func updateMediaSlot(isVideo: Bool, to rawValue: String) {
-        guard hasLoaded else { return }
-        let normalized = SubagentRoutingConfig.normalizedSlot(rawValue)
-        if isVideo {
-            guard defaultVideoModel != normalized else { return }
-            defaultVideoModel = normalized
-        } else {
-            guard defaultImageModel != normalized else { return }
-            defaultImageModel = normalized
-        }
+    func updateMedia(_ kind: AppleMediaModels.Kind, to value: String) {
+        guard hasLoaded, !isSaving, let previous = media, previous[kind].selected != value else { return }
+        media?[kind].selected = value
         error = nil
         isSaving = true
+        loadTask?.cancel()
         #if os(macOS)
         let backend = self.application
         #else
         let backend = self.runtime
         #endif
         Task { @MainActor [weak self] in
-            defer { self?.isSaving = false }
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<String?, Error> in
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<AppleMediaModels, Error> in
                 Result {
-                    if isVideo {
-                        _ = try backend.saveDefaultVideoModel(normalized)
-                        return try backend.loadDefaultVideoModel()
-                    } else {
-                        _ = try backend.saveDefaultImageModel(normalized)
-                        return try backend.loadDefaultImageModel()
-                    }
+                    try backend.saveMediaModel(kind, value: value)
+                    return try backend.loadMediaModels()
                 }
             }.value
             guard let self else { return }
+            self.isSaving = self.saveTask != nil
             switch result {
-            case .success(let persisted):
-                if isVideo { self.defaultVideoModel = persisted } else { self.defaultImageModel = persisted }
-                self.error = nil
-            case .failure(let err):
-                self.error = err.localizedDescription
+            case .success(let saved): self.media = saved
+            case .failure(let failure):
+                self.media = previous
+                self.error = failure.localizedDescription
             }
         }
     }
@@ -241,6 +220,12 @@ struct AppleSubagentRoutingSection: View {
     private struct ModelChoice: Identifiable, Hashable {
         let id: String
         let title: String
+    }
+
+    private struct Row: Identifiable {
+        let id, title, hint: String
+        let choices: [ModelChoice]
+        let selection: Binding<String>
     }
 
     #if os(macOS)
@@ -405,39 +390,37 @@ struct AppleSubagentRoutingSection: View {
         )
     }
 
-    private var allMediaChoices: [ModelChoice] {
-        var seen = Set<String>()
-        var choices: [ModelChoice] = []
-        #if os(macOS)
-        for entry in preference.catalog.entries {
-            let id = entry.candidate.profileID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, entry.candidate.availability == .available, seen.insert(id).inserted else { continue }
-            choices.append(ModelChoice(id: id, title: entry.option.displayName))
-        }
-        #else
-        for model in models.filter({ !$0.isWebBackend }).sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
-            let id = model.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, seen.insert(id).inserted else { continue }
-            let label = model.source.isEmpty ? model.name : "\(model.name) · \(model.source)"
-            choices.append(ModelChoice(id: id, title: label))
-        }
-        #endif
-        return choices
+    private var rows: [Row] {
+        [
+            subagentRow("default", defaultSlotTitleText, defaultSlotHintText, routing.config.defaultSubagentModel, .defaultSubagentModel),
+            subagentRow("fast", fastSlotTitleText, fastSlotHintText, routing.config.fastModel, .fastModel),
+            subagentRow("strong", strongSlotTitleText, strongSlotHintText, routing.config.strongModel, .strongModel),
+        ] + mediaRows
     }
 
-    private func mediaChoices(preserving currentValue: String?) -> [ModelChoice] {
-        var choices = allMediaChoices
-        if let saved = SubagentRoutingConfig.normalizedSlot(currentValue),
-           !choices.contains(where: { $0.id == saved }) {
-            choices.append(ModelChoice(id: saved, title: customValueLabel(for: saved)))
-        }
-        return choices
+    private var mediaRows: [Row] {
+        guard let media = routing.media else { return [] }
+        return [
+            mediaRow(.image, imageModelTitleText, imageModelHintText, media.image),
+            mediaRow(.video, videoModelTitleText, videoModelHintText, media.video),
+        ]
     }
 
-    private func mediaBinding(value: String?, isVideo: Bool) -> Binding<String> {
-        Binding(
-            get: { SubagentRoutingConfig.normalizedSlot(value) ?? "" },
-            set: { routing.updateMediaSlot(isVideo: isVideo, to: $0) }
+    private func subagentRow(
+        _ id: String, _ title: String, _ hint: String, _ value: String?, _ slot: AppleSubagentRoutingPresentation.Slot
+    ) -> Row {
+        Row(
+            id: "subagent-routing-\(id)", title: title, hint: hint,
+            choices: [ModelChoice(id: "", title: autoOptionText)] + choices(preserving: value),
+            selection: Binding(get: { value ?? "" }, set: { routing.update(slot, to: $0) })
+        )
+    }
+
+    private func mediaRow(_ kind: AppleMediaModels.Kind, _ title: String, _ hint: String, _ offer: AppleMediaModels.Offer) -> Row {
+        Row(
+            id: "media-routing-\(kind.rawValue)", title: title, hint: hint,
+            choices: offer.options.map { ModelChoice(id: $0.value, title: $0.label) },
+            selection: Binding(get: { offer.selected }, set: { routing.updateMedia(kind, to: $0) })
         )
     }
 
@@ -446,7 +429,7 @@ struct AppleSubagentRoutingSection: View {
     }
 
     private var imageModelHintText: String {
-        NSLocalizedString("model.media_routing.image_model_hint", value: "Used by generate_image (e.g. gpt-image-1, imagen-3, gemini-2.5-flash-image).", comment: "Default image generation model hint")
+        NSLocalizedString("model.media_routing.image_model_hint", value: "Used when you ask for a picture in a chat. Automatic takes the first connected model that can make one.", comment: "Default image generation model hint")
     }
 
     private var videoModelTitleText: String {
@@ -454,7 +437,7 @@ struct AppleSubagentRoutingSection: View {
     }
 
     private var videoModelHintText: String {
-        NSLocalizedString("model.media_routing.video_model_hint", value: "Used by generate_video (e.g. sora-2, veo-3, seedance, wan2.1).", comment: "Default video generation model hint")
+        NSLocalizedString("model.media_routing.video_model_hint", value: "Used when you ask for a video in a chat. Automatic takes the first connected model that can make one.", comment: "Default video generation model hint")
     }
 
     private var configuredCountText: String {
@@ -476,18 +459,6 @@ struct AppleSubagentRoutingSection: View {
         )
     }
 
-    private func slotBinding(
-        value: String?,
-        slot: AppleSubagentRoutingPresentation.Slot
-    ) -> Binding<String> {
-        Binding(
-            get: { value ?? "" },
-            set: { newValue in
-                routing.update(slot, to: newValue)
-            }
-        )
-    }
-
     #if os(macOS)
     var body: some View {
         Group {
@@ -498,7 +469,7 @@ struct AppleSubagentRoutingSection: View {
                 settingsFormBody
             }
         }
-        .onCoreChange([.settings]) { routing.scheduleReload() }
+        .onCoreChange([.models, .settings]) { routing.scheduleReload() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             routing.scheduleReload()
         }
@@ -512,43 +483,7 @@ struct AppleSubagentRoutingSection: View {
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 errorBanner
-                VStack(alignment: .leading, spacing: 10) {
-                    slotPickerRow(
-                        title: defaultSlotTitleText,
-                        hint: defaultSlotHintText,
-                        value: routing.config.defaultSubagentModel,
-                        slot: .defaultSubagentModel,
-                        accessibilityID: "mac-subagent-routing-default-picker"
-                    )
-                    slotPickerRow(
-                        title: fastSlotTitleText,
-                        hint: fastSlotHintText,
-                        value: routing.config.fastModel,
-                        slot: .fastModel,
-                        accessibilityID: "mac-subagent-routing-fast-picker"
-                    )
-                    slotPickerRow(
-                        title: strongSlotTitleText,
-                        hint: strongSlotHintText,
-                        value: routing.config.strongModel,
-                        slot: .strongModel,
-                        accessibilityID: "mac-subagent-routing-strong-picker"
-                    )
-                    mediaSlotPickerRow(
-                        title: imageModelTitleText,
-                        hint: imageModelHintText,
-                        value: routing.defaultImageModel,
-                        isVideo: false,
-                        accessibilityID: "mac-media-routing-image-picker"
-                    )
-                    mediaSlotPickerRow(
-                        title: videoModelTitleText,
-                        hint: videoModelHintText,
-                        value: routing.defaultVideoModel,
-                        isVideo: true,
-                        accessibilityID: "mac-media-routing-video-picker"
-                    )
-                }
+                VStack(alignment: .leading, spacing: 10) { ForEach(rows) { cardRow($0) } }
             }
             .padding(.horizontal, MacRowDisclosureStyle.plainInset)
             .padding(.top, 6)
@@ -577,41 +512,7 @@ struct AppleSubagentRoutingSection: View {
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 errorBanner
-                formPicker(
-                    title: defaultSlotTitleText,
-                    hint: defaultSlotHintText,
-                    value: routing.config.defaultSubagentModel,
-                    slot: .defaultSubagentModel,
-                    accessibilityID: "settings-subagent-routing-default-picker"
-                )
-                formPicker(
-                    title: fastSlotTitleText,
-                    hint: fastSlotHintText,
-                    value: routing.config.fastModel,
-                    slot: .fastModel,
-                    accessibilityID: "settings-subagent-routing-fast-picker"
-                )
-                formPicker(
-                    title: strongSlotTitleText,
-                    hint: strongSlotHintText,
-                    value: routing.config.strongModel,
-                    slot: .strongModel,
-                    accessibilityID: "settings-subagent-routing-strong-picker"
-                )
-                mediaFormPicker(
-                    title: imageModelTitleText,
-                    hint: imageModelHintText,
-                    value: routing.defaultImageModel,
-                    isVideo: false,
-                    accessibilityID: "settings-media-routing-image-picker"
-                )
-                mediaFormPicker(
-                    title: videoModelTitleText,
-                    hint: videoModelHintText,
-                    value: routing.defaultVideoModel,
-                    isVideo: true,
-                    accessibilityID: "settings-media-routing-video-picker"
-                )
+                ForEach(rows) { formRow($0) }
             } label: {
                 headerLabel
             }
@@ -678,117 +579,40 @@ struct AppleSubagentRoutingSection: View {
         }
     }
 
-    private func slotPickerRow(
-        title: String,
-        hint: String,
-        value: String?,
-        slot: AppleSubagentRoutingPresentation.Slot,
-        accessibilityID: String
-    ) -> some View {
+    private func cardRow(_ row: Row) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 12) {
-                Text(title)
+                Text(row.title)
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
                     .frame(minWidth: 165, alignment: .leading)
                 Spacer(minLength: 8)
-                Picker(title, selection: slotBinding(value: value, slot: slot)) {
-                    Text(autoOptionText).tag("")
-                    ForEach(choices(preserving: value)) { choice in
-                        Text(choice.title).tag(choice.id)
-                    }
+                Picker(row.title, selection: row.selection) {
+                    ForEach(row.choices) { Text($0.title).tag($0.id) }
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .disabled(!routing.hasLoaded)
                 .frame(maxWidth: 320, alignment: .trailing)
-                .accessibilityIdentifier(accessibilityID)
+                .accessibilityIdentifier("mac-\(row.id)-picker")
             }
-            Text(hint)
+            Text(row.hint)
                 .font(.callout)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func mediaSlotPickerRow(
-        title: String,
-        hint: String,
-        value: String?,
-        isVideo: Bool,
-        accessibilityID: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 12) {
-                Text(title)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .frame(minWidth: 165, alignment: .leading)
-                Spacer(minLength: 8)
-                Picker(title, selection: mediaBinding(value: value, isVideo: isVideo)) {
-                    Text(autoOptionText).tag("")
-                    ForEach(mediaChoices(preserving: value)) { choice in
-                        Text(choice.title).tag(choice.id)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .disabled(!routing.hasLoaded)
-                .frame(maxWidth: 320, alignment: .trailing)
-                .accessibilityIdentifier(accessibilityID)
-            }
-            Text(hint)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func mediaFormPicker(
-        title: String,
-        hint: String,
-        value: String?,
-        isVideo: Bool,
-        accessibilityID: String
-    ) -> some View {
+    private func formRow(_ row: Row) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Picker(selection: mediaBinding(value: value, isVideo: isVideo)) {
-                Text(autoOptionText).tag("")
-                ForEach(mediaChoices(preserving: value)) { choice in
-                    Text(choice.title).tag(choice.id)
-                }
+            Picker(selection: row.selection) {
+                ForEach(row.choices) { Text($0.title).tag($0.id) }
             } label: {
-                Text(title).font(.body.weight(.medium))
+                Text(row.title).font(.body.weight(.medium))
             }
             .disabled(!routing.hasLoaded)
-            .accessibilityIdentifier(accessibilityID)
-            Text(hint)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 5)
-    }
-
-    private func formPicker(
-        title: String,
-        hint: String,
-        value: String?,
-        slot: AppleSubagentRoutingPresentation.Slot,
-        accessibilityID: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Picker(selection: slotBinding(value: value, slot: slot)) {
-                Text(autoOptionText).tag("")
-                ForEach(choices(preserving: value)) { choice in
-                    Text(choice.title).tag(choice.id)
-                }
-            } label: {
-                Text(title).font(.body.weight(.medium))
-            }
-            .disabled(!routing.hasLoaded)
-            .accessibilityIdentifier(accessibilityID)
-            Text(hint)
+            .accessibilityIdentifier("settings-\(row.id)-picker")
+            Text(row.hint)
                 .font(.callout)
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -810,45 +634,10 @@ struct AppleSubagentRoutingSection: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        slotRow(
-                            title: defaultSlotTitleText,
-                            hint: defaultSlotHintText,
-                            value: routing.config.defaultSubagentModel,
-                            slot: .defaultSubagentModel,
-                            accessibilityID: "ios-subagent-routing-default-picker"
-                        )
-                        NolaDivider()
-                        slotRow(
-                            title: fastSlotTitleText,
-                            hint: fastSlotHintText,
-                            value: routing.config.fastModel,
-                            slot: .fastModel,
-                            accessibilityID: "ios-subagent-routing-fast-picker"
-                        )
-                        NolaDivider()
-                        slotRow(
-                            title: strongSlotTitleText,
-                            hint: strongSlotHintText,
-                            value: routing.config.strongModel,
-                            slot: .strongModel,
-                            accessibilityID: "ios-subagent-routing-strong-picker"
-                        )
-                        NolaDivider()
-                        iosMediaSlotRow(
-                            title: imageModelTitleText,
-                            hint: imageModelHintText,
-                            value: routing.defaultImageModel,
-                            isVideo: false,
-                            accessibilityID: "ios-media-routing-image-picker"
-                        )
-                        NolaDivider()
-                        iosMediaSlotRow(
-                            title: videoModelTitleText,
-                            hint: videoModelHintText,
-                            value: routing.defaultVideoModel,
-                            isVideo: true,
-                            accessibilityID: "ios-media-routing-video-picker"
-                        )
+                        ForEach(rows) { row in
+                            if row.id != rows.first?.id { NolaDivider() }
+                            slotRow(row)
+                        }
                     }
                 }
                 .padding(.top, 4)
@@ -862,7 +651,7 @@ struct AppleSubagentRoutingSection: View {
                         .foregroundStyle(DesignTokens.contentColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    if routing.config.hasAnyConfiguredSlot {
+                    if routing.hasAnyConfiguredSlot {
                         Text(configuredCountText)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(DesignTokens.secondaryContentColor)
@@ -889,7 +678,7 @@ struct AppleSubagentRoutingSection: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ios-subagent-routing-card")
-        .onCoreChange([.settings]) { routing.scheduleReload() }
+        .onCoreChange([.models, .settings]) { routing.scheduleReload() }
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -916,54 +705,15 @@ struct AppleSubagentRoutingSection: View {
         .accessibilityIdentifier("ios-subagent-routing-error")
     }
 
-    private func iosMediaSlotRow(
-        title: String,
-        hint: String,
-        value: String?,
-        isVideo: Bool,
-        accessibilityID: String
-    ) -> some View {
+    private func slotRow(_ row: Row) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title)
+            Text(row.title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(DesignTokens.contentColor)
-            NolaMenuField(
-                title: title,
-                selection: mediaBinding(value: value, isVideo: isVideo),
-                choices: [.init(id: "", title: autoOptionText)] + mediaChoices(preserving: value).map {
-                    .init(id: $0.id, title: $0.title)
-                }
-            )
-            .disabled(!routing.hasLoaded)
-            .accessibilityIdentifier(accessibilityID)
-            Text(hint)
-                .font(.subheadline)
-                .foregroundStyle(DesignTokens.contentColor)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func slotRow(
-        title: String,
-        hint: String,
-        value: String?,
-        slot: AppleSubagentRoutingPresentation.Slot,
-        accessibilityID: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(DesignTokens.contentColor)
-            NolaMenuField(
-                title: title,
-                selection: slotBinding(value: value, slot: slot),
-                choices: [.init(id: "", title: autoOptionText)] + choices(preserving: value).map {
-                    .init(id: $0.id, title: $0.title)
-                }
-            )
-            .disabled(!routing.hasLoaded)
-            .accessibilityIdentifier(accessibilityID)
-            Text(hint)
+            NolaMenuField(title: row.title, selection: row.selection, choices: row.choices.map { .init(id: $0.id, title: $0.title) })
+                .disabled(!routing.hasLoaded)
+                .accessibilityIdentifier("ios-\(row.id)-picker")
+            Text(row.hint)
                 .font(.subheadline)
                 .foregroundStyle(DesignTokens.contentColor)
                 .fixedSize(horizontal: false, vertical: true)

@@ -3331,9 +3331,9 @@
 "Expand" = "Expand";
 "common.more" = "More";
 "model.media_routing.image_model" = "Default image model";
-"model.media_routing.image_model_hint" = "Used by generate_image (e.g. gpt-image-1, imagen-3, gemini-2.5-flash-image).";
+"model.media_routing.image_model_hint" = "Used when you ask for a picture in a chat. Automatic takes the first connected model that can make one.";
 "model.media_routing.video_model" = "Default video model";
-"model.media_routing.video_model_hint" = "Used by generate_video (e.g. sora-2, veo-3, seedance, wan2.1).";
+"model.media_routing.video_model_hint" = "Used when you ask for a video in a chat. Automatic takes the first connected model that can make one.";
 "chat.video.fullscreen" = "Full screen";
 "chat.video.loading" = "Loading video…";
 "chat.video.load_failed" = "Couldn’t load the video";

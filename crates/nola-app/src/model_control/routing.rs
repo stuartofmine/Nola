@@ -104,6 +104,7 @@ pub(crate) fn missing_routing_slots(store: &Store, cfg: &AppliedConfig) -> Vec<&
     ].into_iter()
         .filter(|(_, model)| model.as_deref().is_some_and(|model| model_choice_missing(store, cfg, model)))
         .map(|(slot, _)| slot)
+        .chain(crate::media_generation::missing_choices(store, cfg))
         .collect()
 }
 

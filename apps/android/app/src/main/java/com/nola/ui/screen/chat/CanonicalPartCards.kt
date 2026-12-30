@@ -617,6 +617,7 @@ internal fun resolveAttachmentPreviewTarget(uriString: String, hasInlineInspecto
 }
 
 internal const val ARTIFACT_IMAGE_MAX_BYTES = 16 * 1024 * 1024
+private const val VIDEO_MAX_BYTES = 256L * 1024 * 1024
 internal const val ARTIFACT_TEXT_PREVIEW_MAX_BYTES = 128 * 1024
 internal const val ARTIFACT_TEXT_TRUNCATION_NOTICE = "\n\n… [truncated at 128 KB]"
 
@@ -921,6 +922,26 @@ internal suspend fun loadAttachmentPreviewText(context: Context?, uriString: Str
         val decoded = (if (truncated) trimTrailingIncompleteUtf8Sequence(rawBytes) else rawBytes).toString(Charsets.UTF_8)
         if (truncated) decoded + (context?.getString(R.string.chat_artifact_text_truncated) ?: ARTIFACT_TEXT_TRUNCATION_NOTICE) else decoded
     }.getOrNull()
+}
+
+/** The file gets its name when it is complete: half a video must never look like a finished one. */
+internal suspend fun saveVideo(input: java.io.InputStream, target: File): File? {
+    val part = File.createTempFile("video", ".part", target.parentFile)
+    try {
+        var total = 0L
+        part.outputStream().use { out ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > VIDEO_MAX_BYTES) return null
+                out.write(buffer, 0, read)
+            }
+        }
+        return target.takeIf { total > 0L && part.renameTo(it) }
+    } finally { part.delete() }
 }
 
 private suspend fun saveVideoToGallery(context: Context, file: File, title: String, mimeType: String?): Boolean = withContext(Dispatchers.IO) {

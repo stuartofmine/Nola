@@ -9,4 +9,5 @@
     <cache-path name="diagnostic_exports" path="diagnostic-exports/" />
     <cache-path name="software_updates" path="software-updates/" />
     <cache-path name="shared_images" path="shared-images/" />
+    <cache-path name="shared_videos" path="shared-videos/" />
 </paths>

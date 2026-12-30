@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nola.R
+import com.nola.data.local.MediaModelChoices
 import com.nola.data.local.SubagentRoutingConfig
 import com.nola.ui.components.NolaCard
 import com.nola.ui.components.NolaDisclosureBar
@@ -226,7 +227,7 @@ internal fun SubagentRoutingSection(
                     label = stringResource(R.string.models_subagent_routing_image_label),
                     hint = stringResource(R.string.models_subagent_routing_image_hint),
                     selectedValue = normalized.defaultImageModel,
-                    options = options,
+                    media = normalized.mediaModels["image"],
                     enabled = !saving,
                     testTag = MODEL_SUBAGENT_ROUTING_IMAGE_TEST_TAG,
                     onSelect = onSelectDefaultImageModel,
@@ -235,7 +236,7 @@ internal fun SubagentRoutingSection(
                     label = stringResource(R.string.models_subagent_routing_video_label),
                     hint = stringResource(R.string.models_subagent_routing_video_hint),
                     selectedValue = normalized.defaultVideoModel,
-                    options = options,
+                    media = normalized.mediaModels["video"],
                     enabled = !saving,
                     testTag = MODEL_SUBAGENT_ROUTING_VIDEO_TEST_TAG,
                     onSelect = onSelectDefaultVideoModel,
@@ -250,133 +251,42 @@ private fun SubagentRoutingSlotSelector(
     label: String,
     hint: String,
     selectedValue: String?,
-    options: List<SubagentRoutingModelOption>,
+    options: List<SubagentRoutingModelOption> = emptyList(),
+    media: MediaModelChoices? = null,
     enabled: Boolean,
     testTag: String,
     onSelect: (String?) -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val autoLabel = stringResource(R.string.models_subagent_routing_auto_option)
-    val unknownSavedValue = remember(selectedValue, options) {
-        selectedValue?.takeIf { saved -> options.none { it.value == saved } }
-    }
-    val preservedCustomLabel = unknownSavedValue?.let {
-        stringResource(R.string.models_subagent_routing_custom, it)
-    }
-    val preservedCustomOption = remember(unknownSavedValue, preservedCustomLabel) {
-        if (unknownSavedValue != null && preservedCustomLabel != null) {
-            SubagentRoutingModelOption(value = unknownSavedValue, label = preservedCustomLabel)
-        } else {
-            null
-        }
-    }
-    val displayValue = when {
-        selectedValue == null -> autoLabel
-        else -> options.firstOrNull { it.value == selectedValue }?.label
-            ?: preservedCustomLabel
-            ?: selectedValue
-    }
+    val selected = selectedValue.orEmpty()
+    val automatic = media?.options?.firstOrNull { it.first.isEmpty() }?.second ?: stringResource(R.string.models_subagent_routing_auto_option)
+    val models = media?.options?.filter { it.first.isNotEmpty() } ?: options.map { it.value to it.label }
+    // A saved model that is not listed stays visible.
+    val saved = listOf(selected).filter { it.isNotEmpty() && models.none { model -> model.first == it } }
+        .map { it to stringResource(R.string.models_subagent_routing_custom, it) }
+    val choices = listOf("" to automatic) + saved + models
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = hint,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Box(modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+        Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        Box(Modifier.fillMaxWidth()) {
             NolaDropdownBar(
-                value = displayValue,
+                value = choices.first { it.first == selected }.second,
                 expanded = menuExpanded,
                 onClick = { menuExpanded = true },
                 enabled = enabled,
                 modifier = Modifier.fillMaxWidth().testTag(testTag),
             )
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-            ) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = autoLabel,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    trailingIcon = if (selectedValue == null) {
-                        {
-                            Icon(
-                                imageVector = NolaIcons.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        onSelect(null)
-                    },
-                )
-                if (preservedCustomOption != null) {
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                choices.forEach { (value, title) ->
                     DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = preservedCustomOption.label,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingIcon = {
-                            Icon(
-                                imageVector = NolaIcons.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
+                        text = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        trailingIcon = if (value != selected) null else ({
+                            Icon(NolaIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }),
                         onClick = {
                             menuExpanded = false
-                            onSelect(preservedCustomOption.value)
-                        },
-                    )
-                }
-                options.forEach { option ->
-                    val isSelected = selectedValue == option.value
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = option.label,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        trailingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    imageVector = NolaIcons.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onSelect(option.value)
+                            onSelect(value.ifEmpty { null })
                         },
                     )
                 }

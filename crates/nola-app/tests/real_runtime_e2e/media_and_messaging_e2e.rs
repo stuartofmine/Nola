@@ -280,7 +280,8 @@ fn real_e2e_videos_of_every_provider_are_made_and_saved() {
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("spawn nola web");
     let _guard = ChildGuard(child);
     wait_for_health(&base_url, Duration::from_secs(20));
-    let offered = || reqwest::blocking::Client::new().get(format!("{base_url}/api/models/config")).header("Accept-Language", "zh-CN").send().unwrap().json::<Value>().unwrap()["llm"]["media_models"].clone();
+    let settings = || reqwest::blocking::Client::new().get(format!("{base_url}/api/models/config")).header("Accept-Language", "zh-CN").send().unwrap().json::<Value>().unwrap()["llm"].clone();
+    let offered = || settings()["media_models"].clone();
     let values = |offer: &Value| offer["options"].as_array().unwrap().iter().map(|option| option["value"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let offer = offered();
     assert_eq!(values(&offer["image"]), ["", "gateway:gpt-image-2", "ali:wan2.7-t2i", "google:imagen-4.0-generate-001"]);
@@ -290,6 +291,14 @@ fn real_e2e_videos_of_every_provider_are_made_and_saved() {
     save(Some("gone:some-model"));
     let offer = offered();
     assert_eq!((&offer["video"]["selected"], offer["video"]["options"].as_array().unwrap().last().unwrap()), (&json!("gone:some-model"), &json!({ "value": "gone:some-model", "label": "gone:some-model（不可用）" })));
+    assert_eq!(settings()["missing_routing_slots"], json!(["default_video_model"]));
+
+    // The apps ask the same question by command, and store a choice as a setting.
+    let suite = nola_modules::ModulesSuite::new((*store).clone(), ws, None);
+    let command = |name: &str, args: Value| nola_app::daemon::dispatch_command(&store, &suite, name, &args).unwrap();
+    command("put_product_setting", json!({ "key": "chat.default_video_model", "value_json": json!({ "default_video_model": "google:gemini-omni-1.2-flash" }).to_string(), "updated_at_ms": 1 }));
+    let answer = command("media_model_choices", json!({ "locale": "zh-CN" }));
+    assert_eq!((&answer, &answer["video"]["selected"]), (&offered(), &json!("google:gemini-omni-1.2-flash")));
 }
 
 #[test]

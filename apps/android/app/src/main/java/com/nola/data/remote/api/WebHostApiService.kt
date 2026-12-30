@@ -818,7 +818,7 @@ class WebHostApiService @Inject constructor(
     }
 
     private fun routingFromResponse(response: JsonObject): SubagentRoutingConfig =
-        SubagentRoutingConfig.fromJsonObject(checkNotNull(response["llm"] as? JsonObject))
+        checkNotNull(response["llm"] as? JsonObject).let { SubagentRoutingConfig.fromJsonObject(it).withMediaModels(it["media_models"] as? JsonObject) }
 
     suspend fun getSubagentRoutingConfig(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): SubagentRoutingConfig =
         routingFromResponse(getV2Json(

@@ -30,14 +30,7 @@ sealed interface FoldablePosture {
 
     data class Book(
         val hingeLeftDp: Dp,
-        val hingeRightDp: Dp,
         val hingeWidthDp: Dp,
-    ) : FoldablePosture
-
-    data class Tabletop(
-        val hingeTopDp: Dp,
-        val hingeBottomDp: Dp,
-        val hingeHeightDp: Dp,
     ) : FoldablePosture
 }
 
@@ -48,11 +41,9 @@ data class FoldableWindowState(
     val widthDp: Dp = 412.dp,
     val heightDp: Dp = 915.dp,
 ) {
+    /** A phone held sideways is wide too, but too low for two panes. */
     val isDualPane: Boolean
-        get() = posture is FoldablePosture.Book || widthDp >= 720.dp
-
-    val isTabletop: Boolean
-        get() = posture is FoldablePosture.Tabletop
+        get() = posture is FoldablePosture.Book || widthDp >= 720.dp && heightDp >= 480.dp
 
     val isNarrowCover: Boolean
         get() = widthDp < 360.dp
@@ -68,11 +59,6 @@ data class FoldableWindowState(
     fun hingeSpacerWidthDp(): Dp = when (val p = posture) {
         is FoldablePosture.Book -> p.hingeWidthDp.coerceAtLeast(1.dp)
         else -> 1.dp
-    }
-
-    fun hingeSpacerHeightDp(): Dp = when (val p = posture) {
-        is FoldablePosture.Tabletop -> p.hingeHeightDp.coerceAtLeast(1.dp)
-        else -> 0.dp
     }
 }
 
@@ -109,15 +95,8 @@ fun rememberFoldableWindowState(activity: Activity?): FoldableWindowState {
             when {
                 isSeparating && feature.orientation == FoldingFeature.Orientation.VERTICAL -> {
                     val left = with(density) { bounds.left.toDp() }
-                    val right = with(density) { bounds.right.toDp() }
                     val width = with(density) { bounds.width().toDp() }
-                    FoldablePosture.Book(hingeLeftDp = left, hingeRightDp = right, hingeWidthDp = width)
-                }
-                isSeparating && feature.orientation == FoldingFeature.Orientation.HORIZONTAL -> {
-                    val top = with(density) { bounds.top.toDp() }
-                    val bottom = with(density) { bounds.bottom.toDp() }
-                    val height = with(density) { bounds.height().toDp() }
-                    FoldablePosture.Tabletop(hingeTopDp = top, hingeBottomDp = bottom, hingeHeightDp = height)
+                    FoldablePosture.Book(hingeLeftDp = left, hingeWidthDp = width)
                 }
                 else -> FoldablePosture.Flat
             }

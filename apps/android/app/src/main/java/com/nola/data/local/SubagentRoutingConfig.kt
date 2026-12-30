@@ -2,6 +2,7 @@
 package com.nola.data.local
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,12 +13,16 @@ const val PRODUCT_SETTING_SUBAGENT_ROUTING = "chat.subagent_routing"
 const val PRODUCT_SETTING_DEFAULT_IMAGE_MODEL = "chat.default_image_model"
 const val PRODUCT_SETTING_DEFAULT_VIDEO_MODEL = "chat.default_video_model"
 
+/** The models that can make pictures, or videos. Core decides which. The first option stands for no choice. */
+data class MediaModelChoices(val selected: String, val options: List<Pair<String, String>>)
+
 data class SubagentRoutingConfig(
     val defaultSubagentModel: String? = null,
     val fastModel: String? = null,
     val strongModel: String? = null,
     val defaultImageModel: String? = null,
     val defaultVideoModel: String? = null,
+    val mediaModels: Map<String, MediaModelChoices> = emptyMap(),
 ) {
     val hasAnyConfigured: Boolean
         get() = !defaultSubagentModel.isNullOrBlank() ||
@@ -36,7 +41,23 @@ data class SubagentRoutingConfig(
         strongModel = strongModel?.trim()?.takeIf { it.isNotEmpty() },
         defaultImageModel = defaultImageModel?.trim()?.takeIf { it.isNotEmpty() },
         defaultVideoModel = defaultVideoModel?.trim()?.takeIf { it.isNotEmpty() },
+        mediaModels = mediaModels,
     )
+
+    /** Core names the saved models the way it lists them. */
+    fun withMediaModels(answer: JsonObject?): SubagentRoutingConfig {
+        fun text(value: Any?) = (value as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val choices = answer.orEmpty().mapNotNull { (kind, value) ->
+            val offer = value as? JsonObject ?: return@mapNotNull null
+            kind to MediaModelChoices(text(offer["selected"]), (offer["options"] as? JsonArray).orEmpty()
+                .mapNotNull { option -> (option as? JsonObject)?.let { text(it["value"]) to text(it["label"]) } })
+        }.toMap()
+        return copy(
+            defaultImageModel = choices["image"]?.selected ?: defaultImageModel,
+            defaultVideoModel = choices["video"]?.selected ?: defaultVideoModel,
+            mediaModels = choices,
+        ).normalized()
+    }
 
     fun toJsonObject(): JsonObject {
         val clean = normalized()
@@ -96,18 +117,6 @@ data class SubagentRoutingConfig(
             if (valueJson.isNullOrBlank()) return SubagentRoutingConfig()
             val element = runCatching { Json.parseToJsonElement(valueJson) }.getOrNull() ?: return SubagentRoutingConfig()
             return fromJsonObject(element as? JsonObject)
-        }
-
-        fun parseSingleSlotValue(valueJson: String?, vararg fieldKeys: String): String? {
-            if (valueJson.isNullOrBlank()) return null
-            val element = runCatching { Json.parseToJsonElement(valueJson) }.getOrNull() ?: return null
-            if (element is JsonPrimitive && element.isString) {
-                return element.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            }
-            val obj = element as? JsonObject ?: return null
-            return fieldKeys.firstNotNullOfOrNull { key ->
-                (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            }
         }
 
         fun singleSlotJson(fieldKey: String, value: String?): String = buildJsonObject {

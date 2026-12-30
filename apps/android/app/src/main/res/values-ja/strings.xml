@@ -1584,7 +1584,7 @@
     <string name="models_execution_image_generation">画像生成</string>
     <string name="models_execution_video_generation">動画生成</string>
     <string name="models_subagent_routing_image_label">既定の画像生成モデル</string>
-    <string name="models_subagent_routing_image_hint">generate_image で使用されます（例: gpt-image-1、imagen-3、gemini-2.5-flash-image）。</string>
+    <string name="models_subagent_routing_image_hint">会話で画像を頼んだときに使います。「自動」では、画像を作れる接続済みモデルのうち最初のものを使います。</string>
     <string name="models_subagent_routing_video_label">既定の動画生成モデル</string>
-    <string name="models_subagent_routing_video_hint">generate_video で使用されます（例: sora-2、veo-3、seedance、wan2.1）。</string>
+    <string name="models_subagent_routing_video_hint">会話で動画を頼んだときに使います。「自動」では、動画を作れる接続済みモデルのうち最初のものを使います。</string>
 </resources>

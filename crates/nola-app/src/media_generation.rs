@@ -95,6 +95,12 @@ fn route_for(store: &Store, config: &AppliedConfig, kind: MediaKind, asked: Opti
         else { format!("The {word} model '{name}' is not connected. Connected: {}.", others.join(", ")) })
 }
 
+/// The settings that name a model which is gone.
+pub(crate) fn missing_choices(store: &Store, config: &AppliedConfig) -> Vec<&'static str> {
+    [(MediaKind::Image, "default_image_model"), (MediaKind::Video, "default_video_model")].into_iter()
+        .filter(|(kind, _)| kind.choice(config).is_some() && route_for(store, config, *kind, None).is_err()).map(|(_, slot)| slot).collect()
+}
+
 /// What the settings offer for pictures and for videos. The first option stands for no choice.
 pub(crate) fn choices(store: &Store, config: &AppliedConfig, locale: TuiLocale) -> Value {
     let names: std::collections::HashMap<String, String> = store.list_module_records::<Value>("model_connection").unwrap_or_default().iter()

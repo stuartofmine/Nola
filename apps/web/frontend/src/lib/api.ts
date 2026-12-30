@@ -496,6 +496,8 @@ export interface LlmModelConfig {
     defaultVideoModel?: string | null;
     /** Slots whose saved model is gone, decided by Core. */
     missing_routing_slots?: string[];
+    /** The models that can make pictures and videos, decided by Core. The first option stands for no choice. */
+    media_models?: Partial<Record<'image' | 'video', { selected: string; options: { value: string; label: string }[] }>>;
     default_subagent_model?: string | null;
     defaultSubagentModel?: string | null;
     fast_model?: string | null;
