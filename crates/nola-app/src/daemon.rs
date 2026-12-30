@@ -2952,7 +2952,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 })),
             }
         },
-        "changes_since" => crate::change_feed::command(store, args),
+        "changes_since" => crate::change_feed::command(store, suite, args),
         "conversation_preview" => {
             let id = resolve_canonical_session_id(store, args.str_any(&["conversation_id"]).unwrap_or(""));
             Ok(json!({"preview": crate::web_api::conversation_preview_text(store, &id)}))

@@ -83,6 +83,7 @@
     let hooksFileInput = $state<HTMLInputElement | null>(null);
 
     let hooksReady = $state(false);
+    let hooksUnreadable = $state(false);
     let hooksLoading = $state(false);
     let hookSettingsChanged = false;
     let hookListChanged = false;
@@ -92,12 +93,13 @@
         hooksLoading = true;
         hooksError = '';
         try {
-            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks');
+            const res = await api<{ user_hooks?: CommandHookItem[]; user_hooks_unreadable?: boolean }>('/api/settings/hooks');
             if (disposed) return;
             if (!Array.isArray(res?.user_hooks)) throw new Error('invalid_settings_response');
             userHooks = res.user_hooks;
             cachedUserHooks = userHooks;
-            hooksReady = true;
+            hooksUnreadable = res.user_hooks_unreadable === true;
+            hooksReady = !hooksUnreadable;
         } catch {
             if (!disposed) hooksError = t($locale, 'settings.readFailed');
         } finally {
@@ -128,11 +130,11 @@
     async function addCustomHook() {
         const cmd = newHookCommand.trim();
         if (!cmd || hooksBusy || !hooksReady) return;
-        await mutateUserHooks({ action: 'save', hooks: [...userHooks, { event: newHookEvent, matcher: newHookMatcher.trim() || '*', command: cmd, timeout_ms: 10000, fail_closed: newHookFailClosed }] });
+        await mutateUserHooks({ action: 'add', hook: { event: newHookEvent, matcher: newHookMatcher.trim() || '*', command: cmd, timeout_ms: 10000, fail_closed: newHookFailClosed } });
         if (!hooksError) { newHookCommand = ''; newHookMatcher = '*'; newHookFailClosed = false; }
     }
 
-    const removeUserHook = (index: number) => mutateUserHooks({ action: 'save', hooks: userHooks.filter((_, i) => i !== index) });
+    const removeUserHook = (hook: CommandHookItem) => mutateUserHooks({ action: 'remove', hook });
 
     async function importHooksFile(event: Event) {
         const input = event.currentTarget as HTMLInputElement;
@@ -246,7 +248,8 @@
         }
         if (!hookListChanged && typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
     }
-    onCoreChange(['settings'], loadAgentSettings, () => hooksBusy || externalAgentMcpBridgeBusy);
+    onCoreChange(['settings'], () => Promise.all([loadAgentSettings(), hooksReady || hooksUnreadable ? loadUserHooks() : undefined]),
+        () => hooksBusy || hooksLoading || externalAgentMcpBridgeBusy);
     let confirmation: ConfirmationDialog;
     let disposed = false;
     let appVersion = $state(cachedAppVersion);
@@ -547,10 +550,12 @@
                                     <code class="hook-matcher">{hook.matcher}</code>
                                     <code class="hook-cmd">{hook.command}</code>
                                 </div>
-                                <button type="button" class="danger-link" disabled={!hooksReady || hooksBusy} onclick={() => void removeUserHook(idx)}>{t($locale, 'settings.hooks.delete')}</button>
+                                <button type="button" class="danger-link" disabled={!hooksReady || hooksBusy} onclick={() => void removeUserHook(hook)}>{t($locale, 'settings.hooks.delete')}</button>
                             </li>
                         {/each}
                     </ul>
+                {:else if hooksUnreadable}
+                    <p role="alert" class="error">{t($locale, 'settings.hooks.unreadable')}</p>
                 {:else}
                     <p class="muted">{t($locale, 'settings.hooks.empty')}</p>
                 {/if}

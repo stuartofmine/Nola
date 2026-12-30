@@ -135,10 +135,15 @@ pub fn read_hooks_from_file(path: &Path) -> Vec<CommandHookConfig> {
     read_hooks_file(path)
 }
 
-pub fn read_user_hooks(user_home: Option<&Path>) -> Vec<CommandHookConfig> {
-    user_home
-        .map(|home| read_hooks_file(&home.join(".nola/hooks.json")))
-        .unwrap_or_default()
+/// The list to change and write back. A file that cannot be read is not an empty one.
+pub fn user_hooks_for_edit(user_home: &Path) -> Result<Vec<CommandHookConfig>, String> {
+    let path = user_home.join(".nola/hooks.json");
+    match fs::read_to_string(&path) {
+        Ok(raw) if raw.trim().is_empty() => Ok(Vec::new()),
+        Ok(raw) => parse_hooks_json(&raw).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 pub fn parse_hooks_json(raw: &str) -> Result<Vec<CommandHookConfig>, String> {

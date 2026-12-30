@@ -376,7 +376,7 @@
                         })} />
                     <span>{t($locale, 'securityPolicy.memoryDefault')}</span>
                 </label>
-                {#if !policy.memory_host_allowed}<p role="status">{t($locale, 'settings.memory.denied')}</p>{/if}
+                <p role="status">{t($locale, policy.memory_host_allowed ? 'securityPolicy.memoryHint' : 'settings.memory.denied')}</p>
             </section>
 
             <section class="card preferences-card policy-section" aria-labelledby="sec-ds-disclosure-title">

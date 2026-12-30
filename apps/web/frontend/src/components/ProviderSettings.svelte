@@ -8,6 +8,7 @@
     const api = workspacePageApi(unscopedApi);
     import { onMount } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
+    import { onCoreChange } from '../lib/changes';
     import { locale, t } from '../lib/i18n';
     import { providerSummary } from '../lib/providerSummary';
     import RefreshButton from './RefreshButton.svelte';
@@ -27,6 +28,7 @@
         } catch { if (!disposed) failed = true; }
         finally { if (!disposed) loading = false; }
     }
+    onCoreChange(['models'], refresh, () => loading);
     onMount(() => { void refresh(); return () => { disposed = true; controller.abort(); }; });
 </script>
 <section class="card preferences-card" aria-busy={loading}>

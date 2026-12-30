@@ -780,7 +780,7 @@ struct MacSettingsView: View {
     @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
     @State private var externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
     @State private var userHooks: [MacCommandHook] = MacHooksStore.loadUserHooks()
-    @State private var pendingDeleteHookIndex: Int?
+    @State private var pendingDeleteHook: MacCommandHook?
     @State private var newHookEvent = "PreToolUse"
     @State private var newHookMatcher = "*"
     @State private var newHookCommand = ""
@@ -1496,6 +1496,7 @@ struct MacSettingsView: View {
         hooksEnabled = MacAssistantPreferences.hooksEnabled
         pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
         externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
+        userHooks = MacHooksStore.loadUserHooks()
         // Text being typed is saved a moment later, so it stays.
         if userPreferencesSaveTask == nil { userPreferences = MacAssistantPreferences.userPreferences }
         Task { await MacConversationPreferences.shared.refresh(includeCompaction: true) }
@@ -2801,9 +2802,8 @@ struct MacSettingsView: View {
                 if userHooks.isEmpty {
                     Text(macL9(["暂无自定义 Hook，可在下方添加或导入 JSON。", "尚無自訂 Hook，可在下方新增或匯入 JSON。", "No custom hooks yet. Add one below or import JSON.", "カスタム Hook はまだありません。下から追加または JSON をインポートしてください。", "사용자 지정 Hook이 없습니다. 아래에서 추가하거나 JSON을 가져오세요.", "Noch keine eigenen Hooks. Unten hinzufügen oder JSON importieren.", "Aún no hay hooks personalizados. Añade uno o importa JSON.", "Aucun hook personnalisé. Ajoutez-en un ou importez un JSON.", "Пользовательских хуков пока нет. Добавьте ниже или импортируйте JSON."])).font(.callout).foregroundStyle(.secondary)
                 } else {
-                    let hookRows = userHooks.enumerated().map { (id: "\($0.offset):\($0.element.event):\($0.element.matcher):\($0.element.command)", idx: $0.offset, hook: $0.element) }
+                    let hookRows = userHooks.enumerated().map { (id: "\($0.offset):\($0.element.event):\($0.element.matcher):\($0.element.command)", hook: $0.element) }
                     ForEach(hookRows, id: \.id) { row in
-                        let idx = row.idx
                         let hook = row.hook
                         HStack(spacing: 10) {
                             Text(verbatim: hook.event).font(.caption2.weight(.semibold)).padding(.horizontal, 7).padding(.vertical, 2.5).background(Color.accentColor.opacity(0.12), in: Capsule())
@@ -2811,7 +2811,7 @@ struct MacSettingsView: View {
                             Text(verbatim: hook.command).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 8)
                             Button(role: .destructive) {
-                                pendingDeleteHookIndex = idx
+                                pendingDeleteHook = hook
                             } label: { Image(systemName: "trash").font(.callout) }
                                 .buttonStyle(.plain)
                                 .foregroundStyle(.secondary)
@@ -2822,22 +2822,25 @@ struct MacSettingsView: View {
                     .confirmationDialog(
                         macL9(["删除该 Hook？", "刪除此 Hook？", "Delete this hook?", "この Hook を削除しますか？", "이 Hook을 삭제할까요?", "Diesen Hook löschen?", "¿Eliminar este hook?", "Supprimer ce hook ?", "Удалить этот хук?"]),
                         isPresented: Binding(
-                            get: { pendingDeleteHookIndex != nil },
-                            set: { if !$0 { pendingDeleteHookIndex = nil } }
+                            get: { pendingDeleteHook != nil },
+                            set: { if !$0 { pendingDeleteHook = nil } }
                         ),
                         titleVisibility: .visible
                     ) {
                         Button(String(localized: "Delete"), role: .destructive) {
-                            if let idx = pendingDeleteHookIndex, userHooks.indices.contains(idx) {
-                                var next = userHooks; next.remove(at: idx)
-                                do { try MacHooksStore.saveUserHooks(next); userHooks = next } catch { settingsError = error.localizedDescription }
+                            if let removed = pendingDeleteHook {
+                                do {
+                                    userHooks = try MacHooksStore.editUserHooks { list in
+                                        if let index = list.firstIndex(of: removed) { list.remove(at: index) }
+                                    }
+                                } catch { settingsError = error.localizedDescription }
                             }
-                            pendingDeleteHookIndex = nil
+                            pendingDeleteHook = nil
                         }
-                        Button(String(localized: "Cancel"), role: .cancel) { pendingDeleteHookIndex = nil }
+                        Button(String(localized: "Cancel"), role: .cancel) { pendingDeleteHook = nil }
                     } message: {
-                        if let idx = pendingDeleteHookIndex, userHooks.indices.contains(idx) {
-                            Text(verbatim: "\(userHooks[idx].event) · \(userHooks[idx].command)")
+                        if let hook = pendingDeleteHook {
+                            Text(verbatim: "\(hook.event) · \(hook.command)")
                         }
                     }
                 }
@@ -2877,8 +2880,8 @@ struct MacSettingsView: View {
                     Spacer()
                     Button(macL9(["添加自定义 Hook", "新增自訂 Hook", "Add Custom Hook", "カスタム Hook を追加", "사용자 지정 Hook 추가", "Benutzerdefinierten Hook hinzufügen", "Añadir hook personalizado", "Ajouter un hook personnalisé", "Добавить пользовательский хук"])) {
                         let cmd = newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines); guard !cmd.isEmpty else { return }
-                        var next = userHooks; next.append(MacCommandHook(event: newHookEvent, matcher: newHookMatcher, command: cmd, failClosed: newHookFailClosed))
-                        do { try MacHooksStore.saveUserHooks(next); userHooks = next; newHookCommand = ""; newHookMatcher = "*"; newHookFailClosed = false }
+                        let added = MacCommandHook(event: newHookEvent, matcher: newHookMatcher, command: cmd, failClosed: newHookFailClosed)
+                        do { userHooks = try MacHooksStore.editUserHooks { if !$0.contains(added) { $0.append(added) } }; newHookCommand = ""; newHookMatcher = "*"; newHookFailClosed = false }
                         catch { settingsError = error.localizedDescription }
                     }.buttonStyle(.nolaProminent).disabled(newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.padding(.top, 4)

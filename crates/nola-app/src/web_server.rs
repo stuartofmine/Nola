@@ -1351,7 +1351,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/changes") => {
             let cursor = parse_query_str(query, "cursor").map(|raw| percent_decode_path(&raw));
             let wait_ms = parse_query_i64(query, "wait_ms").unwrap_or(0).clamp(0, crate::change_feed::MAX_HTTP_WAIT_MS as i64) as u64;
-            match crate::change_feed::wait(&store, &conversation_runtime, cursor.as_deref(), wait_ms, reader_locale(&req)) {
+            match crate::change_feed::wait(&store, &suite, &conversation_runtime, cursor.as_deref(), wait_ms, reader_locale(&req)) {
                 Ok(answer) => reply(req, 200, &json!(answer)),
                 Err(error) => reply(req, 500, &json!({"error": "change_feed_unavailable", "message": error.to_string()})),
             }
@@ -3726,23 +3726,40 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/settings/assistant") => core_command(req, "assistant_defaults", json!({})),
         (Method::Patch, "/api/settings/assistant") => core_err_msg(req, "assistant_defaults_set", body),
         (Method::Get, "/api/settings/hooks") => {
-            let user_hooks = nola_engine::hooks::read_user_hooks(suite.user_home.as_deref());
+            let (user_hooks, unreadable) = match suite.user_home.as_deref().map(nola_engine::hooks::user_hooks_for_edit) {
+                Some(Err(_)) => (Vec::new(), true),
+                hooks => (hooks.and_then(Result::ok).unwrap_or_default(), false),
+            };
             let ws_root = crate::web_api::host_effective_default_workspace(&store, &suite);
             let workspace_hooks = nola_engine::hooks::read_hooks_from_file(&ws_root.join(".nola/hooks.json"));
             let plugin_hooks: Vec<Value> = nola_modules::local_models_plugins::enabled_plugin_hook_files(&store, &ws_root)
                 .iter().map(|path| json!({"plugin_id": path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("plugin"), "hooks": nola_engine::hooks::read_hooks_from_file(path)})).collect();
             let hooks_path = suite.user_home.as_ref().map(|h| h.join(".nola/hooks.json").display().to_string()).unwrap_or_default();
-            reply(req, 200, &json!({"ok": true, "hooks_path": hooks_path, "user_hooks": user_hooks, "workspace_hooks": workspace_hooks, "plugin_hooks": plugin_hooks}));
+            reply(req, 200, &json!({"ok": true, "hooks_path": hooks_path, "user_hooks": user_hooks, "user_hooks_unreadable": unreadable, "workspace_hooks": workspace_hooks, "plugin_hooks": plugin_hooks}));
         }
         (Method::Post, "/api/settings/hooks") => {
             let Some(user_home) = suite.user_home.as_deref() else { return reply(req, 400, &json!({"ok": false, "error": "user_home unavailable"})); };
             let parse_arr = |arr: &Value| serde_json::from_value::<Vec<nola_types::CommandHookConfig>>(arr.clone())
                 .map_err(|e| format!("Invalid hook entry: {e}")).and_then(nola_engine::hooks::normalize_and_validate_hooks);
-            let parsed = if body.str_or(&["action"], "save") == "import" {
+            // One edit at a time, each on the file as it is now.
+            static EDIT: Mutex<()> = Mutex::new(());
+            let _edit = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+            let action = body.str_or(&["action"], "save");
+            let parsed = if matches!(action, "add" | "remove") {
+                body.get("hook").ok_or_else(|| "missing hook".to_string()).and_then(|hook| parse_arr(&json!([hook]))).and_then(|named| {
+                    let mut list = nola_engine::hooks::user_hooks_for_edit(user_home)?;
+                    match list.iter().position(|hook| *hook == named[0]) {
+                        Some(at) if action == "remove" => { list.remove(at); }
+                        None if action == "add" => list.extend(named),
+                        _ => {}
+                    }
+                    Ok(list)
+                })
+            } else if action == "import" {
                 let imported = if let Some(raw) = body.get("raw").and_then(Value::as_str) { nola_engine::hooks::parse_hooks_json(raw) }
                     else if let Some(arr) = body.get("hooks") { parse_arr(arr) } else { Err("missing raw or hooks".into()) };
                 imported.and_then(|list| if body.bool_any(&["replace"]).unwrap_or(false) { Ok(list) } else {
-                    let mut merged = nola_engine::hooks::read_user_hooks(Some(user_home));
+                    let mut merged = nola_engine::hooks::user_hooks_for_edit(user_home)?;
                     for h in list {
                         if !merged.iter().any(|e| e.event == h.event && e.matcher == h.matcher && e.command == h.command) { merged.push(h); }
                     }

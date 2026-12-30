@@ -47,9 +47,12 @@ impl ChangeTopic {
         use ChangeTopic::*;
         if let Some(kind) = source.strip_prefix("record:") {
             return match kind {
-                "model" | "model_connection" | "model_account" | "local_model" => &[Models],
+                // The privacy policy lists every connection and source with what it may read.
+                "model_connection" => &[Models, Permissions],
+                "model" | "model_account" | "local_model" => &[Models],
                 "memory_meta" | "memory_strategy" => &[Memory],
-                "data_source" | "data_source_usage" => &[DataSources],
+                "data_source" => &[DataSources, Permissions],
+                "data_source_usage" => &[DataSources],
                 "automation" | "automation_run" | "automation_result" | "automation_stats" => &[Automations, Activity],
                 "bot" | "expert_peer" | "expert_template" | "agent_room" | "room_participant_state" => &[Agents],
                 "plugin" | "plugin_bundle" | "installed_plugin_tools" | "custom_tools" | "toolsets"
@@ -88,7 +91,8 @@ impl ChangeTopic {
             | "session_queue" | "ui_queue" => &[ConversationState],
             "model_conn_selections" => &[Models, ConversationState],
             "current_run" | "live_turn" | "run_terminal" | "open_waits" | "pending_permissions" | "worktree_fanout" => &[Activity],
-            "nola_v2_applied_config" | "external_agent_profiles_v1" | "external_provider_env_policies"
+            "nola_v2_applied_config" => &[Models, Permissions],
+            "external_agent_profiles_v1" | "external_provider_env_policies"
             | "web_model_profiles" | "siwc_account" | "siwc_connection" | "model_disabled_connections"
             | "model_disabled_models" | "model_gateway_access" | "model_catalog_refreshed" | "endpoint_cred_rev"
             | "local_model_download" | "local_model_downloads_v2" | "local_model_download_meta" | "model_runtime" => &[Models],

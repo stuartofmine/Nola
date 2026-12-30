@@ -171,6 +171,13 @@ fn real_settings_from_elsewhere_announce_themselves_e2e() {
     expect("devices", &|| {
         app.web(Method::POST, "/api/relay/config", json!({"relays": ["wss://relay.example.com/ws"]}));
     });
+    // The privacy page names every connection and source.
+    expect("permissions", &|| { app.models([32_000, 64_000]); });
+    expect("permissions", &|| {
+        let folder = app.suite.workspace_root.join("notes");
+        std::fs::create_dir(&folder).unwrap();
+        app.web(Method::POST, "/api/data-sources", json!({"name": "Notes", "kind": "localFolder", "location": folder, "accessPolicy": "defaultEnabled"}));
+    });
     expect("permissions", &|| {
         nola_app::security_policy::patch_security_policy(&app.store, &json!({"domain_policies": {"network": "deny"}})).unwrap();
     });
@@ -195,6 +202,43 @@ fn real_files_and_skills_announce_themselves_e2e() {
         "id": "team-style", "display_name": "Team style", "enabled": true, "content": "Be brief.",
     }))).unwrap();
     assert_eq!(app.topics(&before), r#"["capabilities"]"#);
+
+    // An editor or an agent can also write these files itself.
+    for (path, text, topic) in [
+        (".nola/skills/by-hand/SKILL.md", "---\nname: by-hand\ndescription: One\n---\nx", "capabilities"),
+        (".nola/skills/by-hand/SKILL.md", "---\nname: by-hand\ndescription: Another\n---\nx", "capabilities"),
+        (".nola/hooks.json", r#"[{"event":"Stop","command":"true"}]"#, "settings"),
+    ] {
+        let (before, file) = (app.cursor(), app.suite.user_home.as_ref().unwrap().join(path));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.topics(&before) != format!("[\"{topic}\"]") {
+            assert!(std::time::Instant::now() < end, "{path}: {}", app.topics(&before));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    let skills = app.web(Method::GET, "/api/skills", Value::Null).to_string();
+    assert!(skills.contains("Another"), "{skills}");
+
+    // A page names the hook it adds or removes, so it cannot undo one it has not seen yet.
+    let hook = |command: &str| json!({"event": "Stop", "command": command});
+    let edit = |action: &str, command: &str| {
+        let saved = app.web(Method::POST, "/api/settings/hooks", json!({"action": action, "hook": hook(command)}));
+        saved["user_hooks"].as_array().unwrap().iter().map(|hook| hook["command"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(edit("add", "echo two"), ["true", "echo two"]);
+    assert_eq!(edit("add", "echo two"), ["true", "echo two"]);
+    assert_eq!(edit("remove", "true"), ["echo two"]);
+    assert_eq!(edit("remove", "gone"), ["echo two"]);
+
+    // A slip of the pen in the file is not an empty list that may be written over.
+    let (file, typo) = (app.suite.user_home.as_ref().unwrap().join(".nola/hooks.json"), r#"[{"event":"Stop","command":"mine"},]"#);
+    std::fs::write(&file, typo).unwrap();
+    let refused = app.http.post(format!("{}/api/settings/hooks", app.base)).header("Origin", &app.base)
+        .json(&json!({"action": "add", "hook": hook("echo two")})).send().unwrap();
+    assert_eq!(refused.status(), 400);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), typo);
 }
 
 /// The agent's tool and a native client write automations in different shapes. Each
