@@ -1686,26 +1686,6 @@
 "chat.host.resume_existing_run" = "Bestehende Aufgabe fortsetzen";
 "chat.host.retry_observation" = "Erneut mit Aufgabe verbinden";
 "chat.host.observation_unavailable" = "Die bestehende Host-Aufgabe konnte nicht bestätigt werden (HTTP %d). Stellen Sie die Verbindung vor der nächsten Nachricht wieder her.";
-"chat.recovery.other_conversation" = "Eine andere Unterhaltung hat eine unbestätigte Wiederherstellungsentscheidung.";
-"chat.recovery.open_conversation" = "Diese Unterhaltung öffnen";
-"chat.recovery.title" = "Vorheriger Vorgang muss geprüft werden";
-"chat.recovery.risk" = "Der Vorgang könnte bereits wirksam sein. Ein erneuter Versuch kann Änderungen wiederholen. Sie können den Status ungeklärt lassen.";
-"chat.recovery.retry_operation" = "Wiederholung von Vorgang %ld prüfen";
-"chat.recovery.keep_blocked" = "Warten beenden und Ergebnis offenlassen";
-"chat.recovery.independent_work" = "Andere Arbeiten stehen noch aus. Diese Aufgabe kann noch nicht geschlossen werden.";
-"chat.recovery.pending" = "Ihre Entscheidung wurde gespeichert, aber das Ergebnis ist unbestätigt. Prüfen Sie den Originalbeleg, ohne erneut zu entscheiden.";
-"chat.recovery.check_receipt" = "Ursprüngliche Entscheidung prüfen";
-"chat.recovery.authorized" = "Die riskante Wiederholung wurde für die ursprüngliche Aufgabe genehmigt. Dies bestätigt nicht den Erfolg des Vorgangs.";
-"chat.recovery.blocked" = "Die Aufgabe wurde als blockiert geschlossen. Das Ergebnis des vorherigen Vorgangs bleibt unbekannt.";
-"chat.recovery.changed" = "Die Aufgabe wurde geändert. Prüfen Sie den aktuellen Status, bevor Sie erneut wählen.";
-"chat.recovery.checking" = "Aufgabe wird geprüft…";
-"chat.recovery.confirm_title" = "Wiederherstellungsentscheidung prüfen";
-"chat.recovery.confirm_retry" = "Risiko akzeptieren und wiederholen";
-"chat.recovery.confirm_risk" = "Der vorherige Vorgang könnte bereits erfolgreich sein. Ein erneuter Versuch kann Änderungen duplizieren und den ursprünglichen Vorgang nicht rückgängig machen.";
-"chat.recovery.confirm_block" = "Diese Aufgabe ohne Wiederholung als blockiert schließen. Die externe Ausführung kann weiterlaufen; der Vorgang wird weder rückgängig gemacht noch bestätigt.";
-"chat.recovery.check_status" = "Aufgabenstatus prüfen";
-"chat.recovery.action_failed" = "Die Entscheidung konnte nicht bestätigt werden. Prüfen Sie vor einem erneuten Versuch die ursprüngliche Aufgabe.";
-"chat.recovery.check_failed" = "Der vorherige Vorgang konnte nicht geprüft werden. Prüfen Sie erneut; es wurde nichts wiederholt.";
 "chat.host.cancel_submission" = "Ausstehende Übermittlung abbrechen";
 "chat.compaction.source_unavailable" = "Der Originalkontext ist in dieser Unterhaltung nicht mehr verfügbar.";
 "chat.compaction.source_load_failed" = "Der Originalkontext konnte nicht geladen werden.";
@@ -2052,7 +2032,6 @@
 "appearance.system" = "Systemeinstellung verwenden";
 "chat.message.checkOriginalRequest" = "Ursprüngliche Anfrage prüfen";
 "chat.permission_state.next_message" = "Gespeichert; gilt ab der nächsten Nachricht";
-"chat.run.unresolved.title" = "Vorherige Aufgabe noch aktiv";
 "chat.run.unresolved" = "Beende die vorherige Aufgabe, um deinen Entwurf in diesem Chat zu senden.";
 "experts.manageTemplates" = "Vorlagen verwalten";
 "information.activity.empty" = "Noch keine Ausführungen";
@@ -2118,12 +2097,6 @@
 "execution.scope.host" = "Du gibst hier Anweisungen. Nola führt die Aufgabe mit den Dateien und Werkzeugen des Computers aus.";
 "execution.scope.child" = "Unteraufgaben haben eigenen Kontext und bleiben innerhalb der delegierten Berechtigungen.";
 "execution.scope.noApprovalBridge" = "Keine Nola-Freigabebrücke; native Berechtigungen können bestätigungspflichtige Vorgänge ablehnen.";
-
-"chat.recovery.reason" = "Grund für diese Entscheidung";
-
-"task.recovery.source_host" = "Diese Aufgabe gehört zu einem Host. Prüfe die Wiederherstellung auf dem Quellhost; lokal wurde nichts ausgeführt.";
-
-"task.recovery.none" = "Für diese Aufgabe steht keine Wiederherstellungsentscheidung aus.";
 
 // Software update
 "softwareUpdate.title" = "Softwareupdate";

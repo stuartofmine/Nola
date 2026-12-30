@@ -1686,26 +1686,6 @@
 "chat.host.resume_existing_run" = "Reanudar tarea existente";
 "chat.host.retry_observation" = "Reconectar con la tarea";
 "chat.host.observation_unavailable" = "No se pudo confirmar la tarea existente del host (HTTP %d). Reconecte antes de enviar otro mensaje.";
-"chat.recovery.other_conversation" = "Otra conversación tiene una decisión de recuperación sin confirmar.";
-"chat.recovery.open_conversation" = "Abrir esa conversación";
-"chat.recovery.title" = "La operación anterior requiere revisión";
-"chat.recovery.risk" = "La operación puede haberse aplicado ya. Reintentar puede repetir los cambios. Puede dejarla sin resolver.";
-"chat.recovery.retry_operation" = "Revisar reintento de la operación %ld";
-"chat.recovery.keep_blocked" = "Finalizar espera y conservar resultado desconocido";
-"chat.recovery.independent_work" = "Hay otros trabajos pendientes. Esta tarea aún no se puede cerrar.";
-"chat.recovery.pending" = "Su decisión se guardó, pero su resultado no está confirmado. Consulte el comprobante original sin tomar otra decisión.";
-"chat.recovery.check_receipt" = "Consultar decisión original";
-"chat.recovery.authorized" = "Se autorizó el reintento con riesgo de la tarea original. Esto no confirma que la operación haya tenido éxito.";
-"chat.recovery.blocked" = "La tarea se cerró como bloqueada. El resultado de la operación anterior sigue siendo desconocido.";
-"chat.recovery.changed" = "La tarea cambió. Consulte su estado actual antes de volver a elegir.";
-"chat.recovery.checking" = "Comprobando tarea…";
-"chat.recovery.confirm_title" = "Revisar decisión de recuperación";
-"chat.recovery.confirm_retry" = "Aceptar el riesgo y reintentar";
-"chat.recovery.confirm_risk" = "La operación anterior puede haber tenido éxito. Reintentar puede duplicar cambios y no puede deshacer la operación original.";
-"chat.recovery.confirm_block" = "Cerrar esta tarea como bloqueada sin reintentar. La ejecución externa puede continuar; esto no deshace ni confirma la operación.";
-"chat.recovery.check_status" = "Consultar estado de la tarea";
-"chat.recovery.action_failed" = "No se pudo confirmar la decisión. Consulte la tarea original antes de reintentar.";
-"chat.recovery.check_failed" = "No se pudo comprobar la operación anterior. Vuelva a consultar; no se reintentó nada.";
 "chat.host.cancel_submission" = "Cancelar envío pendiente";
 "chat.compaction.source_unavailable" = "El contexto original ya no está disponible en esta conversación.";
 "chat.compaction.source_load_failed" = "No se pudo cargar el contexto original.";
@@ -2051,7 +2031,6 @@
 "appearance.system" = "Seguir al sistema";
 "chat.message.checkOriginalRequest" = "Revisar solicitud original";
 "chat.permission_state.next_message" = "Guardado; se aplica al próximo mensaje";
-"chat.run.unresolved.title" = "La tarea anterior sigue activa";
 "chat.run.unresolved" = "Detén la tarea anterior para enviar tu borrador en esta conversación.";
 "experts.manageTemplates" = "Gestionar plantillas";
 "information.activity.empty" = "Aún no hay ejecuciones";
@@ -2117,12 +2096,6 @@
 "execution.scope.host" = "Envía instrucciones desde aquí. Nola ejecuta la tarea en el ordenador con sus archivos y herramientas.";
 "execution.scope.child" = "Las subtareas tienen contexto propio y respetan los permisos delegados.";
 "execution.scope.noApprovalBridge" = "Sin puente de aprobación de Nola; los permisos nativos pueden denegar acciones que requieran confirmación.";
-
-"chat.recovery.reason" = "Motivo de esta decisión";
-
-"task.recovery.source_host" = "Esta tarea pertenece a un Host. Revisa la recuperación en el Host de origen; no se ejecutó ninguna operación local.";
-
-"task.recovery.none" = "No hay ninguna decisión de recuperación pendiente para esta tarea.";
 
 // Software update
 "softwareUpdate.title" = "Actualización de software";

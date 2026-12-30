@@ -1758,26 +1758,6 @@
 "chat.task.state.sealed" = "Execution ended";
 
 /* Exact local Run recovery */
-"chat.recovery.other_conversation" = "Another conversation has an unconfirmed recovery decision.";
-"chat.recovery.open_conversation" = "Open That Conversation";
-"chat.recovery.title" = "Previous Operation Needs Review";
-"chat.recovery.risk" = "The operation may already have taken effect. Retrying can repeat changes. You can leave it unresolved.";
-"chat.recovery.retry_operation" = "Review Retry for Operation %ld";
-"chat.recovery.keep_blocked" = "End Waiting and Keep Unknown";
-"chat.recovery.independent_work" = "Other work is still pending. This task cannot be closed yet.";
-"chat.recovery.pending" = "Your decision was saved, but its result is not confirmed. Check the original receipt without making a new decision.";
-"chat.recovery.check_receipt" = "Check Original Decision";
-"chat.recovery.authorized" = "Risk retry was authorized for the original task. This does not confirm that the operation succeeded.";
-"chat.recovery.blocked" = "The task is closed as blocked. The previous operation’s outcome remains unknown.";
-"chat.recovery.changed" = "The task changed. Check its current state before choosing again.";
-"chat.recovery.checking" = "Checking Task…";
-"chat.recovery.confirm_title" = "Review Recovery Decision";
-"chat.recovery.confirm_retry" = "Accept Risk and Retry";
-"chat.recovery.confirm_risk" = "The previous operation may already have succeeded. Retrying may duplicate changes and cannot undo the original operation.";
-"chat.recovery.confirm_block" = "Close this task as blocked without retrying. External execution may still be running; this does not undo or confirm the operation.";
-"chat.recovery.check_status" = "Check Task Status";
-"chat.recovery.action_failed" = "The decision could not be confirmed. Check the original task before trying again.";
-"chat.recovery.check_failed" = "Unable to check the previous operation. Try checking again; nothing was retried.";
 "chat.host_tool.status.pending" = "Pending";
 "chat.host_tool.status.waiting_input" = "Input required";
 "chat.host_tool.status.sealed" = "Sealed";
@@ -1954,7 +1934,6 @@
 "workspace.plans" = "Plans";
 "workspace.records" = "Records";
 
-"chat.run.unresolved.title" = "Previous task still active";
 "chat.run.unresolved" = "Stop the previous task to send your draft in this conversation.";
 
 "a2ui.history.version" = "View content";
@@ -2246,12 +2225,6 @@
 "execution.scope.host" = "Send instructions here. Nola runs the task on the computer using its files and tools.";
 "execution.scope.child" = "Child tasks have separate context and stay within their delegated permissions.";
 "execution.scope.noApprovalBridge" = "No Nola approval bridge; native permissions may deny operations requiring confirmation.";
-
-"chat.recovery.reason" = "Reason for this decision";
-
-"task.recovery.source_host" = "This task belongs to a Host. Review recovery on its source Host; no local operation was performed.";
-
-"task.recovery.none" = "No recovery decision is pending for this task.";
 
 // Software update
 "softwareUpdate.title" = "Software update";

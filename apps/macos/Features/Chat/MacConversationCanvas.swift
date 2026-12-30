@@ -306,18 +306,9 @@ struct MacConversationCanvas: View {
         if let recovery = model.localRunRecovery, recovery.conversationID == model.selectedConversationID {
             let text = model.localRecoveryError ?? (model.isAwaitingUserInput ? String(localized: "Waiting for your answer") : recovery.title)
             let icon = model.localRecoveryError != nil ? "exclamationmark.circle.fill" : (model.isAwaitingUserInput || recovery.restoredFromStorage ? "pause.circle" : "exclamationmark.triangle.fill")
-            VStack(alignment: .leading, spacing: 6) {
-                interruptionBanner(icon: icon, tint: model.localRecoveryError != nil ? MacDesignColor.danger : MacDesignColor.warning, text: text) {
-                    HStack(spacing: 8) { localRecoveryActions }.font(.caption.weight(.medium)).foregroundStyle(MacDesignColor.brand).buttonStyle(.plain)
-                }
-                if let p = model.currentUnknownEffectRecovery {
-                    MacUnknownEffectRecoveryView(
-                        presentation: p, isBusy: model.isResolvingUnknownEffects,
-                        submit: { d in Task { await model.resolveUnknownEffects(d, presentation: p) } },
-                        recoverPending: { Task { await model.recoverUnknownEffectDecision(presentation: p) } }
-                    ).id(p.id)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            interruptionBanner(icon: icon, tint: model.localRecoveryError != nil ? MacDesignColor.danger : MacDesignColor.warning, text: text) {
+                HStack(spacing: 8) { localRecoveryActions }.font(.caption.weight(.medium)).foregroundStyle(MacDesignColor.brand).buttonStyle(.plain)
+            }
         }
         if model.canCancelRejectedUIQueue {
             interruptionBanner(icon: "exclamationmark.circle.fill", tint: MacDesignColor.danger,

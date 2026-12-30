@@ -894,8 +894,6 @@ private struct IOSAgentRoomMemberStatus: View {
     private var needsAttention: Bool {
         execution.processingState.blocksInput || failure != nil || execution.remoteRunNeedsResume
             || execution.pendingHostPermissionRequest != nil || execution.localAgentPermissionRequest != nil
-            || execution.unknownEffectRecovery != nil || execution.unknownEffectRecoveryError != nil
-            || execution.unknownEffectRecoveryChecking || execution.unknownEffectPendingConversationID != nil
     }
 
     var body: some View {
@@ -940,7 +938,6 @@ private struct IOSAgentRoomMemberStatus: View {
                 } else if execution.remoteRunObservationError != nil {
                     Button("room.resume") { execution.retryRemoteRunObservation() }.frame(minHeight: 44)
                 }
-                UnknownEffectRecoverySurface(manager: execution)
             }
             .padding(.vertical, 6)
             .accessibilityElement(children: .contain)

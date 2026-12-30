@@ -14,6 +14,8 @@ struct IOSReadOnlyConversationHistory: View {
     @State private var loaded = false
     @State private var loading = false
     @State private var error: String?
+    @State private var running: IOSLocalRun?
+    @State private var stopping: IOSLocalRun?
     private var isAutomation: Bool { AppleActivityConversation.isAutomation(selection.id) }
 
     var body: some View {
@@ -38,7 +40,7 @@ struct IOSReadOnlyConversationHistory: View {
                     }
                     ForEach(messages) { message in
                         ChatBubble(conversationID: nil, message: message, isLatestAssistant: false,
-                            isStreaming: false,
+                            isStreaming: running != nil && message.id == messages.last?.id,
                             surfaceInteractionsEnabled: false,
                             readOnlyHistoryOwner: selection.id)
                     }
@@ -55,6 +57,13 @@ struct IOSReadOnlyConversationHistory: View {
                             Label("chat.more_settings.title", systemImage: "ellipsis.circle")
                         }
                         .accessibilityIdentifier("chat.history.more")
+                    }
+                }
+                if let running {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { stop(running) } label: { Label("chat.composer.stop_generation", systemImage: "stop.fill") }
+                            .disabled(stopping == running)
+                            .accessibilityIdentifier("chat.history.stop")
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) { Button(L10n.done) { dismiss() } }
@@ -77,8 +86,39 @@ struct IOSReadOnlyConversationHistory: View {
             }
             .modifier(IOSConversationActionPresentation(actions: actions))
             .task(id: selection.id) { await actions.observe(.local(runtime, selection.id)) }
-            .task { await load() }
+            .task {
+                await load()
+                running = try? await runtime.activeLocalRun(conversationID: selection.id)
+            }
+            .task(id: running?.run_id) {
+                while running != nil, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    // The next read tries again. What is on the page stays.
+                    try? await follow()
+                }
+            }
         }
+    }
+
+    private func stop(_ run: IOSLocalRun) {
+        stopping = run
+        Task {
+            do { try await runtime.stopLocalRun(run, conversationID: selection.id) }
+            catch { stopping = nil; self.error = error.localizedDescription }
+        }
+    }
+
+    /// The reply grew or ended. The earlier messages that were read before stay.
+    private func follow() async throws {
+        guard !loading else { return }
+        // Read before the text, so that the last words are not missed.
+        let run = try await runtime.activeLocalRun(conversationID: selection.id)
+        let window = try await runtime.loadConversationProjectionWindowV1Async(id: selection.id, beforeOrdinal: nil, limit: 40, contentByteLimit: 512_000)
+        try Task.checkCancellation()
+        let latest = IOSConversationProjectionPresenter.messages(from: window.projection)
+        let ids = Set(latest.map(\.id))
+        messages = messages.filter { !ids.contains($0.id) } + latest
+        running = run
     }
 
     private func load() async {

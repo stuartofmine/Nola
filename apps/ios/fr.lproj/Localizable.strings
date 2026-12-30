@@ -1704,26 +1704,6 @@
 "chat.host.resume_existing_run" = "Reprendre la tâche existante";
 "chat.host.retry_observation" = "Se reconnecter à la tâche";
 "chat.host.observation_unavailable" = "Impossible de confirmer la tâche existante de l’hôte (HTTP %d). Reconnectez-vous avant d’envoyer un autre message.";
-"chat.recovery.other_conversation" = "Une autre conversation a une décision de reprise non confirmée.";
-"chat.recovery.open_conversation" = "Ouvrir cette conversation";
-"chat.recovery.title" = "L’opération précédente doit être vérifiée";
-"chat.recovery.risk" = "L’opération a peut-être déjà pris effet. Réessayer peut répéter les modifications. Vous pouvez la laisser non résolue.";
-"chat.recovery.retry_operation" = "Vérifier la relance de l’opération %ld";
-"chat.recovery.keep_blocked" = "Cesser d’attendre et conserver l’incertitude";
-"chat.recovery.independent_work" = "D’autres travaux sont en attente. Cette tâche ne peut pas encore être clôturée.";
-"chat.recovery.pending" = "Votre décision a été enregistrée, mais son résultat n’est pas confirmé. Vérifiez le reçu original sans prendre de nouvelle décision.";
-"chat.recovery.check_receipt" = "Vérifier la décision initiale";
-"chat.recovery.authorized" = "La relance à risque de la tâche initiale a été autorisée. Cela ne confirme pas la réussite de l’opération.";
-"chat.recovery.blocked" = "La tâche est clôturée comme bloquée. Le résultat de l’opération précédente reste inconnu.";
-"chat.recovery.changed" = "La tâche a changé. Vérifiez son état actuel avant de choisir à nouveau.";
-"chat.recovery.checking" = "Vérification de la tâche…";
-"chat.recovery.confirm_title" = "Vérifier la décision de reprise";
-"chat.recovery.confirm_retry" = "Accepter le risque et réessayer";
-"chat.recovery.confirm_risk" = "L’opération précédente a peut-être réussi. Réessayer peut dupliquer les modifications et ne peut pas annuler l’opération initiale.";
-"chat.recovery.confirm_block" = "Clôturer cette tâche comme bloquée sans réessayer. L’exécution externe peut continuer ; cela n’annule ni ne confirme l’opération.";
-"chat.recovery.check_status" = "Vérifier l’état de la tâche";
-"chat.recovery.action_failed" = "La décision n’a pas pu être confirmée. Vérifiez la tâche initiale avant de réessayer.";
-"chat.recovery.check_failed" = "Impossible de vérifier l’opération précédente. Réessayez la vérification ; aucune opération n’a été relancée.";
 "chat.host.cancel_submission" = "Annuler l’envoi en attente";
 "chat.compaction.source_unavailable" = "Le contexte original n’est plus disponible dans cette conversation.";
 "chat.compaction.source_load_failed" = "Impossible de charger le contexte original.";
@@ -2070,7 +2050,6 @@
 "appearance.system" = "Suivre le système";
 "chat.message.checkOriginalRequest" = "Vérifier la requête d’origine";
 "chat.permission_state.next_message" = "Enregistré ; s’applique au prochain message";
-"chat.run.unresolved.title" = "Tâche précédente en cours";
 "chat.run.unresolved" = "Arrêtez la tâche précédente pour envoyer votre brouillon dans cette conversation.";
 "experts.manageTemplates" = "Gérer les modèles d’instructions";
 "information.activity.empty" = "Aucune exécution pour le moment";
@@ -2136,12 +2115,6 @@
 "execution.scope.host" = "Donnez vos instructions ici. Nola exécute la tâche sur l’ordinateur avec les fichiers et les outils de celui-ci.";
 "execution.scope.child" = "Les sous-tâches ont leur propre contexte et respectent les autorisations déléguées.";
 "execution.scope.noApprovalBridge" = "Pas de passerelle d’approbation Nola ; les droits natifs peuvent refuser les actions nécessitant une confirmation.";
-
-"chat.recovery.reason" = "Motif de cette décision";
-
-"task.recovery.source_host" = "Cette tâche appartient à un Host. Vérifiez la reprise sur le Host source ; aucune opération locale n’a été effectuée.";
-
-"task.recovery.none" = "Aucune décision de reprise n’est en attente pour cette tâche.";
 
 // Software update
 "softwareUpdate.title" = "Mise à jour du logiciel";

@@ -239,11 +239,9 @@ public final class ChatManager: ObservableObject {
     @Published public internal(set) var latestResponseMeta: [String: String] = [:]
     @Published public internal(set) var hostPermissionSubmissionError: String?
     @Published public internal(set) var submittingHostPermissionRequestID: String?
-    @Published var unknownEffectRecovery: IOSUnknownEffectRecoveryPresentation?
-    @Published var unknownEffectRecoveryError: String?
-    @Published var unknownEffectRecoveryChecking = false
-    @Published var unknownEffectPendingConversationID: UUID?
-    var frozenUnknownEffectInspection: IOSUnknownEffectRecoveryInspection?
+    /// The turn that this chat shows without having started it.
+    var followedLocalRun: IOSLocalRun?
+    var localRunFollower: Task<Void, Never>?
     @Published public var pendingHostPermissionRequest: HostAgentPermissionRequest?
     private(set) var questionReplyEditor: QuestionReplyEditor?
     @Published public var pendingV2UserQuestions: [V2UserQuestionPrompt] = [] {
@@ -610,7 +608,7 @@ public final class ChatManager: ObservableObject {
         localGoalDriver?.cancel(); localGoalDriver = nil
         localGoalWakeRequested = false
         localGoalRunID = nil
-        remoteRunObserver.cancel(); remoteTaskObservation.cancel()
+        remoteRunObserver.cancel(); remoteTaskObservation.cancel(); localRunFollower?.cancel()
         remoteResumeTask?.cancel(); remoteResumeTask = nil
         remoteUIWakeTask?.cancel(); remoteUIWakeTask = nil
         remoteLifecycleSubscriptions.removeAll()
@@ -675,10 +673,9 @@ public final class ChatManager: ObservableObject {
     var selectedExecution: ChatManager? { currentConversationId.flatMap { conversationExecutions[$0] } }
 
     var canBeginNewMessage: Bool {
-        if !isConversationExecution { return unknownEffectPendingConversationID == nil && (selectedExecution?.canBeginNewMessage ?? true) }
+        if !isConversationExecution { return selectedExecution?.canBeginNewMessage ?? true }
         return !messageInFlight && !processingState.blocksInput && activeCoreAgentTurnTask == nil && activeCoreAgentTurnPump == nil
-            && !remoteObservationUnresolved && observedRemoteRun == nil && !unknownEffectRecoveryChecking
-            && (unknownEffectRecovery == nil || unknownEffectRecovery?.phase == .blocked || unknownEffectRecovery?.phase == .rejected)
+            && !remoteObservationUnresolved && observedRemoteRun == nil
     }
 
     func executionForConversation(_ conversationID: UUID, prepareForSubmission: Bool = false) -> ChatManager? {
@@ -732,7 +729,6 @@ public final class ChatManager: ObservableObject {
     func selectConversationExecution() {
         selectedExecutionSubscriptions.removeAll()
         guard let id = currentConversationId else {
-            unknownEffectRecovery = nil; unknownEffectRecoveryError = nil; unknownEffectRecoveryChecking = false; unknownEffectPendingConversationID = nil
             processingState = .idle; currentResponse = ""; thinking = ""; hostToolEvents = []
             pendingHostPermissionRequest = nil; pendingHostPermissionConversationId = nil
             pendingV2UserQuestions = []; v2UiSurfaces = []; v2SessionID = nil; v2CompactionSummary = nil
@@ -778,10 +774,6 @@ public final class ChatManager: ObservableObject {
             }.store(in: &selectedExecutionSubscriptions)
         }
 
-        bind(session.$unknownEffectRecovery, to: \.unknownEffectRecovery)
-        bind(session.$unknownEffectRecoveryError, to: \.unknownEffectRecoveryError)
-        bind(session.$unknownEffectRecoveryChecking, to: \.unknownEffectRecoveryChecking)
-        bind(session.$unknownEffectPendingConversationID, to: \.unknownEffectPendingConversationID)
         bindEq(session.$processingState, to: \.processingState)
         bindEq(session.$permissionConfigurationOwner, to: \.permissionConfigurationOwner)
         bind(session.$remotePermissionConfigurations, to: \.remotePermissionConfigurations)
@@ -831,6 +823,16 @@ public final class ChatManager: ObservableObject {
         if !messageInFlight { remoteUIWakeTask?.cancel() }
         guard processingState.blocksInput, !cancellationInFlight else { return }
         cancellationInFlight = true
+        if let run = followedLocalRun, let owner = currentConversationId {
+            // The follower shows the end as soon as Core reports it.
+            let runtime = container.applicationRuntime
+            Task {
+                defer { cancellationInFlight = false }
+                do { try await runtime.stopLocalRun(run, conversationID: owner.uuidString); retireSubmission?() }
+                catch { logger.recovery("stop_run", error: error, owner: owner.uuidString) }
+            }
+            return
+        }
         let hostConversationId = activeHostConversationId
         let webProvider = hostConversationId.flatMap { remoteSubmissionProviders[$0] } ?? (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider
         let remoteStore = container.conversationStore as? any ConversationRemoteTurnStore

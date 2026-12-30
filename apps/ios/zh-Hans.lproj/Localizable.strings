@@ -1754,26 +1754,6 @@
 "chat.task.state.sealed" = "执行已结束";
 
 /* Exact local Run recovery */
-"chat.recovery.other_conversation" = "另一个会话有尚未确认结果的恢复决定。";
-"chat.recovery.open_conversation" = "打开对应会话";
-"chat.recovery.title" = "上次操作需要确认";
-"chat.recovery.risk" = "操作可能已经生效。重试可能重复修改；你也可以暂时保留未确认状态。";
-"chat.recovery.retry_operation" = "查看操作 %ld 的重试选项";
-"chat.recovery.keep_blocked" = "结束等待并保留未知结果";
-"chat.recovery.independent_work" = "其他工作仍在等待处理，暂时无法关闭此任务。";
-"chat.recovery.pending" = "你的决定已保存，但结果尚未确认。请检查原决定的回执，不要重新授权。";
-"chat.recovery.check_receipt" = "检查原决定";
-"chat.recovery.authorized" = "已允许原任务承担风险重试，但这不代表操作已经成功。";
-"chat.recovery.blocked" = "任务已按受阻状态关闭，上次操作的结果仍未确认。";
-"chat.recovery.changed" = "任务状态已变化，请重新检查后再作决定。";
-"chat.recovery.checking" = "正在检查任务…";
-"chat.recovery.confirm_title" = "确认恢复决定";
-"chat.recovery.confirm_retry" = "接受风险并重试";
-"chat.recovery.confirm_risk" = "上次操作可能已经成功。重试可能重复修改，也不会撤销原操作。";
-"chat.recovery.confirm_block" = "不重试，将任务按受阻状态关闭。外部执行可能仍在继续；这不会撤销或确认该操作。";
-"chat.recovery.check_status" = "检查任务状态";
-"chat.recovery.action_failed" = "暂时无法确认决定结果。再次操作前，请先检查原任务。";
-"chat.recovery.check_failed" = "暂时无法检查上次操作，请稍后重新检查；没有执行重试。";
 "chat.host_tool.status.pending" = "等待中";
 "chat.host_tool.status.waiting_input" = "等待输入";
 "chat.host_tool.status.sealed" = "已封存";
@@ -1951,7 +1931,6 @@
 "workspace.plans" = "计划";
 "workspace.records" = "记录";
 
-"chat.run.unresolved.title" = "上一项任务尚未结束";
 "chat.run.unresolved" = "停止上一项任务后，即可在此对话中发送草稿。";
 
 "a2ui.history.version" = "查看内容";
@@ -2241,12 +2220,6 @@
 "execution.scope.host" = "你在这里发指令，电脑上的 Nola 使用电脑上的文件和工具执行任务。";
 "execution.scope.child" = "子任务上下文独立；能力不超出委派时的授权范围。";
 "execution.scope.noApprovalBridge" = "没有 Nola 审批桥；原生权限可能拒绝需确认的操作。";
-
-"chat.recovery.reason" = "本次决定的原因";
-
-"task.recovery.source_host" = "此任务属于宿主机。请在来源宿主机检查恢复状态；未执行本机操作。";
-
-"task.recovery.none" = "此任务当前没有待处理的恢复决定。";
 
 // Software update
 "softwareUpdate.title" = "软件更新";

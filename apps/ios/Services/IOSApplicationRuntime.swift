@@ -418,6 +418,29 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return window.projection.activeRun != nil
     }
 
+    /// The turn that runs in this chat now, whichever part of the app started it.
+    nonisolated func activeLocalRun(conversationID: String) async throws -> IOSLocalRun? {
+        try await runDetached { try $0.executeOptional(AppleDynamicRPCCommand(type: "active_run", ["conversation_id": conversationID])) }
+    }
+
+    nonisolated func localRunHeads(conversationID: String, runID: String) async throws -> [IOSAssistantJournalCursor] {
+        try await runDetached {
+            try $0.executeList(AppleDynamicRPCCommand(type: "local_run_assistant_journal_heads",
+                ["conversation_id": conversationID, "run_id": runID]), wrapperKeys: [])
+        }
+    }
+
+    /// Core ignores this when that turn is over.
+    nonisolated func stopLocalRun(_ run: IOSLocalRun, conversationID: String) async throws {
+        try await runDetached {
+            let id = UUID().uuidString.lowercased()
+            _ = try $0.submitReceipt(AgentCoreJSONValue.object(["type": .string("request_run_cancellation"), "input": .object([
+                "conversation_id": .string(conversationID), "expected_run_id": .string(run.run_id),
+                "assistant_message_id": .string(run.assistant_message_id), "cancellation_id": .string(id)
+            ])]), requestID: id)
+        }
+    }
+
     nonisolated func listConversationsAsync() async throws -> [IOSCanonicalConversationSummary] {
         try await runDetached { try $0.listConversations() }
     }
@@ -585,7 +608,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         if type == "relay_client_start" || sideQuestion {
             guard !requestID.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
             let receipt = try transmitEnvelope(envelopeInput)
-            try validateUnknownEffectReceipt(receipt, envelope: envelopeInput)
             return try checkedMutationReceipt(receipt, requestID: requestID)
         }
         lock.lock(); defer { lock.unlock() }
@@ -618,7 +640,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         pending[activeID] = envelopeInput
         try journal.save(pending)
         let receipt = recoveringOriginal ? try recoverEnvelope(envelopeInput) : try transmitEnvelope(envelopeInput)
-        try validateUnknownEffectReceipt(receipt, envelope: envelopeInput)
         if ["committed", "conflict", "rejected"].contains(receipt["status"] as? String ?? "") {
             pending.removeValue(forKey: activeID)
             try journal.save(pending)
@@ -684,9 +705,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
             let receipt: [String: Any]
             do {
-                if try Self.unknownEffectIntent(envelope) != nil { continue }
                 receipt = try recoverEnvelope(envelope)
-                try validateUnknownEffectReceipt(receipt, envelope: envelope)
             } catch { continue }
             receipts.append(receipt)
             if ["committed", "conflict", "rejected"].contains(receipt["status"] as? String ?? "") {
@@ -694,115 +713,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
         }
         return receipts
-    }
-
-    // MARK: - Unknown Effect & Owned Task Recovery
-
-    func inspectUnknownEffectRecovery(conversationID: String, runID: String,
-                                      assistantMessageID: String) throws -> IOSUnknownEffectRecoveryInspection? {
-        guard [conversationID, runID, assistantMessageID].allSatisfy(IOSUnknownEffectRecoveryDecision.validID) else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let result: IOSUnknownEffectRecoveryInspection? = try executeOptional(AgentCoreJSONValue.object([
-            "type": .string("inspect_unknown_effect_recovery"), "conversation_id": .string(conversationID),
-            "expected_run_id": .string(runID), "assistant_message_id": .string(assistantMessageID),
-        ]))
-        if let result {
-            guard result.conversation_id == conversationID, result.run_id == runID,
-                  result.assistant_message_id == assistantMessageID, result.targets.count <= 256 else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-        }
-        return result
-    }
-
-    func resolveUnknownEffectRecovery(_ decision: IOSUnknownEffectRecoveryDecision,
-                                      requestID: String) throws -> IOSUnknownEffectRecoveryReply {
-        try decision.validate()
-        guard IOSUnknownEffectRecoveryDecision.validID(requestID) else { throw IOSApplicationRuntimeError.invalidResponse }
-        let reply: IOSUnknownEffectRecoveryReply = try executeMutation(
-            AppleInputCommand(type: "resolve_unknown_effect_recovery", input: decision), requestID: requestID)
-        try reply.validate(for: decision)
-        return reply
-    }
-
-    func inspectOwnedTaskRecovery(_ owner: AppleOwnedTaskRecoveryOwner) throws -> IOSUnknownEffectRecoveryInspection? {
-        struct Query: Encodable { let type = "inspect_owned_task_recovery"; let owner: AppleOwnedTaskRecoveryOwner }
-        return try executeOptional(Query(owner: owner))
-    }
-
-    func resolveOwnedTaskRecovery(_ owner: AppleOwnedTaskRecoveryOwner,
-                                  decision: IOSUnknownEffectRecoveryDecision) throws -> IOSUnknownEffectRecoveryReply {
-        try decision.validate()
-        guard decision.choice.kind == .keepUnknownBlocked else { throw IOSApplicationRuntimeError.invalidResponse }
-        struct Command: Encodable { let type = "resolve_owned_task_recovery"; let owner: AppleOwnedTaskRecoveryOwner; let input: IOSUnknownEffectRecoveryDecision }
-        let reply: IOSUnknownEffectRecoveryReply = try executeMutation(Command(owner: owner, input: decision), requestID: decision.resolution_id)
-        try reply.validate(for: decision)
-        return reply
-    }
-
-    func pendingOwnedTaskRecovery(_ owner: AppleOwnedTaskRecoveryOwner) throws -> IOSPendingUnknownEffectRecovery? {
-        lock.lock(); defer { lock.unlock() }
-        let journal = try pendingCommandJournal.beginTransaction(); defer { journal.close() }
-        return try journal.load().values.compactMap { envelope in
-            guard let command = envelope["command"] as? [String: Any],
-                  command["type"] as? String == "resolve_owned_task_recovery",
-                  let rawOwner = (command["arguments"] as? [String: Any])?["owner"],
-                  try Self.decodeFoundation(AppleOwnedTaskRecoveryOwner.self, from: rawOwner) == owner else { return nil }
-            return try Self.unknownEffectIntent(envelope)
-        }.first
-    }
-
-    func pendingUnknownEffectRecovery(conversationID: String) throws -> IOSPendingUnknownEffectRecovery? {
-        lock.lock(); defer { lock.unlock() }
-        let journal = try pendingCommandJournal.beginTransaction(); defer { journal.close() }
-        let matches = try journal.load().values
-            .filter { try IOSPendingCommandOwner.decode($0) == .conversation(conversationID) }
-            .compactMap(Self.unknownEffectIntent)
-            .filter { $0.decision.conversation_id == conversationID }
-        guard matches.count <= 1 else { throw IOSApplicationRuntimeError.invalidResponse }
-        return matches.first
-    }
-
-    func recoverPendingUnknownEffectRecovery(_ expected: IOSPendingUnknownEffectRecovery) throws -> IOSUnknownEffectRecoveryReply {
-        lock.lock(); defer { lock.unlock() }
-        let journal = try pendingCommandJournal.beginTransaction(); defer { journal.close() }
-        var pending = try journal.load()
-        guard let envelope = pending[expected.requestID],
-              try Self.unknownEffectIntent(envelope) == expected else { throw IOSApplicationRuntimeError.invalidResponse }
-        let receipt = try recoverEnvelope(envelope)
-        try validateUnknownEffectReceipt(receipt, envelope: envelope)
-        guard receipt["status"] as? String == "committed", let result = receipt["result"] else {
-            if ["conflict", "rejected"].contains(receipt["status"] as? String ?? "") {
-                pending.removeValue(forKey: expected.requestID); try journal.save(pending)
-                throw IOSApplicationRuntimeError.rejected("Recovery command rejected; inspect the exact Run again")
-            }
-            throw IOSApplicationRuntimeError.outcomePending(expected.requestID)
-        }
-        let reply = try Self.decodeFoundation(IOSUnknownEffectRecoveryReply.self, from: result)
-        pending.removeValue(forKey: expected.requestID); try journal.save(pending)
-        return reply
-    }
-
-    static func unknownEffectIntent(_ envelope: [String: Any]) throws -> IOSPendingUnknownEffectRecovery? {
-        guard let command = envelope["command"] as? [String: Any],
-              ["resolve_unknown_effect_recovery", "resolve_owned_task_recovery"].contains(command["type"] as? String ?? "") else { return nil }
-        guard let requestID = envelope["request_id"] as? String,
-              IOSUnknownEffectRecoveryDecision.validID(requestID),
-              envelope["client_id"] as? String == "ios-application",
-              (envelope["protocol_version"] as? NSNumber)?.isEqual(to: NSNumber(value: Self.expectedServiceProtocol)) == true,
-              let input = (command["arguments"] as? [String: Any])?["input"] else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        let decision = try decodeFoundation(IOSUnknownEffectRecoveryDecision.self, from: input)
-        try decision.validate()
-        return .init(requestID: requestID, decision: decision)
-    }
-
-    private func validateUnknownEffectReceipt(_ receipt: [String: Any], envelope: [String: Any]) throws {
-        guard let intent = try Self.unknownEffectIntent(envelope), receipt["status"] as? String == "committed" else { return }
-        guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-        try Self.decodeFoundation(IOSUnknownEffectRecoveryReply.self, from: result).validate(for: intent.decision)
     }
 
     private func recoverEnvelope(_ input: [String: Any]) throws -> [String: Any] {

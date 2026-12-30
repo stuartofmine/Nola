@@ -237,16 +237,12 @@ private struct ChatStatusBannersView: View {
             || !(hostPermissionSubmissionError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
             || remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil
             || (errorBannerMessage != nil && errorBannerOccurrenceID != nil && errorBannerMessage != remoteRunObservationError)
-            || chatManager.unknownEffectRecovery != nil || chatManager.unknownEffectRecoveryError != nil
-            || chatManager.unknownEffectRecoveryChecking || chatManager.unknownEffectPendingConversationID != nil
             || !(modelRecoveryNotice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
     }
 
     var body: some View {
         if hasVisibleBanner {
             AppleInteractionScroll { bannersContent }
-        } else {
-            UnknownEffectRecoverySurface(manager: chatManager)
         }
     }
 
@@ -321,7 +317,6 @@ private struct ChatStatusBannersView: View {
             if let message = errorBannerMessage, let occurrenceID = errorBannerOccurrenceID, message != remoteRunObservationError {
                 onRenderErrorRecovery(message, occurrenceID)
             }
-            UnknownEffectRecoverySurface(manager: chatManager)
             if let notice = modelRecoveryNotice, !notice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ChatModelConfigurationBannerView(message: notice, modelChoices: modelChoices).transition(.opacity.combined(with: .move(edge: .bottom)))
             }
@@ -365,6 +360,18 @@ nonisolated enum ChatHostConnectionPhase: Equatable { case notApplicable, unconf
 private struct ChatRenderSection<Content: View>: View {
     let content: () -> Content
     var body: some View { content() }
+}
+
+/// A turn can also start in the open chat from outside of it. Core marks such a chat as running.
+private struct FollowsLocalRun: ViewModifier {
+    let chatManager: ChatManager
+    let conversationID: UUID?
+
+    func body(content: Content) -> some View {
+        content.onChange(of: conversationID.map { AppleLiveChats.shared[$0.uuidString] != nil } ?? false) { _, live in
+            if live { chatManager.followLocalRun() }
+        }
+    }
 }
 
 private struct ChatComposerMentions: View {
@@ -513,14 +520,13 @@ struct ChatView: View {
 
     private enum ChatActiveAlert: Identifiable {
         case expertSourceNotice, noModelWarning
-        case expertRejoin(IOSExpertMentionRejoinRequest), rename(id: UUID, baseline: String), blockedRun(UUID, String)
+        case expertRejoin(IOSExpertMentionRejoinRequest), rename(id: UUID, baseline: String)
 
         var id: String {
             switch self {
             case .expertSourceNotice: "expertSourceNotice"
             case .expertRejoin(let r): "expertRejoin:\(r.agent.id):\(r.owner.uuidString)"
             case .rename(let id, _): "rename:\(id.uuidString)"
-            case .blockedRun(let owner, let run): "blocked-\(owner)-\(run)"
             case .noModelWarning: "noModelWarning"
             }
         }
@@ -530,7 +536,6 @@ struct ChatView: View {
             case .expertSourceNotice: String(localized: "chat.experts.sourceUnavailable.title")
             case .expertRejoin: String(localized: "experts.mention.rejoin_title")
             case .rename: String(localized: "chat.conversations.rename", defaultValue: "Rename Conversation")
-            case .blockedRun: String(localized: "chat.run.unresolved.title")
             case .noModelWarning: L10n.modelNoAvailableTitle
             }
         }
@@ -1582,6 +1587,7 @@ struct ChatView: View {
             }
             .onCoreChange([.models, .agents, .conversations, .conversationState], refresh: refreshCoreModelSelection)
             .onCoreChange([.models], refresh: refreshAvailableChatModels)
+            .modifier(FollowsLocalRun(chatManager: container.chatManager, conversationID: container.chatManager.currentConversationId))
             .onCoreChange([.agents], refresh: refreshLocalExpertDirectory)
             .onCoreChange([.permissions, .settings]) {
                 autoCompactTriggerPercent = (try? IOSChatPreferences.load().autoCompactTriggerPercent) ?? autoCompactTriggerPercent
@@ -1618,9 +1624,6 @@ struct ChatView: View {
             Button(L10n.done) {
                 confirmRenameConversation((id: id, baseline: baseline), draft: renameDraft)
             }
-        case .blockedRun(let owner, let run):
-            Button("chat.composer.stop_generation", role: .destructive) { handleBlockedRun(owner, run) }
-            Button(L10n.cancel, role: .cancel) {}
         case .noModelWarning:
             Button("chat.setup.add", action: openModelTab)
             Button("chat.setup.host", action: openHostSetup)
@@ -1637,8 +1640,6 @@ struct ChatView: View {
             Text("experts.mention.rejoin_message")
         case .rename:
             EmptyView()
-        case .blockedRun:
-            Text("chat.run.unresolved")
         case .noModelWarning:
             Text("model.setup.missing")
         }
@@ -4010,16 +4011,6 @@ struct ChatView: View {
         }
     }
 
-    private func handleBlockedRun(_ owner: UUID, _ run: String) {
-        Task {
-            do { try await container.chatManager.handleBlockedLocalRun(conversationID: owner, runID: run) }
-            catch {
-                guard container.chatManager.currentConversationId == owner else { return }
-                errorPresentation.observe(.error(error.localizedDescription), conversationID: owner)
-            }
-        }
-    }
-
     private func sendMessage(skipSlashCommands: Bool = false, queued: AppleQueuedMessageItem? = nil) {
         guard permissionReadyForSubmission else { return }
         guard !processingState.blocksInput else { return }
@@ -4028,13 +4019,11 @@ struct ChatView: View {
         container.chatManager.dismissErrorRecovery()
         container.chatManager.clearHostPermissionSubmissionError()
         do { try container.chatManager.validateNewMessageAdmission() }
-        catch IOSLocalRunAdmissionError.blocked(let owner, let run) {
-            composerFocused = false
-            activeAlert = .blockedRun(owner, run)
+        catch is IOSLocalRunAdmissionError {
+            container.chatManager.followLocalRun()
             return
         } catch {
             errorPresentation.observe(.error(error.localizedDescription), conversationID: container.chatManager.currentConversationId)
-            Task { await container.chatManager.discoverUnknownEffectRecovery() }
             return
         }
         expertSendError = nil
@@ -4238,15 +4227,14 @@ struct ChatView: View {
                     applyCommittedAssistantProjection(execution.committedAssistantProjection)
                     return
                 }
-                if case IOSLocalRunAdmissionError.blocked(let owner, let run) = error {
+                if error is IOSLocalRunAdmissionError {
                     do {
                         if queued == nil { _ = try composerDrafts.restoreRejectedSubmission(prepared.draft, conversationID: conversationId) }
                     } catch { attachmentImportMessage = error.localizedDescription }
                     submittedTurns.removeValue(forKey: conversationId)
-                    if container.chatManager.currentConversationId == owner {
+                    if container.chatManager.currentConversationId == conversationId {
                         messages.removeAll { $0.id == userMessageId || $0.id == assistantMessageId }
-                        composerFocused = false
-                        activeAlert = .blockedRun(owner, run)
+                        container.chatManager.followLocalRun()
                     }
                     return
                 }

@@ -1652,7 +1652,6 @@ private struct MacJournalTaskView: View {
                     }
                 }
             }
-            if !readOnly, task.supportsCancellation { MacOwnedTaskRecoveryView(reference: reference, taskID: task.task_id) }
             // Controls send exact Task IDs to the existing admission port;
             // display state never synthesizes an execution lease or owner.
         }.accessibilityIdentifier("chat.journal.task")
@@ -3087,99 +3086,6 @@ struct MacJournalTextReader: View {
             error = nil
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
-        }
-    }
-}
-
-/// Explicit parent control; the child transcript stays read-only and Core owns every transition.
-private struct MacOwnedTaskRecoveryView: View {
-    let reference: MacJournalMessageReference
-    let taskID: String
-    @State private var inspection: MacUnknownEffectRecoveryInspection?
-    @State private var pending: MacUnknownEffectRecoveryDecision?
-    @State private var reason = ""
-    @State private var status: String?
-    @State private var busy = false
-    @State private var confirming = false
-    private var owner: AppleOwnedTaskRecoveryOwner {
-        .init(parent_conversation_id: reference.cursor.identity.conversation_id,
-              parent_run_id: reference.cursor.identity.run_id, task_id: taskID)
-    }
-    private func control() throws -> MacUnknownEffectRecoveryControl {
-        let port = try MacApplicationPort.pooled(databaseURL: reference.databaseURL)
-        switch try port.conversationSourceOwner(conversationID: owner.parent_conversation_id) {
-        case .local: break
-        case .remote: throw MacApplicationServiceError.rejected(String(localized: "task.recovery.source_host", table: "Chat"))
-        case .unavailable: throw MacApplicationServiceError.invalidResponse
-        }
-        return try MacUnknownEffectRecoveryControl(client: MacApplicationServiceClient(databaseURL: reference.databaseURL))
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button(String(localized: "Check execution status", table: "Chat")) { check() }
-            if pending != nil {
-                Text(String(localized: "A recovery decision is awaiting its receipt. Only that original decision can be recovered.", table: "Chat"))
-                Button(String(localized: "Recover decision receipt", table: "Chat")) { resolve() }
-            } else if let inspection {
-                Text(String(localized: "These operations may already have taken effect. Checking status does not run them again.", table: "Chat"))
-                TextField(String(localized: "Reason for this recovery decision", table: "Chat"), text: $reason, axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(2...4)
-                Button(String(localized: "Keep unknown and close as blocked", table: "Chat")) { confirming = true }
-                    .disabled(inspection.targets.isEmpty || inspection.independentPendingEffects != 0
-                              || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if inspection.independentPendingEffects != 0 {
-                    Text(String(localized: "Other work is still pending. This task cannot be closed as blocked yet.", table: "Chat"))
-                }
-            }
-            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-            if busy { ProgressView().controlSize(.small) }
-        }.disabled(busy).accessibilityIdentifier("chat.task.recovery")
-        .confirmationDialog(String(localized: "Keep unknown and close as blocked", table: "Chat"),
-                            isPresented: $confirming, titleVisibility: .visible) {
-            Button(String(localized: "Keep unknown and close as blocked", table: "Chat"), role: .destructive) { resolve() }
-            Button(String(localized: "Cancel", table: "Chat"), role: .cancel) {}
-        } message: {
-            Text(String(localized: "Close this task as blocked without retrying. External execution may still be running; this does not undo or confirm the operation.", table: "Chat"))
-        }
-    }
-    private func check() {
-        busy = true
-        Task { @MainActor in
-            defer { busy = false }
-            do {
-                let controller = try control()
-                inspection = try controller.inspectOwnedTask(owner)
-                pending = try controller.pendingOwnedDecision(owner)
-                status = inspection == nil && pending == nil ? String(localized: "task.recovery.none", table: "Chat") : nil
-            } catch { status = error.localizedDescription }
-        }
-    }
-    private func resolve() {
-        busy = true
-        Task { @MainActor in
-            defer { busy = false }
-            do {
-                let controller = try control()
-                let reply: MacUnknownEffectRecoveryReply?
-                if let pending {
-                    guard try controller.pendingOwnedDecision(owner) == pending else { throw MacApplicationServiceError.invalidResponse }
-                    reply = try controller.recoverPending(runID: pending.runID, taskOwner: owner)
-                } else {
-                    guard let frozen = inspection, try controller.inspectOwnedTask(owner) == frozen else { throw MacApplicationServiceError.invalidResponse }
-                    let decision = MacUnknownEffectRecoveryDecision(conversationID: frozen.conversationID,
-                        runID: frozen.runID, invocationConfigDigest: frozen.invocationConfigDigest,
-                        resolutionID: UUID().uuidString.lowercased(), targets: frozen.targets,
-                        choice: .init(kind: .keepUnknownBlocked, reason: reason),
-                        resolvedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
-                    reply = try controller.submitConfirmed(decision, assistantMessageID: frozen.assistantMessageID, taskOwner: owner)
-                }
-                guard reply?.outcome == .unknownPreservedBlocked else { throw MacApplicationServiceError.invalidResponse }
-                inspection = nil; pending = nil
-                status = String(localized: "The task is closed as blocked. Its earlier operations still have unknown results.", table: "Chat")
-            } catch {
-                status = error.localizedDescription
-                pending = try? control().pendingOwnedDecision(owner)
-            }
         }
     }
 }

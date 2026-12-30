@@ -106,7 +106,7 @@ extension ChatManager {
             return
         }
         _ = executionID
-        await discoverUnknownEffectRecovery()
+        followLocalRun()
     }
 }
 

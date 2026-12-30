@@ -285,15 +285,14 @@ extension ChatManager {
 
     func restoreActiveLocalRunIfNeeded() async {
         if !isConversationExecution { await selectedExecution?.restoreActiveLocalRunIfNeeded(); return }
-        await discoverUnknownEffectRecovery()
-        if unknownEffectRecoveryChecking || unknownEffectRecovery != nil || unknownEffectRecoveryError != nil || unknownEffectPendingConversationID != nil { return }
         await restoreRemoteJournalIfNeeded()
         guard activeCoreAgentTurnTask == nil, let conversationID = currentConversationId,
               let conversation = try? container.conversationStore?.getConversation(conversationId: conversationID),
               conversation.selectedModelInfo?.isWebBackend != true,
               let active = try? await container.applicationRuntime.hasActiveConversationRun(id: conversationID),
               !Task.isCancelled, currentConversationId == conversationID,
-              activeCoreAgentTurnTask == nil, !active else { return }
+              activeCoreAgentTurnTask == nil else { return }
+        if active { followLocalRun(); return }
         queuedSuccessorReady = true
         scheduleQueuedSuccessorIfReady()
     }

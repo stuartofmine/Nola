@@ -12,18 +12,11 @@ struct IOSTaskChildResultView: View {
     @State private var loading = false
     @State private var failure: String?
 
-    @State private var recovery: IOSUnknownEffectRecoveryInspection?
-    @State private var pendingRecovery: IOSPendingUnknownEffectRecovery?
-    @State private var recoveryReason = ""
-    @State private var recoveryStatus: String?
-    @State private var confirmingRecovery = false
-
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
                 Text(String(localized: "Task conversation · Read only"))
                     .font(.caption).foregroundStyle(.secondary)
-                recoveryActions
                 if hasMore {
                     Button(String(localized: "Load earlier messages")) {
                         Task { await load(earlier: true) }
@@ -77,55 +70,6 @@ struct IOSTaskChildResultView: View {
             }
         }
         .task(id: destination) { await load(earlier: false) }
-    }
-
-    private var recoveryActions: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button(String(localized: "chat.recovery.check_status")) {
-                do {
-                    let result = try container.chatManager.inspectTaskRecovery(destination)
-                    recovery = result.0; pendingRecovery = result.1
-                    recoveryStatus = result.0 == nil && result.1 == nil ? String(localized: "task.recovery.none") : nil
-                } catch { recoveryStatus = error.localizedDescription }
-            }.frame(minHeight: 44)
-            if pendingRecovery != nil {
-                Text(String(localized: "chat.recovery.pending"))
-                Button(String(localized: "chat.recovery.check_receipt")) { resolveRecovery() }
-                    .frame(minHeight: 44)
-            } else if let recovery {
-                Text(String(localized: "chat.recovery.confirm_block"))
-                TextField(String(localized: "chat.recovery.reason"), text: $recoveryReason, axis: .vertical)
-                    .nolaInputFieldSurface().lineLimit(2...4)
-                Button(String(localized: "chat.recovery.keep_blocked")) { confirmingRecovery = true }
-                    .frame(minHeight: 44)
-                    .disabled(recovery.independent_pending_effects != 0 || recovery.targets.isEmpty
-                              || recoveryReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if recovery.independent_pending_effects != 0 { Text(String(localized: "chat.recovery.independent_work")) }
-            }
-            if let recoveryStatus { Text(recoveryStatus).font(.callout).foregroundStyle(.secondary) }
-        }
-        .accessibilityIdentifier("chat.task.recovery")
-        .confirmationDialog(String(localized: "chat.recovery.confirm_title"), isPresented: $confirmingRecovery,
-                            titleVisibility: .visible) {
-            Button(String(localized: "chat.recovery.keep_blocked"), role: .destructive) { resolveRecovery() }
-            Button(String(localized: "common.cancel"), role: .cancel) {}
-        } message: { Text(String(localized: "chat.recovery.confirm_block")) }
-    }
-
-    private func resolveRecovery() {
-        do {
-            let reply = try container.chatManager.resolveTaskRecovery(destination, inspection: recovery,
-                pending: pendingRecovery, reason: recoveryReason)
-            recoveryStatus = reply.outcome == .unknownPreservedBlocked
-                ? String(localized: "chat.recovery.blocked") : String(localized: "chat.recovery.changed")
-            recovery = nil; pendingRecovery = nil
-        } catch {
-            recoveryStatus = error.localizedDescription
-            // Transport uncertainty retains the exact command in Application's existing journal.
-            if let result = try? container.chatManager.inspectTaskRecovery(destination) {
-                recovery = result.0; pendingRecovery = result.1
-            }
-        }
     }
 
     @MainActor private func load(earlier: Bool) async {

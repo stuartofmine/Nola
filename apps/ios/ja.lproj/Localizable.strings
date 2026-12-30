@@ -1686,26 +1686,6 @@
 "chat.host.resume_existing_run" = "既存のタスクを再開";
 "chat.host.retry_observation" = "タスクに再接続";
 "chat.host.observation_unavailable" = "既存のホストタスクを確認できません（HTTP %d）。次のメッセージを送信する前に再接続してください。";
-"chat.recovery.other_conversation" = "別の会話に未確認の復旧判断があります。";
-"chat.recovery.open_conversation" = "その会話を開く";
-"chat.recovery.title" = "前の操作の確認が必要";
-"chat.recovery.risk" = "操作はすでに反映されている可能性があります。再試行すると変更が重複することがあります。未解決のままにすることもできます。";
-"chat.recovery.retry_operation" = "操作 %ld の再試行を確認";
-"chat.recovery.keep_blocked" = "待機を終了し結果を不明のまま保持";
-"chat.recovery.independent_work" = "他の作業が保留中です。このタスクはまだ終了できません。";
-"chat.recovery.pending" = "判断は保存されましたが、結果は未確認です。新たに判断せず、元の受領記録を確認してください。";
-"chat.recovery.check_receipt" = "元の判断を確認";
-"chat.recovery.authorized" = "元のタスクでリスクを伴う再試行が承認されました。操作の成功を確認するものではありません。";
-"chat.recovery.blocked" = "タスクはブロック状態で終了しました。前の操作の結果は不明のままです。";
-"chat.recovery.changed" = "タスクが変更されました。再度選択する前に現在の状態を確認してください。";
-"chat.recovery.checking" = "タスクを確認中…";
-"chat.recovery.confirm_title" = "復旧判断を確認";
-"chat.recovery.confirm_retry" = "リスクを承認して再試行";
-"chat.recovery.confirm_risk" = "前の操作はすでに成功している可能性があります。再試行すると変更が重複することがあり、元の操作は取り消せません。";
-"chat.recovery.confirm_block" = "再試行せず、タスクをブロック状態で終了します。外部での実行は継続している可能性があり、操作の取り消しや結果の確認を意味しません。";
-"chat.recovery.check_status" = "タスクの状態を確認";
-"chat.recovery.action_failed" = "判断を確認できませんでした。再試行する前に元のタスクを確認してください。";
-"chat.recovery.check_failed" = "前の操作を確認できませんでした。もう一度確認してください。操作は再試行されていません。";
 "chat.host.cancel_submission" = "保留中の送信を取り消す";
 "chat.compaction.source_unavailable" = "この会話では元のコンテキストを利用できなくなりました。";
 "chat.compaction.source_load_failed" = "元のコンテキストを読み込めませんでした。";
@@ -2039,7 +2019,6 @@
 "appearance.system" = "システム設定に従う";
 "chat.message.checkOriginalRequest" = "元のリクエストを確認";
 "chat.permission_state.next_message" = "保存済み。次のメッセージから適用されます";
-"chat.run.unresolved.title" = "前のタスクが進行中です";
 "chat.run.unresolved" = "前のタスクを停止すると、この会話で下書きを送信できます。";
 "experts.manageTemplates" = "テンプレートを管理";
 "information.activity.empty" = "実行記録はまだありません";
@@ -2105,12 +2084,6 @@
 "execution.scope.host" = "この端末から指示を送ると、パソコンの Nola がそのパソコンのファイルとツールで作業します。";
 "execution.scope.child" = "子タスクのコンテキストは独立し、委任された権限の範囲内で実行されます。";
 "execution.scope.noApprovalBridge" = "Nola の承認連携はありません。確認が必要な操作は実行側の権限により拒否される場合があります。";
-
-"chat.recovery.reason" = "この判断の理由";
-
-"task.recovery.source_host" = "このタスクはホストに属します。元のホストで復旧状態を確認してください。本機では何も実行していません。";
-
-"task.recovery.none" = "このタスクに未処理の復旧判断はありません。";
 
 // Software update
 "softwareUpdate.title" = "ソフトウェア更新";

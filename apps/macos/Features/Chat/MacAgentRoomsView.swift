@@ -92,15 +92,6 @@ private struct MacRoomOwnerControls: View {
             if model.hasDeferredUserInputWaits {
                 Button(String(localized: "Show pending questions")) { model.reopenUserInputWaits() }
             }
-            if let presentation = model.currentUnknownEffectRecovery {
-                MacUnknownEffectRecoveryView(presentation: presentation,
-                    isBusy: model.isResolvingUnknownEffects,
-                    submit: { decision in
-                        Task { await model.resolveUnknownEffects(decision, presentation: presentation) }
-                    }, recoverPending: {
-                        Task { await model.recoverUnknownEffectDecision(presentation: presentation) }
-                    }).id(presentation.id)
-            }
             if model.localRunRecovery != nil {
                 if let error = model.localRecoveryError { Text(error).font(.caption).foregroundStyle(MacDesignColor.danger) }
                 Button(String(format: String(localized: "Check execution status · %@"), name)) { Task { await model.checkLocalRunRecovery() } }
@@ -371,7 +362,6 @@ struct MacExpertPermissionDock: View {
                 || owner.selectedPendingRemotePermission != nil
                 || owner.selectedPendingUserInputRequest != nil
                 || owner.hasDeferredUserInputWaits
-                || owner.currentUnknownEffectRecovery != nil
                 || owner.localRunRecovery != nil
                 || owner.remoteRunRecovery != nil
         }

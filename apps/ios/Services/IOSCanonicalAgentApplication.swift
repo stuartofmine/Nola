@@ -66,33 +66,9 @@ nonisolated struct IOSQueuedUserAdmission: Sendable {
     let deliveryAttempt: Int64
 }
 
-/// One user cancellation is one immutable command, including its operation
-/// clock. A transport retry must recover that command, not create a new intent.
-nonisolated struct IOSCanonicalCancellationOperation: Sendable, Equatable {
-    let conversationID: String
-    let runID: String
-    let assistantMessageID: String
-    let invocationConfigDigest: String
-    let cancellationID: String
-    let transitionID: String
-    let committedAtMs: Int64
-    let reason: String
-
-    var command: AgentCoreJSONValue { command(requiresForegroundOwner: false) }
-    var commandRequiringForegroundOwner: AgentCoreJSONValue { command(requiresForegroundOwner: true) }
-
-    private func command(requiresForegroundOwner: Bool) -> AgentCoreJSONValue {
-        var input: [String: AgentCoreJSONValue] = [
-            "conversation_id": .string(conversationID), "run_id": .string(runID),
-            "transition_id": .string(transitionID),
-            "invocation_config_digest": .string(invocationConfigDigest),
-            "committed_at_ms": .signedInteger(committedAtMs),
-            "submission": .object(["type": .string("interrupt"),
-                "cancellation_id": .string(cancellationID), "reason": .string(reason)]),
-        ]
-        if requiresForegroundOwner { input["expected_current_run_id"] = .string(runID) }
-        return .object(["type": .string("reduce_and_commit_active_submission"), "input": .object(input)])
-    }
+/// A turn that runs on this iPhone, by what is needed to show it and to stop it.
+nonisolated struct IOSLocalRun: Decodable, Equatable, Sendable {
+    let run_id, assistant_message_id: String
 }
 
 nonisolated enum IOSCanonicalAgentApplication {

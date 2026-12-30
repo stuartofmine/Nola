@@ -1147,7 +1147,6 @@ final class MacWorkspaceModel {
         guard let recovery = localRunRecovery, recovery.conversationID != selectedConversationID else { return false }
         return !isRunning && !isResumingLocalRun && !isDeliveringLocalCancellation
             && localResumeTransportPendingGeneration == nil
-            && !resolvingUnknownEffectOwners.values.contains { $0 == recovery }
     }
 
     private func parkUnselectedLocalRecovery() {
@@ -1161,7 +1160,6 @@ final class MacWorkspaceModel {
         localRunRecovery = nil
         localRecoveryError = nil
         localRecoveryInspection = nil
-        unknownEffectRecoveryPresentation = nil
         localResumeAvailable = false
         localRecoverySelection = nil
         localCancellationRequest = nil
@@ -1193,11 +1191,7 @@ final class MacWorkspaceModel {
     private(set) var localRecoveryError: String?
     private(set) var localSubmissionFailure: MacLocalSubmissionFailure?
     private(set) var localRecoveryInspection: MacRunRecoveryInspection?
-    @ObservationIgnored private let unknownEffectRecoveryControl: MacUnknownEffectRecoveryControl
-    private var unknownEffectRecoveryPresentation: MacUnknownEffectRecoveryPresentation?
-    private var resolvingUnknownEffectOwners: [UUID: MacLocalRunRecovery] = [:]
     private var checkingRecoveryOwners: [UUID: MacLocalRunRecovery] = [:]
-    var isResolvingUnknownEffects: Bool { hasCurrentRecoveryOperation(resolvingUnknownEffectOwners) }
     var isCheckingLocalRunRecovery: Bool { hasCurrentRecoveryOperation(checkingRecoveryOwners) }
 
     private func hasCurrentRecoveryOperation(_ owners: [UUID: MacLocalRunRecovery]) -> Bool {
@@ -1239,7 +1233,7 @@ final class MacWorkspaceModel {
         canonicalRepository: MacCanonicalConversationRepository, localAgentRuntime: any MacLocalAgentRuntime,
         remoteHost: any MacRemoteAgentRunning, modelApplication: MacApplicationPort = .shared,
         bookmarkStore: MacSecurityScopedBookmarkStore? = nil,
-        unknownEffectRecoveryControl: MacUnknownEffectRecoveryControl? = nil, activityStore: MacActivityStore? = nil,
+        activityStore: MacActivityStore? = nil,
         completionNotifier: @escaping @MainActor (String, String, MacRunCompletionStatus) async -> Void = { title, conversationID, status in
             await MacRunNotificationService.shared.notifyAgentCompletion(
                 conversationTitle: title, conversationID: conversationID, status: status)
@@ -1253,8 +1247,6 @@ final class MacWorkspaceModel {
         self.remoteHost = remoteHost
         self.modelApplication = modelApplication
         self.bookmarkStore = bookmarkStore ?? .shared
-        self.unknownEffectRecoveryControl = unknownEffectRecoveryControl
-            ?? MacUnknownEffectRecoveryControl(client: .deferred(databaseURL: canonicalRepository.databaseURL))
         self.activityStore = activityStore ?? .shared
         self.completionNotifier = completionNotifier
         self.readinessIssue = readinessIssue
@@ -5113,7 +5105,6 @@ final class MacWorkspaceModel {
             localRunRecovery = nil
             localRecoveryError = nil
             localRecoveryInspection = nil
-            unknownEffectRecoveryPresentation = nil
             localResumeAvailable = false
             localCancellationRequest = nil
             if localRecoverySelection?.runID == recovery.expectedRunID { localRecoverySelection = nil }
@@ -5765,7 +5756,6 @@ final class MacWorkspaceModel {
             && isCurrentLocalResume(recovery, generationID: recovery.generationID)
             && cancellationRequestedGenerationID == recovery.generationID
             && !isRunning && !isResumingLocalRun && !isCheckingLocalRunRecovery && !isDeliveringLocalCancellation
-            && !isResolvingUnknownEffects
     }
 
     func retryLocalRunCancellation() async {
@@ -6849,7 +6839,6 @@ final class MacWorkspaceModel {
         guard let recovery = localRunRecovery else { return false }
         return recovery.generationID == activeGenerationID && recovery.conversationID == selectedConversationID
             && !isCheckingLocalRunRecovery && !isResumingLocalRun && !isDeliveringLocalCancellation
-            && !isResolvingUnknownEffects
     }
 
     /// Read-only recovery: never restart an uncertain submission or send a
@@ -6861,7 +6850,6 @@ final class MacWorkspaceModel {
         defer { checkingRecoveryOwners.removeValue(forKey: operationID) }
         localRecoveryError = nil
         localRecoveryInspection = nil
-        unknownEffectRecoveryPresentation = nil
         localResumeAvailable = false
         do {
             guard await refreshUserInputWaits(conversationID: recovery.conversationID) else {
@@ -6879,49 +6867,8 @@ final class MacWorkspaceModel {
                 return
             }
             if case .terminal = inspection.observation {
-                let control = unknownEffectRecoveryControl
-                try await Task.detached {
-                    if let pending = try control.pendingDecision(runID: recovery.expectedRunID) {
-                        guard pending.conversationID == recovery.conversationID, pending.runID == recovery.expectedRunID else {
-                            throw MacApplicationServiceError.invalidResponse
-                        }
-                        _ = try control.recoverPending(runID: recovery.expectedRunID, replayIfMissing: false)
-                    }
-                }.value
-                guard !Task.isCancelled, recovery.generationID == activeGenerationID,
-                      localRunRecovery == recovery, recovery.conversationID == selectedConversationID else { return }
                 _ = await reconcileCanonicalRunTerminal(conversationID: recovery.conversationID)
             } else if case .active(let facts) = inspection.observation, facts.sourceHostID == nil {
-                let control = unknownEffectRecoveryControl
-                let (unknown, pending) = try await Task.detached {
-                    let pending = try control.pendingDecision(runID: recovery.expectedRunID)
-                    let unknown = try control.inspect(conversationID: recovery.conversationID,
-                        runID: recovery.expectedRunID, assistantMessageID: recovery.canonicalAssistantMessageID)
-                    return (unknown, pending)
-                }.value
-                guard recovery.generationID == activeGenerationID, localRunRecovery == recovery,
-                      recovery.conversationID == selectedConversationID else { return }
-                if let pending {
-                    guard pending.conversationID == recovery.conversationID, pending.runID == recovery.expectedRunID,
-                          unknown == nil || unknown?.invocationConfigDigest == pending.invocationConfigDigest else {
-                        throw MacApplicationServiceError.invalidResponse
-                    }
-                }
-                if let unknown, !unknown.targets.isEmpty || pending != nil {
-                    unknownEffectRecoveryPresentation = .init(owner: recovery, inspection: unknown, pendingDecision: pending)
-                    return // An unknown effect is not eligible for ordinary resume.
-                }
-                if let frozen = pending {
-                    // Preserve the frozen decision even when a concurrent commit
-                    // has already changed the inspected effects. Recover receipt
-                    // before permitting any new execution or decision.
-                    unknownEffectRecoveryPresentation = .init(owner: recovery,
-                        inspection: .init(conversationID: recovery.conversationID, runID: recovery.expectedRunID,
-                            assistantMessageID: recovery.canonicalAssistantMessageID,
-                            invocationConfigDigest: frozen.invocationConfigDigest,
-                            targets: frozen.targets, retryAllowed: false, independentPendingEffects: 0), pendingDecision: frozen)
-                    return
-                }
                 var available = await localAgentRuntime.canResume(conversationID: recovery.conversationID,
                     expectedRunID: recovery.expectedRunID, assistantMessageID: recovery.canonicalAssistantMessageID)
                 guard recovery.generationID == activeGenerationID, localRunRecovery == recovery else { return }
@@ -6952,92 +6899,9 @@ final class MacWorkspaceModel {
         }
     }
 
-    var currentUnknownEffectRecovery: MacUnknownEffectRecoveryPresentation? {
-        guard let presentation = unknownEffectRecoveryPresentation,
-              presentation.matches(localRunRecovery, selectedConversationID: selectedConversationID,
-                                   generationID: activeGenerationID) else { return nil }
-        return presentation
-    }
-
-    /// The UI passes its frozen owner, not whatever happens to be selected when
-    /// a delayed confirmation callback arrives. No decision is inferred here.
-    func resolveUnknownEffects(_ decision: MacUnknownEffectRecoveryDecision,
-                               presentation: MacUnknownEffectRecoveryPresentation) async {
-        guard currentUnknownEffectRecovery == presentation, !isResolvingUnknownEffects,
-              !isCheckingLocalRunRecovery, !isResumingLocalRun, !isDeliveringLocalCancellation,
-              presentation.pendingDecision == nil, decision.conversationID == presentation.inspection.conversationID,
-              decision.runID == presentation.inspection.runID,
-              decision.invocationConfigDigest == presentation.inspection.invocationConfigDigest else { return }
-        switch decision.choice.kind {
-        case .authorizeRiskRetry:
-            guard decision.targets.count == 1, let target = decision.targets.first,
-                  presentation.inspection.targets.contains(target) else { return }
-        case .keepUnknownBlocked:
-            guard presentation.inspection.independentPendingEffects == 0,
-                  decision.targets == presentation.inspection.targets else { return }
-        }
-        await deliverUnknownEffectDecision(presentation: presentation, decision: decision)
-    }
-
-    func recoverUnknownEffectDecision(presentation: MacUnknownEffectRecoveryPresentation) async {
-        guard currentUnknownEffectRecovery == presentation, presentation.pendingDecision != nil,
-              !isResolvingUnknownEffects, !isCheckingLocalRunRecovery,
-              !isResumingLocalRun, !isDeliveringLocalCancellation else { return }
-        await deliverUnknownEffectDecision(presentation: presentation, decision: nil)
-    }
-
-    private func deliverUnknownEffectDecision(presentation: MacUnknownEffectRecoveryPresentation,
-                                             decision: MacUnknownEffectRecoveryDecision?) async {
-        let operationID = UUID()
-        resolvingUnknownEffectOwners[operationID] = presentation.owner
-        defer { resolvingUnknownEffectOwners.removeValue(forKey: operationID) }
-        let control = unknownEffectRecoveryControl
-        let reply: MacUnknownEffectRecoveryReply?
-        do {
-            reply = try await Task.detached { () throws -> MacUnknownEffectRecoveryReply? in
-                if let decision {
-                    return try control.submitConfirmed(decision,
-                        assistantMessageID: presentation.owner.canonicalAssistantMessageID)
-                }
-                guard try control.pendingDecision(runID: presentation.owner.expectedRunID) == presentation.pendingDecision else {
-                    throw MacApplicationServiceError.invalidResponse
-                }
-                return try control.recoverPending(runID: presentation.owner.expectedRunID)
-            }.value
-        } catch {
-            resolvingUnknownEffectOwners.removeValue(forKey: operationID)
-            guard currentUnknownEffectRecovery == presentation else { return }
-            // Do not show raw transport errors: they can include private request
-            // fields. A new read discovers the original durable pending intent.
-            await checkLocalRunRecovery()
-            guard localRunRecovery == presentation.owner,
-                  selectedConversationID == presentation.owner.conversationID else { return }
-            localRecoveryError = String(localized: "The recovery decision is not yet confirmed. Check its receipt before trying another action.", table: "Chat")
-            return
-        }
-        resolvingUnknownEffectOwners.removeValue(forKey: operationID)
-        guard currentUnknownEffectRecovery == presentation else { return }
-        switch reply?.outcome {
-        case .retryAuthorized:
-            await checkLocalRunRecovery()
-            guard localRunRecovery == presentation.owner,
-                  selectedConversationID == presentation.owner.conversationID else { return }
-            if canResumeLocalRun { await resumeLocalRun() }
-        case .unknownPreservedBlocked:
-            // Only the canonical seal may close the transcript or notify completion.
-            _ = await reconcileCanonicalRunTerminal(conversationID: presentation.owner.conversationID)
-            if localRunRecovery == presentation.owner { await checkLocalRunRecovery() }
-        case .rejected, .conflict, nil:
-            await checkLocalRunRecovery()
-            guard localRunRecovery == presentation.owner else { return }
-            localRecoveryError = String(localized: "The recovery state changed. Review the current status before deciding again.", table: "Chat")
-        }
-    }
-
     var canResumeLocalRun: Bool {
         guard let recovery = localRunRecovery else { return false }
         return localResumeAvailable && !isResumingLocalRun && !isCheckingLocalRunRecovery
-            && !isResolvingUnknownEffects && currentUnknownEffectRecovery == nil
             && userInputWaitLoadErrors[recovery.conversationID] == nil
             && !userInputWaitsByConversation[recovery.conversationID, default: []].contains { $0.runID == recovery.expectedRunID && $0.isOpen }
             && recovery.generationID == activeGenerationID && recovery.conversationID == selectedConversationID
@@ -7053,7 +6917,6 @@ final class MacWorkspaceModel {
             && isCurrentLocalResume(recovery, generationID: recovery.generationID)
             && cancellationRequestedGenerationID != recovery.generationID
             && !isCheckingLocalRunRecovery && !isResumingLocalRun && !isDeliveringLocalCancellation
-            && !isResolvingUnknownEffects
     }
 
     /// New transport attempt for the same committed Run. This path never calls

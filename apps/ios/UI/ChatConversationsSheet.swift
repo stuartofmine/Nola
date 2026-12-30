@@ -1036,7 +1036,6 @@ struct ChatConversationsList: View {
         return execution.pendingHostPermissionRequest != nil
             || execution.localAgentPermissionRequest != nil
             || execution.remoteRunNeedsResume
-            || execution.unknownEffectRecovery != nil
     }
 
     private func dismissSearchKeyboard() {
