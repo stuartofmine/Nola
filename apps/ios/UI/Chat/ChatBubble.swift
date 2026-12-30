@@ -862,7 +862,7 @@ struct ChatBubble: View {
             }
             if !isStreaming && !hasPendingUserQuestion && !awaitingApproval {
                 let text = presentation.textForActions(in: message)
-                if !text.isEmpty || (onRetry != nil && !ownerIsRunning) {
+                if !text.isEmpty || retry != nil {
                     assistantActionRow(text).transition(.opacity)
                 }
                 answerContextFooter
@@ -873,6 +873,13 @@ struct ChatBubble: View {
         .accessibilityIdentifier("chat.assistant.bubble")
         .accessibilityValue(message.metadata[ChatConversationSurfaceMeta.stateKey] ?? (isStreaming ? "streaming" : "completed"))
         .overlay(alignment: .topLeading) { copiedHint.padding(.leading, 4) }
+    }
+
+    /// Only this device can replace a finished reply. In a chat of a paired computer the question
+    /// would be there twice, so only a reply that failed can be asked for again.
+    private var retry: (() -> Void)? {
+        guard !ownerIsRunning, sourceAllowsEditing || ChatResponseStatusPolicy.terminalState(message.metadata) != nil else { return nil }
+        return onRetry
     }
 
     private var retryActionTitle: String {
@@ -915,8 +922,8 @@ struct ChatBubble: View {
                 .accessibilityLabel(NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"))
                 .accessibilityIdentifier("chat.message.share.\(lowerID)")
             }
-            if let onRetry, !ownerIsRunning {
-                actionIconButton(systemImage: "arrow.clockwise", label: retryActionTitle, identifier: "chat.message.retry.\(lowerID)", action: onRetry)
+            if let retry {
+                actionIconButton(systemImage: "arrow.clockwise", label: retryActionTitle, identifier: "chat.message.retry.\(lowerID)", action: retry)
             }
         }
         .font(.caption).padding(.top, 2)
