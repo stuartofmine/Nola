@@ -17,7 +17,7 @@ const en = {
     'credential.endpointCredential': 'Endpoint-specific credentials', 'credential.configured': 'Configured',
     'credential.notConfigured': 'Not configured', 'credential.newKey': 'New API key',
     'credential.replacePlaceholder': 'Enter a new key to replace the existing one', 'credential.keyPlaceholder': 'Enter a key',
-    'credential.bindingHint': 'The key is bound to this address and protocol. Reconfigure it after changing the endpoint address. Leaving this field empty does not change saved credentials.',
+    'credential.bindingHint': 'The key is used only for this address and protocol. If either changes, enter it again. Leave this empty to keep the saved key.',
     'credential.close': 'Close', 'credential.submitting': 'Submitting…', 'credential.save': 'Save key',
 };
 const zh: Record<keyof typeof en, string> = {
@@ -39,7 +39,7 @@ const zh: Record<keyof typeof en, string> = {
     'credential.endpointCredential': '端点专用凭据', 'credential.configured': '已配置',
     'credential.notConfigured': '未配置', 'credential.newKey': '新 API 密钥',
     'credential.replacePlaceholder': '输入新密钥以替换', 'credential.keyPlaceholder': '输入密钥',
-    'credential.bindingHint': '密钥绑定此地址与协议；更换端点地址后需要重新配置。留空不会修改已保存的凭据。',
+    'credential.bindingHint': '密钥只用于上面的地址和协议，改了其中一项就要重新填写。留空则保留已保存的密钥。',
     'credential.close': '关闭', 'credential.submitting': '正在提交…', 'credential.save': '保存密钥',
 };
 const de: Record<keyof typeof en, string> = {
@@ -61,7 +61,7 @@ const de: Record<keyof typeof en, string> = {
     'credential.endpointCredential': 'Endpunktspezifische Zugangsdaten', 'credential.configured': 'Konfiguriert',
     'credential.notConfigured': 'Nicht konfiguriert', 'credential.newKey': 'Neuer API-Schlüssel',
     'credential.replacePlaceholder': 'Neuen Schlüssel zum Ersetzen eingeben', 'credential.keyPlaceholder': 'Schlüssel eingeben',
-    'credential.bindingHint': 'Der Schlüssel ist an diese Adresse und dieses Protokoll gebunden. Nach einer Änderung der Endpunktadresse muss er neu konfiguriert werden. Ein leeres Feld ändert die gespeicherten Zugangsdaten nicht.',
+    'credential.bindingHint': 'Der Schlüssel gilt nur für diese Adresse und dieses Protokoll. Ändert sich eines davon, gib ihn neu ein. Leer lassen, um den gespeicherten zu behalten.',
     'credential.close': 'Schließen', 'credential.submitting': 'Wird übermittelt…', 'credential.save': 'Schlüssel speichern',
 };
 const es: Record<keyof typeof en, string> = {
@@ -83,7 +83,7 @@ const es: Record<keyof typeof en, string> = {
     'credential.endpointCredential': 'Credenciales específicas del endpoint', 'credential.configured': 'Configuradas',
     'credential.notConfigured': 'Sin configurar', 'credential.newKey': 'Nueva clave de API',
     'credential.replacePlaceholder': 'Introduce una nueva clave para sustituir la actual', 'credential.keyPlaceholder': 'Introduce una clave',
-    'credential.bindingHint': 'La clave está vinculada a esta dirección y este protocolo. Vuelve a configurarla si cambias la dirección del endpoint. Dejar el campo vacío no modifica las credenciales guardadas.',
+    'credential.bindingHint': 'La clave solo se usa con esta dirección y este protocolo. Si cambia alguno, introdúcela de nuevo. Déjalo vacío para conservar la guardada.',
     'credential.close': 'Cerrar', 'credential.submitting': 'Enviando…', 'credential.save': 'Guardar clave',
 };
 const fr: Record<keyof typeof en, string> = {
@@ -105,7 +105,7 @@ const fr: Record<keyof typeof en, string> = {
     'credential.endpointCredential': 'Identifiants propres au point de terminaison', 'credential.configured': 'Configurés',
     'credential.notConfigured': 'Non configurés', 'credential.newKey': 'Nouvelle clé API',
     'credential.replacePlaceholder': 'Saisissez une nouvelle clé pour remplacer la clé actuelle', 'credential.keyPlaceholder': 'Saisissez une clé',
-    'credential.bindingHint': 'La clé est liée à cette adresse et à ce protocole. Reconfigurez-la après avoir changé l’adresse du point de terminaison. Un champ vide ne modifie pas les identifiants enregistrés.',
+    'credential.bindingHint': 'La clé ne sert que pour cette adresse et ce protocole. Si l’un change, saisissez-la à nouveau. Laissez vide pour garder la clé enregistrée.',
     'credential.close': 'Fermer', 'credential.submitting': 'Envoi…', 'credential.save': 'Enregistrer la clé',
 };
 const ja: Record<keyof typeof en, string> = {
@@ -127,7 +127,7 @@ const ja: Record<keyof typeof en, string> = {
     'credential.endpointCredential': 'エンドポイント専用の認証情報', 'credential.configured': '設定済み',
     'credential.notConfigured': '未設定', 'credential.newKey': '新しい API キー',
     'credential.replacePlaceholder': '置き換える新しいキーを入力', 'credential.keyPlaceholder': 'キーを入力',
-    'credential.bindingHint': 'キーはこのアドレスとプロトコルに紐づけられています。エンドポイントのアドレスを変更した場合は再設定が必要です。空欄のままでは保存済みの認証情報は変更されません。',
+    'credential.bindingHint': 'キーはこのアドレスとプロトコルだけに使います。どちらかを変えたら入力し直してください。空欄なら保存済みのキーを残します。',
     'credential.close': '閉じる', 'credential.submitting': '送信中…', 'credential.save': 'キーを保存',
 };
 const ru: Record<keyof typeof en, string> = {
@@ -149,7 +149,7 @@ const ru: Record<keyof typeof en, string> = {
     'credential.endpointCredential': 'Учётные данные этого эндпоинта', 'credential.configured': 'Настроены',
     'credential.notConfigured': 'Не настроены', 'credential.newKey': 'Новый ключ API',
     'credential.replacePlaceholder': 'Введите новый ключ для замены текущего', 'credential.keyPlaceholder': 'Введите ключ',
-    'credential.bindingHint': 'Ключ привязан к этому адресу и протоколу. После изменения адреса эндпоинта его нужно настроить заново. Пустое поле не изменяет сохранённые учётные данные.',
+    'credential.bindingHint': 'Ключ используется только для этого адреса и протокола. Если что-то изменится, введите его снова. Оставьте поле пустым, чтобы сохранить прежний ключ.',
     'credential.close': 'Закрыть', 'credential.submitting': 'Отправка…', 'credential.save': 'Сохранить ключ',
 };
 const zhHant: Record<keyof typeof en, string> = {
@@ -171,7 +171,7 @@ const zhHant: Record<keyof typeof en, string> = {
     'credential.endpointCredential': '端點專用憑證', 'credential.configured': '已設定',
     'credential.notConfigured': '未設定', 'credential.newKey': '新 API 金鑰',
     'credential.replacePlaceholder': '輸入新金鑰以取代現有金鑰', 'credential.keyPlaceholder': '輸入金鑰',
-    'credential.bindingHint': '此金鑰已繫結至此位址與協定；變更端點位址後須重新設定。留空不會變更已儲存的憑證。',
+    'credential.bindingHint': '金鑰只用於上面的位址和協定，改了其中一項就要重新填寫。留空則保留已儲存的金鑰。',
     'credential.close': '關閉', 'credential.submitting': '正在提交…', 'credential.save': '儲存金鑰',
 };
 const ko: Record<keyof typeof en, string> = {
@@ -193,7 +193,7 @@ const ko: Record<keyof typeof en, string> = {
     'credential.endpointCredential': '엔드포인트 전용 자격 증명', 'credential.configured': '설정됨',
     'credential.notConfigured': '미설정', 'credential.newKey': '새 API 키',
     'credential.replacePlaceholder': '기존 키를 교체할 새 키 입력', 'credential.keyPlaceholder': '키 입력',
-    'credential.bindingHint': '키는 이 주소와 프로토콜에 바인딩됩니다. 엔드포인트 주소를 변경한 후에는 다시 설정해야 합니다. 비워 두면 저장된 자격 증명은 변경되지 않습니다.',
+    'credential.bindingHint': '키는 이 주소와 프로토콜에만 사용됩니다. 둘 중 하나가 바뀌면 다시 입력하세요. 비워 두면 저장된 키를 유지합니다.',
     'credential.close': '닫기', 'credential.submitting': '제출 중…', 'credential.save': '키 저장',
 };
 export const credentialMessages: Record<string, Record<string, string>> = { en, 'zh-Hans': zh, de, es, fr, ja, ru, 'zh-Hant': zhHant, ko };

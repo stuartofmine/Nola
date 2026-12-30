@@ -3081,6 +3081,17 @@
       "ja": "実行デバイスを一覧表示",
       "ko": "실행 기기 목록 보기",
       "ru": "Показать устройства выполнения"
+    },
+    "bot_memory_write": {
+      "en": "Update Bot memory",
+      "zh-Hans": "更新 Bot 记忆",
+      "zh-Hant": "更新 Bot 記憶",
+      "de": "Bot-Erinnerungen aktualisieren",
+      "es": "Actualizar la memoria del Bot",
+      "fr": "Mettre à jour la mémoire du Bot",
+      "ja": "Bot の記憶を更新",
+      "ko": "봇 메모리 업데이트",
+      "ru": "Обновить память бота"
     }
   }
 }
