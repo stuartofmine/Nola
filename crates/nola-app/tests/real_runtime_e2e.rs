@@ -6855,6 +6855,13 @@ fn real_conversation_workspace_review_and_restore_e2e() {
     assert!(!user_merge.status.success());
     let conflict_text = fs::read(project.join("merge.txt")).unwrap();
     assert_eq!(git(&project,&["rev-parse","MERGE_HEAD"]).trim(), side);
+    // Every client draws the files as Core lists them. A conflict is one row, whichever side added lines.
+    let conflicted = json("project", "diff")["changes"].clone();
+    assert_eq!(conflicted["groups"][0]["id"], "conflicted", "{conflicted}");
+    let file = &conflicted["groups"][0]["files"][0];
+    assert_eq!((&file["name"], &file["mark"], &file["tone"]), (&json!("merge.txt"), &json!("!"), &json!("conflicted")), "{file}");
+    assert!(file["patch"].as_str().unwrap().contains("+<<<<<<< HEAD"), "{file}");
+    assert!(conflicted["groups"].as_array().unwrap().iter().any(|group| group["id"] == "staged" && group["files"][0]["name"] == "side.txt"), "{conflicted}");
     assert_eq!(worktree("project",json!({"action":"integrate","path":conflict_dir})).status(),409);
     assert_eq!(git(&project,&["rev-parse","MERGE_HEAD"]).trim(), side);
     assert_eq!(fs::read(project.join("merge.txt")).unwrap(), conflict_text);
@@ -6884,6 +6891,20 @@ fn real_conversation_workspace_review_and_restore_e2e() {
     let preview = nested["review"]["unstaged"]["text"].as_str().unwrap();
     assert!(preview.len() <= 256 * 1024 && preview.len() > 255 * 1024);
     assert!(!preview.contains('\u{fffd}'));
+    let group = |changes: &Value, id: &str| changes["groups"].as_array().unwrap().iter().find(|group| group["id"] == id).cloned().unwrap_or_default();
+    let moved = group(&nested["changes"], "staged")["files"][0].clone();
+    assert_eq!((&moved["path"], &moved["mark"], &moved["from"]), (&json!(renamed), &json!("R"), &json!("original.txt")), "{moved}");
+    assert!(moved["note"].as_str().is_some_and(|note| !note.is_empty()), "{moved}");
+    // A new file shows its lines. Reading them leaves the index of the project as it was.
+    git(&sub, &["restore", "--worktree", "--", renamed]);
+    let before = git(&sub, &["status", "--porcelain=v2"]);
+    let fresh = http.get(path("nested", "diff")).header("Accept-Language", "de").send().unwrap().json::<Value>().unwrap()["changes"].clone();
+    let new_file = group(&fresh, "untracked")["files"][0].clone();
+    assert_eq!((&new_file["name"], &new_file["added"], &new_file["mark"]), (&json!("new file.txt"), &json!(1), &json!("U")), "{new_file}");
+    assert!(new_file["patch"].as_str().unwrap().contains("+not tracked"), "{new_file}");
+    assert_eq!((&fresh["count"], &group(&fresh, "staged")["label"]), (&json!(2), &json!("Vorgemerkt")), "{fresh}");
+    assert_eq!(git(&sub, &["status", "--porcelain=v2"]), before);
+    write(sub.join(renamed), &heavy).unwrap();
     assert_eq!(post("nested", "undo").status().as_u16(), 400);
     assert_eq!(fs::read_to_string(sub.join(renamed)).unwrap(), heavy);
 

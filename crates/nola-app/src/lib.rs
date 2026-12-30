@@ -8,6 +8,7 @@ pub mod cli;
 pub mod config;
 mod product_settings;
 mod change_feed;
+mod change_list;
 mod context_preparation;
 mod continuity;
 mod conversation_goals;

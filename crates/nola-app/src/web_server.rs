@@ -1412,7 +1412,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 (Method::Get | Method::Post, "worktrees") => {
                     reply_pair(req, handle_workspace_worktrees(&root, method == Method::Post, &body));
                 }
-                (Method::Get, "diff") => reply_ok(req, &build_workspace_review(host_id, &id, &root), crypto_tok),
+                (Method::Get, "diff") => {
+                    let locale = reader_locale(&req);
+                    reply_ok(req, &build_workspace_review(host_id, &id, &root, locale), crypto_tok);
+                }
                 (Method::Get, "checkpoints") => match crate::web_api::list_workspace_checkpoints(&suite, &root) {
                     Ok(items) => reply(req, 200, &json!({"checkpoints": items})),
                     Err(error) => reply_err_msg(req, 500, "storage_error", error, crypto_tok),
@@ -2121,7 +2124,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             core_command(req, "orchestration_followup", cmd_args);
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/diff") => {
-            core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff")}));
+            let locale = reader_locale(&req).code();
+            core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff"), "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/merge") => {
             core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge"), "locale": body["locale"]}));

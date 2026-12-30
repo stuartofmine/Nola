@@ -68,48 +68,33 @@ data class V2UserQuestionPrompt(
 )
 
 @Immutable
-data class V2WorkspaceFileEntry(
-    val path: String,
-    val status: String = "",
-    val isDir: Boolean = false,
-    val sizeBytes: Long? = null,
-)
-
-@Immutable
 data class V2WorkspaceReviewState(
     val loading: Boolean = false,
     val workspaceRoot: String = "",
-    val isGitRepository: Boolean = false,
-    val entries: List<V2WorkspaceFileEntry> = emptyList(),
-    val stagedDiff: String = "",
-    val unstagedDiff: String = "",
+    val changes: com.nola.core.ChangeList? = null,
+    /** The patches of a computer whose version does not list the files. */
+    val patches: String = "",
+    /** The files of a folder without Git. */
+    val files: List<File> = emptyList(),
     val truncated: Boolean = false,
     val error: String? = null,
-)
+) {
+    @Immutable
+    data class File(val path: String, val isFolder: Boolean, val size: Long?)
+}
 
 internal fun parseV2WorkspaceReview(raw: JsonObject): V2WorkspaceReviewState {
-    val isGit = raw.bool("is_git_repository") ?: false
     val review = raw.obj("review")
-    val entries = if (isGit) {
-        review?.obj("inventory")?.arr("entries")?.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val path = obj.nonBlankStr("path") ?: return@mapNotNull null
-            V2WorkspaceFileEntry(path = path, status = (obj.str("index_status").orEmpty() + obj.str("worktree_status").orEmpty()).trim())
-        }.orEmpty()
-    } else {
-        raw.arr("files")?.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val path = obj.nonBlankStr("path") ?: return@mapNotNull null
-            V2WorkspaceFileEntry(path = path, isDir = obj.bool("is_dir") ?: false, sizeBytes = obj.long("size"))
-        }.orEmpty()
-    }
+    val changes = com.nola.core.ChangeList.decode(raw.obj("changes"))
     return V2WorkspaceReviewState(
-        loading = false,
         workspaceRoot = raw.str("workspace_root").orEmpty(),
-        isGitRepository = isGit,
-        entries = entries,
-        stagedDiff = review?.obj("staged")?.exactStr("text").orEmpty(),
-        unstagedDiff = review?.obj("unstaged")?.exactStr("text").orEmpty(),
+        changes = changes,
+        patches = if (changes != null) "" else listOfNotNull(review?.obj("staged")?.exactStr("text"), review?.obj("unstaged")?.exactStr("text"))
+            .filter(String::isNotBlank).joinToString("\n"),
+        files = raw.arr("files")?.mapNotNull { elem ->
+            val file = elem as? JsonObject ?: return@mapNotNull null
+            V2WorkspaceReviewState.File(file.nonBlankStr("path") ?: return@mapNotNull null, file.bool("is_dir") ?: false, file.long("size"))
+        }.orEmpty(),
         truncated = raw.bool("truncated") ?: false,
         error = raw.nonBlankExactStr("error"),
     )

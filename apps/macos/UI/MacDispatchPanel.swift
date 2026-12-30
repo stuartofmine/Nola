@@ -54,20 +54,18 @@ nonisolated enum MacDispatchScope: Equatable, Sendable {
 /// The changes of one item, by file.
 nonisolated struct MacDispatchDiff: Identifiable, Equatable, Sendable {
     struct File: Identifiable, Equatable, Sendable {
-        let id: Int
-        let path: String
+        let file: AppleChangedFile
         let hunks: [MacParsedDiffHunk]
+        var id: String { file.id }
     }
 
     let itemID, title, fallback: String
     let files: [File]
     var id: String { itemID }
 
-    init(itemID: String, title: String, patch: String, fallback: String) {
+    init(itemID: String, title: String, changes: [AppleChangedFile], fallback: String) {
         (self.itemID, self.title, self.fallback) = (itemID, title, fallback)
-        files = AppleDispatchChanges(patch).files.map {
-            File(id: $0.id, path: $0.path, hunks: MacUnifiedDiffParser.parse($0.lines.joined(separator: "\n")))
-        }
+        files = changes.map { File(file: $0, hunks: MacUnifiedDiffParser.parse($0.patch)) }
     }
 }
 
@@ -109,14 +107,14 @@ final class MacDispatchModel {
 
     func showDiff(_ item: MacDispatchItem, client: any MacActivityApplicationClient) async {
         if diff?.itemID == item.id { diff = nil; return }
-        struct Report: Decodable, Sendable { let diff_patch, git_status: String }
+        struct Report: Decodable, Sendable { let files: [AppleChangedFile]; let git_status: String }
         failure = nil
         busyID = item.id
         defer { busyID = nil }
         do {
             diff = try await Task.detached {
                 let report = try JSONDecoder().decode(Report.self, from: client.executeRawCommand(Self.command("orchestration_diff", ["work_id": item.id])))
-                return MacDispatchDiff(itemID: item.id, title: item.title, patch: report.diff_patch, fallback: report.git_status)
+                return MacDispatchDiff(itemID: item.id, title: item.title, changes: report.files, fallback: report.git_status)
             }.value
         } catch { failure = (item.id, error.localizedDescription) }
     }
@@ -270,9 +268,9 @@ struct MacDispatchPanel: View {
     private func facts(_ item: MacDispatchItem) -> some View {
         HStack(spacing: 5) {
             Text([item.view.agent, item.view.progress, item.view.files].compactMap { $0 }.joined(separator: " · ")).lineLimit(1).truncationMode(.middle)
-            if item.view.files != nil, item.insertions + item.deletions > 0 {
-                Text(verbatim: "+\(item.insertions)").foregroundStyle(MacDesignColor.success)
-                Text(verbatim: "−\(item.deletions)").foregroundStyle(MacDesignColor.danger)
+            if item.view.files != nil {
+                if item.insertions > 0 { Text(verbatim: "+\(item.insertions)").foregroundStyle(MacDesignColor.success) }
+                if item.deletions > 0 { Text(verbatim: "−\(item.deletions)").foregroundStyle(MacDesignColor.danger) }
             }
         }
         .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
@@ -376,10 +374,19 @@ struct MacDispatchDiffDetail: View {
                 GeometryReader { viewport in
                     ScrollView([.horizontal, .vertical]) {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(diff.files) { file in
-                                Text(verbatim: file.path).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).textSelection(.enabled)
-                                    .padding(.horizontal, 12).padding(.top, file.id == 0 ? 10 : 18).padding(.bottom, 6)
-                                ForEach(file.hunks) { hunk in
+                            ForEach(diff.files) { entry in
+                                HStack(spacing: 8) {
+                                    Text(verbatim: entry.file.path).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).textSelection(.enabled)
+                                    if entry.file.added > 0 { Text(verbatim: "+\(entry.file.added)").foregroundStyle(MacDesignColor.success) }
+                                    if entry.file.removed > 0 { Text(verbatim: "−\(entry.file.removed)").foregroundStyle(MacDesignColor.danger) }
+                                }
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .padding(.horizontal, 12).padding(.top, entry.id == diff.files.first?.id ? 10 : 18).padding(.bottom, 6)
+                                .help(entry.file.state)
+                                if entry.hunks.isEmpty {
+                                    Text(verbatim: entry.file.remark).font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.horizontal, 12)
+                                }
+                                ForEach(entry.hunks) { hunk in
                                     MacDiffHunkHeaderBar(hunk: hunk, isCopied: false) {
                                         NSPasteboard.general.clearContents()
                                         NSPasteboard.general.setString(hunk.rawText, forType: .string)

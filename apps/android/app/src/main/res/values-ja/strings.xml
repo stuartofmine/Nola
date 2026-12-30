@@ -1018,9 +1018,6 @@
     <string name="chat_v2_workspace_review">ワークスペース差分レビュー</string>
     <string name="chat_v2_workspace_review_empty">ワークスペースの変更は検出されませんでした</string>
     <string name="chat_v2_workspace_review_host_required">ワークスペースの変更を確認するには Web Agent Host に接続してください</string>
-    <string name="chat_v2_workspace_review_staged">ステージ済みの差分</string>
-    <string name="chat_v2_workspace_review_unstaged">未ステージの差分</string>
-    <string name="chat_v2_workspace_review_files">ワークスペースファイル</string>
     <string name="chat_v2_workspace_review_truncated">プレビューのため出力を省略しました</string>
     <string name="chat_v2_edit_resend_failed">メッセージを編集して再送信できませんでした</string>
     <string name="chat_missing_host_history">ペアリング済みのホストにこの会話が見つかりません。ホストで元の会話を開くか、ここで新しい会話を開始してください。</string>

@@ -1007,9 +1007,6 @@
     <string name="chat_v2_workspace_review">工作區變更審閱</string>
     <string name="chat_v2_workspace_review_empty">未偵測到工作區變更</string>
     <string name="chat_v2_workspace_review_host_required">連線至 Web Agent Host 後即可檢視工作區變更</string>
-    <string name="chat_v2_workspace_review_staged">已暫存差異</string>
-    <string name="chat_v2_workspace_review_unstaged">未暫存差異</string>
-    <string name="chat_v2_workspace_review_files">工作區檔案</string>
     <string name="chat_v2_workspace_review_truncated">預覽輸出已截斷</string>
     <string name="chat_v2_edit_resend_failed">無法截斷並重新傳送訊息</string>
     <string name="chat_missing_host_history">在已配對的主機上找不到此對話。請在主機上開啟原對話，或在此建立新對話。</string>

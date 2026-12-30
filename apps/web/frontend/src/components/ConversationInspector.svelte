@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
+    import ChangedFiles from './ChangedFiles.svelte';
     import ConversationGoalPanel from './ConversationGoalPanel.svelte';
     import DispatchPanel from './DispatchPanel.svelte';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
@@ -342,7 +343,7 @@
     let showWorktrees = $state(false), checkpointsFailed = $state(false);
     let diffSnapshot = $state.raw<WorkspaceReview | null>(null);
     let checkpointsLoading = $state(false);
-    const reviewFailed = $derived(diffSnapshot?.failed || diffSnapshot?.staged.failed || diffSnapshot?.unstaged.failed);
+    const reviewFailed = $derived(!!diffSnapshot?.failed);
     let checkpoints = $state<V2WorkspaceCheckpoint[]>([]);
     let diffLoading = $state(false);
     let diffBusy = $state(false);
@@ -668,7 +669,6 @@
             if (!current()) return;
             diffSnapshot = result;
             if (result.failed) diffError = 'chatInspector.reviewUnavailable';
-            else if (result.staged.failed || result.unstaged.failed) diffError = 'chatInspector.diffUnavailable';
         } catch (cause) {
             if (!current() || isAbortError(cause)) return;
             diffSnapshot = null;
@@ -1526,7 +1526,7 @@
                         {/if}
                         {#if diffSnapshot?.isGitRepository}
                             {#each (['undo', 'redo'] as const) as action}
-                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading || streaming || reviewFailed || (action === 'undo' && !diffSnapshot.entries.length)}
+                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading || streaming || reviewFailed || (action === 'undo' && !diffSnapshot.changes.count)}
                                     onclick={() => void handleWorkspaceAction(action)}>{t($locale, 'chatInspector.' + action)}</button>
                             {/each}
                         {/if}
@@ -1541,31 +1541,10 @@
                         <p class="inspector-muted" role="status">{t($locale, diffSnapshot.isGitRepository ? 'chatInspector.reviewTruncated' : 'chatInspector.filesTruncated')}</p>
                     {/if}
                     {#if diffSnapshot.isGitRepository}
-                        {#if !reviewFailed && !diffSnapshot.truncated && !diffSnapshot.entries.length && !diffSnapshot.staged.text && !diffSnapshot.unstaged.text}
+                        {#if diffSnapshot.changes.count}
+                            <div class="changes-box"><ChangedFiles groups={diffSnapshot.changes.groups} /></div>
+                        {:else if !reviewFailed && !diffSnapshot.truncated}
                             <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
-                        {:else}
-                            {#if diffSnapshot.entries.length > 0}
-                                <ul class="diff-file-list">
-                                    {#each diffSnapshot.entries as entry (entry.path)}
-                                        <li class="diff-file-item">
-                                            <code class="diff-status">{(entry.index + entry.worktree).trim() || 'M'}</code>
-                                            <span class="diff-path">{entry.path}</span>
-                                        </li>
-                                    {/each}
-                                </ul>
-                            {/if}
-                            {#if diffSnapshot.unstaged.text}
-                                <details class="diff-details" open>
-                                    <summary class="disclosure-toggle">{t($locale, 'chatInspector.unstaged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.unstaged.text}</pre>
-                                </details>
-                            {/if}
-                            {#if diffSnapshot.staged.text}
-                                <details class="diff-details">
-                                    <summary class="disclosure-toggle">{t($locale, 'chatInspector.staged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.staged.text}</pre>
-                                </details>
-                            {/if}
                         {/if}
                     {:else if diffSnapshot.files.length > 0}
                         <ul class="diff-file-list">
@@ -1944,12 +1923,11 @@
     .diff-file-list { gap: 0; border-radius: var(--panel-radius); padding-inline: 12px; }
     .diff-file-item { display: flex; align-items: baseline; gap: 6px; padding-block: 9px; font-size: var(--text-caption); }
     .diff-file-item + .diff-file-item { border-top: 1px solid var(--row-divider); }
-    .diff-status { font-size: var(--text-micro); color: var(--info); min-width: 18px; }
     .diff-path { overflow-wrap: anywhere; font-family: var(--font-code, monospace); }
     .diff-details { border-radius: var(--panel-radius); font-size: var(--text-caption); }
     .inspector-diff-section > .section-row { flex-wrap: wrap; }
     .diff-details > summary { padding: 10px 12px; font-size: var(--text-detail); font-weight: 550; color: var(--content); border-radius: inherit; }
-    .diff-pre { margin: 0 12px 12px; max-height: 240px; overflow: auto; font-size: var(--text-caption); white-space: pre; }
+    .changes-box { min-width: 0; overflow: hidden; border: 1px solid var(--glass-rim); border-radius: var(--panel-radius); background: var(--surface); }
     .checkpoint-item { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 14px; font-size: var(--text-caption); }
 
     /* Context panel & donut chart */

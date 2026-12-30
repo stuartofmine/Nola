@@ -1007,9 +1007,6 @@
     <string name="chat_v2_workspace_review">워크스페이스 검토</string>
     <string name="chat_v2_workspace_review_empty">감지된 워크스페이스 변경 사항이 없습니다</string>
     <string name="chat_v2_workspace_review_host_required">워크스페이스 변경 사항을 검토하려면 Web Agent Host에 연결하세요</string>
-    <string name="chat_v2_workspace_review_staged">스테이징된 변경 내역</string>
-    <string name="chat_v2_workspace_review_unstaged">스테이징되지 않은 변경 내역</string>
-    <string name="chat_v2_workspace_review_files">워크스페이스 파일</string>
     <string name="chat_v2_workspace_review_truncated">미리보기를 위해 출력이 일부 잘렸습니다</string>
     <string name="chat_v2_edit_resend_failed">메시지를 잘라내고 다시 보낼 수 없습니다</string>
     <string name="chat_missing_host_history">페어링된 호스트에서 이 대화를 찾을 수 없습니다. 호스트에서 원본 대화를 열거나 여기에서 새 대화를 시작하세요.</string>

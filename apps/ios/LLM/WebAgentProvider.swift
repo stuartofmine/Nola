@@ -2072,12 +2072,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             payload = preparedPayload; digest = prepared.digest
         }
         payload["request_digest"] = digest
-        var request = try AppleRemoteHostHTTP.makeRequest(
+        let request = try AppleRemoteHostHTTP.makeRequest(
             url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(v2ConvID)/messages"),
             method: "POST", token: config.token, clientName: "nola-ios", timeout: timeout,
             accept: "text/event-stream", jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
         )
-        request.setValue(Bundle.main.preferredLocalizations.first ?? Locale.current.identifier, forHTTPHeaderField: "Accept-Language")
         try await sendStream(request, continuation: continuation)
     }
 

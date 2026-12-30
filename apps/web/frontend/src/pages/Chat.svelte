@@ -97,7 +97,7 @@
     import { desktopPluginPath, extractPluginPageId, localizedPluginPageTitle, openChatWithPromptEvent, type DesktopPluginPage, type OpenChatWithPromptDetail } from '../lib/desktopPluginPages';
     import PanelResizeHandle from '../components/PanelResizeHandle.svelte';
     import WorkspacePrimaryQuickNav from '../components/WorkspacePrimaryQuickNav.svelte';
-    import ActionDisclosure from '../components/ActionDisclosure.svelte';
+    import ActionMenu from '../components/ActionMenu.svelte';
     import ConversationContentTabsView from '../components/ConversationContentTabs.svelte';
     import WorkspacePageTab from '../components/WorkspacePageTab.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
@@ -117,7 +117,7 @@
     const NEW_DRAFT_KEY = '__new__';
     const ownDialog = workspaceDialog();
 
-    let moreActions = $state<ActionDisclosure>();
+    let moreActions = $state<ActionMenu>();
     let contentTitle = $state<ConversationContentTabsView>();
     let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
     const notices = sidebarNotices();
@@ -4898,7 +4898,7 @@
                     {#if viewportWidth > 600}{@render inspectorActions(false)}{/if}
                     {#if viewportWidth <= 600}
                         <div class="topbar-more">
-                            <ActionDisclosure bind:this={moreActions} iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                            <ActionMenu bind:this={moreActions} label={t($locale, 'chatInspector.moreActions')}>
                                 {#if newChatInMenu}
                                     <button type="button" class="topbar-pill topbar-icon-pill" data-testid="new-chat-compact"
                                         onclick={() => { moreActions?.close(); startNewChat(); }}>
@@ -4916,7 +4916,7 @@
                                     </button>
                                 {/if}
                                 {@render secondaryActions()}
-                            </ActionDisclosure>
+                            </ActionMenu>
                         </div>
                     {/if}
                 </div>

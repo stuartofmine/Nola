@@ -1137,12 +1137,12 @@ macro_rules! dispatch_handlers {
     };
 }
 
-/// Why an action on dispatched work was refused, in the language of the person who asked for it.
 /// The language the client asks for. Without one, a list holds no words of its own.
 fn reader_locale(args: &Value) -> Option<crate::tui::i18n::TuiLocale> {
     args.str_non_empty(&["locale"]).map(crate::tui::i18n::TuiLocale::from_lang_str)
 }
 
+/// Why an action on dispatched work was refused, in the language of the person who asked for it.
 fn orchestration_error(args: &Value, reason: String) -> (&'static str, String) {
     let code = if reason.ends_with("not found") { "not_found" } else { "orchestration_error" };
     (code, crate::reasons::explain(&reason, crate::continuity::locale(args.str_non_empty(&["locale"]))))
@@ -1654,7 +1654,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
             let orchestrator = crate::orchestrator::ExternalAgentOrchestrator::global();
             match cmd_type {
-                "orchestration_diff" => orchestrator.inspect_work_diff(store, id).map(|report| json!(report)),
+                "orchestration_diff" => orchestrator.inspect_work_diff(store, id).map(|report| {
+                    let mut shown = json!(report);
+                    shown["files"] = json!(crate::change_list::files(&report.diff_patch, crate::continuity::locale(args.str_non_empty(&["locale"]))));
+                    shown
+                }),
                 "orchestration_merge" => orchestrator.merge_work_branch(store, id).map(|item| json!({"ok": true, "work_item": item})),
                 _ => orchestrator.discard_work_branch(store, id).map(|item| json!({"ok": true, "work_item": item})),
             }.map_err(|e| orchestration_error(args, e))
@@ -3113,7 +3117,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             } else {
                 crate::turn_context::checked_workspace(&suite.workspace_root)?
             };
-            Ok(crate::web_api::build_workspace_review(&host_id, id, &ws_root))
+            Ok(crate::web_api::build_workspace_review(&host_id, id, &ws_root, crate::continuity::locale(args.str_non_empty(&["locale"]))))
         },
         "list_ui_surfaces" => {
             let conv_id = args.req_str(&["conversation_id"], "invalid_argument", "missing 'conversation_id'")?;

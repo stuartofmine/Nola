@@ -538,6 +538,33 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
     .toolbar-control { height: 44px; min-width: 44px; min-height: 44px; }
     .toolbar-control.icon { width: 44px; }
 }
+/* Every pop-up menu. One choice is one plain row, as in a Mac menu; only its color marks a deletion. */
+.menu-panel[popover] {
+    position: fixed; inset: auto; margin: 0; box-sizing: border-box; min-width: 0; overflow-y: auto; scroll-padding-block: 6px; padding: 5px;
+    border: 1px solid var(--dialog-border); border-radius: 14px; background: var(--dialog-bg); color: var(--content); box-shadow: var(--dialog-shadow);
+}
+.menu-panel:popover-open { display: flex; flex-direction: column; animation: menu-enter var(--motion-fast) ease-out; }
+.menu-panel :is(button, a.button) {
+    display: flex; align-items: center; justify-content: flex-start; flex: none; gap: 10px; box-sizing: border-box; width: 100%; min-width: 0; height: auto; min-height: 30px; padding: 6px 10px;
+    border: 0; border-radius: 9px; background: transparent; box-shadow: none; color: var(--content);
+    font-size: var(--text-detail); font-weight: 450; text-align: start; text-decoration: none; white-space: normal; overflow-wrap: anywhere;
+}
+.menu-panel :is(button, a.button):focus-visible { outline-offset: -2px; }
+.menu-panel :is(button, a.button):disabled { color: var(--muted); opacity: .6; }
+.menu-panel :is(button, a.button):not(:disabled):active { background: var(--composer-pill-hover-bg); }
+.menu-panel button.danger { color: var(--danger); }
+.menu-panel button.danger:not(:disabled):active { background: var(--danger-bg); }
+@media (hover: hover) {
+    .menu-panel :is(button, a.button):not(:disabled):hover { background: var(--row-hover); }
+    .menu-panel button.danger:not(:disabled):hover { background: var(--danger-bg); }
+}
+.menu-divider { flex: none; height: 1px; margin: 4px 10px; background: var(--row-divider); }
+@keyframes menu-enter { from { opacity: 0; transform: translateY(-3px); } }
+@media (pointer: coarse), (max-width: 760px) { .menu-panel :is(button, a.button) { min-height: 44px; font-size: var(--text-button); } }
+/* Lines that were added and removed. */
+.line-counts { display: inline-flex; flex: none; gap: 6px; font-size: var(--text-caption); font-weight: 550; font-variant-numeric: tabular-nums; }
+.line-counts .added { color: var(--success); }
+.line-counts .removed { color: var(--danger); }
 .nola-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: var(--text-caption); font-weight: 500; line-height: 1.35; white-space: nowrap; }
 .nola-chevron { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; transform-origin: 50% 50%; transition: transform 180ms cubic-bezier(0.25, 0.1, 0.25, 1), opacity 160ms ease; }
 

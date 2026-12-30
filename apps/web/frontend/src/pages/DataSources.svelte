@@ -18,7 +18,7 @@
     import { slideTabs } from '../lib/slideTabs';
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
-    import ActionDisclosure from '../components/ActionDisclosure.svelte';
+    import ActionMenu from '../components/ActionMenu.svelte';
     import { menuOpener } from '../lib/dismissibleDisclosure';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
@@ -50,9 +50,8 @@
     let memoriesLoaded = $state(false), conversationsLoaded = $state(false), conversationsFailed = $state(false);
     let memoriesLoading = $state(false), conversationsLoading = $state(false);
     const filters = mobileWorkspaceFilters(!hostedInWorkspace);
-    let hubQuery = $state(filters?.libraryQuery ?? ''), quickAddOpen = $state(false), addingMemory = $state(false);
+    let hubQuery = $state(filters?.libraryQuery ?? ''), addingMemory = $state(false);
     onDestroy(() => { if (filters) filters.libraryQuery = hubQuery; });
-    let quickAddWrap = $state<HTMLDivElement>();
     const tabs = $derived<readonly InformationTab[]>(viewportWidth <= 760 ? mobileInformationTabs : desktopTabs);
     const connectedCount = $derived(sources.filter(item => { const state = sourceState(item); return state === 'verified' || state === 'empty'; }).length);
     const trimmedHubQuery = $derived(hubQuery.trim());
@@ -287,12 +286,6 @@
         if (section === 'knowledge' && (!conversationsLoaded || conversationsFailed)) void loadConversations();
         if (section === 'usage' && !usageLoaded && !usageLoading) void loadUsage();
     }
-    function handleWindowPointerDown(event: PointerEvent) {
-        if (quickAddOpen && quickAddWrap && !quickAddWrap.contains(event.target as Node)) quickAddOpen = false;
-    }
-    function handleWindowKeyDown(event: KeyboardEvent) {
-        if (quickAddOpen && event.key === 'Escape') quickAddOpen = false;
-    }
     // Read again only what this page has already shown.
     onCoreChange(['data_sources'], () => Promise.all([sourcesLoaded && loadSources(), usageLoaded && loadUsage()]), () => busy);
     onCoreChange(['memory'], () => memoriesLoaded && loadMemories(), () => busy);
@@ -388,7 +381,7 @@
     const beforeUnload = workspaceBeforeUnload(() => Boolean(dirty || operation));
 </script>
 
-<svelte:window onresize={resizeSections} onbeforeunload={beforeUnload} onpopstate={restoreSection} onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeyDown} />
+<svelte:window onresize={resizeSections} onbeforeunload={beforeUnload} onpopstate={restoreSection} />
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, viewportWidth <= 760 && tab === 'overview' ? 'shell.mobileInformation' : 'data_sources.header.title')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#if addingMemory}<MemoryEditor onclose={() => { addingMemory = false; }} onrefresh={loadMemories} />{/if}
@@ -412,23 +405,14 @@
         {#if tab === 'sources'}{@render addSource()}
         {:else if tab === 'memory'}{@render memoryActions?.()}
         {:else if viewportWidth <= 760 && tab === 'overview'}
-            <div class="hub-quick-add" bind:this={quickAddWrap}>
-                <button type="button" class="hub-circle-btn" aria-label={t($locale, 'data_sources.hub.quick_add')} aria-expanded={quickAddOpen} aria-haspopup="menu" onclick={() => { quickAddOpen = !quickAddOpen; }}>
-                    <PrototypeIcon name="plus" size={18} />
+            <ActionMenu icon="plus" raised label={t($locale, 'data_sources.hub.quick_add')}>
+                <button type="button" onclick={() => { addingMemory = true; }}>
+                    <PrototypeIcon name={conceptIcons.memory} size={16} />{t($locale, 'data_sources.hub.add_memory')}
                 </button>
-                {#if quickAddOpen}
-                    <div class="hub-quick-menu" role="menu">
-                        <button type="button" role="menuitem" onclick={() => { quickAddOpen = false; addingMemory = true; }}>
-                            <PrototypeIcon name={conceptIcons.memory} size={16} />
-                            <span>{t($locale, 'data_sources.hub.add_memory')}</span>
-                        </button>
-                        <button type="button" role="menuitem" disabled={busy} onclick={() => { quickAddOpen = false; void edit(); }}>
-                            <PrototypeIcon name={conceptIcons.sources} size={16} />
-                            <span>{t($locale, 'data_sources.action.add')}</span>
-                        </button>
-                    </div>
-                {/if}
-            </div>
+                <button type="button" disabled={busy} onclick={event => { menuOpener(event.currentTarget); void edit(); }}>
+                    <PrototypeIcon name={conceptIcons.sources} size={16} />{t($locale, 'data_sources.action.add')}
+                </button>
+            </ActionMenu>
         {/if}
     </div>
 </header>
@@ -614,10 +598,10 @@
                         ].join(' · ')}</p>
                         <div class="actions">
                             <button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button>
-                            <ActionDisclosure iconOnly label={`${t($locale, 'remote.more_actions')}: ${source.name}`}>
+                            <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${source.name}`}>
                                 <button type="button" disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate('test', source); }}>{t($locale, 'data_sources.action.test')}</button>
                                 <button type="button" disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate('index', source); }}>{t($locale, 'data_sources.action.index')}</button>
-                            </ActionDisclosure>
+                            </ActionMenu>
                         </div>
                     </div>
                 </article>
@@ -718,44 +702,6 @@
     .imap-security-note { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--field-radius); background: var(--glass-track-bg); color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
     .imap-security-note :global(svg) { margin-top: 2px; color: var(--success); }
     .info-hub-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; background: transparent; border: 0; border-radius: 0; overflow: visible; }
-    .hub-quick-add { position: relative; }
-    .hub-circle-btn {
-        display: inline-grid;
-        place-items: center;
-        width: 44px;
-        min-height: 44px;
-        padding: 0;
-        border-radius: 50%;
-    }
-    .hub-quick-menu {
-        position: absolute;
-        inset-inline-end: 0;
-        top: calc(100% + 8px);
-        z-index: 40;
-        width: max-content;
-        min-width: 184px;
-        max-width: calc(100vw - 40px);
-        padding: 6px;
-        border-radius: var(--panel-radius);
-        background: var(--surface-elevated);
-        border: 1px solid var(--row-divider);
-        box-shadow: var(--shadow-float);
-    }
-    .hub-quick-menu button {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        width: 100%;
-        min-height: 44px;
-        padding: 8px 12px;
-        border: 0;
-        border-radius: var(--field-radius);
-        background: transparent;
-        font-size: var(--text-panel);
-        text-align: start;
-        overflow-wrap: anywhere;
-        box-shadow: none;
-    }
     .hub-glass-card { background: var(--surface); border-radius: var(--panel-radius); min-width: 0; }
     .hub-hero-card, .hub-result-group { display: grid; grid-template-columns: minmax(0, 1fr); padding: 4px 16px; }
     .hub-hero-head, .hub-recent-head, .hub-counter-foot {
@@ -813,7 +759,7 @@
     .hub-search-empty { padding: 28px 16px; text-align: center; }
     .info-hub-nav a:active { background: var(--row-selected); }
     @media (hover: hover) {
-        .info-hub-nav a:hover, .hub-quick-menu button:hover:not(:disabled) { background: var(--row-hover); }
+        .info-hub-nav a:hover { background: var(--row-hover); }
     }
     .source-heading { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
     .source-copy { flex: 1 1 180px; min-width: 0; } .source-copy h2 { font-size: var(--text-section); margin: 0; } .source-copy .location { font-size: var(--text-caption); overflow-wrap: anywhere; }

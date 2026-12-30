@@ -1016,9 +1016,6 @@
     <string name="chat_v2_workspace_review">工作区变更审阅</string>
     <string name="chat_v2_workspace_review_empty">未检测到工作区变更</string>
     <string name="chat_v2_workspace_review_host_required">连接 Web Agent Host 后可查看工作区变更</string>
-    <string name="chat_v2_workspace_review_staged">已暂存差异</string>
-    <string name="chat_v2_workspace_review_unstaged">未暂存差异</string>
-    <string name="chat_v2_workspace_review_files">工作区文件</string>
     <string name="chat_v2_workspace_review_truncated">预览内容已截断</string>
     <string name="chat_v2_edit_resend_failed">无法截断并重新发送消息</string>
     <string name="chat_missing_host_history">当前配对的宿主机上找不到这段对话。你可以在宿主机上打开原对话，或在这里新建对话。</string>

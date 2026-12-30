@@ -24,6 +24,7 @@ final class IOSDispatchModel {
     nonisolated struct Report: Decodable, Sendable {
         let diff_patch, git_status: String
         let verify_output: String?
+        let files: [AppleChangedFile]?
     }
 
     struct Changes: Identifiable {
@@ -67,7 +68,7 @@ extension View {
         @Bindable var model = model
         return confirmsCoreAction($model.confirming) { _ in model.confirm() }
             .sheet(item: $model.changes) {
-                IOSDispatchChanges(title: $0.title, patch: $0.report.diff_patch, fallback: $0.report.git_status, check: $0.report.verify_output)
+                IOSDispatchChanges(title: $0.title, report: $0.report)
             }
     }
 }
@@ -175,9 +176,9 @@ struct IOSDispatchedWork: View {
     private func facts(_ view: AppleDispatchedTask) -> some View {
         HStack(spacing: 5) {
             Text(verbatim: [view.agent, view.progress ?? "", view.files ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1)
-            if view.files != nil, view.insertions + view.deletions > 0 {
-                Text(verbatim: "+\(view.insertions)").foregroundStyle(DesignTokens.successColor)
-                Text(verbatim: "−\(view.deletions)").foregroundStyle(DesignTokens.dangerColor)
+            if view.files != nil {
+                if view.insertions > 0 { Text(verbatim: "+\(view.insertions)").foregroundStyle(DesignTokens.successColor) }
+                if view.deletions > 0 { Text(verbatim: "−\(view.deletions)").foregroundStyle(DesignTokens.dangerColor) }
             }
         }
         .font(.caption).monospacedDigit().foregroundStyle(DesignTokens.secondaryContentColor)
@@ -206,25 +207,34 @@ struct IOSDispatchedWork: View {
 
 /// A patch by file. Long lines scroll, so that the columns of code stay readable on a phone.
 private struct IOSDispatchChanges: View {
-    let title, patch, fallback: String
-    let check: String?
+    let title: String
+    let report: IOSDispatchModel.Report
     @Environment(\.dismiss) private var dismiss
+    @State private var chosen: [String: Bool] = [:]
 
     var body: some View {
-        let files = AppleDispatchChanges(patch).files
+        let files = report.files ?? []
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if files.isEmpty { code([fallback[...]]) }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    // A computer with an older version sends the patch without the list.
+                    if files.isEmpty { code(report.diff_patch.isEmpty ? report.git_status : report.diff_patch) }
                     ForEach(files) { file in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: file.path).font(.footnote.monospaced().weight(.semibold)).textSelection(.enabled)
-                            code(Array(file.body))
+                        // A few files are read at once. A long list stays an overview.
+                        let open = chosen[file.id] ?? (files.count <= 3)
+                        row(file, open: open)
+                        if open {
+                            let lines = file.body
+                            if lines.isEmpty {
+                                Text(verbatim: file.remark).font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
+                                    .padding(.horizontal, 16).padding(.bottom, 14)
+                            } else { code(lines) }
                         }
+                        Divider().padding(.leading, 16)
                     }
-                    if let check, !check.isEmpty { code([check[...]]) }
+                    if let check = report.verify_output, !check.isEmpty { code(check).padding(.top, 16) }
                 }
-                .padding(16)
+                .padding(.vertical, 8)
             }
             .background(DesignTokens.surfaceColor)
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -233,16 +243,53 @@ private struct IOSDispatchChanges: View {
         .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
     }
 
-    private func code(_ lines: [Substring]) -> some View {
+    private func row(_ file: AppleChangedFile, open: Bool) -> some View {
+        Button {
+            withAnimation(DesignTokens.disclosureAnimation) { chosen[file.id] = !open }
+        } label: {
+            HStack(spacing: 12) {
+                Text(verbatim: file.mark).font(.caption2.weight(.semibold)).foregroundStyle(tone(file.tone)).frame(width: 22, height: 22)
+                    .background(tone(file.tone).opacity(0.13), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: file.name).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
+                    if !file.folder.isEmpty {
+                        Text(verbatim: file.folder).font(.caption).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(1).truncationMode(.head)
+                    }
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 5) {
+                    if file.added > 0 { Text(verbatim: "+\(file.added)").foregroundStyle(DesignTokens.successColor) }
+                    if file.removed > 0 { Text(verbatim: "−\(file.removed)").foregroundStyle(DesignTokens.dangerColor) }
+                }
+                .font(.caption.weight(.medium)).monospacedDigit()
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
+                    .rotationEffect(.degrees(open ? 180 : 0))
+            }
+            .padding(.horizontal, 16).frame(minHeight: 52).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(verbatim: file.state))
+    }
+
+    private func tone(_ name: String) -> Color {
+        switch name {
+        case "added": DesignTokens.successColor
+        case "modified": DesignTokens.warningColor
+        case "deleted", "conflicted": DesignTokens.dangerColor
+        default: DesignTokens.secondaryContentColor
+        }
+    }
+
+    private func code(_ text: String) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            Text(lines.reduce(into: AttributedString()) { text, line in
+            Text(text.split(separator: "\n", omittingEmptySubsequences: false).reduce(into: AttributedString()) { text, line in
                 var part = AttributedString((text.characters.isEmpty ? "" : "\n") + String(line))
                 if line.hasPrefix("+") { part.foregroundColor = DesignTokens.successColor }
                 else if line.hasPrefix("-") { part.foregroundColor = DesignTokens.dangerColor }
                 else if line.hasPrefix("@@") { part.foregroundColor = DesignTokens.secondaryContentColor }
                 text += part
             })
-            .font(.caption.monospaced()).fixedSize().textSelection(.enabled)
+            .font(.caption.monospaced()).fixedSize().textSelection(.enabled).padding(.horizontal, 16).padding(.bottom, 12)
         }
     }
 }

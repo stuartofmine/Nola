@@ -561,7 +561,7 @@
             {/if}
             <details class="row-actions" hidden={protectedRow || editing === conversation.conversationId} use:dismissibleDisclosure>
                 <summary aria-label={t($locale, 'chatConversations.actionsFor', { name: labelFor(conversation) })} title={t($locale, 'chatConversations.actionsFor', { name: labelFor(conversation) })} aria-disabled={menuLocked(conversation)} onclick={e => { if (menuLocked(conversation)) e.preventDefault(); }}><PrototypeIcon name="more" size={16} /></summary>
-                <div class="row-action-buttons" popover="manual" use:anchoredPopover={{ width: 208, height: 440 }}>
+                <div class="row-action-buttons menu-panel" popover="manual" use:anchoredPopover={{ width: 208, height: 440 }}>
                     <button type="button" disabled={metadataLocked} onclick={e => shelve(conversation, { isPinned: !conversation.isPinned }, e.currentTarget)}>{t($locale, conversation.isPinned ? 'chatConversations.unpin' : 'chatConversations.pin')}</button>
                     <button type="button" data-testid="archive-conversation" disabled={metadataLocked} onclick={e => shelve(conversation, { isArchived: !archived }, e.currentTarget)}>{t($locale, archived ? 'chatConversations.unarchive' : 'chatConversations.archive')}</button>
                     <button type="button" data-testid="rename-conversation" disabled={metadataLocked} onclick={e => rename(conversation, e.currentTarget)}>{t($locale, 'chatConversations.rename')}</button>
@@ -570,6 +570,7 @@
                     <button type="button" disabled={metadataLocked || !!exporting} onclick={e => void download('markdown', conversation, e.currentTarget)}>{t($locale, 'chatConversations.exportMarkdown')}</button>
                     <button type="button" disabled={metadataLocked || !!exporting} onclick={e => void download('json', conversation, e.currentTarget)}>{t($locale, 'chatConversations.exportJson')}</button>
                     {#if activeId === conversation.conversationId && showHistoryActions}
+                        <div class="menu-divider" aria-hidden="true"></div>
                         <div class="history-actions">
                             <button type="button" disabled={branchLocked || !hasMessages} onclick={() => mutate('branch')}>{t($locale, selectedMessageId ? 'chatConversations.branch' : 'chatConversations.branchWhole')}</button>
                             {#if selectedMessageId}<button type="button" disabled={locked} onclick={() => mutate('truncate')}>{t($locale, 'chatConversations.truncate')}</button>{/if}
@@ -817,15 +818,8 @@
     .row-actions > summary::-webkit-details-marker { display: none; } .row-actions > summary[aria-disabled='true'] { color: var(--muted); background: var(--panel); cursor: not-allowed; }
     .page-list .row-actions { top: 50%; right: -8px; translate: 0 -50%; } .page-list .row-actions > summary { width: 40px; height: 40px; min-width: 40px; min-height: 40px; color: var(--muted); }
     .conversation-heading .lock-mark { display: inline-flex; flex: none; align-self: center; }
-    .row-action-buttons { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow-y: auto; scroll-padding-block: 6px; color: var(--content); flex-direction: column; gap: 2px; padding: 5px; border-radius: 12px; background: var(--dialog-bg, var(--surface)); border: 1px solid var(--dialog-border, var(--border)); box-shadow: var(--shadow-float); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
-    .row-action-buttons:popover-open { display: flex; }
-    .history-actions { display: flex; flex-direction: column; gap: 2px; width: 100%; border-top: 1px solid var(--hairline); padding-top: 4px; margin-top: 2px; }
-    .history-actions p { width: 100%; padding: 4px 10px; font-size: var(--text-caption); } .menu-divider { height: 1px; background: var(--hairline); margin: 2px 4px; }
-    .row-action-buttons button { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-width: 0; min-height: 30px; text-align: left; padding: 6px 10px; border-radius: 8px; border: none; box-shadow: none; background: transparent; color: var(--content); font-size: var(--text-detail); font-weight: 450; white-space: normal; overflow-wrap: anywhere; transition: background-color 120ms ease, color 120ms ease; }
-    .row-action-buttons button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); } .row-action-buttons button:focus-visible { outline-offset: -2px; }
-    @media (max-width: 760px), (pointer: coarse) { .row-action-buttons button { min-height: 44px; font-size: var(--text-panel); } }
-    .row-action-buttons > .danger { color: var(--danger-button-text, var(--danger)); background: transparent; border: none; font-weight: 500; }
-    .row-action-buttons > .danger:hover:not(:disabled) { background: var(--danger-bg); }
+    .history-actions { display: flex; flex-direction: column; gap: 2px; width: 100%; }
+    .history-actions p { width: 100%; padding: 4px 10px; font-size: var(--text-caption); }
     .rename-form { min-height: 38px; border-radius: 8px; background: color-mix(in srgb, var(--accent, var(--info)) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent, var(--info)) 35%, transparent); padding: 4px 6px 4px 10px; display: flex; align-items: center; gap: 4px; min-width: 0; box-sizing: border-box; }
     .rename-form input { flex: 1; min-width: 0; min-height: 0; padding: 0; font-size: var(--text-panel); font-weight: 500; color: var(--content); background: transparent; border: none; border-radius: 0; box-shadow: none; outline: none; }
     .rename-form input:hover, .rename-form input:focus { border: none; outline: none; box-shadow: none; }

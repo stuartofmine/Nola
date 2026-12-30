@@ -1027,9 +1027,6 @@
     <string name="chat_v2_workspace_review">Workspace review</string>
     <string name="chat_v2_workspace_review_empty">No workspace changes detected</string>
     <string name="chat_v2_workspace_review_host_required">Connect to a Web Agent Host to review workspace changes</string>
-    <string name="chat_v2_workspace_review_staged">Staged diff</string>
-    <string name="chat_v2_workspace_review_unstaged">Unstaged diff</string>
-    <string name="chat_v2_workspace_review_files">Workspace files</string>
     <string name="chat_v2_workspace_review_truncated">Output truncated for preview</string>
     <string name="chat_v2_edit_resend_failed">Could not truncate and resend message</string>
     <string name="chat_missing_host_history">This conversation is unavailable on the paired host. Open the original conversation on the host, or start a new chat here.</string>

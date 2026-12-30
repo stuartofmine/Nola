@@ -162,6 +162,8 @@ class WebHostApiService @Inject constructor(
             lease?.let { header("X-Nola-Handoff-Key", it.key) }
             header("X-Nola-Client", "android")
             header("Accept", "application/json")
+            // Core words what it answers for this reader.
+            header("Accept-Language", Locale.getDefault().toLanguageTag())
             if (useMobileCrypto) {
                 mobileAuthHeaders(token, method.value, url, body = bodyText.orEmpty()).forEach { (k, v) -> header(k, v) }
                 if (method != HttpMethod.Delete) header("X-Nola-Mobile-Crypto", "aes-gcm-v1")

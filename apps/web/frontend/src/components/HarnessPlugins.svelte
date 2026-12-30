@@ -21,7 +21,8 @@
     import { locale, t } from '../lib/i18n';
     import { anchoredPopover } from '../lib/anchoredPopover';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
-    import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
+    import { menuOpener } from '../lib/dismissibleDisclosure';
+    import ActionMenu from './ActionMenu.svelte';
     import { safeExternalHttpUrl } from '../lib/safeUrl';
     import { workspacePageApi, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -415,21 +416,13 @@
                                     void togglePlugin(profile, plugin);
                                 }} />
                             </label>
-                            <details class="row-actions" use:dismissibleDisclosure>
-                                <summary aria-label={t($locale,'plugin.more',{name:plugin.pages[0]?.title ?? plugin.links[0]?.title ?? info.name})}><PrototypeIcon name="more" size={18}/></summary>
-                                <div class="menu" popover="manual" use:anchoredPopover={208}>
-                                    {#if plugin.configurable && plugin.id}
-                                        <button type="button" disabled={busy} onclick={event => {
-                                            event.currentTarget.closest('details')?.removeAttribute('open');
-                                            void change('update',profile,plugin.source,plugin.id);
-                                        }}>{t($locale,'chatInspector.plugin_bundle_update')}</button>
-                                    {/if}
-                                    <button type="button" class="danger" aria-label={`${t($locale,'plugin.remove')}: ${info.name}`} disabled={busy || !!readError || !profile.available || !!profile.error} onclick={event => {
-                                    const details = event.currentTarget.closest('details');
-                                    if (details) { details.open = false; details.querySelector('summary')?.focus(); }
-                                    void change('remove',profile,pluginId(plugin),plugin.id);
-                                }}>{t($locale,'plugin.remove')}</button></div>
-                            </details>
+                            <ActionMenu label={t($locale,'plugin.more',{name:plugin.pages[0]?.title ?? plugin.links[0]?.title ?? info.name})}>
+                                {#if plugin.configurable && plugin.id}
+                                    <button type="button" disabled={busy} onclick={event => { menuOpener(event.currentTarget); void change('update',profile,plugin.source,plugin.id); }}>{t($locale,'chatInspector.plugin_bundle_update')}</button>
+                                {/if}
+                                <button type="button" class="danger" aria-label={`${t($locale,'plugin.remove')}: ${info.name}`} disabled={busy || !!readError || !profile.available || !!profile.error}
+                                    onclick={event => { menuOpener(event.currentTarget).focus(); void change('remove',profile,pluginId(plugin),plugin.id); }}>{t($locale,'plugin.remove')}</button>
+                            </ActionMenu>
                         </div>
                     </li>
                 {/each}
@@ -500,14 +493,8 @@
         :global(:root:not([data-appearance='light'])) .plugin-setup-alert { color: #fbbf24; }
     }
     small { font-size:.83rem;font-weight:400; }
-    .row-actions { position:relative;flex:none; }
-    .row-actions summary { display:grid;place-items:center;list-style:none;cursor:pointer;width:44px;height:44px;color:var(--muted);border-radius:999px; }
-    .row-actions summary::-webkit-details-marker { display:none; }
-    .menu { position:fixed;inset:auto;margin:0;box-sizing:border-box;color:var(--content);padding:6px;background:var(--dialog-bg, var(--surface));border:1px solid var(--glass-rim);border-radius:16px;box-shadow:var(--dialog-shadow); }
-    .menu button { width:100%;text-align:start;border:0;background:transparent;border-radius:var(--radius-control); }
-    .menu button.danger:hover:not(:disabled) { background:var(--danger-hover-bg); }
-    @media(hover:hover){.row-actions summary:hover,.resource a:hover { color:var(--accent);background:var(--accent-subtle); }}
-    .library :is(a,button,input,select,summary):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
+    @media(hover:hover){.resource a:hover { color:var(--accent);background:var(--accent-subtle); }}
+    .library :is(a,button,input,select):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
     form { display:grid;gap:1.25rem;max-width:32rem; }
     label { display:grid;gap:.45rem;font-size:.93rem; }
     .form-actions { justify-content: flex-end; flex-wrap: wrap; }

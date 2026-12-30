@@ -1,4 +1,5 @@
 import { ApiError } from './api';
+import type { ChangeList } from './changeList';
 
 export interface WorkspaceFileEntry {
     path: string;
@@ -12,11 +13,11 @@ export interface WorkspaceReview {
     isSessionSandbox: boolean;
     truncated: boolean;
     failed: boolean;
-    entries: {path: string; index: string; worktree: string}[];
+    /** The files of a folder without Git. */
     files: WorkspaceFileEntry[];
-    staged: {text: string | null; failed: boolean};
-    unstaged: {text: string | null; failed: boolean};
+    changes: ChangeList;
 }
+const none: ChangeList = {count: 0, added: 0, removed: 0, summary: '', groups: []};
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 export function parseWorkspaceReview(value: unknown, host: string, conversation: string): WorkspaceReview {
     if (!object(value) || value.source_host_id !== host || value.conversation_id !== conversation || typeof value.workspace_root !== 'string') throw new Error('review.owner');
@@ -35,36 +36,19 @@ export function parseWorkspaceReview(value: unknown, host: string, conversation:
             isSessionSandbox,
             truncated: value.truncated,
             failed: Boolean(value.error),
-            entries: [],
             files,
-            staged: {text: null, failed: false},
-            unstaged: {text: null, failed: false},
+            changes: none,
         };
     }
-    if (!object(value.review)) throw new Error('review.owner');
-    const review = value.review;
-    if (!object(review.inventory) || !Array.isArray(review.inventory.entries) || typeof review.inventory.truncated !== 'boolean') throw new Error('review.invalid');
-    const entries = review.inventory.entries.map(entry => {
-        if (!object(entry) || typeof entry.path !== 'string' || !entry.path || typeof entry.index_status !== 'string' || typeof entry.worktree_status !== 'string') throw new Error('review.invalid');
-        return {path: entry.path, index: entry.index_status, worktree: entry.worktree_status};
-    });
-    const diff = (value: unknown) => {
-        if (!object(value) || (value.text !== null && typeof value.text !== 'string') || (value.error !== null && typeof value.error !== 'string')
-            || (value.text === null) === (value.error === null)) throw new Error('review.invalid');
-        return {text: value.text as string | null, failed: value.error !== null};
-    };
+    if (!object(value.changes) || !Array.isArray(value.changes.groups)) throw new Error('review.invalid');
     return {
         root: value.workspace_root,
         isGitRepository: true,
         isSessionSandbox,
-        truncated: value.truncated === true || review.inventory.truncated
-            || (object(review.staged) && review.staged.truncated === true)
-            || (object(review.unstaged) && review.unstaged.truncated === true),
-        failed: Boolean(review.inventory.error || value.error),
-        entries,
+        truncated: value.truncated === true,
+        failed: Boolean(value.error),
         files: [],
-        staged: diff(review.staged),
-        unstaged: diff(review.unstaged),
+        changes: value.changes as unknown as ChangeList,
     };
 }
 

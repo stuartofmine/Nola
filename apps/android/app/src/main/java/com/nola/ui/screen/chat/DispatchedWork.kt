@@ -4,11 +4,10 @@ package com.nola.ui.screen.chat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,13 +20,13 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.nola.R
 import com.nola.core.AgentCoreTaskHandle
+import com.nola.core.ChangeList
 import com.nola.core.CoreAction
 import com.nola.core.DispatchedTaskView
 import com.nola.core.exactStr
@@ -135,9 +134,9 @@ private fun DispatchedTask(task: AgentCoreTaskHandle, view: DispatchedTaskView, 
             }
             Text(buildAnnotatedString {
                 append(listOfNotNull(view.agent.takeIf(String::isNotBlank), view.progress, view.files).joinToString(" · "))
-                if (view.files != null && view.insertions + view.deletions > 0) {
-                    withStyle(SpanStyle(color = NolaColors.success)) { append("  +${view.insertions}") }
-                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append(" −${view.deletions}") }
+                if (view.files != null) {
+                    if (view.insertions > 0) withStyle(SpanStyle(color = NolaColors.success)) { append("  +${view.insertions}") }
+                    if (view.deletions > 0) withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append("  −${view.deletions}") }
                 }
             }, style = MaterialTheme.typography.labelSmall.tabular, color = muted)
             val note = view.notice?.let { notice ->
@@ -176,54 +175,22 @@ private fun Problem(problem: Pair<String, String>?, id: String) {
 @Composable
 private fun ChangesSheet(title: String, report: JsonObject?, onDismiss: () -> Unit) {
     NolaModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (report == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
-                val patch = report.exactStr("diff_patch").orEmpty().ifBlank { report.exactStr("git_status").orEmpty() }
-                if (patch.isBlank()) Text(stringResource(R.string.chat_v2_workspace_review_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else DiffText(patch)
-                report.exactStr("verify_output")?.takeIf(String::isNotBlank)?.let { DiffText(it) }
+        val opened = remember { OpenedChanges() }
+        val files = remember(report) { ChangeList.files(report?.get("files")) }
+        val inset = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+        LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(vertical = 12.dp)) {
+            item { Text(title, inset, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+            if (report == null) { item { LinearProgressIndicator(inset) }; return@LazyColumn }
+            // A computer with an older version sends the patch without the list.
+            val rest = if (files.isNullOrEmpty()) report.exactStr("diff_patch").orEmpty().ifBlank { report.exactStr("git_status").orEmpty() } else ""
+            changedFiles(listOf(ChangeList.Group("work", files = files.orEmpty())), opened)
+            if (rest.isNotBlank()) items(diffBlocks(rest)) { DiffText(it.second) }
+            else if (files.isNullOrEmpty()) item { Text(stringResource(R.string.chat_v2_workspace_review_empty), inset, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            report.exactStr("verify_output")?.takeIf(String::isNotBlank)?.let { checks ->
+                item { Spacer(Modifier.height(12.dp)) }
+                items(diffBlocks(checks)) { DiffText(it.second) }
             }
         }
-    }
-}
-
-/** A patch by file. Long lines scroll, so that the columns of code stay readable on a phone. */
-@Composable
-internal fun DiffText(patch: String) {
-    val added = NolaColors.success
-    val removed = MaterialTheme.colorScheme.error
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val text = remember(patch, added, removed, muted) {
-        buildAnnotatedString {
-            // Between "diff --git" and the first "@@", lines name the file. After that, they are its content.
-            var heading = false
-            patch.trimEnd().lineSequence().forEach { line ->
-                fun put(style: SpanStyle, content: String = line) {
-                    if (length > 0) append('\n')
-                    withStyle(style) { append(content) }
-                }
-                when {
-                    line.startsWith("diff --git ") -> {
-                        heading = true
-                        val path = line.substringAfterLast(" b/")
-                        put(SpanStyle(fontWeight = FontWeight.SemiBold), if (length > 0) "\n$path" else path)
-                    }
-                    heading && (line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) -> Unit
-                    line.startsWith("@@") -> { heading = false; put(SpanStyle(color = muted)) }
-                    heading -> put(SpanStyle(color = muted))
-                    line.startsWith("+") -> put(SpanStyle(color = added))
-                    line.startsWith("-") -> put(SpanStyle(color = removed))
-                    else -> put(SpanStyle())
-                }
-            }
-        }
-    }
-    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-        Text(text, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, softWrap = false)
     }
 }
 

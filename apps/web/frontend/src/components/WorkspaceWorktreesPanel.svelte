@@ -221,136 +221,27 @@
 </section>
 
 <style>
-    .worktrees-panel {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
+    .worktrees-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .worktrees-panel.compact { padding: 0 12px 12px; }
-    .wt-head, .wt-form { min-width: 0; }
-    .wt-form label { display: grid; gap: 4px; min-width: 0; color: var(--content); font-size: var(--text-detail); overflow-wrap: anywhere; }
-    .wt-form input { min-width: 0; }
-    .wt-branch { overflow-wrap: anywhere; }
+    .wt-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+    .wt-head h3 { margin: 0; }
+    .wt-form { display: grid; gap: 10px; min-width: 0; padding-bottom: 8px; }
+    .wt-form label { gap: 5px; font-size: var(--text-detail); overflow-wrap: anywhere; }
+    .wt-form .wt-btn { justify-self: start; }
+    .wt-btn { min-height: max(30px, var(--control-hit-size)); max-width: 100%; min-width: 0; padding: 4px 12px; font-size: var(--text-caption); }
+    .wt-list { margin: 0; padding: 0; list-style: none; }
+    .wt-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; padding-block: 10px; }
+    .wt-item + .wt-item { border-top: 1px solid var(--row-divider); }
+    .wt-meta { display: grid; flex: 1 1 220px; gap: 2px; min-width: 0; }
+    .wt-branch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+    .wt-branch { font-size: var(--text-detail); font-weight: 600; overflow-wrap: anywhere; }
+    .wt-badge { color: var(--muted); font-size: var(--text-caption); font-weight: 500; }
+    .wt-badge.active { color: var(--success); }
+    .wt-badge.warn { color: var(--warning); }
+    .wt-head-sha, .wt-path { color: var(--muted); font-size: var(--text-caption); overflow-wrap: anywhere; }
     .wt-path { white-space: pre-wrap; }
-    .wt-item.active { background: var(--accent-subtle); }
-    .wt-badge.active { color: var(--content); background: var(--surface); }
-    .wt-head {
-        flex-wrap: wrap;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .wt-head h3 {
-        margin: 0;
-        font-size: var(--text-detail);
-        font-weight: 600;
-        color: var(--content);
-    }
-    .wt-form {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
-    .wt-form input {
-        width: 100%;
-        padding: 8px 12px;
-        border: 1px solid var(--input-border);
-        border-radius: var(--radius-control);
-        background: var(--input-bg);
-        color: var(--content);
-        font-size: var(--text-detail);
-    }
-    .wt-btn {
-        min-height: var(--control-hit-size);
-        max-width: 100%;
-        min-width: 0;
-        padding: 4px 12px;
-        font-size: var(--text-caption);
-        border-radius: 999px;
-        align-self: flex-start;
-    }
-    .wt-list {
-        min-width: 0;
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-    .wt-item {
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 12px 14px;
-        border: 1px solid var(--glass-rim);
-        border-radius: 16px;
-        background: var(--surface);
-        font-size: var(--text-caption);
-    }
-    .wt-meta {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        min-width: 0;
-    }
-    .wt-branch-row {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-    .wt-branch {
-        font-family: var(--font-code, monospace);
-        font-size: var(--text-caption);
-    }
-    .wt-badge {
-        padding: 2px 8px;
-        border-radius: 999px;
-        border: 1px solid var(--glass-rim);
-        font-size: var(--text-micro);
-        color: var(--muted);
-    }
-    .wt-badge.warn {
-        border-color: var(--warning);
-        color: var(--warning);
-    }
-    .wt-head-sha,
-    .wt-path {
-        font-size: var(--text-micro);
-        color: var(--muted);
-        overflow-wrap: anywhere;
-    }
-    .wt-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-    .wt-muted {
-        margin: 0;
-        font-size: var(--text-caption);
-        color: var(--muted);
-    }
-    .wt-notice {
-        margin: 0;
-        padding: 10px 12px;
-        border: 1px solid var(--glass-rim);
-        border-radius: 14px;
-        background: var(--surface);
-        font-size: var(--text-caption);
-    }
-    .wt-error {
-        margin: 0;
-        padding: 10px 12px;
-        border: 1px solid var(--danger-border);
-        background: var(--danger-bg);
-        border-radius: 14px;
-        color: var(--danger);
-        font-size: var(--text-caption);
-    }
-    @media (pointer: coarse), (max-width: 760px) {
-        .wt-form input { font-size: max(16px, 1rem); }
-    }
+    .wt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .wt-muted, .wt-notice, .wt-error { margin: 0; font-size: var(--text-detail); line-height: 1.5; }
+    .wt-muted, .wt-notice { color: var(--muted); }
+    .wt-error { color: var(--danger); }
 </style>

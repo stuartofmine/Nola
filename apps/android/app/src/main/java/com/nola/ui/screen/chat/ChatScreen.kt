@@ -5298,41 +5298,39 @@ private fun V2WorkspaceReviewSheet(
     onDismiss: () -> Unit,
 ) {
     com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp).testTag("chat.v2.workspace_review.sheet"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.chat_v2_workspace_review), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                TextButton(onClick = onRefresh, enabled = !review.loading) { Text(stringResource(R.string.common_refresh)) }
-            }
-            if (review.workspaceRoot.isNotBlank()) Text(review.workspaceRoot, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (review.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            review.error?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
-            if (!review.loading && review.error == null && review.entries.isEmpty() && review.stagedDiff.isBlank() && review.unstagedDiff.isBlank()) {
-                Text(stringResource(R.string.chat_v2_workspace_review_empty), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (review.entries.isNotEmpty()) {
-                NolaCard {
-                    Text(stringResource(R.string.chat_v2_workspace_review_files), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                    review.entries.forEachIndexed { index, entry ->
-                        if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (entry.status.isNotBlank()) NolaBadge(text = entry.status, tint = MaterialTheme.colorScheme.primary)
-                            Text(if (entry.isDir) "${entry.path}/" else entry.path, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        val context = LocalContext.current
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        val opened = remember { OpenedChanges() }
+        val changes = review.changes?.takeIf { it.count > 0 }
+        val inset = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+        LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().testTag("chat.v2.workspace_review.sheet"), contentPadding = PaddingValues(bottom = 20.dp)) {
+            item(key = "head") {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(stringResource(R.string.chat_v2_workspace_review), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val folder = review.workspaceRoot.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+                            val line = listOf(folder, changes?.summary.orEmpty()).filter(String::isNotBlank).joinToString(" · ")
+                            Text(line, Modifier.weight(1f, fill = false).alignByBaseline(), style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (changes != null) LineCounts(changes.added, changes.removed, Modifier.alignByBaseline())
                         }
                     }
+                    IconButton(onClick = onRefresh, enabled = !review.loading) { Icon(NolaIcons.Refresh, stringResource(R.string.common_refresh), Modifier.size(18.dp)) }
                 }
+                // Its place is kept, so that reading again does not move the list.
+                Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp)) { if (review.loading) LinearProgressIndicator(Modifier.fillMaxSize()) }
             }
-            listOf(R.string.chat_v2_workspace_review_staged to review.stagedDiff, R.string.chat_v2_workspace_review_unstaged to review.unstagedDiff).forEach { (titleRes, diff) ->
-                if (diff.isNotBlank()) NolaCard {
-                    Text(stringResource(titleRes), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                    DiffText(diff)
+            review.error?.let { item { Text(it, inset, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) } }
+            if (changes != null) changedFiles(changes.groups, opened)
+            else if (review.patches.isNotBlank()) items(diffBlocks(review.patches)) { DiffText(it.second) }
+            else if (review.files.isNotEmpty()) items(review.files) { file ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(if (file.isFolder) NolaIcons.Folder else NolaIcons.File, null, Modifier.size(16.dp), tint = muted)
+                    Text(file.path, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    file.size?.takeUnless { file.isFolder }?.let { Text(android.text.format.Formatter.formatShortFileSize(context, it), style = MaterialTheme.typography.labelSmall, color = muted) }
                 }
-            }
-            if (review.truncated) Text(stringResource(R.string.chat_v2_workspace_review_truncated), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(8.dp))
+            } else if (!review.loading && review.error == null) item { Text(stringResource(R.string.chat_v2_workspace_review_empty), inset, style = MaterialTheme.typography.bodyMedium, color = muted) }
+            if (review.truncated) item { Text(stringResource(R.string.chat_v2_workspace_review_truncated), inset, style = MaterialTheme.typography.bodySmall, color = muted) }
         }
     }
 }

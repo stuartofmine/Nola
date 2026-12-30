@@ -23,7 +23,7 @@
     import { slideTabs } from '../lib/slideTabs';
     import { pushToast } from '../lib/toast';
     import { workspacePageApi, workspaceUnloadScope, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
-    import ActionDisclosure from '../components/ActionDisclosure.svelte';
+    import ActionMenu from '../components/ActionMenu.svelte';
     import { menuOpener } from '../lib/dismissibleDisclosure';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import SearchField from '../components/SearchField.svelte';
@@ -522,11 +522,11 @@
             {#if action.format === 'script'}<details open={action.scriptApproved !== true}><summary class="disclosure-toggle">{t($locale, 'automation.scriptPreview')}</summary>{#if script}<pre>{script.script}</pre><p>{t($locale, 'automation.cwd')}: {script.cwd || action.scriptCwd || t($locale, 'automation.unspecified')}</p><p class="muted">{t($locale, 'automation.policyHint')}</p>{:else}<p role="alert" class="error">{t($locale, 'automation.scriptUnavailable')}</p>{/if}</details>{/if}
             <div class="buttons">
                 {#if latestSessionHref}<a href={latestSessionHref} data-testid={`automation-latest-session-${action.id}`}>{t($locale, 'modelTest.openConversation')}</a>{/if}
-                <ActionDisclosure iconOnly label={`${t($locale, 'remote.more_actions')}: ${action.name}`}>
+                <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${action.name}`}>
                     <button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={event => openEditor(action, undefined, menuOpener(event.currentTarget))}>{t($locale, 'automation.edit')}</button>
                     <a class="button" href={automationHistoryLink(action)}>{t($locale, 'automation.history')}</a>
                     <button type="button" class="danger" aria-label={`${t($locale, 'automation.delete')}: ${action.name}`} disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate(action, 'delete'); }}>{t($locale, 'automation.delete')}</button>
-                </ActionDisclosure>
+                </ActionMenu>
                 {#if statusKind === 'pending'}
                     <button type="button" class="primary" disabled={busy || creating} onclick={event => openAuthorizeDialog(action, event.currentTarget)}>{t($locale, 'automation.authorize')}</button>
                 {:else}

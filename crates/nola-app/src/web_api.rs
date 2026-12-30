@@ -22,7 +22,7 @@ pub const MAX_REVIEW_DIFF_BYTES: usize = 256 * 1024;
 mod messaging;
 pub(crate) use messaging::{list_messaging_channels, messaging_worker_settings, normalize_messaging_channel};
 mod workspace;
-pub use workspace::build_workspace_review;
+pub(crate) use workspace::build_workspace_review;
 pub(crate) use workspace::{change_workspace, list_workspace_checkpoints, restore_workspace_checkpoint, workspace_diff_summary, workspace_is_git_repository};
 
 pub fn ms_to_rfc3339(ms: i64) -> String {

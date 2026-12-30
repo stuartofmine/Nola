@@ -152,7 +152,7 @@ Web 和 Windows 使用以下可选 GET 参数。省略参数时保留原有响�
 
 Web使用现有Host HTTP：`GET /api/workspace/today`，`POST /api/chat/expert-messages/admit`、`POST /api/chat/edited-resend/prepare`、`POST /api/chat/edited-expert-resend/prepare`；会话下提供对应prepared/source精确读取。请求核expected_host_id/client_id，实际执行复用现有source-submission、tool-plan、journal与终态协议。Renderer不得提交Core config、证明、凭据、模型替代或旧上下文。
 
-`GET /api/chat/conversations/:id/workspace-review`只读当前可信本地Host工作区的有界Git状态及staged/unstaged diff；远程会话不获得本机同名路径读取。超时/超限是未完成读取，不是clean；没有新增Git提交/推送或虚构finding/gate接口。
+`GET /api/chat/conversations/:id/workspace-review`只读当前可信本地Host工作区的有界Git状态及staged/unstaged diff；回包的`changes`是各端唯一的改动列表：`{count,added,removed,summary,groups:[{id,label,files}]}`，每个文件含`path/name/folder/from/mark/tone/state/note/added/removed/patch`，文字按`Accept-Language`给出，未跟踪的新文件在总预算内带内容（经临时索引读取，不动项目索引），合并冲突换算成对当前分支的普通diff。Web、Android只负责把`patch`分行显示；`review`字段留给旧客户端。`orchestration_diff`的`files`是同一格式；远程会话不获得本机同名路径读取。超时/超限是未完成读取，不是clean；没有新增Git提交/推送或虚构finding/gate接口。
 
 可信 Host 的 `readable_templates` 私有操作读取现 `prompt.templates`，用现 resource access 策略逐定义核 `ReadContent`；不自动认领缺 owner / 缺资源 revision 定义，也不把 metadata-only grant 当内容可读。宿主构造真实安装 / 已认证 principal；Web 固定现 Host 本地 principal，不接受浏览器任意指定 actor。返回当前 customTemplates 的 `{revision,templates:[{id,name}]}`，不返回正文、资源授权、模型证明或凭据。当前时间由 Rust 提供。内部 `ListReadableExpertTemplates` typed variant 不接受普通 Application JSON 反序列化。缺失目录返回空集合；格式错误、重复 UUID、冒充内建定义或超预算正文明确拒绝，不重建目录，不新建平行目录。
 

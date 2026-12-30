@@ -598,29 +598,19 @@ nonisolated struct AppleDispatchedTask: Decodable, Equatable, Sendable {
     var isOpen: Bool { ["active", "waiting", "attention"].contains(tone) }
 }
 
-/// The changes of one task as Core reports them, by file.
-nonisolated struct AppleDispatchChanges: Equatable, Sendable {
-    struct File: Identifiable, Equatable, Sendable {
-        let id: Int
-        let path: String
-        let lines: [Substring]
-        /// Without the lines that only name the file.
-        var body: ArraySlice<Substring> { lines.drop { !$0.hasPrefix("@@") } }
-    }
+/// A changed file as Core reads it from Git, with every word in the language of the reader.
+nonisolated struct AppleChangedFile: Decodable, Identifiable, Equatable, Sendable {
+    let id, path, name, folder, mark, tone, state, patch: String
+    let from, note: String?
+    let added, removed: Int
 
-    let files: [File]
-
-    init(_ patch: String) {
-        var chunks: [[Substring]] = []
-        for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("diff --git ") { chunks.append([line]) } else if !chunks.isEmpty { chunks[chunks.count - 1].append(line) }
-        }
-        files = chunks.enumerated().map { index, lines in
-            let head = lines.prefix { !$0.hasPrefix("@@") }
-            let named = head.first { $0.hasPrefix("+++ b/") } ?? head.first { $0.hasPrefix("--- a/") }
-            return File(id: index, path: named.map { String($0.dropFirst(6)) } ?? lines[0].components(separatedBy: " b/").last ?? "", lines: lines)
-        }
+    /// The changed lines, without the lines that only name the file.
+    var body: String {
+        if patch.hasPrefix("@@") { return patch }
+        return patch.range(of: "\n@@").map { String(patch[patch.index(after: $0.lowerBound)...]) } ?? ""
     }
+    /// Stands in place of lines when the file has none to show.
+    var remark: String { [from.map { "\($0) → \(path)." }, note].compactMap { $0 }.joined(separator: " ") }
 }
 
 nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {

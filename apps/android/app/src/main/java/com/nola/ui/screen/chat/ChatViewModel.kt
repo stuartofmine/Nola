@@ -4609,9 +4609,9 @@ class ChatViewModel @Inject constructor(
         val state = _uiState.value
         if (state.conversationId == null) return
         val request = ++reviewRead
-        launchHostAction(state, { it.copy(v2WorkspaceReview = V2WorkspaceReviewState(loading = true)) },
-            { it, msg -> it.copy(v2WorkspaceReview = V2WorkspaceReviewState(error = msg)) },
-            R.string.chat_v2_workspace_review_empty, stillRequested = { request == reviewRead }) { cfg, current ->
+        launchHostAction(state, { it.copy(v2WorkspaceReview = (it.v2WorkspaceReview ?: V2WorkspaceReviewState()).copy(loading = true, error = null)) },
+            { it, msg -> it.copy(v2WorkspaceReview = (it.v2WorkspaceReview ?: V2WorkspaceReviewState()).copy(loading = false, error = msg)) },
+            R.string.host_workspace_load_failed, stillRequested = { request == reviewRead }) { cfg, current ->
             val id = hostConversationId(HostConversationTarget(state))
             if (!current()) return@launchHostAction
             val raw = withContext(Dispatchers.IO) { webAgentProvider.v2WorkspaceReview(id, cfg) }

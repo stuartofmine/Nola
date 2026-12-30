@@ -917,8 +917,8 @@ test('Real Chrome E2E for memory overview and editing the same Core records', as
         await screenshot(cdp, 'memory-overview-light');
         assert.deepEqual({ count: await cdp.evalJson(count), saveVisible }, { count: '1', saveVisible: true });
         await appearance('dark');
-        await click('.hub-quick-add .hub-circle-btn');
-        await click('.hub-quick-add [role=menuitem]');
+        await click('.page-header .action-menu > summary');
+        await click('.page-header .menu-panel button');
         await fill(dialog + ' textarea', '项目代号为青松');
         await screenshot(cdp, 'memory-edit-dark');
         await click(save);
@@ -928,8 +928,8 @@ test('Real Chrome E2E for memory overview and editing the same Core records', as
         await cdp.evalJson(query(note) + ".scrollIntoView({ block: 'center' });true");
         await screenshot(cdp, 'memory-list-dark');
         await viewport(1050, 750);
-        await click('.memory-center article .action-disclosure > summary');
-        await click('.memory-center article .disclosed-actions button:not(.danger)');
+        await click('.memory-center article .action-menu > summary');
+        await click('.memory-center article .menu-panel button:not(.danger)');
         await fill(dialog + ' textarea', '修订后的项目记录');
         await screenshot(cdp, 'memory-revise-dark');
         await click(save);
@@ -4598,7 +4598,7 @@ test('Real Chrome E2E for workspace review, scoped stashes and linked worktrees'
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');localStorage.setItem('nola.appearance','light')");
         await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(id));
         await click('[data-testid="inspector-toggle-artifacts"]');
-        await ready(query('.wt-disclosure > summary') + ' && ' + query('.inspector-diff-section .diff-file-list') + '?.textContent.includes("新文件.txt")');
+        await ready(query('.wt-disclosure > summary') + ' && ' + query('.inspector-diff-section .changed-files') + '?.textContent.includes("新文件.txt")');
         assert.equal(await calls(worktrees), 0);
         await click('.wt-disclosure > summary');
         await ready(query('.wt-item.active .wt-path') + '?.textContent === ' + JSON.stringify(root));
@@ -4679,7 +4679,7 @@ test('Real Chrome E2E for workspace review, scoped stashes and linked worktrees'
         assert.equal(git('status', '--short'), prior);
         assert.match(fs.readFileSync(path.join(wsDir, 'demo.txt'), 'utf8'), /updated in real e2e/);
         await click(refresh);
-        await ready(query('.workspace-path-text') + '?.textContent === ' + JSON.stringify(fs.realpathSync(wsDir)));
+        await ready(query('.summary-path') + '?.textContent === ' + JSON.stringify(fs.realpathSync(wsDir)));
         await ready(query('.wt-item.active .wt-path') + '?.textContent === ' + JSON.stringify(fs.realpathSync(wsDir)));
         assert.equal(await calls('/api/workspace/worktrees'), 0);
     });
@@ -5750,20 +5750,20 @@ test('Web phone saves and edits a manual provider through Connections', async t 
             assert.ok(await cdp.evalJson(`(() => {
                 const row = document.querySelector('details.endpoint-card[open] .endpoint-head');
                 const direct = row.querySelector('[data-testid=model-edit-address]');
-                const more = row.querySelector('.compact-actions summary');
+                const more = row.querySelector('.action-menu summary');
                 return direct.offsetHeight >= 44 && more.offsetHeight >= 44
                     && !row.querySelector('.endpoint-credentials').offsetWidth
-                    && !row.querySelector('.compact-menu [aria-label="编辑端点"]')
+                    && !row.querySelector('.menu-panel [aria-label="编辑端点"]')
                     && row.scrollWidth <= row.clientWidth + 1;
             })()`), 'Edit belongs on the row, credentials inside More on compact screens');
             await scrollTo(button);
             await tap(button);
         };
         const endpointAction = async label => {
-            const menu = card + ' .endpoint-head .compact-actions';
+            const menu = card + ' .endpoint-head .action-menu';
             await scrollTo(menu + ' summary');
             await tap(menu + ' summary');
-            const popover = menu + ' .compact-menu:popover-open';
+            const popover = menu + ' .menu-panel:popover-open';
             await ready(query(popover) + '?.getAnimations().every(a => a.playState !== "running")');
             await tap(popover + ' button[aria-label="' + label + '"]');
         };
@@ -6632,8 +6632,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 const bar = document.querySelector('.summary-bar');
                 const kind = document.querySelector('.workspace-kind-tag')?.textContent?.trim() || '';
                 const text = document.body.innerText;
-                const addStat = document.querySelector('.stat-add')?.textContent?.trim() || '';
-                const delStat = document.querySelector('.stat-del')?.textContent?.trim() || '';
+                const addStat = document.querySelector('.line-counts .added')?.textContent?.trim() || '';
+                const delStat = document.querySelector('.line-counts .removed')?.textContent?.trim() || '';
                 return {
                     hasBar: !!bar,
                     kind,
@@ -6654,7 +6654,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
 
         // Toggle Checkpoints and Worktrees drawers.
         const toggledDrawers = await cdp.evalJson(`(() => {
-            const buttons = Array.from(document.querySelectorAll('.summary-drawer-toggles .pill-toggle'));
+            const buttons = Array.from(document.querySelectorAll('.summary-drawer-toggles button, .summary-actions .menu-panel button[aria-pressed]'));
             for (const b of buttons) b.click();
             return buttons.length;
         })()`);
@@ -9577,7 +9577,7 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
                 const card = cards.find((c) => c.innerText.includes('E2E One-Shot Reminder'));
                 if (!card) return null;
                 const text = card.innerText;
-                const editBtn = card.querySelector('.disclosed-actions > button');
+                const editBtn = card.querySelector('.menu-panel > button');
                 const timeEl = card.querySelector('time.scheduled-at');
                 return {
                     text,
