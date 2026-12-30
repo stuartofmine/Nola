@@ -1333,12 +1333,6 @@
 "data_source.contract.validated" = "Validated %@";
 "data_source.saved" = "%@ is ready";
 "data_sources.usage.title" = "Recent use";
-"data_sources.usage.purpose.conversation_context" = "Conversation context";
-"data_sources.usage.purpose.scheduled_refresh" = "Scheduled refresh";
-"data_sources.usage.purpose.other" = "Data access";
-"data_sources.usage.disclosure.cloud" = "Shared with the configured cloud model";
-"data_sources.usage.disclosure.local" = "Stayed on this device";
-"data_sources.usage.disclosure.pending" = "Model route recorded when the request is sent";
 /* macOS data and capability centers */
 /* macOS notification center and model test */
 "notifications.load_failed.title" = "Couldn't load notifications";
@@ -3187,8 +3181,6 @@
 "hub.manageRules" = "Manage Rules";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "Upcoming Schedules";
-"hub.justNow" = "Now";
-"hub.yesterday" = "Yesterday";
 
 "model.setup.step_provider" = "Choose a provider";
 "model.setup.step_credentials" = "Access";

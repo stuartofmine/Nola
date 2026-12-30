@@ -1220,12 +1220,6 @@
 "data_source.contract.validated" = "Проверено %@";
 "data_source.saved" = "%@ готов";
 "data_sources.usage.title" = "Недавнее использование";
-"data_sources.usage.purpose.conversation_context" = "Контекст диалога";
-"data_sources.usage.purpose.scheduled_refresh" = "Обновление по расписанию";
-"data_sources.usage.purpose.other" = "Доступ к данным";
-"data_sources.usage.disclosure.cloud" = "Передано настроенной облачной модели";
-"data_sources.usage.disclosure.local" = "Осталось на этом устройстве";
-"data_sources.usage.disclosure.pending" = "Маршрут модели фиксируется при отправке";
 
 /* Явный жизненный цикл API и локальной модели */
 "model.center.selected" = "Выбрано";
@@ -3051,8 +3045,6 @@
 "hub.manageRules" = "Правила";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "Ближайшие задачи";
-"hub.justNow" = "Сейчас";
-"hub.yesterday" = "Вчера";
 
 "model.setup.step_provider" = "Выберите провайдера";
 "model.setup.step_credentials" = "Доступ";

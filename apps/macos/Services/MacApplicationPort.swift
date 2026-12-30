@@ -195,15 +195,6 @@ typealias MacCanonicalDataSourceDraft = AppleCanonicalDataSourceDraft
 typealias MacCanonicalDataSourceConfigurationUpdate = AppleCanonicalDataSourceConfigurationUpdate
 typealias MacCanonicalDataSourceOverride = AppleCanonicalDataSourceOverride
 
-nonisolated struct MacCanonicalDataSourceUsageInput: Codable, Equatable, Sendable {
-    let id, sourceID, sourceTitle, consumer, purpose: String; let conversationID: String?
-    let disclosedToCloud: Bool; let metadata: [String: MacCanonicalJSONValue]; let usedAtMs: Int64
-    private enum CodingKeys: String, CodingKey {
-        case id, consumer, purpose, metadata, sourceID = "source_id", sourceTitle = "source_title"
-        case conversationID = "conversation_id", disclosedToCloud = "disclosed_to_cloud", usedAtMs = "used_at_ms"
-    }
-}
-
 nonisolated struct MacCanonicalRunTerminal: Decodable, Equatable, Sendable {
     enum Status: String, Decodable, Sendable { case sealed }
     let conversationID, runID, assistantMessageID, resultDigest: String
@@ -1821,9 +1812,9 @@ nonisolated final class MacApplicationPort:
         )))
     }
 
-    func resolveDataSources(conversationID: String?, disclosesToCloud: Bool) throws -> [MacConversationSourceSelection] {
+    func resolveDataSources(conversationID: String?, model: String?) throws -> [MacConversationSourceSelection] {
         try execute(AppleDomainEnvelope.dataSource(rpc("resolve_for_conversation", [
-            "conversation_id": conversationID, "discloses_to_cloud": disclosesToCloud
+            "conversation_id": conversationID, "model": model
         ])))
     }
 
@@ -1839,12 +1830,12 @@ nonisolated final class MacApplicationPort:
         ])))
     }
 
-    func appendDataSourceUsage(_ input: MacCanonicalDataSourceUsageInput) throws -> Bool {
-        try executeBool(AppleDomainEnvelope.dataSource(Command(type: "record_usage", input: input)))
+    func recordDataSourceUse(sourceID: String, title: String, conversationID: String?, model: String?) throws -> Bool {
+        try executeBool(AppleDomainEnvelope.dataSource(AppleDataSourceUse.record(sourceID: sourceID, title: title, conversationID: conversationID, model: model)))
     }
 
-    func listDataSourceUsage(limit: Int = 500) throws -> [MacCanonicalDataSourceUsageInput] {
-        try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: max(1, limit))), wrapperKeys: ["usage", "items", "records"])
+    func listDataSourceUsage(limit: Int = 500) throws -> [AppleDataSourceUse] {
+        try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: max(1, limit))), wrapperKeys: ["items"])
     }
 
     func resolveChatModel(intent: MacChatModelIntent, defaultValueJSON: String?, candidates: [MacChatModelCandidate]) throws -> MacChatModelResolution {

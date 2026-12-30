@@ -38,6 +38,7 @@
     import link from '../../../../../assets/icons/link.svg?raw';
     import lock from '../../../../../assets/icons/lock.svg?raw';
     import models from '../../../../../assets/icons/models.svg?raw';
+    import offline from '../../../../../assets/icons/offline.svg?raw';
     import moon from '../../../../../assets/icons/moon.svg?raw';
     import more from '../../../../../assets/icons/more.svg?raw';
     import overview from '../../../../../assets/icons/overview.svg?raw';
@@ -103,7 +104,7 @@
         info,
         link,
         lock,
-        models,
+        models, offline,
         moon,
         more,
         overview,

@@ -525,6 +525,36 @@ pub(crate) fn stored_route(
     Ok(route)
 }
 
+/// Whether a model that the person does not trust with private data may read what this run or page collects.
+/// A client only names its model; without a name it is the model of the conversation. A model that Core
+/// cannot find counts as one in the cloud.
+pub(crate) fn discloses_to_cloud(store: &Store, conversation: Option<&str>, model: Option<&str>) -> bool {
+    use nola_modules::LocalModelProcessManager as Local;
+    let cfg = crate::config::load_active_config(store);
+    let session = conversation.and_then(|id| store.get_session(&crate::runtime_state::resolve_canonical_session_id(store, id)).ok().flatten());
+    let settings = session.as_ref().and_then(|session| store.get_kv(&format!("conv_settings:{}", session.id)).ok().flatten());
+    let settings = settings.as_ref().map(settings_value);
+    let mut named = model.map(str::trim).filter(|name| !name.is_empty());
+    if let (None, Some(settings)) = (named, settings.as_ref()) {
+        // Another computer runs this chat, with a model that only it knows.
+        if settings["executionHostBinding"].is_object() { return true; }
+        // The other names are in the stored route.
+        named = settings.str_non_empty(&[SELECTION]).filter(|name| name.starts_with("local:") || name.starts_with("connectedHost:"));
+    }
+    let route = match named {
+        Some(name) => {
+            let (connection, model) = profile_route(store, name).map_or((None, name.to_owned()), |(connection, model)| (Some(connection), model));
+            let route = crate::model_control::routing::chat_route(store, &cfg, connection.as_deref(), Some(&model)).ok();
+            // The app itself runs a model that Core does not serve.
+            if route.is_none() && name.starts_with("local:") { return false; }
+            route
+        }
+        None => stored_route(store, &cfg, session.as_ref()).ok(),
+    };
+    route.is_none_or(|route| !Local::may_receive_private_data(&route)
+        || !crate::config::resolve_fallback_routes(&cfg, &route).iter().all(Local::may_receive_private_data))
+}
+
 pub(crate) fn projected_settings(store: &Store, id: &str, meta: &Value, settings: Option<String>) -> Option<String> {
     match store.get_session(id).ok().flatten() {
         Some(session) => Selections::default().project_with(store, &session, meta, settings, |id, _| bot_model(store, id)),

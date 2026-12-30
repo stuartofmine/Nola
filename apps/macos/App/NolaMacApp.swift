@@ -1768,7 +1768,12 @@ struct MacSettingsView: View {
                             Text(latency.map { "\(String(localized: "Online")) · \($0)ms · \(transport)" } ?? "\(String(localized: "Online")) · \(transport)")
                                 .font(.caption2).foregroundStyle(MacDesignColor.success)
                         } else {
-                            Text(offlineSubtitle(for: host)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Group {
+                                if let seen = host.lastConnectedAt {
+                                    AppleRelativeTime(date: seen) { "\(String(localized: "Offline")) · \(String(localized: "Last connected")) \($0)" }
+                                } else { Text("Offline") }
+                            }
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     HStack(spacing: 6) {
@@ -1842,16 +1847,6 @@ struct MacSettingsView: View {
         case .notConfigured, .unverified:
             return String(localized: "Unverified")
         }
-    }
-
-    private func offlineSubtitle(for host: MacSavedRemoteHost) -> String {
-        if let lastConnected = host.lastConnectedAt {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            let relative = formatter.localizedString(for: lastConnected, relativeTo: Date())
-            return "\(String(localized: "Offline")) · \(String(localized: "Last connected")) \(relative)"
-        }
-        return String(localized: "Offline")
     }
 
     private func selectDiscoveredLanHost(_ discovered: AppleDiscoveredLanHost) {

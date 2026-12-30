@@ -1219,12 +1219,6 @@
 "data_source.contract.validated" = "%@に検証";
 "data_source.saved" = "%@ を利用できます";
 "data_sources.usage.title" = "最近の使用";
-"data_sources.usage.purpose.conversation_context" = "会話コンテキスト";
-"data_sources.usage.purpose.scheduled_refresh" = "定期更新";
-"data_sources.usage.purpose.other" = "データアクセス";
-"data_sources.usage.disclosure.cloud" = "設定済みクラウドモデルと共有";
-"data_sources.usage.disclosure.local" = "このデバイス内に保持";
-"data_sources.usage.disclosure.pending" = "送信時にモデル経路を記録";
 
 /* API とローカルモデルの明示的なライフサイクル */
 "model.center.selected" = "選択済み";
@@ -3037,8 +3031,6 @@
 "hub.manageRules" = "ルール管理";
 "hub.itemCount" = "%d 件";
 "hub.upcomingPlans" = "今後のスケジュール";
-"hub.justNow" = "たった今";
-"hub.yesterday" = "昨日";
 
 "model.setup.step_provider" = "プロバイダを選択";
 "model.setup.step_credentials" = "接続情報";

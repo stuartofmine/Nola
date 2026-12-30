@@ -1237,12 +1237,6 @@
 "data_source.contract.validated" = "Validée %@";
 "data_source.saved" = "%@ est prête";
 "data_sources.usage.title" = "Utilisation récente";
-"data_sources.usage.purpose.conversation_context" = "Contexte de conversation";
-"data_sources.usage.purpose.scheduled_refresh" = "Actualisation planifiée";
-"data_sources.usage.purpose.other" = "Accès aux données";
-"data_sources.usage.disclosure.cloud" = "Partagé avec le modèle cloud configuré";
-"data_sources.usage.disclosure.local" = "Resté sur cet appareil";
-"data_sources.usage.disclosure.pending" = "Le routage du modèle est enregistré à l’envoi";
 
 /* Cycle de vie explicite de l’API et du modèle local */
 "model.center.selected" = "Sélectionné";
@@ -3068,8 +3062,6 @@
 "hub.manageRules" = "Gérer les règles";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "Planifications à venir";
-"hub.justNow" = "À l'instant";
-"hub.yesterday" = "Hier";
 
 "model.setup.step_provider" = "Choisir un fournisseur";
 "model.setup.step_credentials" = "Accès";

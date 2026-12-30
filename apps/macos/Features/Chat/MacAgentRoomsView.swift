@@ -2226,7 +2226,7 @@ struct MacBotsCenterView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     if let ms = conv.updated_at_ms, ms > 0 {
-                        Text(Self.formatRelativeTime(ms: ms))
+                        AppleRelativeTime(date: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -2252,13 +2252,6 @@ struct MacBotsCenterView: View {
         .onHover { hovering in
             hoveredRecentConvID = hovering ? conv.conversation_id : (hoveredRecentConvID == conv.conversation_id ? nil : hoveredRecentConvID)
         }
-    }
-
-    private static func formatRelativeTime(ms: Int64) -> String {
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000.0)
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private func pickBotAvatarImage() {

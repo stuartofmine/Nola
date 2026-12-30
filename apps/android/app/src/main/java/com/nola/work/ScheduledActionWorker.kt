@@ -9,6 +9,7 @@ import com.nola.core.*
 import com.nola.data.local.*
 import com.nola.data.local.db.entity.*
 import com.nola.data.repository.*
+import com.nola.data.repository.coreModelName
 import com.nola.domain.model.*
 import com.nola.domain.projection.CanonicalConversationProjector
 import com.nola.notifications.LocalNotificationService
@@ -175,7 +176,7 @@ class ScheduledActionWorker @AssistedInject constructor(
             require(activeSpec.skillRefs.isEmpty()) { "Scheduled Android Skill execution is not configured" }
             actionSources.load(
                 action, activeSpec, sessionId, resultId,
-                cloud = checkNotNull(model).model.source != ModelInfo.ModelSource.Local,
+                modelName = checkNotNull(model).model.coreModelName(),
             )
         }
         val permission = if (recovering) applicationRuntime.conversationPermissionMode(sessionId)
@@ -201,7 +202,7 @@ class ScheduledActionWorker @AssistedInject constructor(
         } else null
         val references = prepared?.modelReferences().orEmpty()
         if (source != null) {
-            actionSources.validateForUse(source, sessionId, checkNotNull(prepared), references)
+            actionSources.validateForUse(source, sessionId, checkNotNull(prepared), references, model?.model.coreModelName())
         }
         agentTurnService.start(AndroidAgentTurnRequest(
             model = model, sessionId = sessionId, input = prompt, tools = toolPlan.tools, toolPlan = toolPlan,

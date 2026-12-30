@@ -4529,8 +4529,8 @@ final class MacWorkspaceModel {
         }
         let target = try remoteHost.captureSubmissionTarget()
         let useMemory = memoryEnabled
-        let platformSelection = platformDataService.captureContextSelection(conversationID: contextID)
-        let webSelection = retrievalEnabled ? webSourceStore.captureContextSelection(conversationID: contextID) : nil
+        let platformSelection = platformDataService.captureContextSelection(conversationID: contextID, model: option.id)
+        let webSelection = retrievalEnabled ? webSourceStore.captureContextSelection(conversationID: contextID, model: option.id) : nil
         var components: [MacCoreContextComponent]
         if let capturedExpertDefinitions {
             components = capturedExpertDefinitions.map { .init(kind: "prompt_template", id: $0.component_id, content: $0.content) }
@@ -5009,6 +5009,8 @@ final class MacWorkspaceModel {
                 content: attachment.extractedText, source: .init(uri: attachment.url.absoluteString, title: attachment.name)))
         }
         if runIsPlanMode { capturedComponents.append(MacPlanModePolicy.coreContextComponent) }
+        // Core cannot know the models of another computer and counts them as cloud models.
+        let runModelName = runRemoteTarget == nil ? runSelectedModel?.id : "connectedHost:"
         let pendingWorkspaceRestoreTask = activeWorkspaceRestore?.conversationID == selectedConversationID ? activeWorkspaceRestore?.task : nil
         let snapshot = MacRunSubmissionSnapshot(
             conversation: conversations.first(where: { $0.id == selectedConversationID })!,
@@ -5016,8 +5018,8 @@ final class MacWorkspaceModel {
             userMessage: message, assistantMessage: pendingAssistantMessage,
             prompt: prompt, draft: submittedDraft, attachments: submittedAttachments,
             preparedAttachments: preparedAttachments, contextComponents: capturedComponents,
-            platformSelection: platformDataService.captureContextSelection(conversationID: selectedConversationID, disclosesToCloud: runRemoteTarget != nil || runSelectedModel?.isLocal != true),
-            webSelection: runRetrievalEnabled ? webSourceStore.captureContextSelection(conversationID: selectedConversationID, disclosesToCloud: runRemoteTarget != nil || runSelectedModel?.isLocal != true) : nil,
+            platformSelection: platformDataService.captureContextSelection(conversationID: selectedConversationID, model: runModelName),
+            webSelection: runRetrievalEnabled ? webSourceStore.captureContextSelection(conversationID: selectedConversationID, model: runModelName) : nil,
             workspaceSelection: bookmarkStore.captureSubmissionSelection(conversationID: selectedConversationID, selectedURL: workspaceURL),
             externalSessionID: externalSessionID(conversationID: selectedConversationID, backend: runExecutionBackend),
             remoteTarget: runRemoteTarget, expectedParentMessageID: submittedParentMessageID,

@@ -14,7 +14,6 @@ import com.nola.R
 import com.nola.data.health.AndroidHealthDataSource
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.repository.AndroidDataSourceRepository
-import com.nola.data.repository.buildDataSourceUsageRecords
 import com.nola.domain.model.ANDROID_HEALTH_DATA_SOURCE_ID
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
@@ -54,18 +53,18 @@ class AndroidConversationDataTools @Inject constructor(
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     } ?: false
 
-    private suspend fun authorized(owner: String, cloud: Boolean, tool: String): Boolean {
-        if (tool == CUSTOM) return repository.selectedSources(owner, cloud).isNotEmpty()
+    private suspend fun authorized(owner: String, model: String?, tool: String): Boolean {
+        if (tool == CUSTOM) return repository.selectedSources(owner, model).isNotEmpty()
         val id = sources[tool] ?: return false
         if (id !in runtime.systemSources(owner).allowed) return false
         return if (tool == HEALTH) health.hasReadPermission() else permitted(id)
     }
 
-    suspend fun schemas(owner: String, cloud: Boolean): List<JsonObject> = withContext(Dispatchers.IO) {
+    suspend fun schemas(owner: String, model: String?): List<JsonObject> = withContext(Dispatchers.IO) {
         val allowed = runtime.systemSources(owner).allowed
         names.filter { name ->
             when (name) {
-                CUSTOM -> repository.selectedSources(owner, cloud).isNotEmpty()
+                CUSTOM -> repository.selectedSources(owner, model).isNotEmpty()
                 HEALTH -> ANDROID_HEALTH_DATA_SOURCE_ID in allowed && health.hasReadPermission()
                 else -> sources.getValue(name) in allowed && permitted(sources.getValue(name))
             }
@@ -121,10 +120,10 @@ class AndroidConversationDataTools @Inject constructor(
         }
     }
 
-    suspend fun call(owner: String, cloud: Boolean, tool: String, args: JsonObject): Result = withContext(Dispatchers.IO) {
+    suspend fun call(owner: String, model: String?, tool: String, args: JsonObject): Result = withContext(Dispatchers.IO) {
         fun denied(code: String) = Result(JsonObject(emptyMap()), context.getString(R.string.data_sources_status_unavailable), code)
         try {
-            if (!authorized(owner, cloud, tool)) return@withContext denied("source_unavailable")
+            if (!authorized(owner, model, tool)) return@withContext denied("source_unavailable")
             val result = withTimeoutOrNull(30_000) {
                 if (tool == HEALTH) {
                     val today = LocalDate.now()
@@ -146,13 +145,13 @@ class AndroidConversationDataTools @Inject constructor(
                     when (tool) {
                         PEOPLE -> contacts(query)
                         EVENTS, ALERTS -> calendar(query, tool == ALERTS)
-                        CUSTOM -> custom(owner, cloud, query)
+                        CUSTOM -> custom(owner, model, query)
                         else -> error("unknown_source")
                     }
                 }
             } ?: return@withContext denied("source_timeout")
             ensureActive()
-            if (!authorized(owner, cloud, tool)) return@withContext denied("source_revoked")
+            if (!authorized(owner, model, tool)) return@withContext denied("source_revoked")
             val label = when (tool) {
                 HEALTH -> R.string.data_health_connect
                 EVENTS -> R.string.notifications_source_calendar
@@ -182,19 +181,18 @@ class AndroidConversationDataTools @Inject constructor(
         }
     }
 
-    private suspend fun custom(owner: String, cloud: Boolean, query: Query): JsonObject {
-        val sources = repository.selectedSources(owner, cloud)
+    private suspend fun custom(owner: String, model: String?, query: Query): JsonObject {
+        val sources = repository.selectedSources(owner, model)
         val id = query.args["source_id"]?.jsonPrimitive?.content.orEmpty()
         if (id.isEmpty()) return query.page(sources.asSequence().sortedBy { it.id }.filter { query.matches(it.name) }.map {
             buildJsonObject { put("source_id", it.id); put("name", it.name.take(160)) }
         })
         require(sources.any { it.id == id })
-        val source = repository.sourcesForConversation(owner, cloud, id).single()
+        val source = repository.sourcesForConversation(owner, model, id).single()
         val result = query.page(source.cachedContent.lineSequence().flatMap { it.chunked(800) }
             .filter(query::matches).map { buildJsonObject { put("content", it) } })
-        repository.recordUsage(buildDataSourceUsageRecords(listOf("data_source:$id"), listOf(source), owner,
-            if (cloud) "Android cloud model" else "Android local model", cloud))
-        check(repository.selectedSources(owner, cloud).any { it.id == id && it.canonicalRevision == source.canonicalRevision })
+        repository.recordUsage(listOf(id), owner, model)
+        check(repository.selectedSources(owner, model).any { it.id == id && it.canonicalRevision == source.canonicalRevision })
         return result
     }
 

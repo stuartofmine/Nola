@@ -746,23 +746,8 @@ public final class DefaultContextManager {
         try profileStore.saveUploadedDocuments(items, expected: expected)
     }
 
-    func recordPreparedDataSourceUsage(
-        payload: CorePreparedOutboundPayload,
-        conversationId: UUID,
-        disclosedToCloud: Bool
-    ) async {
-        guard let fetcher = urlFetcher else { return }
-        for sourceID in payload.usedDataSourceIDs {
-            let title = fetcher.sources.first(where: { $0.id == sourceID })?.name ?? sourceID.uuidString
-            fetcher.recordUsage(URLDataSourceUsageRecord(
-                sourceID: sourceID,
-                sourceTitle: title,
-                consumer: "chat",
-                purpose: "conversation_context",
-                conversationID: conversationId,
-                disclosedToCloud: disclosedToCloud
-            ))
-        }
+    func recordPreparedDataSourceUsage(payload: CorePreparedOutboundPayload, conversationId: UUID, model: String?) {
+        urlFetcher?.recordUsage(sourceIDs: payload.usedDataSourceIDs.map(\.uuidString), conversationID: conversationId.uuidString, model: model)
     }
     
     nonisolated private static func contextInput(
@@ -1017,7 +1002,7 @@ public final class DefaultContextManager {
         for conversationId: UUID,
         budget: AgentCoreContextPrepareBudget,
         additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
+        tools: [AgentCoreJSONValue]
     ) async throws -> CorePreparedOutboundPayload {
         let messages = try await history(for: conversationId)
         guard let conversation = try store.getConversation(conversationId: conversationId) else {
@@ -1053,7 +1038,7 @@ public final class DefaultContextManager {
         reservedOutputTokens: Int? = nil,
         preserveRecentMessages: Int = 8,
         additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
+        tools: [AgentCoreJSONValue]
     ) async throws -> CorePreparedOutboundPayload {
         let budget = AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens,
             reservedOutputTokens: reservedOutputTokens, keepRecentMessages: preserveRecentMessages)
@@ -1062,7 +1047,7 @@ public final class DefaultContextManager {
                 for: conversationId,
                 budget: budget,
                 additionalComponents: additionalComponents,
-                tools: tools, disclosesToCloud: disclosesToCloud
+                tools: tools
             )
         } catch ContextOutboundPreparationError.summaryStillRequired {
             _ = try await compactConversationCore(
@@ -1070,13 +1055,13 @@ public final class DefaultContextManager {
                 budget: budget,
                 force: false,
                 additionalComponents: additionalComponents,
-                tools: tools, disclosesToCloud: disclosesToCloud
+                tools: tools
             )
             return try await buildOutboundPayload(
                 for: conversationId,
                 budget: budget,
                 additionalComponents: additionalComponents,
-                tools: tools, disclosesToCloud: disclosesToCloud
+                tools: tools
             )
         }
     }
@@ -1256,7 +1241,7 @@ public final class DefaultContextManager {
         budget: AgentCoreContextPrepareBudget,
         force: Bool,
         additionalComponents: [AgentCoreContextComponent],
-        tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
+        tools: [AgentCoreJSONValue]
     ) async throws -> ConversationContextUsage {
         try Task.checkCancellation()
         guard let contextStore = store as? LocalConversationStore else { throw ContextOutboundPreparationError.coreUnavailable }

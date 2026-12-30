@@ -62,7 +62,8 @@ struct MacPlatformContextSelection: Sendable {
     let conversationID: String?
     let kinds: Set<MacDataSourceSnapshot.Kind>
     let stepGuidance: Bool
-    var disclosesToCloud = true
+    /// The name Core knows the reading model by.
+    var model: String?
 }
 
 @MainActor
@@ -178,7 +179,7 @@ final class MacPlatformDataService {
             snapshots[i] = MacDataSourceSnapshot(
                 kind: v.kind, title: v.title, subtitle: v.subtitle, symbol: v.symbol,
                 authorization: v.authorization, value: v.value, updatedAt: v.updatedAt,
-                isIncludedInChat: policy == .defaultEnabled
+                isIncludedInChat: isIncluded(kind)
             )
         }
     }
@@ -201,14 +202,6 @@ final class MacPlatformDataService {
         else { snapshots.append(snapshot) }
     }
 
-    func contextItems(
-        conversationID: String?, consumer: String = "chat", purpose: String = "context",
-        disclosedToCloud: Bool = true, recordsUsage: Bool = true
-    ) async -> [MacPlatformDataContext] {
-        await contextItems(selection: captureContextSelection(conversationID: conversationID, disclosesToCloud: disclosedToCloud),
-                           consumer: consumer, purpose: purpose, recordsUsage: recordsUsage)
-    }
-
     static func automationKind(for sourceID: String) throws -> MacDataSourceSnapshot.Kind {
         guard let kind = [MacDataSourceSnapshot.Kind.contacts, .calendar, .reminders, .health]
             .first(where: { MacDataSourceRegistry.platformSourceID($0.rawValue) == sourceID }) else {
@@ -218,7 +211,7 @@ final class MacPlatformDataService {
         return kind
     }
 
-    func prepareAutomationSource(sourceID: String, purpose: String) async throws -> MacPlatformDataContext {
+    func prepareAutomationSource(sourceID: String) async throws -> MacPlatformDataContext {
         let kind = try Self.automationKind(for: sourceID)
         guard isEnabled(kind, conversationID: nil), mayRead(kind) else {
             throw NSError(domain: "MacAutomationDependency", code: 2,
@@ -229,7 +222,7 @@ final class MacPlatformDataService {
             conversationID: nil, kinds: [kind],
             stepGuidance: preferences.object(forKey: MacRunNotificationPreferenceKeys.stepGuidance) as? Bool ?? true
         )
-        let items = await contextItems(selection: selection, consumer: "automation", purpose: purpose)
+        let items = await contextItems(selection: selection)
         guard isEnabled(kind, conversationID: nil), items.count == 1, let item = items.first,
               item.sourceID == sourceID, item.authorization == .available, item.observedAt != nil else {
             throw NSError(domain: "MacAutomationDependency", code: 3,
@@ -238,21 +231,15 @@ final class MacPlatformDataService {
         return item
     }
 
-    private func allowsHealthContext(conversationID: String?, disclosesToCloud: Bool) -> Bool {
-        guard disclosesToCloud else { return true }
-        guard let conversationID else { return false }
-        return registry.conversationOverride(sourceID: sourceID(for: .health), conversationID: conversationID) == true
-    }
-
-    func captureContextSelection(conversationID: String?, disclosesToCloud: Bool = true) -> MacPlatformContextSelection {
-        let enabled = registry.enabledSourceIDs(conversationID: conversationID, disclosesToCloud: disclosesToCloud)
+    func captureContextSelection(conversationID: String?, model: String? = nil) -> MacPlatformContextSelection {
+        let enabled = registry.enabledSourceIDs(conversationID: conversationID, model: model)
         return .init(
             conversationID: conversationID,
             kinds: Set([MacDataSourceSnapshot.Kind.contacts, .calendar, .reminders, .health].filter { kind in
-                enabled.contains(sourceID(for: kind)) && (kind != .health || allowsHealthContext(conversationID: conversationID, disclosesToCloud: disclosesToCloud))
+                enabled.contains(sourceID(for: kind))
             }),
             stepGuidance: preferences.object(forKey: MacRunNotificationPreferenceKeys.stepGuidance) as? Bool ?? true,
-            disclosesToCloud: disclosesToCloud
+            model: model
         )
     }
 
@@ -267,12 +254,11 @@ final class MacPlatformDataService {
         }
     }
 
-    func contextItems(selection: MacPlatformContextSelection, consumer: String = "chat",
-                      purpose: String = "context", recordsUsage: Bool = true) async -> [MacPlatformDataContext] {
+    func contextItems(selection: MacPlatformContextSelection, recordsUsage: Bool = true) async -> [MacPlatformDataContext] {
         let cid = selection.conversationID
         func canReadSelected(_ kind: MacDataSourceSnapshot.Kind) -> Bool {
             !Self.suppressesPersonalDataReadsForTests && selection.kinds.contains(kind) && mayRead(kind)
-                && registry.enabledSourceIDs(conversationID: cid, disclosesToCloud: selection.disclosesToCloud).contains(sourceID(for: kind))
+                && registry.enabledSourceIDs(conversationID: cid, model: selection.model).contains(sourceID(for: kind))
         }
         var items: [MacPlatformDataContext] = []
         let loaders: [(MacDataSourceSnapshot.Kind, Bool, String, () async -> String)] = [
@@ -286,8 +272,7 @@ final class MacPlatformDataService {
                 items.append(.init(sourceID: sourceID(for: kind), title: title, content: text, observedAt: .now, authorization: .available))
             }
         }
-        if canReadSelected(.health), allowsHealthContext(conversationID: cid, disclosesToCloud: selection.disclosesToCloud),
-           let health = HealthSummarySync.latest() {
+        if canReadSelected(.health), let health = HealthSummarySync.latest() {
             var content = "Activity date: \(health.activityDate.formatted(date: .abbreviated, time: .omitted))\nSteps: \(Int(health.steps))\nDistance: \(String(format: "%.2f", health.distanceKilometers)) km\nActive energy: \(Int(health.activeEnergyKilocalories)) kcal\nExercise: \(Int(health.exerciseMinutes)) min"
             if selection.stepGuidance {
                 content += health.steps < 5_000
@@ -296,20 +281,18 @@ final class MacPlatformDataService {
             }
             items.append(.init(sourceID: sourceID(for: .health), title: String(localized: "Health"), content: content, observedAt: health.generatedAt, authorization: .available))
         }
-        let stillEnabled = registry.enabledSourceIDs(conversationID: cid, disclosesToCloud: selection.disclosesToCloud)
+        let stillEnabled = registry.enabledSourceIDs(conversationID: cid, model: selection.model)
         items = items.filter { item in stillEnabled.contains(item.sourceID) && selection.kinds.contains { sourceID(for: $0) == item.sourceID && mayRead($0) } }
         if recordsUsage {
             for item in items {
-                registry.recordUsage(sourceID: item.sourceID, sourceTitle: item.title, consumer: consumer,
-                                     purpose: purpose, conversationID: cid, disclosedToCloud: selection.disclosesToCloud)
+                registry.recordUsage(sourceID: item.sourceID, title: item.title, conversationID: cid, model: selection.model)
             }
         }
         return items
     }
 
     private func buildAutomationContext() async -> String {
-        await contextItems(conversationID: nil, consumer: "automation", purpose: "scheduled context refresh",
-                           disclosedToCloud: false, recordsUsage: false)
+        await contextItems(selection: captureContextSelection(conversationID: nil), recordsUsage: false)
             .map { "[\($0.title)]\n\($0.content)" }.joined(separator: "\n\n")
     }
 

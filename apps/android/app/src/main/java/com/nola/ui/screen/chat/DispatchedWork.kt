@@ -56,7 +56,7 @@ internal fun DispatchedWork(
     var question by remember { mutableStateOf<Pair<CoreAction, String>?>(null) }
     var continuing by rememberSaveable { mutableStateOf<String?>(null) }
     var changes by remember { mutableStateOf<Pair<String, JsonObject?>?>(null) }
-    val failure = stringResource(R.string.goal_operation_failed)
+    val failure = stringResource(R.string.dispatch_action_failed)
 
     fun act(action: CoreAction, id: String, prompt: String? = null) {
         if (busy != null) return

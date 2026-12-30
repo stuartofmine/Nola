@@ -223,7 +223,7 @@ extension ChatManager {
                         isForeground: UIApplication.shared.applicationState == .active,
                         scopedGrants: agentCorePermissionBroker.scopedGrants, applicationRuntime: container.applicationRuntime
                     ).schemas) ?? []) : []
-                    let payload = try await ctx.prepareOutboundPayload(for: convId, maxTokens: uiParams.maxContextLength, reservedOutputTokens: uiParams.maxOutputTokens, preserveRecentMessages: 8, additionalComponents: components, tools: coreTools, disclosesToCloud: !model.isLocal)
+                    let payload = try await ctx.prepareOutboundPayload(for: convId, maxTokens: uiParams.maxContextLength, reservedOutputTokens: uiParams.maxOutputTokens, preserveRecentMessages: 8, additionalComponents: components, tools: coreTools)
                     preparedCorePayload = payload
                     let composition = try AgentCorePromptComposer.compose([.init(id: "ios:host-identity", layer: .identity, trust: .hostFact, cacheable: true, content: PromptTemplates.agentIdentity)] + userInstructionFragments)
                     preparedPromptComposition = composition
@@ -238,14 +238,14 @@ extension ChatManager {
             }
 
             let preparedAgentTurn = ConversationTurnInput(currentUserText: message, historySource: .prepared((preparedCorePayload?.messages ?? []).map { .init(role: $0.role, content: $0.content) }))
-            func recordPreparedDataSourceUsage() async {
+            func recordPreparedDataSourceUsage() {
                 guard let payload = preparedCorePayload, let conversationId = generationConversationId else { return }
-                await effectiveContextManager?.recordPreparedDataSourceUsage(payload: payload, conversationId: conversationId, disclosedToCloud: !model.isLocal)
+                effectiveContextManager?.recordPreparedDataSourceUsage(payload: payload, conversationId: conversationId, model: model.coreName)
             }
 
             if useAutomaticDeviceAgent {
                 guard let preparedRunModel else { throw NolaError.llm(.invalidInput(reason: "Run model was not prepared")) }
-                await recordPreparedDataSourceUsage()
+                recordPreparedDataSourceUsage()
                 return try await runDeviceAgentTurn(
                     sessionId: generationConversationId?.uuidString, input: goalInstruction == nil && queuedMessageID == nil ? preparedAgentTurn.input : message,
                     history: (preparedCorePayload?.preparedContextHistory ?? []) + preparedAgentTurn.history.map { AgentCoreMessage(role: $0.role, content: $0.content) },
@@ -262,7 +262,7 @@ extension ChatManager {
                 )
             }
 
-            await recordPreparedDataSourceUsage()
+            recordPreparedDataSourceUsage()
             // Context preparation can suspend. Recheck Core before allocating
             // a remote intent so a rejected draft has no orphaned submission.
             guard myGeneration == activeGenerationId, currentConversationId == owner, !Task.isCancelled else {
@@ -942,7 +942,7 @@ extension ChatManager {
                 systemPrompt: systemPrompt, media: mediaPayloads,
                 documents: attachments.filter { $0.text != nil }.map(\.corePayload), systemBlocks: systemBlocks,
                 route: route, deviceTools: deviceTools, healthTool: IOSHealthTool(container: container),
-                dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, disclosesToCloud: !preparedModel.displayModel.isLocal),
+                dataTools: IOSDataSourceTools(fetcher: container.urlFetcher, model: preparedModel.displayModel.coreName),
                 permissionProfile: permissionProfileOverride, localModelClient: localClient, hostExecutor: agentCoreHostExecutor,
                 onPumpCreated: { [weak self] pump in
                     guard let self, self.activeGenerationId == owningGeneration, !Task.isCancelled else { pump.cancel(); return }

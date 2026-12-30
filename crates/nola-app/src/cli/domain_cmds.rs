@@ -301,13 +301,6 @@ pub(super) fn handle_host_goal_control_request(
     }))
 }
 
-pub(super) fn session_source_usage(store: &Store, id: &str) -> Vec<Value> {
-    list_data_source_usage(store)
-        .into_iter()
-        .filter(|item| item["conversation_id"].as_str() == Some(id))
-        .collect()
-}
-
 fn resolve_session_id_prefix(store: &Store, raw_id: &str) -> Result<nola_types::Session, String> {
     let needle = raw_id.trim();
     if needle.is_empty() {
@@ -537,7 +530,8 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                 crate::set_conversation_source(store, suite, id, source, enabled).map_err(|(_, message)| message)?;
             }
             let knowledge = crate::web_api::load_conversation_knowledge(store, id);
-            let usage = session_source_usage(store, id);
+            let mut usage = list_data_source_usage(store).map_err(|e| e.to_string())?;
+            usage.retain(|item| item["conversation_id"].as_str() == Some(id));
             let events = store.read_event_range(id, 0, 2000).unwrap_or_default();
             let referenced_tools: BTreeSet<String> = events
                 .iter()

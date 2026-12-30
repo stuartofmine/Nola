@@ -488,8 +488,6 @@
     <string name="data_sources_records_count">%1$d 条记录</string>
     <string name="data_sources_characters_count">%1$s 个字符</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">云端</string>
-    <string name="data_sources_usage_local">本地</string>
     <string name="data_sources_editor_add_title">添加数据源</string>
     <string name="data_sources_editor_edit_title">编辑数据源</string>
     <string name="data_sources_editor_subtitle">只有测试成功的数据才会进入对话上下文。</string>
@@ -1019,6 +1017,7 @@
     <string name="inspector_focus_main_session">当前专注 · 主会话</string>
     <string name="dispatch_title">协作任务</string>
     <string name="dispatch_continue_hint">接下来要做什么？</string>
+    <string name="dispatch_action_failed">工作区操作未完成，请刷新并检查 Git 状态。</string>
     <string name="inspector_delegation_title">主会话与委派关系</string>
     <string name="inspector_delegation_running_total">%1$d 运行中 · 共 %2$d</string>
     <string name="inspector_delegation_total">共 %1$d</string>
@@ -1111,10 +1110,6 @@
     <string name="host_roster_rename_title">重命名电脑</string>
     <string name="host_roster_rename_label">电脑名称</string>
     <string name="host_time_just_now">刚刚</string>
-    <string name="host_time_minutes_ago">%1$d分钟前</string>
-    <string name="host_time_hours_ago">%1$d小时前</string>
-    <string name="host_time_yesterday">昨天</string>
-    <string name="host_time_days_ago">%1$d天前</string>
     <string name="host_workspace_custom_path">自定义路径输入…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">应用</string>

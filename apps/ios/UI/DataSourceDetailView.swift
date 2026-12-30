@@ -370,7 +370,7 @@ private struct DataSourceDetailHero: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 Text(state.statusText).font(.headline)
-                Text(state.detailText)
+                TimelineView(.everyMinute) { _ in Text(state.detailText) }
                     .font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

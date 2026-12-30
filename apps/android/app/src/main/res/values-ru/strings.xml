@@ -454,8 +454,6 @@
     <string name="data_sources_records_count">Записей: %1$d</string>
     <string name="data_sources_characters_count">Символов: %1$s</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Облако</string>
-    <string name="data_sources_usage_local">Локально</string>
     <string name="data_sources_editor_add_title">Добавить источник данных</string>
     <string name="data_sources_editor_edit_title">Изменить источник данных</string>
     <string name="data_sources_editor_subtitle">Перед добавлением данных в диалог требуется успешная проверка.</string>
@@ -1019,6 +1017,7 @@
     <string name="inspector_focus_main_session">Текущий фокус · Основная сессия</string>
     <string name="dispatch_title">Порученные задачи</string>
     <string name="dispatch_continue_hint">Что сделать дальше?</string>
+    <string name="dispatch_action_failed">Не удалось выполнить операцию. Обновите страницу и проверьте состояние Git.</string>
     <string name="inspector_delegation_title">Основная сессия и делегирования</string>
     <string name="inspector_delegation_running_total">%1$d выполняется · всего %2$d</string>
     <string name="inspector_delegation_total">Всего %1$d</string>
@@ -1111,10 +1110,6 @@
     <string name="host_roster_rename_title">Переименовать компьютер</string>
     <string name="host_roster_rename_label">Имя компьютера</string>
     <string name="host_time_just_now">Только что</string>
-    <string name="host_time_minutes_ago">%1$d мин назад</string>
-    <string name="host_time_hours_ago">%1$d ч назад</string>
-    <string name="host_time_yesterday">Вчера</string>
-    <string name="host_time_days_ago">%1$d дн назад</string>
     <string name="host_workspace_custom_path">Ввести путь вручную…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">Применить</string>

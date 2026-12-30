@@ -562,16 +562,20 @@ internal fun DataSourcesContent(
                 }
             }
             if (state.recentUsage.isNotEmpty()) item(key = "recent_usage", contentType = "usage") {
+                val words = rememberPermissionStrings()
                 NolaGroup(stringResource(R.string.data_sources_section_recent_usage)) {
                     state.recentUsage.take(8).forEachIndexed { index, record ->
                         if (index > 0) NolaGroupDivider(SOURCE_ROW_INSET)
                         SourceRow(
-                            if (record.disclosedToCloud) NolaIcons.Cloud else NolaIcons.Offline, record.sourceTitle,
-                            stringResource(R.string.data_sources_usage_detail, record.consumer, nolaRelativeTime(record.usedAt)),
+                            when (record.disclosedToCloud) { true -> NolaIcons.Cloud; false -> NolaIcons.Offline; null -> NolaIcons.Data }, record.sourceTitle,
+                            stringResource(R.string.data_sources_usage_detail,
+                                words(if (record.consumer == "automation") "dataSources.usedInAutomation" else "dataSources.usedInChat"), nolaRelativeTime(record.usedAt)),
                             Modifier.testTag("data.sources.usage.${record.id}"),
                         ) {
-                            Text(stringResource(if (record.disclosedToCloud) R.string.data_sources_usage_cloud else R.string.data_sources_usage_local),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            record.disclosedToCloud?.let { sent ->
+                                Text(words(if (sent) "dataSources.sentToCloud" else "dataSources.stayedLocal"),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }

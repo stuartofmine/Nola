@@ -2536,7 +2536,7 @@ struct ChatView: View {
     private func conversationAccessSheet(for owner: UUID) -> some View {
         IOSConversationAccessSheet(owner: owner, runtime: container.applicationRuntime,
                 store: container.conversationStore,
-                disclosesToCloud: (selectedModel ?? container.chatManager.getCurrentModel())?.isLocal != true,
+                model: (selectedModel ?? container.chatManager.getCurrentModel())?.coreName,
                 remote: (selectedModel ?? container.chatManager.getCurrentModel())?.isWebBackend == true)
     }
 
@@ -5245,7 +5245,7 @@ struct IOSQuestionCard: View {
 
 private struct IOSConversationAccessSheet: View {
     let owner: UUID; let runtime: IOSApplicationRuntime; let store: (any ConversationStore)?
-    let disclosesToCloud, remote: Bool
+    let model: String?; let remote: Bool
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.scenePhase) private var scenePhase
@@ -5323,7 +5323,7 @@ private struct IOSConversationAccessSheet: View {
             .task(id: accessRevision) {
                 guard !remote else { return }
                 do {
-                    let resolved = try await runtime.resolveDataSourcesAsync(conversationID: owner.uuidString, nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
+                    let resolved = try await runtime.resolveDataSourcesAsync(conversationID: owner.uuidString, model: model)
                     guard !Task.isCancelled else { return }
                     try applySources(resolved)
                     blocked = try IOSConversationAccess.policy(owner.uuidString, runtime: runtime).blocked
@@ -5333,7 +5333,7 @@ private struct IOSConversationAccessSheet: View {
     }
 
     private func reloadSources() throws {
-        let resolved = try runtime.resolveDataSources(conversationID: owner.uuidString, nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
+        let resolved = try runtime.resolveDataSources(conversationID: owner.uuidString, model: model)
         try applySources(resolved)
     }
 

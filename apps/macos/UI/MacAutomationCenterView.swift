@@ -372,10 +372,10 @@ struct MacAutomationCenterView: View {
                 Label(latestStatusTitle, systemImage: latestRunCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(latestRunCompleted ? MacDesignColor.success : MacDesignColor.warning)
-                if let latestFinishedAt { Text(latestFinishedAt, style: .relative).font(.system(size: 13)).foregroundStyle(.secondary) }
+                if let latestFinishedAt { AppleRelativeTime(date: latestFinishedAt).font(.system(size: 13)).foregroundStyle(.secondary) }
             }
             if let nextRun = store.nextRun(for: automation), automation.isEnabled, !isRunning {
-                Label { Text(nextRun, style: .relative) } icon: { Image(systemName: "clock") }
+                Label { AppleRelativeTime(date: nextRun) } icon: { Image(systemName: "clock") }
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
             }
         }

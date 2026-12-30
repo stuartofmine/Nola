@@ -202,7 +202,7 @@ struct HealthDashboardView: View {
                 detailRow(
                     title: tr("health.dashboard.recent_sleep", "Recent sleep"),
                     value: snapshot.sleepHours.map { String(format: tr("health.dashboard.value_hours_format", "%@ hr"), decimal($0)) } ?? tr("health.dashboard.no_recent_data", "No recent data"),
-                    subtitle: snapshot.sleepEndDate.map(relativeDate),
+                    subtitle: snapshot.sleepEndDate.map { appleRelativeTime($0) },
                     icon: "bed.double.fill",
                     color: .teal
                 )
@@ -211,8 +211,8 @@ struct HealthDashboardView: View {
                     detailRow(
                         title: workout.name,
                         value: String(format: tr("health.dashboard.value_minutes_format", "%@ min"), integer(workout.durationMinutes)),
-                        subtitle: workout.energyKilocalories.map { String(format: tr("health.dashboard.value_energy_date_format", "%1$@ kcal · %2$@"), integer($0), relativeDate(workout.startDate)) }
-                            ?? relativeDate(workout.startDate),
+                        subtitle: workout.energyKilocalories.map { String(format: tr("health.dashboard.value_energy_date_format", "%1$@ kcal · %2$@"), integer($0), appleRelativeTime(workout.startDate)) }
+                            ?? appleRelativeTime(workout.startDate),
                         icon: "figure.run.circle.fill",
                         color: .green
                     )
@@ -286,7 +286,6 @@ struct HealthDashboardView: View {
 
     private func integer(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0))) }
     private func decimal(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(1))) }
-    private func relativeDate(_ date: Date) -> String { date.formatted(.relative(presentation: .named)) }
     private func activityTitle(_ date: Date) -> String {
         if Calendar.autoupdatingCurrent.isDateInToday(date) {
             return tr("health.dashboard.today", "Today")

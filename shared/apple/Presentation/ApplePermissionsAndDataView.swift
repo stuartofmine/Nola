@@ -261,12 +261,14 @@ struct ApplePermissionsAndDataView: View {
                 Text(words("rules.empty")).font(.footnote).foregroundStyle(.secondary)
             }
             ForEach(policy.savedRules) { rule in
-                let detail = [rule.action == "allow" ? nil : rule.actionTitle, rule.resourcePattern].compactMap { $0 }.filter { !$0.isEmpty }
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(rule.toolPattern).font(.subheadline.monospaced())
-                        if !detail.isEmpty {
-                            Text(detail.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                        Text(rule.toolTitle).font(.subheadline)
+                        if let subject = rule.subject, !subject.isEmpty {
+                            Text(verbatim: subject).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle)
+                        }
+                        if !rule.scope.isEmpty {
+                            Text(verbatim: rule.scope).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                         }
                     }
                     Spacer(minLength: 8)

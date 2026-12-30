@@ -239,7 +239,7 @@ private struct MacWebSourceDetail: View {
                                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                                         Image(systemName: run.succeeded ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                                             .foregroundStyle(run.succeeded ? MacDesignColor.success : MacDesignColor.warning)
-                                        Text(run.finishedAt, style: .relative).foregroundStyle(.secondary)
+                                        AppleRelativeTime(date: run.finishedAt).foregroundStyle(.secondary)
                                         Text(run.detail).lineLimit(2)
                                         Spacer(minLength: 0)
                                     }.font(.callout).padding(.vertical, 9)

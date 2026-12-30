@@ -1326,12 +1326,6 @@
 "data_source.contract.validated" = "%@验证";
 "data_source.saved" = "%@ 已可用";
 "data_sources.usage.title" = "最近使用";
-"data_sources.usage.purpose.conversation_context" = "对话上下文";
-"data_sources.usage.purpose.scheduled_refresh" = "定时刷新";
-"data_sources.usage.purpose.other" = "数据访问";
-"data_sources.usage.disclosure.cloud" = "已提供给配置的云端模型";
-"data_sources.usage.disclosure.local" = "仅保留在此设备";
-"data_sources.usage.disclosure.pending" = "请求发送时记录模型路径";
 
 /* API 与本地模型显式生命周期 */
 "model.center.selected" = "已选择";
@@ -3181,8 +3175,6 @@
 "hub.manageRules" = "管理规则";
 "hub.itemCount" = "%d 项";
 "hub.upcomingPlans" = "即将执行的计划";
-"hub.justNow" = "刚刚";
-"hub.yesterday" = "昨天";
 
 "model.setup.step_provider" = "选择服务商";
 "model.setup.step_credentials" = "接口与密钥";

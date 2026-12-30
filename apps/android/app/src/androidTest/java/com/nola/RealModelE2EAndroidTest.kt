@@ -3239,7 +3239,7 @@ class RealModelE2EAndroidTest {
                     privacy = row.privacy, createdAtMs = row.createdAtMs, updatedAtMs = now,
                 ), row.revision)
                 check(sources.automationChoices().any { it.id == saved.id && it.localOnly }) {
-                    "Source not available after authorization: " + store.resolveDefaultDataSources(false)
+                    "Source not available after authorization: " + store.resolveDefaultDataSources()
                         .map { listOf(it.reason, it.policyReason, it.enabled, it.usable) }
                 }
             }
@@ -3294,9 +3294,9 @@ class RealModelE2EAndroidTest {
                 com.nola.agent.context.ChatDataSourceUsageRecorder(sources))
             val session = "automation:nightly:conversation"
             runBlocking {
-                val denied = runCatching { resolver.load(action, definition.spec, session, "cloud", cloud = true) }
+                val denied = runCatching { resolver.load(action, definition.spec, session, "cloud", "configured:not-here") }
                 check(denied.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
-                val source = checkNotNull(resolver.load(action, definition.spec, session, "local", cloud = false))
+                val source = checkNotNull(resolver.load(action, definition.spec, session, "local", "local:phone"))
                 val prepared = AndroidContextCoordinator().prepare(AndroidContextRequest(
                     route = AndroidContextRoute.Local,
                     messages = listOf(buildJsonObject { put("role", "user"); put("content", definition.spec.prompt) }),
@@ -3304,14 +3304,14 @@ class RealModelE2EAndroidTest {
                     budget = AgentCoreContextPrepareBudget(contextWindowTokens = 8_192, reservedOutputTokens = 1_024),
                 ))
                 val refs = prepared.modelReferences()
-                resolver.validateForUse(source, session, prepared, refs)
+                resolver.validateForUse(source, session, prepared, refs, "local:phone")
                 check(refs.single().content.contains("v1.0") && refs.single().content.endsWith("[truncated]"))
-                assertEquals(1, runtime.listDataSourceUsage().count { it.sourceId == local.id &&
-                    it.conversationId == session && !it.disclosedToCloud })
+                assertEquals(1, runtime.listDataSourceUsage().count { it.sourceTitle == local.name &&
+                    it.consumer == "automation" && it.disclosedToCloud == false })
                 sources.setEnabled(local.id, false)
                 check(sources.automationChoices().none { it.id == local.id })
-                check(runCatching { resolver.load(action, definition.spec, session, "revoked", cloud = false) }.isFailure)
-                val revoked = runCatching { resolver.validateForUse(source, session, prepared, refs) }
+                check(runCatching { resolver.load(action, definition.spec, session, "revoked", "local:phone") }.isFailure)
+                val revoked = runCatching { resolver.validateForUse(source, session, prepared, refs, "local:phone") }
                 check(revoked.exceptionOrNull()?.message == context.getString(R.string.scheduled_source_unavailable))
             }
             chooseFormat("agent")

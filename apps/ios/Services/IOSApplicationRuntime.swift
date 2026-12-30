@@ -96,17 +96,6 @@ nonisolated struct IOSCanonicalAutomationDefinition: Codable, Equatable {
     }
 }
 
-nonisolated struct IOSCanonicalDataSourceUsage: Codable, Equatable {
-    let id, sourceID, sourceTitle, consumer, purpose: String
-    let conversationID: String?; let disclosedToCloud: Bool?
-    let metadata: [String: AgentCoreDataSourceJSON]; let usedAtMs: Int64
-    enum CodingKeys: String, CodingKey {
-        case id, consumer, purpose, metadata
-        case sourceID = "source_id", sourceTitle = "source_title", conversationID = "conversation_id"
-        case disclosedToCloud = "disclosed_to_cloud", usedAtMs = "used_at_ms"
-    }
-}
-
 nonisolated struct IOSCanonicalMemoryNamespace: Codable, Equatable { let kind: String; let name: String? }
 nonisolated struct IOSCanonicalMemoryRetention: Codable, Equatable {
     let mode: String; let expiresAt: String?
@@ -448,16 +437,16 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     nonisolated func resolveDataSourcesAsync(
-        conversationID: String, nowMs: Int64, disclosesToCloud: Bool = true
+        conversationID: String, model: String?
     ) async throws -> [IOSCanonicalDataSourceContextSelection] {
-        try await runDetached { try $0.resolveDataSources(conversationID: conversationID, nowMs: nowMs, disclosesToCloud: disclosesToCloud) }
+        try await runDetached { try $0.resolveDataSources(conversationID: conversationID, model: model) }
     }
 
     nonisolated func listMemoriesAsync(limit: Int = Int.max) async throws -> [IOSCanonicalMemoryRecord] {
         try await runDetached { try $0.listMemories(limit: limit) }
     }
 
-    nonisolated func listDataSourceUsageAsync(limit: Int = 200) async throws -> [IOSCanonicalDataSourceUsage] {
+    nonisolated func listDataSourceUsageAsync(limit: Int = 200) async throws -> [AppleDataSourceUse] {
         try await runDetached { try $0.listDataSourceUsage(limit: limit) }
     }
 
@@ -1028,12 +1017,12 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
 
     // MARK: - Data Sources, Memory, Automations, Skills & MCP
 
-    func appendDataSourceUsage(_ input: IOSCanonicalDataSourceUsage) throws {
-        _ = try executeBoolMutation(AppleDomainEnvelope.dataSource(AppleInputCommand(type: "record_usage", input: input)))
+    func recordDataSourceUse(sourceID: String, conversationID: String, model: String?) throws {
+        _ = try executeBoolMutation(AppleDomainEnvelope.dataSource(AppleDataSourceUse.record(sourceID: sourceID, conversationID: conversationID, model: model)))
     }
 
-    func listDataSourceUsage(limit: Int = 200) throws -> [IOSCanonicalDataSourceUsage] {
-        try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: limit)), wrapperKeys: ["usage", "items", "records"])
+    func listDataSourceUsage(limit: Int = 200) throws -> [AppleDataSourceUse] {
+        try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: limit)), wrapperKeys: ["items"])
     }
 
     func recallProfileMemories(query: String, limit: Int) throws -> [IOSCanonicalMemoryRecord] {
@@ -1465,9 +1454,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         ])))
     }
 
-    nonisolated func resolveDataSources(conversationID: String, nowMs: Int64, disclosesToCloud: Bool = true) throws -> [IOSCanonicalDataSourceContextSelection] {
+    /// Core decides what `model` may read. Without one it takes the model of the conversation.
+    nonisolated func resolveDataSources(conversationID: String, model: String?) throws -> [IOSCanonicalDataSourceContextSelection] {
         try executeQuery(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "resolve_for_conversation", [
-            "conversation_id": conversationID, "now_ms": nowMs, "discloses_to_cloud": disclosesToCloud
+            "conversation_id": conversationID, "model": model
         ])))
     }
 
@@ -1662,25 +1652,6 @@ extension IOSCanonicalDataSource {
             source.validationContract = decoded
         }
         return source
-    }
-}
-
-extension URLDataSourceUsageRecord {
-    var canonicalRecord: IOSCanonicalDataSourceUsage {
-        IOSCanonicalDataSourceUsage(
-            id: id.uuidString, sourceID: sourceID.uuidString, sourceTitle: sourceTitle,
-            consumer: consumer, purpose: purpose, conversationID: conversationID?.uuidString,
-            disclosedToCloud: disclosedToCloud, metadata: [:], usedAtMs: Int64(usedAt.timeIntervalSince1970 * 1_000))
-    }
-}
-
-extension IOSCanonicalDataSourceUsage {
-    var iosUsageRecord: URLDataSourceUsageRecord? {
-        guard let id = UUID(uuidString: id), let sourceID = UUID(uuidString: sourceID) else { return nil }
-        return URLDataSourceUsageRecord(
-            id: id, sourceID: sourceID, sourceTitle: sourceTitle, consumer: consumer, purpose: purpose,
-            conversationID: conversationID.flatMap(UUID.init(uuidString:)),
-            usedAt: Date(timeIntervalSince1970: Double(usedAtMs) / 1_000), disclosedToCloud: disclosedToCloud)
     }
 }
 

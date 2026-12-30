@@ -175,6 +175,12 @@ fn real_commands_stay_in_the_sandbox_until_the_person_says_yes() {
     assert!(!always.failed && always.asked.len() == 1 && always.offers == ["make out"], "{always:#?}");
     let again = person.run(&person.new_chat(), outside("make out"), "deny");
     assert!(!again.failed && again.asked.is_empty(), "{again:#?}");
+    // The settings page says what was allowed without the notation that Core saves.
+    let saved = person.send(reqwest::Method::GET, "security/policy", Value::Null)["saved_rules"]["permission_rules"].clone();
+    let covers = |subject: &str| saved.as_array().unwrap().iter().map(|rule| &rule["covers"]).find(|covers| covers["subject"] == subject).cloned().unwrap_or_default();
+    let folder = repo.to_str().unwrap();
+    assert_eq!(covers("make out"), json!({"subject": "make out", "prefix": true, "outside_sandbox": true, "workspace": folder, "one_chat": false}), "{saved:#}");
+    assert_eq!(covers("git push origin"), json!({"subject": "git push origin", "prefix": true, "outside_sandbox": false, "workspace": folder, "one_chat": true}), "{saved:#}");
     assert_eq!(std::fs::read_to_string(home.join("out.txt")).unwrap(), "made\nmade\n");
     assert_eq!(person.run(&chat, outside("make other"), "deny").asked.len(), 1);
     assert!(!home.join("other.txt").exists());

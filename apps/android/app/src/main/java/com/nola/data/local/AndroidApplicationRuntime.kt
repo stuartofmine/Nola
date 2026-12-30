@@ -741,23 +741,19 @@ class AndroidApplicationRuntime(
     fun deleteDataSource(id: String) = dataSources.delete(id)
     fun setDataSourceEnabled(id: String, enabled: Boolean) = dataSources.setEnabled(id, enabled)
 
-    fun appendDataSourceUsage(record: DataSourceUsageRecord) {
+    /** Core fills in the rest: when, by whom, and whether the model runs in the cloud. */
+    fun recordDataSourceUsage(sourceId: String, conversationId: String, model: String?) {
         execDomain("data_source", "record_usage") {
             put("input", buildJsonObject {
-                put("id", record.id); put("source_id", record.sourceId); put("source_title", record.sourceTitle)
-                put("consumer", record.consumer); put("purpose", record.purpose); put("conversation_id", record.conversationId)
-                put("disclosed_to_cloud", record.disclosedToCloud); put("metadata", buildJsonObject {}); put("used_at_ms", record.usedAt)
+                put("source_id", sourceId); put("conversation_id", conversationId)
+                if (model != null) put("model", model)
             })
         }
     }
 
     fun listDataSourceUsage(limit: Int = 200): List<DataSourceUsageRecord> =
-        execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("usage", "items", "records").map {
-            val r = it.jsonObject
-            DataSourceUsageRecord(
-                r.reqStr("id"), r.reqStr("source_id"), r.reqStr("source_title"), r.reqStr("consumer"), r.reqStr("purpose"),
-                r.optStr("conversation_id"), r.optStr("disclosed_to_cloud")?.toBooleanStrict() ?: false, r.reqLong("used_at_ms"),
-            )
+        execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("items").map {
+            NolaJson.Default.decodeFromJsonElement(DataSourceUsageRecord.serializer(), it)
         }
 
     fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> =

@@ -2,6 +2,7 @@
 package com.nola.core
 
 import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.data.repository.coreModelName
 import com.nola.domain.model.*
 import com.nola.llm.LlmClient
 import java.util.concurrent.atomic.AtomicBoolean
@@ -111,7 +112,7 @@ internal object AndroidCoreAgentTurnRunner {
     ): CoreTurnStartResult {
         val d = request.canonicalTurn
         val sysPrompt = composeEffectiveSystemPrompt(systemPrompt, turnContextComponents, preparedReferences)
-        val cloud = model.model.source != ModelInfo.ModelSource.Local
+        val modelName = model.model.coreModelName()
         val mediaJson = buildMediaJson(request.attachments)
         val reqJson = buildJsonObject {
             put("conversation_id", d.conversationId); put("run_id", d.submissionId)
@@ -142,7 +143,7 @@ internal object AndroidCoreAgentTurnRunner {
 
         val events = flow {
             if (cancelledFlag.get()) throw CancellationException("Turn cancelled before start")
-            val scoped = if (model.model.executionCapabilities.toolCalls) dataTools.schemas(d.conversationId, cloud) else emptyList()
+            val scoped = if (model.model.executionCapabilities.toolCalls) dataTools.schemas(d.conversationId, modelName) else emptyList()
             val tools = (reqJson.getValue("device_tools") as JsonArray) + scoped
             val session = applicationRuntime.startAgentTurn(JsonObject(reqJson + ("device_tools" to JsonArray(tools))))
             sessionRef.set(session)
@@ -161,7 +162,7 @@ internal object AndroidCoreAgentTurnRunner {
                         is CoreAgentTurnEvent.DeviceToolRequest -> {
                             if (cancelledFlag.get()) return@collect
                             if (ev.toolName in AndroidConversationDataTools.names) {
-                                val r = dataTools.call(d.conversationId, cloud, ev.toolName, ev.arguments)
+                                val r = dataTools.call(d.conversationId, modelName, ev.toolName, ev.arguments)
                                 session.respondDeviceTool(ev.requestId, r.output, r.error, r.code, r.summary); return@collect
                             }
                             val res = hostExecutor.execute(AndroidAgentHostCallRequest(ev.requestId, ev.toolName, resolveCapability(ev.toolName, request.toolPlan), ev.arguments, null), request.toolPlan)

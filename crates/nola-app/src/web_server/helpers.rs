@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use nola_engine::{is_plan_mode, load_session_plan, load_session_todos, EffectivePolicy, ModelCaller};
 use nola_modules::a2ui::list_conversation_surfaces;
-use nola_modules::{built_in_role_templates, GoalWorker, LocalModelProcessManager, ModulesSuite, RoomRuntime};
+use nola_modules::{built_in_role_templates, GoalWorker, ModulesSuite, RoomRuntime};
 use nola_store::{Store};
 use nola_tools::git::GitTool;
 use nola_tools::{ToolContext, ToolHandler};
@@ -101,12 +101,7 @@ pub(super) fn replace_settings_mcp_servers(
 }
 
 pub(super) fn conversation_source_projection(store: &Store, suite: &ModulesSuite, conversation: &str) -> Result<Value, (&'static str, String)> {
-    let session = store.get_session(conversation).map_err(|e| ("storage_error", e.to_string()))?;
-    let cfg = load_active_config(store);
-    let cloud = crate::conversation_model::stored_route(store, &cfg, session.as_ref()).ok().is_none_or(|route| {
-        !LocalModelProcessManager::may_receive_private_data(&route)
-            || !crate::config::resolve_fallback_routes(&cfg, &route).iter().all(LocalModelProcessManager::may_receive_private_data)
-    });
+    let cloud = crate::conversation_model::discloses_to_cloud(store, Some(conversation), None);
     let access = nola_modules::source_access::SourceAccess::load(store, Some(conversation), cloud)?;
     let records = suite.list_records::<Value>("data_source").map_err(|e| ("storage_error", e.to_string()))?;
     let mut items = Vec::with_capacity(records.len());

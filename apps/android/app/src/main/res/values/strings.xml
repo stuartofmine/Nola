@@ -501,8 +501,6 @@
     <string name="data_sources_records_count">%1$d records</string>
     <string name="data_sources_characters_count">%1$s characters</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Cloud</string>
-    <string name="data_sources_usage_local">Local</string>
     <string name="data_sources_editor_add_title">Add data source</string>
     <string name="data_sources_editor_edit_title">Edit data source</string>
     <string name="data_sources_editor_subtitle">A successful test is required before data can enter a conversation.</string>
@@ -1030,6 +1028,7 @@
     <string name="inspector_focus_main_session">Current focus · Main session</string>
     <string name="dispatch_title">Delegated work</string>
     <string name="dispatch_continue_hint">What should happen next?</string>
+    <string name="dispatch_action_failed">Workspace action failed. Refresh and check the Git status.</string>
     <string name="inspector_delegation_title">Main session &amp; delegations</string>
     <string name="inspector_delegation_running_total">%1$d running · %2$d total</string>
     <string name="inspector_delegation_total">%1$d total</string>
@@ -1122,10 +1121,6 @@
     <string name="host_roster_rename_title">Rename computer</string>
     <string name="host_roster_rename_label">Computer name</string>
     <string name="host_time_just_now">Just now</string>
-    <string name="host_time_minutes_ago">%1$dm ago</string>
-    <string name="host_time_hours_ago">%1$dh ago</string>
-    <string name="host_time_yesterday">Yesterday</string>
-    <string name="host_time_days_ago">%1$dd ago</string>
     <string name="host_workspace_custom_path">Enter custom path…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">Apply</string>

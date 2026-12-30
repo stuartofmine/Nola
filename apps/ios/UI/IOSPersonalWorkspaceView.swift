@@ -326,33 +326,6 @@ private enum IOSHubL10n {
     static var upcomingPlans: String {
         String(localized: "hub.upcomingPlans")
     }
-    static var justNow: String {
-        String(localized: "hub.justNow")
-    }
-    static var yesterday: String {
-        String(localized: "hub.yesterday")
-    }
-}
-
-private enum IOSHubTimeFormat {
-    private static let relativeTime: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        formatter.dateTimeStyle = .numeric
-        return formatter
-    }()
-
-    static func compact(from date: Date, now: Date = Date()) -> String {
-        if now.timeIntervalSince(date) < 60 { return IOSHubL10n.justNow }
-        let calendar = Calendar.current
-        if calendar.isDate(date, inSameDayAs: now) {
-            return relativeTime.localizedString(for: date, relativeTo: now)
-        }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(date, inSameDayAs: yesterday) { return IOSHubL10n.yesterday }
-        return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
-    }
-
 }
 
 private struct IOSInformationSummary: Sendable {
@@ -813,7 +786,7 @@ struct IOSInformationView: View {
                         .foregroundStyle(DesignTokens.contentColor)
                         .lineLimit(1)
                     Spacer(minLength: 6)
-                    Text(IOSHubTimeFormat.compact(from: highlight.updatedAt))
+                    AppleRelativeTime(date: highlight.updatedAt)
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(DesignTokens.secondaryContentColor)
@@ -962,7 +935,7 @@ struct IOSInformationView: View {
     private func sourceStatusLabel(for source: IOSHubSourceItem) -> String {
         if source.needsAttention { return IOSHubL10n.statusNeedsAuth }
         if !source.isEnabled { return IOSHubL10n.statusDisabled }
-        if let lastRead = source.lastReadAt { return IOSHubTimeFormat.compact(from: lastRead) }
+        if let lastRead = source.lastReadAt { return appleRelativeTime(lastRead) }
         return IOSHubL10n.statusSynced
     }
 

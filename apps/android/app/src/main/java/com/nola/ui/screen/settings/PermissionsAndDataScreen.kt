@@ -29,7 +29,10 @@ import kotlinx.serialization.json.*
 
 data class ConnectionDataRange(val id: String, val name: String, val endpoint: String, val tier: String)
 data class SourceDisclosure(val id: String, val name: String, val allowCloud: Boolean)
-data class SavedPermissionRule(val id: String, val action: String, val tool: String, val resource: String?)
+data class SavedPermissionRule(
+    val id: String, val action: String, val tool: String, val subject: String?,
+    val outsideSandbox: Boolean, val oneChat: Boolean, val workspace: String?, val automation: String?, val toolDomain: String?,
+)
 data class ToolTypeSetting(val domain: String, val decision: String, val choices: List<String>)
 
 /** What Core says about the permission settings (`security_policy_get`). */
@@ -55,7 +58,14 @@ data class SecurityPolicyState(
                 },
                 connections = data.rows("connections").map { ConnectionDataRange(it.text("id"), it.text("display_name"), it.optional("endpoint").orEmpty(), it.text("trust_tier")) },
                 dataSources = data.rows("data_sources").map { SourceDisclosure(it.text("id"), it.text("name"), it.text("privacy") == "allow-cloud-context") },
-                rules = saved.rows("permission_rules").map { SavedPermissionRule(it.text("id"), it.text("action"), it.text("tool_pattern"), it.optional("resource_pattern")) },
+                rules = saved.rows("permission_rules").map { rule ->
+                    val covers = rule.getValue("covers").jsonObject
+                    fun JsonObject.flag(key: String) = getValue(key).jsonPrimitive.boolean
+                    SavedPermissionRule(rule.text("id"), rule.text("action"), rule.text("tool_pattern"),
+                        covers.optional("subject")?.let { if (covers.flag("prefix")) "$it …" else it },
+                        covers.flag("outside_sandbox"), covers.flag("one_chat"),
+                        covers.optional("workspace"), covers.optional("automation"), covers.optional("tool_domain"))
+                },
                 prefixes = saved.getValue("bash_prefixes").jsonArray.map { it.jsonPrimitive.content },
             )
         }
@@ -191,10 +201,14 @@ private fun SavedRules(
             NolaGroupDivider()
             Row(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = NolaSpacing.sm)) {
-                    Text(rule.tool, style = mono)
-                    val actionLabel = if (rule.action != "allow" && rule.action in setOf("ask", "deny")) words("rules.action.${rule.action}") else null
-                    val detail = listOfNotNull(actionLabel, rule.resource).joinToString(" · ")
-                    if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(rule.toolDomain?.let { words("domain.$it") } ?: hostToolDisplayName(rule.tool), style = MaterialTheme.typography.bodyLarge)
+                    rule.subject?.let { Text(it, style = mono, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    val scope = listOfNotNull(
+                        if (rule.action in setOf("ask", "deny")) words("rules.action.${rule.action}") else null,
+                        if (rule.outsideSandbox) words("rules.outsideSandbox") else null, if (rule.oneChat) words("rules.oneChat") else null,
+                        rule.automation?.let { words("rules.automation") + " · " + it }, rule.workspace,
+                    ).joinToString(" · ")
+                    if (scope.isNotEmpty()) Text(scope, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton({ revokeRule(rule.id) }) { Text(words("rules.revoke"), color = MaterialTheme.colorScheme.error) }
             }

@@ -454,8 +454,6 @@
     <string name="data_sources_records_count">%1$d 件</string>
     <string name="data_sources_characters_count">%1$s 文字</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">クラウド</string>
-    <string name="data_sources_usage_local">ローカル</string>
     <string name="data_sources_editor_add_title">データソースを追加</string>
     <string name="data_sources_editor_edit_title">データソースを編集</string>
     <string name="data_sources_editor_subtitle">会話に追加する前にテスト成功が必要です。</string>
@@ -1021,6 +1019,7 @@
     <string name="inspector_focus_main_session">現在のフォーカス · メインセッション</string>
     <string name="dispatch_title">委任したタスク</string>
     <string name="dispatch_continue_hint">次に何をしますか？</string>
+    <string name="dispatch_action_failed">操作できませんでした。更新して Git の状態を確認してください。</string>
     <string name="inspector_delegation_title">メインセッションと委任関係</string>
     <string name="inspector_delegation_running_total">%1$d 件実行中 · 計 %2$d</string>
     <string name="inspector_delegation_total">計 %1$d</string>
@@ -1113,10 +1112,6 @@
     <string name="host_roster_rename_title">パソコンの名前を変更</string>
     <string name="host_roster_rename_label">パソコンの名前</string>
     <string name="host_time_just_now">たった今</string>
-    <string name="host_time_minutes_ago">%1$d分前</string>
-    <string name="host_time_hours_ago">%1$d時間前</string>
-    <string name="host_time_yesterday">昨日</string>
-    <string name="host_time_days_ago">%1$d日前</string>
     <string name="host_workspace_custom_path">カスタムパスを入力…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">適用</string>

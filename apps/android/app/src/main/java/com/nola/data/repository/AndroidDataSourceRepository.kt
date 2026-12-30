@@ -12,7 +12,6 @@ import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.domain.model.CustomDataSourceConfig
 import com.nola.domain.model.DataSourceReadMethod
 import com.nola.domain.model.DataSourceReadRecipe
-import com.nola.domain.model.DataSourceUsageRecord
 import com.nola.domain.model.DataSourceValidationContract
 import com.nola.domain.model.DataSourceValidationState
 import com.nola.domain.model.DATA_SOURCE_MAXIMUM_AGE_MINUTES
@@ -40,36 +39,6 @@ data class DataSourceReadResult(
     val content: String,
     val contract: DataSourceValidationContract
 )
-
-internal fun buildDataSourceUsageRecords(
-    usedComponentIds: Collection<String>,
-    sources: List<CustomDataSourceConfig>,
-    conversationId: String,
-    consumer: String,
-    disclosedToCloud: Boolean,
-    usedAt: Long = System.currentTimeMillis()
-): List<DataSourceUsageRecord> {
-    val sourcesById = sources.associateBy { it.id }
-    return usedComponentIds.asSequence()
-        .mapNotNull { componentId ->
-            componentId.removePrefix("data_source:").takeIf { it != componentId && it.isNotBlank() }
-        }
-        .distinct()
-        .mapNotNull { sourceId ->
-            sourcesById[sourceId]?.let { source ->
-                DataSourceUsageRecord(
-                    sourceId = source.id,
-                    sourceTitle = source.name,
-                    consumer = consumer,
-                    purpose = "Conversation context",
-                    conversationId = conversationId,
-                    disclosedToCloud = disclosedToCloud,
-                    usedAt = usedAt
-                )
-            }
-        }
-        .toList()
-}
 
 object DataSourceDocumentInspector {
     private val json = NolaJson.LenientHttp
@@ -464,15 +433,9 @@ class AndroidDataSourceRepository @Inject constructor(
     private val reader: AndroidDataSourceReader
 ) {
     val sources: Flow<List<CustomDataSourceConfig>> = store.profile.map { it.customDataSources }
-    val usage: Flow<List<DataSourceUsageRecord>> = store.profile.map { it.dataSourceUsageRecords }
 
     suspend fun sourceMetadata(): List<CustomDataSourceConfig> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         store.dataSources(emptySet())
-    }
-
-    suspend fun snapshot(): Pair<List<CustomDataSourceConfig>, List<DataSourceUsageRecord>> {
-        val profile = store.getSnapshot()
-        return profile.customDataSources to profile.dataSourceUsageRecords
     }
 
     suspend fun validateAndUpsert(draft: CustomDataSourceConfig): CustomDataSourceConfig {
@@ -523,29 +486,27 @@ class AndroidDataSourceRepository @Inject constructor(
     private fun CanonicalDataSourceSelection?.allows(source: CustomDataSourceConfig): Boolean =
         this != null && enabled && sourceRevision == source.canonicalRevision && (usable || shouldRefresh)
 
-    internal fun selectedSources(conversationId: String, cloud: Boolean): List<CustomDataSourceConfig> {
-        val selected = store.resolveDataSources(conversationId, cloud).associateBy { it.sourceId }
+    internal fun selectedSources(conversationId: String, model: String?): List<CustomDataSourceConfig> {
+        val selected = store.resolveDataSources(conversationId, model).associateBy { it.sourceId }
         return store.dataSources(emptySet()).filter { selected[it.id].allows(it) }
     }
 
     // Each run gets a new conversation. An opt-in for an existing chat never grants access here.
     internal suspend fun automationChoices(): List<AutomationSourceChoice> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val local = store.resolveDefaultDataSources(disclosesToCloud = false).associateBy { it.sourceId }
-            if (local.isEmpty()) return@withContext emptyList()
-            val available = store.dataSources(emptySet()).filter { local[it.id].allows(it) }
-            if (available.isEmpty()) return@withContext emptyList()
-            val cloud = store.resolveDefaultDataSources(disclosesToCloud = true).associateBy { it.sourceId }
-            available.map { AutomationSourceChoice(it.id, it.name, !cloud[it.id].allows(it)) }
+            val selections = store.resolveDefaultDataSources().associateBy { it.sourceId }
+            if (selections.isEmpty()) return@withContext emptyList()
+            store.dataSources(emptySet()).filter { selections[it.id].allows(it) }
+                .map { AutomationSourceChoice(it.id, it.name, selections.getValue(it.id).localOnly) }
                 .sortedBy { it.name.lowercase() }
         }
 
     suspend fun sourcesForConversation(
         conversationId: String,
-        disclosesToCloud: Boolean,
+        model: String?,
         sourceId: String? = null,
     ): List<CustomDataSourceConfig> {
-        val selections = store.resolveDataSources(conversationId, disclosesToCloud).associateBy { it.sourceId }
+        val selections = store.resolveDataSources(conversationId, model).associateBy { it.sourceId }
         val allowedBeforeRefresh = store.dataSources(emptySet()).filter { source ->
             val selection = selections[source.id]
             (sourceId == null || source.id == sourceId) && selection?.enabled == true && selection.sourceRevision == source.canonicalRevision
@@ -556,7 +517,7 @@ class AndroidDataSourceRepository @Inject constructor(
                 refreshSource(source, enabledForRead = resolution.enabled)
             }
         }
-        val resolved = store.resolveDataSources(conversationId, disclosesToCloud).associateBy { it.sourceId }
+        val resolved = store.resolveDataSources(conversationId, model).associateBy { it.sourceId }
         val current = store.dataSources(resolved.filter { (id, row) ->
             (sourceId == null || id == sourceId) && row.enabled && row.usable
         }.keys)
@@ -575,7 +536,6 @@ class AndroidDataSourceRepository @Inject constructor(
         return store.refreshDataSource(source) { refreshDataSourceContent(source, enabledForRead, reader::read) }
     }
 
-    suspend fun recordUsage(records: List<DataSourceUsageRecord>) {
-        store.recordDataSourceUsage(records)
-    }
+    fun recordUsage(sourceIds: Collection<String>, conversationId: String, model: String?) =
+        store.recordDataSourceUsage(sourceIds, conversationId, model)
 }

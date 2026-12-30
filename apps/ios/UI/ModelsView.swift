@@ -999,12 +999,6 @@ struct WebHostConfigurationView: View {
         reloadRoster()
     }
 
-    private func relativeTimeLabel(for date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
-    }
-
     private func hostModelSummary(for profile: IOSPairedHostProfile) -> String {
         let formatSummary: (String, Int) -> String = { primary, count in
             count > 1 ? mFmt("model.host.card.models_count_format", "%@ (%lld total)", primary, Int64(count)) : primary
@@ -1149,9 +1143,11 @@ struct WebHostConfigurationView: View {
                 let online = mLoc("model.host.status.online", "Online")
                 Text(profile.lastLatencyMs.map { "\(online) · \(transport) · \($0)ms" } ?? "\(online) · \(transport)").foregroundStyle(DesignTokens.successColor)
             } else if isOffline {
-                Text("\(mLoc("model.host.status.offline", "Offline")) · \(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))").foregroundStyle(.secondary)
+                AppleRelativeTime(date: profile.lastConnectedAt) { "\(mLoc("model.host.status.offline", "Offline")) · \(transport) · \($0)" }.foregroundStyle(.secondary)
+            } else if includeRelativeWhenUnknown {
+                AppleRelativeTime(date: profile.lastConnectedAt) { "\(transport) · \($0)" }.foregroundStyle(.secondary)
             } else {
-                Text(includeRelativeWhenUnknown ? "\(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))" : transport).foregroundStyle(.secondary)
+                Text(transport).foregroundStyle(.secondary)
             }
         }
     }

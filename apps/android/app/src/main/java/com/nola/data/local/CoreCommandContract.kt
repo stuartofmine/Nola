@@ -69,7 +69,6 @@ internal object CoreCommandContract {
         "data_source.list",
         "data_source.list_usage",
         "data_source.resolve_for_conversation",
-        "data_source.resolve_sources",
         "effective_permission_grants",
         "encode_host_worker_identity",
         "evaluate_compaction_maintenance",

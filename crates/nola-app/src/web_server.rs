@@ -61,7 +61,7 @@ use crate::web_api::{
     build_workspace_review,
     conversation_configuration_json,
     ensure_source_store_epoch,
-    ms_to_rfc3339, normalize_data_source_record,
+    normalize_data_source_record,
     host_skills, list_messaging_channels, normalize_messaging_channel, reconstruct_v2_messages,
     session_meta_key,
     session_to_conversation_json, session_usage_json,
@@ -4168,26 +4168,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"presets": nola_modules::imap_source::builtin_connector_presets()}));
         }
         (Method::Get, "/api/data-sources/usage") => {
-            let sources: Vec<Value> = suite.list_records("data_source").unwrap_or_default();
-            let title_by_id: BTreeMap<String, String> = sources.iter().filter_map(|s| {
-                let sid = s.str_any(&["id"])?.to_string();
-                let title = s.str_any(&["title", "name"]).filter(|t| !t.trim().is_empty()).unwrap_or(&sid).to_string();
-                Some((sid, title))
-            }).collect();
-            let usage: Vec<Value> = list_data_source_usage(&store).into_iter().map(|r| {
-                let source_id = r.str_or(&["source_id", "sourceId"], "");
-                let used_at = r.i64_any(&["used_at_ms"]).map(ms_to_rfc3339).or_else(|| r.str_any(&["usedAt"]).map(ToString::to_string))
-                    .unwrap_or_else(|| Utc::now().to_rfc3339());
-                json!({
-                    "id": r.str_or(&["id"], ""), "sourceId": source_id,
-                    "sourceTitle": title_by_id.get(source_id).map(String::as_str).unwrap_or(source_id),
-                    "consumer": r.str_non_empty(&["consumer"]).unwrap_or("agent"),
-                    "purpose": r.str_or(&["summary", "purpose"], ""),
-                    "conversationId": r.str_or(&["conversation_id", "conversationId"], ""),
-                    "usedAt": used_at,
-                    "disclosedToCloud": r.get("disclosed_to_cloud").or_else(|| r.get("disclosedToCloud")).cloned().unwrap_or(Value::Null)
-                })
-            }).collect();
+            let usage = match list_data_source_usage(&store) { Ok(usage) => usage, Err(_) => return reply(req, 500, &json!({"error":"storage_error"})) };
             reply(req, 200, &json!({"usageRecords": usage}));
         }
         (Method::Get, "/api/data-sources") => {

@@ -110,6 +110,9 @@ pub struct SavedPermissionRule {
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<i64>,
+    /// The pattern in facts that a client can put into words.
+    #[serde(default)]
+    pub covers: nola_engine::RuleCoverage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,7 +196,10 @@ fn parse_saved_permission_rules(raw: Option<Value>) -> Vec<SavedPermissionRule> 
             .unwrap_or_else(|| {
                 synthetic_rule_id(&action, &tool_pattern, resource_pattern.as_deref())
             });
+        let mut covers = nola_engine::describe_resource_pattern(resource_pattern.as_deref());
+        if tool_pattern == "*" { covers.tool_domain = Some("any".into()); }
         out.push(SavedPermissionRule {
+            covers,
             id,
             action,
             tool_pattern,
@@ -286,7 +292,14 @@ fn parse_durable_permission_grant_rules(store: &Store) -> Vec<SavedPermissionRul
                     "permission_grant".to_string()
                 })
             });
+        let mut covers = nola_engine::describe_resource_pattern(resource_pattern.as_deref());
+        covers.one_chat = source.as_deref() == Some("session_grant");
+        covers.automation = rec.str_non_empty(&["automation_name"]).map(ToString::to_string);
+        covers.tool_domain = rec.str_non_empty(&["domain"]).filter(|domain| TOOL_DOMAINS.contains(domain))
+            .or((tool_pattern == "*").then_some("any")).map(ToString::to_string);
+        covers.workspace = covers.workspace.or_else(|| rec.str_non_empty(&["workspace_root"]).map(ToString::to_string));
         out.push(SavedPermissionRule {
+            covers,
             id,
             action,
             tool_pattern,

@@ -1184,12 +1184,6 @@
 "data_source.contract.validated" = "%@ validado";
 "data_source.saved" = "%@ está pronto";
 "data_sources.usage.title" = "Uso recente";
-"data_sources.usage.purpose.conversation_context" = "Contexto da conversa";
-"data_sources.usage.purpose.scheduled_refresh" = "Atualização agendada";
-"data_sources.usage.purpose.other" = "Acesso a dados";
-"data_sources.usage.disclosure.cloud" = "Compartilhado com o modelo na nuvem configurado";
-"data_sources.usage.disclosure.local" = "Permaneceu neste dispositivo";
-"data_sources.usage.disclosure.pending" = "Rota do modelo registrada quando a solicitação é enviada";
 "notifications.load_failed.title" = "Não foi possível carregar as notificações";
 "notifications.empty.all.title" = "Ainda sem notificações";
 "notifications.empty.unread.title" = "Nenhuma notificação não lida";
@@ -2803,8 +2797,6 @@
 "hub.manageRules" = "Gerenciar regras";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "Agendamentos futuros";
-"hub.justNow" = "Agora";
-"hub.yesterday" = "Ontem";
 "model.setup.step_provider" = "Escolha um provedor";
 "model.setup.step_credentials" = "Acesso";
 "model.setup.endpoint_title" = "Endpoint e chave de API";

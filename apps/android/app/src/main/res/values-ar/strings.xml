@@ -488,8 +488,6 @@
     <string name="data_sources_records_count">%1$d سجلات</string>
     <string name="data_sources_characters_count">%1$s حرفًا</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">السحابة</string>
-    <string name="data_sources_usage_local">محلي</string>
     <string name="data_sources_editor_add_title">إضافة مصدر بيانات</string>
     <string name="data_sources_editor_edit_title">تعديل مصدر البيانات</string>
     <string name="data_sources_editor_subtitle">يلزم إجراء اختبار ناجح قبل دخول البيانات إلى المحادثة.</string>
@@ -1010,6 +1008,7 @@
     <string name="inspector_focus_main_session">التركيز الحالي · الجلسة الرئيسية</string>
     <string name="dispatch_title">العمل المفوّض</string>
     <string name="dispatch_continue_hint">ما الذي يجب أن يحدث بعد ذلك؟</string>
+    <string name="dispatch_action_failed">فشل إجراء مساحة العمل. حدّث وتحقق من حالة Git.</string>
     <string name="inspector_delegation_title">الجلسة الرئيسية والتفويضات</string>
     <string name="inspector_delegation_running_total">%1$d قيد التشغيل · %2$d إجماليًا</string>
     <string name="inspector_delegation_total">%1$d إجماليًا</string>
@@ -1101,10 +1100,6 @@
     <string name="host_roster_rename_title">إعادة تسمية الكمبيوتر</string>
     <string name="host_roster_rename_label">اسم الكمبيوتر</string>
     <string name="host_time_just_now">الآن</string>
-    <string name="host_time_minutes_ago">منذ %1$dد</string>
-    <string name="host_time_hours_ago">منذ %1$dس</string>
-    <string name="host_time_yesterday">أمس</string>
-    <string name="host_time_days_ago">منذ %1$dي</string>
     <string name="host_workspace_custom_path">أدخل مسارًا مخصصًا…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">تطبيق</string>

@@ -114,13 +114,8 @@ class ChatContextPreparer @Inject constructor(
         )
     }
 
-    internal suspend fun recordDataSourceUsage(
-        prepared: AndroidPreparedContext,
-        conversationId: String,
-        route: AndroidContextRoute,
-    ) {
-        usageRecorder.record(prepared, conversationId, route)
-    }
+    internal fun recordDataSourceUsage(prepared: AndroidPreparedContext, conversationId: String, model: String?) =
+        usageRecorder.record(prepared, conversationId, model)
 }
 
 internal data class ConversationPayload(

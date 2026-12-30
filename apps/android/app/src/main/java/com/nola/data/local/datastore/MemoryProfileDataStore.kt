@@ -199,13 +199,14 @@ class MemoryProfileDataStore @Inject constructor(
 
     private val sourceResolver = CanonicalDataSourceOverrides { applicationRuntime.execute(it as JsonObject) }
 
-    internal fun resolveDataSources(conversationId: String, disclosesToCloud: Boolean): List<CanonicalDataSourceSelection> =
-        sourceResolver.resolve(conversationId, System.currentTimeMillis(), disclosesToCloud)
+    internal fun resolveDataSources(conversationId: String, model: String?): List<CanonicalDataSourceSelection> =
+        sourceResolver.resolve(conversationId, model)
 
-    internal fun resolveDefaultDataSources(disclosesToCloud: Boolean): List<CanonicalDataSourceSelection> =
-        sourceResolver.resolveDefaults(System.currentTimeMillis(), disclosesToCloud)
+    internal fun resolveDefaultDataSources(): List<CanonicalDataSourceSelection> = sourceResolver.resolveDefaults()
 
-    fun recordDataSourceUsage(records: List<DataSourceUsageRecord>) { if (records.isNotEmpty()) try { records.forEach(applicationRuntime::appendDataSourceUsage) } finally { bumpRevision() } }
+    fun recordDataSourceUsage(sourceIds: Collection<String>, conversationId: String, model: String?) {
+        if (sourceIds.isNotEmpty()) try { sourceIds.forEach { applicationRuntime.recordDataSourceUsage(it, conversationId, model) } } finally { bumpRevision() }
+    }
     fun saveDataSource(source: CustomDataSourceConfig) { try { applicationRuntime.saveDataSource(source) } finally { bumpRevision() } }
     suspend fun refreshDataSource(source: CustomDataSourceConfig, read: suspend () -> CustomDataSourceConfig): CustomDataSourceConfig =
         withContext(Dispatchers.IO) { try { applicationRuntime.refreshDataSource(source, read) } finally { bumpRevision() } }

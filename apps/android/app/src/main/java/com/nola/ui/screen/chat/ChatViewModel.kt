@@ -13,6 +13,7 @@ import com.nola.data.remote.dto.VerifyRunSummary
 import com.nola.data.remote.dto.VerifyDecision
 import com.nola.data.remote.api.WebHostApiService.QueueAction
 import com.nola.data.remote.api.NolaTailcatTransport
+import com.nola.data.repository.coreModelName
 import com.nola.ui.components.BuiltinToolNames
 import com.nola.data.local.readableExpertTemplates
 import com.nola.data.local.*
@@ -51,8 +52,6 @@ import com.nola.agent.trace.AgentTraceEvent
 import com.nola.agent.trace.AgentTraceProjection
 import com.nola.agent.trace.AgentTraceSession
 import com.nola.core.AgentCoreMessage
-import com.nola.core.AgentCoreRuntimeConfig
-import com.nola.core.AndroidAgentExecutionMode
 import com.nola.core.DeviceAgentCoordinatorEvent
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.decodeAgentCoreTaskProjection
@@ -5558,7 +5557,7 @@ class ChatViewModel @Inject constructor(
                         val contextRoute = if (model.source == ModelInfo.ModelSource.Local) AndroidContextRoute.Local else AndroidContextRoute.Cloud
                         check(editedResend == null || activeMessages.isEmpty()) { "Edited resend cannot inherit history" }
                         val prepared = if (editedResend != null) null else prepareFinalContext(conv, activeMessages + userMsg, text, contextRoute, modelTools, turnState = turnState)
-                        prepared?.let { recordPreparedDataSourceUsage(it, convId, contextRoute) }
+                        prepared?.let { withContext(Dispatchers.IO) { contextPreparer.recordDataSourceUsage(it, convId, model.coreModelName()) } }
                         runDeviceAgentResponse(
                             input = text, convId = convId, prepared = prepared, state = turnState, toolPlan = toolPlan, attachments = attachments,
                             canonicalTurn = AndroidCanonicalTurnDescriptor(
@@ -5730,12 +5729,6 @@ class ChatViewModel @Inject constructor(
             history = prepared?.modelInput?.canonicalMessages?.dropLastUserMessage()?.mapNotNull(::agentCoreMessage).orEmpty(),
             tools = modelSnapshot?.modelFacingTools(prepared?.modelInput?.tools ?: toolPlan.tools) ?: prepared?.modelInput?.tools ?: toolPlan.tools,
             toolPlan = toolPlan,
-            config = AgentCoreRuntimeConfig(
-                executionMode = AndroidAgentExecutionMode.DeviceLocal.wireValue, maxIterations = 0,
-                contextWindowTokens = state.effectiveGenerationParameters.maxContextTokens,
-                compactThresholdTokens = state.effectiveGenerationParameters.compactThresholdTokens,
-                grantedCapabilities = toolPlan.grantedCapabilities,
-            ),
             preparedReferences = prepared?.modelReferences().orEmpty().filterNot { it.contextKind == "attachment" },
             responseStyle = state.responseStyle, customSystemPrompt = state.currentParameters.customSystemPrompt,
             enableThinking = state.currentParameters.enableThinking, attachments = attachments,
@@ -7149,7 +7142,7 @@ class ChatViewModel @Inject constructor(
     internal suspend fun conversationAccessSources(owner: String, sourceId: String? = null, enabled: Boolean? = null,
         requestSourcePermission: (suspend () -> Boolean)? = null): List<ConversationAccessSource> = sourceSelectionMutex.withLock {
         val id = conversationAccessId(owner)
-        val cloud = displayedState.value.currentModel?.source != ModelInfo.ModelSource.Local
+        val model = displayedState.value.currentModel.coreModelName()
         val healthId = ANDROID_HEALTH_DATA_SOURCE_ID
         val permissions = com.nola.core.AndroidConversationDataTools.permissions
         fun granted(permission: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
@@ -7175,14 +7168,14 @@ class ChatViewModel @Inject constructor(
             if (sourceId != null && change == null) {
                 require(sourceId.startsWith("data_source:"))
                 val customId = sourceId.removePrefix("data_source:")
-                require(overrides.resolve(id, System.currentTimeMillis(), cloud).any { it.sourceId == customId && it.canSelect })
+                require(overrides.resolve(id, model).any { it.sourceId == customId && it.canSelect })
                 overrides.set(id, customId, when (enabled) {
                     true -> com.nola.data.local.CanonicalDataSourceOverride.Enabled
                     false -> com.nola.data.local.CanonicalDataSourceOverride.Disabled
                     null -> com.nola.data.local.CanonicalDataSourceOverride.Inherit
                 }, System.currentTimeMillis())
             }
-            val selections = overrides.resolve(id, System.currentTimeMillis(), cloud).associateBy { it.sourceId }
+            val selections = overrides.resolve(id, model).associateBy { it.sourceId }
             val custom = memoryProfileDataStore.dataSources(emptySet()).map { source ->
                 val row = selections[source.id]
                 ConversationAccessSource("data_source:${source.id}", source.name, row?.enabled == true, row?.canSelect == true, row?.policyReason)
@@ -7482,9 +7475,6 @@ class ChatViewModel @Inject constructor(
         }
         return result.prepared
     }
-
-    private suspend fun recordPreparedDataSourceUsage(prepared: AndroidPreparedContext, conversationId: String, route: AndroidContextRoute) =
-        contextPreparer.recordDataSourceUsage(prepared, conversationId, route)
 
     private suspend fun localToolPlan(convId: String, state: ChatUiState): AgentCoreAndroidToolPlan =
         withContext(Dispatchers.IO) { agentTurnService.toolPlan(convId, state.agentMode, state.permissionMode) }

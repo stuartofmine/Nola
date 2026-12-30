@@ -488,8 +488,6 @@
     <string name="data_sources_records_count">레코드 %1$d개</string>
     <string name="data_sources_characters_count">%1$s자</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">클라우드</string>
-    <string name="data_sources_usage_local">로컬</string>
     <string name="data_sources_editor_add_title">데이터 소스 추가</string>
     <string name="data_sources_editor_edit_title">데이터 소스 편집</string>
     <string name="data_sources_editor_subtitle">데이터가 대화에 포함되려면 먼저 테스트에 성공해야 합니다.</string>
@@ -1010,6 +1008,7 @@
     <string name="inspector_focus_main_session">현재 포커스 · 메인 세션</string>
     <string name="dispatch_title">위임한 작업</string>
     <string name="dispatch_continue_hint">다음에 무엇을 할까요?</string>
+    <string name="dispatch_action_failed">작업을 완료하지 못했습니다. 새로 고침한 후 Git 상태를 확인하세요.</string>
     <string name="inspector_delegation_title">메인 세션 및 위임</string>
     <string name="inspector_delegation_running_total">%1$d개 실행 중 · 총 %2$d개</string>
     <string name="inspector_delegation_total">총 %1$d개</string>
@@ -1102,10 +1101,6 @@
     <string name="host_roster_rename_title">컴퓨터 이름 변경</string>
     <string name="host_roster_rename_label">컴퓨터 이름</string>
     <string name="host_time_just_now">방금 전</string>
-    <string name="host_time_minutes_ago">%1$d분 전</string>
-    <string name="host_time_hours_ago">%1$d시간 전</string>
-    <string name="host_time_yesterday">어제</string>
-    <string name="host_time_days_ago">%1$d일 전</string>
     <string name="host_workspace_custom_path">사용자 지정 경로 입력…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">적용</string>

@@ -1184,12 +1184,6 @@
 "data_source.contract.validated" = "%@ 검증 완료";
 "data_source.saved" = "%@ 준비 완료";
 "data_sources.usage.title" = "최근 사용";
-"data_sources.usage.purpose.conversation_context" = "대화 컨텍스트";
-"data_sources.usage.purpose.scheduled_refresh" = "예약된 새로 고침";
-"data_sources.usage.purpose.other" = "데이터 접근";
-"data_sources.usage.disclosure.cloud" = "설정한 클라우드 모델과 공유됨";
-"data_sources.usage.disclosure.local" = "이 기기에 유지됨";
-"data_sources.usage.disclosure.pending" = "요청 전송 시 기록한 모델 경로";
 "notifications.load_failed.title" = "알림을 불러오지 못했습니다.";
 "notifications.empty.all.title" = "아직 알림이 없습니다";
 "notifications.empty.unread.title" = "읽지 않은 알림 없음";
@@ -2825,8 +2819,6 @@
 "hub.manageRules" = "규칙 관리";
 "hub.itemCount" = "%d건";
 "hub.upcomingPlans" = "예정된 일정";
-"hub.justNow" = "방금";
-"hub.yesterday" = "어제";
 
 "model.setup.step_provider" = "공급자 선택";
 "model.setup.step_credentials" = "연결 정보";

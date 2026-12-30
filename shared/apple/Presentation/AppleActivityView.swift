@@ -259,7 +259,7 @@ private struct AppleActivityRow: View {
     private var origin: String {
         var facts = [entry.routingPillText, entry.branch].compactMap { $0 }.filter { !$0.isEmpty }
         if let count = entry.count, count > 1 { facts.append("×\(count)") }
-        if !running { facts.append(entry.date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale))) }
+        if !running { facts.append(appleRelativeTime(entry.date, locale: locale)) }
         return facts.joined(separator: " · ")
     }
 

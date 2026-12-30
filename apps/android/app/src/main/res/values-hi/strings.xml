@@ -488,8 +488,6 @@
     <string name="data_sources_records_count">%1$d रिकॉर्ड</string>
     <string name="data_sources_characters_count">%1$s वर्ण</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">क्लाउड</string>
-    <string name="data_sources_usage_local">लोकल</string>
     <string name="data_sources_editor_add_title">डेटा स्रोत जोड़ें</string>
     <string name="data_sources_editor_edit_title">डेटा स्रोत संपादित करें</string>
     <string name="data_sources_editor_subtitle">वार्तालाप में डेटा प्रवेश करने से पहले एक सफल परीक्षण आवश्यक है।</string>
@@ -1010,6 +1008,7 @@
     <string name="inspector_focus_main_session">वर्तमान फ़ोकस · मुख्य सत्र</string>
     <string name="dispatch_title">सौंपा गया कार्य</string>
     <string name="dispatch_continue_hint">आगे क्या होना चाहिए?</string>
+    <string name="dispatch_action_failed">वर्कस्पेस क्रिया विफल रही। रीफ़्रेश करें और Git स्थिति जांचें।</string>
     <string name="inspector_delegation_title">मुख्य सत्र और डेलिगेशन</string>
     <string name="inspector_delegation_running_total">%1$d चल रहे हैं · कुल %2$d</string>
     <string name="inspector_delegation_total">कुल %1$d</string>
@@ -1101,10 +1100,6 @@
     <string name="host_roster_rename_title">कंप्यूटर का नाम बदलें</string>
     <string name="host_roster_rename_label">कंप्यूटर का नाम</string>
     <string name="host_time_just_now">अभी-अभी</string>
-    <string name="host_time_minutes_ago">%1$d मिनट पहले</string>
-    <string name="host_time_hours_ago">%1$d घंटे पहले</string>
-    <string name="host_time_yesterday">कल</string>
-    <string name="host_time_days_ago">%1$d दिन पहले</string>
     <string name="host_workspace_custom_path">कस्टम पथ दर्ज करें…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">लागू करें</string>

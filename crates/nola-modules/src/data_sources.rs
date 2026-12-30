@@ -14,7 +14,6 @@ use nola_tools::{extract_document_text_from_bytes, ToolContext, ToolHandler, Too
 use nola_types::{
     new_id, now_ms, sha256_hex, CapabilityDomain, DataSourceRecord, ToolExecutionResult, ToolSpec,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::tool_helpers::{deferred_spec, err_tool, ok_json, ok_val, unsupported_action, Args};
@@ -101,15 +100,6 @@ fn check_single_path_sensitive(path: &Path) -> bool {
 pub fn is_sensitive_local_path(path: &Path) -> bool {
     check_single_path_sensitive(path)
         || canonicalize_best_effort(path).is_some_and(|c| check_single_path_sensitive(&c))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DataSourceUsageRecord {
-    pub id: String,
-    pub conversation_id: String,
-    pub source_id: String,
-    pub summary: String,
-    pub used_at_ms: i64,
 }
 
 pub fn data_source_vault_key(source_id: &str) -> String { format!("data_source_secret:{source_id}") }
@@ -429,29 +419,55 @@ fn extract_git_history_doc(path: &Path) -> Option<(String, String)> {
     (!body.is_empty()).then(|| ("git-history.md".into(), format!("# Recent Git Commits\n\n{body}\n")))
 }
 
-fn increment_source_usage(store: &Store, id: &str) -> Result<Option<Value>, nola_store::StoreError> {
-    store.update_module_record(KIND_DATA_SOURCE, id, |record: &mut Value| {
-        if !record.is_object() { return false; }
-        record["usage_count"] = json!(record["usage_count"].as_u64().unwrap_or(0).saturating_add(1));
-        record["updated_at_ms"] = json!(now_ms());
-        true
+/// Adds one reading of a source to the list of recent uses. `title` is only for sources that a device
+/// provides itself, such as the calendar. A use without a conversation is one by an automation.
+pub fn record_data_source_usage(
+    store: &Store, source_id: &str, title: Option<&str>, conversation: Option<&str>, disclosed_to_cloud: bool,
+) -> Result<(), nola_store::StoreError> {
+    const REPEATED_WITHIN_MS: i64 = 30_000;
+    const KEPT: usize = 500;
+    let conversation = conversation.map(str::trim).filter(|id| !id.is_empty());
+    let meta = conversation.and_then(|id| store.get_kv(&format!("conv_meta:{id}")).ok().flatten());
+    let automation = conversation.is_none_or(|id| id.starts_with("automation:")) || meta.is_some_and(|m| m["origin"] == "automation");
+    let now = now_ms();
+    store.with_write_tx(|tx| {
+        let mut rows: Vec<Value> = tx.list_module_records(KIND_DATA_SOURCE_USAGE)?;
+        rows.sort_by_key(|row| std::cmp::Reverse(row["used_at_ms"].as_i64().unwrap_or(0)));
+        // Several searches for one answer are one use.
+        if rows.iter().take_while(|row| now - row["used_at_ms"].as_i64().unwrap_or(0) < REPEATED_WITHIN_MS).any(|row| {
+            row["source_id"] == source_id && row["conversation_id"].as_str() == conversation && row["disclosed_to_cloud"] == disclosed_to_cloud
+        }) { return Ok(()); }
+        for row in rows.iter().skip(KEPT - 1) {
+            if let Some(id) = row["id"].as_str() { tx.delete_module_record(KIND_DATA_SOURCE_USAGE, id)?; }
+        }
+        let id = new_id();
+        tx.put_module_record(KIND_DATA_SOURCE_USAGE, &id, &json!({
+            "id": id, "source_id": source_id, "source_title": title, "consumer": if automation { "automation" } else { "chat" },
+            "conversation_id": conversation, "disclosed_to_cloud": disclosed_to_cloud, "used_at_ms": now,
+        }))
     })
 }
 
-pub fn record_data_source_usage(store: &Store, conv_id: &str, source_id: &str, summary: &str) -> Result<Value, String> {
-    let rec = DataSourceUsageRecord {
-        id: new_id(), conversation_id: conv_id.to_string(), source_id: source_id.to_string(),
-        summary: summary.chars().take(512).collect(), used_at_ms: now_ms(),
-    };
-    store.put_module_record(KIND_DATA_SOURCE_USAGE, &rec.id, &rec).map_err(|e| e.to_string())?;
-    increment_source_usage(store, source_id).map_err(|e| e.to_string())?;
-    serde_json::to_value(&rec).map_err(|e| e.to_string())
-}
-
-pub fn list_data_source_usage(store: &Store) -> Vec<Value> {
-    let mut items: Vec<DataSourceUsageRecord> = store.list_module_records(KIND_DATA_SOURCE_USAGE).unwrap_or_default();
-    items.sort_by_key(|item| std::cmp::Reverse(item.used_at_ms));
-    items.into_iter().filter_map(|item| serde_json::to_value(item).ok()).collect()
+/// The recent uses, newest first. Sources show the name they have now, and a deleted source is not listed.
+/// `disclosed_to_cloud` is null for old records that did not say.
+pub fn list_data_source_usage(store: &Store) -> Result<Vec<Value>, nola_store::StoreError> {
+    let sources: std::collections::HashMap<String, Value> = store.list_module_records::<Value>(KIND_DATA_SOURCE)?.into_iter()
+        .filter_map(|source| Some((source["id"].as_str()?.to_owned(), source))).collect();
+    let mut rows: Vec<Value> = store.list_module_records::<Value>(KIND_DATA_SOURCE_USAGE)?.into_iter().filter_map(|row| {
+        let source_id = row["source_id"].as_str()?;
+        let source = sources.get(source_id);
+        if source.is_some_and(|source| !source["deleted_at_ms"].is_null()) { return None; }
+        let title = source.and_then(|source| Args(source).str_any(&["title", "name"]))
+            .or(row["source_title"].as_str()).map(str::trim).filter(|title| !title.is_empty()).unwrap_or(source_id);
+        Some(json!({
+            "id": row["id"], "source_id": source_id, "source_title": title,
+            "consumer": if row["consumer"] == "automation" { "automation" } else { "chat" },
+            "conversation_id": row["conversation_id"].as_str().filter(|id| !id.is_empty()),
+            "disclosed_to_cloud": row["disclosed_to_cloud"].as_bool(), "used_at_ms": row["used_at_ms"].as_i64().unwrap_or(0),
+        }))
+    }).collect();
+    rows.sort_by_key(|row| std::cmp::Reverse(row["used_at_ms"].as_i64()));
+    Ok(rows)
 }
 
 pub fn split_text_into_chunks(text: &str, chunk_chars: usize, overlap_chars: usize) -> Vec<String> {
@@ -766,6 +782,9 @@ impl ToolHandler for DocumentSearchTool {
                 }
             }
             let hits = self.suite.store.search_doc_chunks(Some(&eligible), query, limit).map_err(|e| e.to_string())?;
+            for id in hits.iter().map(|hit| hit.source_id.as_str()).collect::<std::collections::BTreeSet<_>>() {
+                record_data_source_usage(&self.suite.store, id, None, Some(&ctx.session_id), ctx.model_discloses_externally()).map_err(|e| e.to_string())?;
+            }
             Ok((hits, outdated))
         };
         match search() {
@@ -953,20 +972,14 @@ impl ToolHandler for DataSourceManageTool {
             }
             "touch" => {
                 let id = match a.req_str("id") { Ok(v) => v, Err(e) => return e };
-                let updated = if args.get("conversation_id").is_some() {
-                    record_data_source_usage(&self.suite.store, &ctx.session_id, id, a.str_or("summary", "Accessed data source"))
-                        .and_then(|_| self.suite.get_record::<Value>(KIND_DATA_SOURCE, id).map_err(|e| e.to_string()))
-                } else {
-                    increment_source_usage(&self.suite.store, id).map_err(|e| e.to_string())
-                };
-                match updated {
-                    Ok(Some(rec)) => ok_json(json!({"id": id, "usage_count": rec["usage_count"]}), format!("Incremented usage count for '{id}'")),
-                    Ok(None) => err_tool("not_found", format!("data source '{id}' not found")),
-                    Err(e) => err_tool("ds_error", e),
+                match record_data_source_usage(&self.suite.store, id, None, Some(&ctx.session_id), ctx.model_discloses_externally()) {
+                    Ok(()) => ok_json(json!({"id": id, "recorded": true}), format!("Recorded a use of '{id}'")),
+                    Err(e) => err_tool("ds_error", e.to_string()),
                 }
             }
             "usage" => {
-                let usage: Vec<_> = list_data_source_usage(&self.suite.store).into_iter().filter(|v| {
+                let usage = match list_data_source_usage(&self.suite.store) { Ok(usage) => usage, Err(e) => return err_tool("ds_error", e.to_string()) };
+                let usage: Vec<_> = usage.into_iter().filter(|v| {
                     v["conversation_id"] == ctx.session_id && v["source_id"].as_str().is_some_and(|id| {
                         crate::source_access::conversation_source_allowed(&self.suite.store, &ctx.session_id, id, ctx.model_discloses_externally()).unwrap_or(false)
                     })

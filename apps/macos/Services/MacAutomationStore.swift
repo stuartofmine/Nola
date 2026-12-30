@@ -1395,7 +1395,7 @@ final class MacAutomationStore {
         for reference in claim.executionSpec.contextRefs {
             switch reference.kind {
             case "personal_data":
-                let item = try await platformDataService.prepareAutomationSource(sourceID: reference.id, purpose: automation.name)
+                let item = try await platformDataService.prepareAutomationSource(sourceID: reference.id)
                 guard let oldestObservation = item.observedAt else { throw CocoaError(.fileReadUnknown) }
                 var artifact = try snapshot(kind: reference.kind, id: reference.id, index: artifacts.count, data: Data("[\(item.sourceID)]\n\(item.content)".utf8))
                 artifact["source"] = ["authorization": "available", "observed_at": oldestObservation.ISO8601Format(), "maximum_age_minutes": automation.effectiveMaximumDataAgeMinutes]

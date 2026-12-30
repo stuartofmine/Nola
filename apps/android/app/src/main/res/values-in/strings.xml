@@ -488,8 +488,6 @@
     <string name="data_sources_records_count">%1$d rekaman</string>
     <string name="data_sources_characters_count">%1$s karakter</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Cloud</string>
-    <string name="data_sources_usage_local">Lokal</string>
     <string name="data_sources_editor_add_title">Tambah sumber data</string>
     <string name="data_sources_editor_edit_title">Edit sumber data</string>
     <string name="data_sources_editor_subtitle">Pengujian yang berhasil diperlukan sebelum data dapat masuk ke percakapan.</string>
@@ -1010,6 +1008,7 @@
     <string name="inspector_focus_main_session">Fokus saat ini · Sesi utama</string>
     <string name="dispatch_title">Pekerjaan didelegasikan</string>
     <string name="dispatch_continue_hint">Apa yang harus terjadi selanjutnya?</string>
+    <string name="dispatch_action_failed">Tindakan workspace gagal. Muat ulang dan periksa status Git.</string>
     <string name="inspector_delegation_title">Sesi utama &amp; delegasi</string>
     <string name="inspector_delegation_running_total">%1$d berjalan · %2$d total</string>
     <string name="inspector_delegation_total">%1$d total</string>
@@ -1101,10 +1100,6 @@
     <string name="host_roster_rename_title">Ubah nama komputer</string>
     <string name="host_roster_rename_label">Nama komputer</string>
     <string name="host_time_just_now">Baru saja</string>
-    <string name="host_time_minutes_ago">%1$d mnt lalu</string>
-    <string name="host_time_hours_ago">%1$d jam lalu</string>
-    <string name="host_time_yesterday">Kemarin</string>
-    <string name="host_time_days_ago">%1$d hr lalu</string>
     <string name="host_workspace_custom_path">Masukkan jalur kustom…</string>
     <string name="host_workspace_custom_path_placeholder">/path/to/workspace</string>
     <string name="host_workspace_apply_path">Terapkan</string>

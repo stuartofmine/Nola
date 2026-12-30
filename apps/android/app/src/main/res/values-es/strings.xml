@@ -454,8 +454,6 @@
     <string name="data_sources_records_count">%1$d registros</string>
     <string name="data_sources_characters_count">%1$s caracteres</string>
     <string name="data_sources_usage_detail">%1$s · %2$s</string>
-    <string name="data_sources_usage_cloud">Nube</string>
-    <string name="data_sources_usage_local">Local</string>
     <string name="data_sources_editor_add_title">Añadir fuente de datos</string>
     <string name="data_sources_editor_edit_title">Editar fuente de datos</string>
     <string name="data_sources_editor_subtitle">Se requiere una prueba correcta antes de usar los datos en una conversación.</string>
@@ -1019,6 +1017,7 @@
     <string name="inspector_focus_main_session">Foco actual · Sesión principal</string>
     <string name="dispatch_title">Trabajo delegado</string>
     <string name="dispatch_continue_hint">¿Qué debe hacer a continuación?</string>
+    <string name="dispatch_action_failed">La operación falló. Actualiza y comprueba el estado de Git.</string>
     <string name="inspector_delegation_title">Sesión principal y delegaciones</string>
     <string name="inspector_delegation_running_total">%1$d en ejecución · %2$d en total</string>
     <string name="inspector_delegation_total">%1$d en total</string>
@@ -1111,10 +1110,6 @@
     <string name="host_roster_rename_title">Cambiar nombre del equipo</string>
     <string name="host_roster_rename_label">Nombre del equipo</string>
     <string name="host_time_just_now">Ahora mismo</string>
-    <string name="host_time_minutes_ago">Hace %1$d min</string>
-    <string name="host_time_hours_ago">Hace %1$d h</string>
-    <string name="host_time_yesterday">Ayer</string>
-    <string name="host_time_days_ago">Hace %1$d d</string>
     <string name="host_workspace_custom_path">Introducir ruta personalizada…</string>
     <string name="host_workspace_custom_path_placeholder">/ruta/al/workspace</string>
     <string name="host_workspace_apply_path">Aplicar</string>

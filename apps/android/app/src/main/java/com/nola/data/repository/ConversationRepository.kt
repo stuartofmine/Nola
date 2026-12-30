@@ -155,7 +155,7 @@ class ConversationRepositoryImpl @Inject constructor(
     private suspend fun resolveHeader(header: CanonicalConversation): Conversation {
         val settings = header.settings()
         val model = resolveModel(settings.modelSelectionID, settings.executionHostBinding)
-        val selected = sourceOverrides.resolve(header.id, System.currentTimeMillis(), model?.source != ModelInfo.ModelSource.Local)
+        val selected = sourceOverrides.resolve(header.id)
             .filter { it.enabled }.map { "data_source:${it.sourceId}" }
         return header.toDomain(model, settings).copy(dataSourceIds = applicationRuntime.systemSources(header.id).allowed.toList() + selected)
     }

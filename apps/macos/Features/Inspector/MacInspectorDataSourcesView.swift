@@ -16,7 +16,7 @@ struct MacInspectorDataSourcesView: View {
         let conversationID: String?
         let sourceIDs: [String]
         let revision: UInt64
-        let disclosesToCloud: Bool
+        let model: String?
         let activation: UInt64
     }
     @State private var loadedKey: DisplayKey?
@@ -29,7 +29,7 @@ struct MacInspectorDataSourcesView: View {
         DisplayKey(conversationID: model.selectedConversationID,
             sourceIDs: platformData.snapshots.filter { $0.kind.supportsChatContext }.map(\.sourceID)
                 + webSources.sources.map(\.dataSourceID), revision: dataRegistry.overrideDisplayRevision,
-            disclosesToCloud: model.selectedModelOption?.isLocal != true, activation: activation)
+            model: model.selectedModelOption?.id, activation: activation)
     }
 
     var body: some View {
@@ -114,7 +114,7 @@ struct MacInspectorDataSourcesView: View {
             }
             readError = nil
             do {
-                let resolved = try await dataRegistry.displayedSelections(conversationID: key.conversationID, disclosesToCloud: key.disclosesToCloud)
+                let resolved = try await dataRegistry.displayedSelections(conversationID: key.conversationID, model: key.model)
                 let values = try await dataRegistry.loadOverridesForDisplay(
                     conversationID: key.conversationID, sourceIDs: key.sourceIDs)
                 guard !Task.isCancelled else { return }
@@ -235,7 +235,7 @@ struct MacInspectorDataSourcesView: View {
                             guard model.selectedConversationID == owner else { return }
                             do {
                                 let resolved = try await dataRegistry.displayedSelections(
-                                    conversationID: owner, disclosesToCloud: key.disclosesToCloud)
+                                    conversationID: owner, model: key.model)
                                 guard model.selectedConversationID == owner else { return }
                                 if resolved[source.sourceID]?.canSelect == true,
                                    platformData.snapshots.contains(where: { $0.kind == source.kind && $0.authorization == .available }) {

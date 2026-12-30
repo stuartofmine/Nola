@@ -8,7 +8,7 @@
     import { workspaceBeforeUnload, workspacePageApi, workspaceDialog } from '../lib/workspacePageLocation';
     import { slideTabs } from '../lib/slideTabs';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
-    import { locale, t } from '../lib/i18n';
+    import { locale, localizedToolName, t } from '../lib/i18n';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { listV2WorkspaceDirectories, type V2WorkspaceDirectoryListing } from '../lib/v2Chat';
     import {
@@ -23,6 +23,7 @@
         type DataTrustTier,
         type PermissionProfileMode,
         type PiiRedactionMode,
+        type SavedPermissionRule,
         type SecurityPolicyPatch,
         type SecurityPolicySnapshot,
     } from '../lib/securityPolicy';
@@ -40,6 +41,12 @@
     const ownDialog = workspaceDialog();
 
     let confirmation: ConfirmationHandle;
+    function ruleScope(covers: SavedPermissionRule['covers']): string[] {
+        return [
+            covers.outsideSandbox ? t($locale, 'securityPolicy.rules.outsideSandbox') : '', covers.oneChat ? t($locale, 'securityPolicy.rules.oneChat') : '',
+            covers.automation ? t($locale, 'securityPolicy.rules.automation') : '', covers.automation, covers.workspace,
+        ].filter(Boolean);
+    }
     function ruleActionLabel(action: string): string {
         const known = action.trim().toLowerCase();
         return ['allow', 'ask', 'deny'].includes(known) ? t($locale, `securityPolicy.rules.action.${known}`) : action;
@@ -489,10 +496,13 @@
                             <li>
                                 <div class="policy-row-info">
                                     <div class="policy-row-title">
-                                        <code class="rule-tool">{rule.tool_pattern}</code>
-                                        <span class="rule-action-pill">{ruleActionLabel(rule.action)}</span>
+                                        <strong>{rule.covers.toolDomain ? t($locale, `securityPolicy.domain.${rule.covers.toolDomain}`) : localizedToolName($locale, rule.tool_pattern)}</strong>
+                                        {#if rule.action !== 'allow'}<span class="rule-action-pill" class:deny={rule.action === 'deny'}>{ruleActionLabel(rule.action)}</span>{/if}
                                     </div>
-                                    <code class="rule-resource">{rule.resource_pattern}</code>
+                                    {#if rule.covers.subject}<code class="rule-tool" dir="ltr">{rule.covers.subject}{rule.covers.prefix ? ' …' : ''}</code>{/if}
+                                    {#if ruleScope(rule.covers).length}
+                                        <span class="muted small rule-scope">{#each ruleScope(rule.covers) as part}<bdi>{part}</bdi>{/each}</span>
+                                    {/if}
                                 </div>
                                 <button type="button" class="danger-subtle" disabled={busy} onclick={() => void revokeRules(rule.id)}>{t($locale, 'securityPolicy.rules.revoke')}</button>
                             </li>
@@ -619,8 +629,10 @@
     .dir-input-row input { flex: 1 1 220px; min-width: 0; }
     .dir-action-btn { white-space: nowrap; }
     .rule-tool { font-size: var(--text-detail); overflow-wrap: anywhere; }
-    .rule-action-pill { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); text-transform: uppercase; }
-    .rule-resource { font-size: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
+    .rule-action-pill { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; background: var(--composer-pill-bg); color: var(--content); }
+    .rule-action-pill.deny { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+    .rule-scope { overflow-wrap: anywhere; }
+    .rule-scope > :not(:last-child)::after { content: ' · '; white-space: pre; }
     .danger-subtle { color: var(--danger-button-text, var(--danger)); border-color: color-mix(in srgb, var(--danger) 30%, transparent); background: transparent; }
     .danger-subtle:hover:not(:disabled) { background: var(--danger-hover-bg); }
     .prefix-add { padding-block: 10px; border-top: 1px solid var(--row-divider); }

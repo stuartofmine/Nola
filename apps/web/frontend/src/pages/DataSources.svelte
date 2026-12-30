@@ -12,7 +12,7 @@
     import { listV2ConversationKnowledge } from '../lib/v2Chat';
     import { searchKnowledge } from '../lib/chatKnowledge';
     import { memoryRecords, memoryView } from '../lib/memoryCenter';
-    import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, disclosureKey, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
+    import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { slideTabs } from '../lib/slideTabs';
@@ -73,8 +73,7 @@
             consider({ tagKey: 'data_sources.hub.tag.memory', title: (item.content || item.summary || '').trim(), timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'memory' });
         }
         for (const item of usage) {
-            const ts = Date.parse(item.usedAt);
-            consider({ tagKey: 'data_sources.hub.tag.data', title: (item.sourceTitle || item.purpose || item.sourceId).trim(), timestampMs: Number.isFinite(ts) ? ts : 0, tab: 'usage' });
+            consider({ tagKey: 'data_sources.hub.tag.data', title: item.source_title.trim(), timestampMs: item.used_at_ms, tab: 'usage' });
         }
         for (const item of conversations) {
             const ts = Date.parse(item.updatedAt);
@@ -384,7 +383,16 @@
 {#snippet addSource()}<PageAction primary labelled={noSources} label={t($locale, 'data_sources.action.add')} disabled={busy || !sourcesLoaded} bind:element={addSourceButton} onclick={() => edit()} />{/snippet}
 {#snippet usageItems(records: SourceUsage[])}
     {#each records as record, index (`${record.id}:${index}`)}
-        <article class="source"><div class="row between"><strong>{record.sourceTitle || record.sourceId}</strong><span>{t($locale, disclosureKey(record))}</span></div><p>{record.purpose}</p><p class="muted">{t($locale, 'data_sources.usage.consumer')}: {record.consumer} · {resultTime(record.usedAt, $locale)}</p>{#if record.conversationId}<a class="button" href={conversationHref(record.conversationId)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}</article>
+        {@const sent = record.disclosed_to_cloud}
+        <article class="usage-row">
+            <span class="usage-icon" class:cloud={sent === true} class:local={sent === false}><PrototypeIcon name={sent === false ? 'offline' : sent ? 'cloud' : conceptIcons.sources} size={16} /></span>
+            <span class="usage-text">
+                <strong>{record.source_title}</strong>
+                <small>{t($locale, record.consumer === 'automation' ? 'securityPolicy.dataSources.usedInAutomation' : 'securityPolicy.dataSources.usedInChat')} · {relativeTime(record.used_at_ms, $locale)}</small>
+            </span>
+            {#if sent != null}<small class="usage-sent">{t($locale, sent ? 'securityPolicy.dataSources.sentToCloud' : 'securityPolicy.dataSources.stayedLocal')}</small>{/if}
+            {#if record.conversation_id}<a class="button" href={conversationHref(record.conversation_id)}>{t($locale, 'data_sources.usage.conversation')}</a>{/if}
+        </article>
     {:else}
         {#if !usageError}
         <InformationEmpty page icon="clock" detail={t($locale, 'data_sources.usage.empty')} />{/if}
@@ -619,7 +627,7 @@
         {/if}
         {#if usageError}<div class="error" role="alert">{t($locale, 'data_sources.usage.load_failed')}: {message(usageError)}{#if usageLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}
         {#if usageLoading && !usageLoaded}<p class="initial-load-status" role="status">{t($locale, 'activity.refreshing')}</p>{/if}
-        {#if usageLoaded}{@render usageItems(usage)}{/if}
+        {#if usageLoaded}<div class="usage-list">{@render usageItems(usage)}</div>{/if}
     </div>
 </div>
 <dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="source-editor-title">
@@ -677,6 +685,13 @@
     .source { border-top: 1px solid var(--row-divider); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .source:first-of-type { border-top: 0; padding-top: 6px; }
     .source .muted { font-variant-numeric: tabular-nums; }
+    .usage-row { display: flex; align-items: center; gap: 2px 11px; min-width: 0; padding-block: 10px; border-top: 1px solid var(--row-divider); }
+    .usage-row:first-of-type { border-top: 0; padding-top: 0; } .usage-row:last-of-type { padding-bottom: 0; }
+    .usage-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--composer-pill-bg); color: var(--muted); }
+    .usage-icon.cloud { color: var(--info); } .usage-icon.local { color: var(--success); }
+    .usage-text { display: grid; gap: 2px; min-width: 0; flex: 1; } .usage-text strong { overflow-wrap: anywhere; font-weight: 600; }
+    .usage-row small { color: var(--muted); font-size: var(--text-detail); font-variant-numeric: tabular-nums; } .usage-sent { flex: none; }
+    @media (max-width: 760px) { .usage-row { flex-wrap: wrap; } .usage-sent { order: 1; flex-basis: 100%; padding-inline-start: 41px; } }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
     /* A note belongs to the field above it. */

@@ -1184,12 +1184,6 @@
 "data_source.contract.validated" = "%@驗證";
 "data_source.saved" = "%@ 已可用";
 "data_sources.usage.title" = "最近使用";
-"data_sources.usage.purpose.conversation_context" = "對話上下文";
-"data_sources.usage.purpose.scheduled_refresh" = "定時刷新";
-"data_sources.usage.purpose.other" = "數據訪問";
-"data_sources.usage.disclosure.cloud" = "已提供給配置的雲端模型";
-"data_sources.usage.disclosure.local" = "僅保留在此設備";
-"data_sources.usage.disclosure.pending" = "請求發送時記錄模型路徑";
 "notifications.load_failed.title" = "無法加載通知";
 "notifications.empty.all.title" = "暫無通知";
 "notifications.empty.unread.title" = "沒有未讀通知";
@@ -2825,8 +2819,6 @@
 "hub.manageRules" = "管理規則";
 "hub.itemCount" = "%d 項";
 "hub.upcomingPlans" = "即將執行的排程";
-"hub.justNow" = "剛剛";
-"hub.yesterday" = "昨天";
 
 "model.setup.step_provider" = "選擇服務商";
 "model.setup.step_credentials" = "介面與金鑰";

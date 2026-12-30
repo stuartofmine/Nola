@@ -128,24 +128,6 @@ object AgentCoreToolPolicyEvaluator {
     }
 }
 
-@Serializable
-data class AgentCoreRuntimeConfig(
-    val platform: String = "android",
-    @SerialName("execution_mode") val executionMode: String = "device_local",
-    @SerialName("host_id") val hostId: String? = null,
-    val model: String? = null,
-    @SerialName("prepared_host_invocation") val preparedHostInvocation: JsonObject? = null,
-    @SerialName("stable_prompt_digest") val stablePromptDigest: String? = null,
-    @SerialName("prompt_fragment_ids") val promptFragmentIds: List<String> = emptyList(),
-    @SerialName("stable_prompt_fragment_digests") val stablePromptFragmentDigests: Map<String, String> = emptyMap(),
-    @SerialName("max_iterations") val maxIterations: Int = 0,
-    @SerialName("context_window_tokens") val contextWindowTokens: Int? = null,
-    @SerialName("compact_threshold_tokens") val compactThresholdTokens: Int? = null,
-    @SerialName("reserved_output_tokens") val reservedOutputTokens: Int = 16_384,
-    @SerialName("discloses_to_cloud") val disclosesToCloud: Boolean = true,
-    @SerialName("granted_capabilities") val grantedCapabilities: List<String> = listOf("network")
-)
-
 /**
  * Canonical policy used by both the foreground Turn and its deferred worker.
  * Keeping one typed builder prevents cold recovery from restoring the same

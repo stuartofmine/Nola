@@ -133,6 +133,11 @@ nonisolated public protocol ConversationStore: AnyObject {
     func importMessages(conversationId: UUID, messages: [ConversationMessage], source: ConversationMessageImportSource) throws
 }
 
+nonisolated extension ModelInfo {
+    /// What Core is told about the model of a turn. Core decides what that model may read.
+    var coreName: String? { isWebBackend ? nil : IOSConversationGenerationOverride.modelKey(for: self) }
+}
+
 nonisolated struct IOSConversationGenerationOverride: Equatable, Sendable {
     var maxContextLength, maxOutputTokens: Int?
     static func modelKey(for model: ModelInfo) -> String { model.isWebBackend ? "execution-host" : "\(model.isLocal ? "local" : "configured"):\(model.id)" }

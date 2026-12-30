@@ -988,6 +988,91 @@ fn real_data_tier_decides_what_a_model_receives_e2e() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+/// A client names the model and Core says what that model may read, the same for every client. A use is
+/// listed once, with where it happened and whether the model runs in the cloud.
+#[test]
+fn real_core_decides_which_sources_reach_a_model_e2e() {
+    let app = App::new();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+    // Looks into the sources twice, then answers.
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let body: Value = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+        let looked = body["messages"].as_array().map_or(0, |rows| rows.iter().rev().take_while(|row| row["role"] != "user").filter(|row| row["role"] == "tool").count());
+        let (delta, end) = if body["tools"].is_array() && looked < 2 {
+            (json!({"tool_calls": [{"index": 0, "id": format!("call_{looked}"), "type": "function", "function": {"name": "document_search", "arguments": "{\"query\":\"quiet\"}"}}]}), "tool_calls")
+        } else { (json!({"content": "All done."}), "stop") };
+        let _ = request.respond(tiny_http::Response::from_string(format!(
+            "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]}),
+        )).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+    });
+    app.models_at(&address, [64_000, 64_000]);
+    let work = app.suite.workspace_root.clone();
+    for (id, name, privacy) in [("diary", "Private diary", "local-only"), ("handbook", "Handbook", "allow-cloud-context")] {
+        std::fs::create_dir(work.join(id)).unwrap();
+        std::fs::write(work.join(id).join("a.md"), "A quiet day").unwrap();
+        app.web(Method::POST, "/api/data-sources", json!({"id": id, "name": name, "kind": "localFolder", "location": work.join(id), "accessPolicy": "defaultEnabled", "privacy": privacy}));
+        app.web(Method::POST, &format!("/api/data-sources/{id}/index"), json!({}));
+    }
+    let chat = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Days"}))["conversationId"].as_str().unwrap().to_owned();
+    let allowed = |query: Value| {
+        let mut command = json!({"type": "resolve_for_conversation"});
+        command.as_object_mut().unwrap().extend(query.as_object().cloned().unwrap());
+        let rows = app.native("data_source", json!({"command": command}));
+        let mut ids: Vec<_> = rows.as_array().unwrap().iter().filter(|row| row["enabled"] == true).map(|row| row["source_id"].as_str().unwrap().to_owned()).collect();
+        ids.sort();
+        ids.join(" ")
+    };
+    let choose = |tier: &str| {
+        let id = app.web(Method::GET, "/api/security/policy", Value::Null)["data_boundary"]["connections"][0]["id"].as_str().unwrap().to_owned();
+        app.native("security_policy_patch", json!({"connection_trust_tiers": {id: tier}}));
+    };
+    let ask = |text: &str| {
+        let reply = app.http.post(format!("{}/api/chat/conversations/{chat}/messages", app.base)).header("Origin", &app.base)
+            .header("Accept", "text/event-stream").json(&json!({"content": text, "stream": true})).send().unwrap().text().unwrap();
+        assert!(reply.contains("All done."), "{reply}");
+    };
+    let uses = || {
+        let web = app.web(Method::GET, "/api/data-sources/usage", Value::Null)["usageRecords"].clone();
+        assert_eq!(web, app.native("data_source", json!({"command": {"type": "list_usage"}}))["items"]);
+        let mut rows: Vec<_> = web.as_array().unwrap().iter()
+            .map(|row| format!("{} {} {}", row["source_title"].as_str().unwrap(), row["consumer"].as_str().unwrap(), row["disclosed_to_cloud"])).collect();
+        rows.sort();
+        rows
+    };
+    let configured = format!("configured:{}", app.profile("model-a")["id"].as_str().unwrap());
+
+    // Nobody chose a range: an address is not a model that Nola runs itself.
+    for query in [json!({}), json!({"conversation_id": chat}), json!({"model": configured}), json!({"conversation_id": chat, "model": configured}),
+        json!({"model": "configured:not-here"}), json!({"model": "connectedHost:"}), json!({"discloses_to_cloud": false})] {
+        assert_eq!(allowed(query.clone()), "handbook", "{query}");
+    }
+    // A model on the device itself reads both, and so does an editor that has no model yet.
+    for query in [json!({"model": "local:on-this-phone"}), json!({"conversation_id": chat, "model": "local:on-this-phone"}), json!({"any_model": true})] {
+        assert_eq!(allowed(query.clone()), "diary handbook", "{query}");
+    }
+    ask("Which day was quiet?");
+    assert_eq!(uses(), ["Handbook chat true"]);
+
+    // The range of the connection counts for every client.
+    choose("local_trusted");
+    assert_eq!(allowed(json!({"conversation_id": chat, "model": configured})), "diary handbook");
+    ask("And now?");
+    assert_eq!(uses(), ["Handbook chat false", "Handbook chat true", "Private diary chat false"]);
+
+    // A device that read a source tells only which one, for whom and with which model.
+    let read = |fields: Value| {
+        let mut command = json!({"type": "record_usage"});
+        command.as_object_mut().unwrap().extend(fields.as_object().cloned().unwrap());
+        app.native("data_source", json!({"command": command}));
+    };
+    choose("controlled_cloud");
+    read(json!({"source_id": "platform:calendar", "source_title": "Calendar", "model": configured}));
+    read(json!({"source_id": "platform:calendar", "source_title": "Calendar", "conversation_id": chat, "model": "local:on-this-phone"}));
+    let rows = uses();
+    assert!(rows.contains(&"Calendar automation true".into()) && rows.contains(&"Calendar chat false".into()), "{rows:?}");
+}
+
 /// A phone sends where to call and not which connection it means. The choice made for that
 /// address on its permissions page counts all the same, for a chat and for a task of the app.
 #[test]

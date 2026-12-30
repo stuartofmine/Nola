@@ -367,8 +367,7 @@
             "get_conversation_override",
             "list",
             "list_usage",
-            "resolve_for_conversation",
-            "resolve_sources"
+            "resolve_for_conversation"
         ],
         "host_expert_template_operation": [
             "derive_peer_authority",

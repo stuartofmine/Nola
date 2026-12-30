@@ -1184,12 +1184,6 @@
 "data_source.contract.validated" = "تم التحقق من %@";
 "data_source.saved" = "%@ جاهز";
 "data_sources.usage.title" = "الاستخدام الأخير";
-"data_sources.usage.purpose.conversation_context" = "سياق المحادثة";
-"data_sources.usage.purpose.scheduled_refresh" = "تحديث مجدول";
-"data_sources.usage.purpose.other" = "الوصول إلى البيانات";
-"data_sources.usage.disclosure.cloud" = "مُشارك مع النموذج السحابي المُعدّ";
-"data_sources.usage.disclosure.local" = "بقي على هذا الجهاز";
-"data_sources.usage.disclosure.pending" = "يتم تسجيل مسار النموذج عند إرسال الطلب";
 "notifications.load_failed.title" = "تعذر تحميل الإشعارات";
 "notifications.empty.all.title" = "لا توجد إشعارات بعد";
 "notifications.empty.unread.title" = "لا توجد إشعارات غير مقروءة";
@@ -2803,8 +2797,6 @@
 "hub.manageRules" = "إدارة القواعد";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "الجداول القادمة";
-"hub.justNow" = "الآن";
-"hub.yesterday" = "أمس";
 "model.setup.step_provider" = "اختر مزودًا";
 "model.setup.step_credentials" = "الوصول";
 "model.setup.endpoint_title" = "نقطة النهاية ومفتاح API";

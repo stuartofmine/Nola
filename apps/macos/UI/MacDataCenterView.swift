@@ -825,37 +825,27 @@ private struct MacDataContractLine: View {
 }
 
 private struct MacDataSourceUsageRow: View {
-    let record: MacDataSourceUsageRecord
-
-    private var localizedConsumer: String {
-        switch record.consumer.lowercased() {
-        case "chat": return macDataCenterText("mac.data_center.consumer.chat", "Chat")
-        case "automation": return macDataCenterText("mac.data_center.consumer.automation", "Automation")
-        default: return record.consumer
-        }
-    }
-
-    private var localizedPurpose: String {
-        switch record.purpose.lowercased() {
-        case "context": return macDataCenterText("mac.data_center.purpose.context", "Conversation context")
-        case "scheduled context refresh": return macDataCenterText("mac.data_center.purpose.refresh", "Scheduled context refresh")
-        case "answer": return macDataCenterText("mac.data_center.purpose.answer", "Answer")
-        case "scheduled summary": return macDataCenterText("mac.data_center.purpose.summary", "Scheduled summary")
-        default: return record.purpose
-        }
-    }
+    let record: AppleDataSourceUse
 
     var body: some View {
+        let tint = record.disclosedToCloud.map { $0 ? MacDesignColor.info : MacDesignColor.success } ?? .secondary
         HStack(spacing: 11) {
-            Image(systemName: record.disclosedToCloud ? "cloud" : "macbook")
-                .font(.system(size: 11, weight: .medium)).foregroundStyle(record.disclosedToCloud ? MacDesignColor.info : MacDesignColor.success)
+            Image(systemName: record.disclosedToCloud.map { $0 ? "cloud" : "macbook" } ?? "cylinder.split.1x2")
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(tint)
                 .frame(width: 28, height: 28).background(Color.primary.opacity(0.04), in: Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(record.sourceTitle).font(.system(size: 11.5, weight: .semibold))
-                Text("\(localizedConsumer) · \(localizedPurpose)").font(.system(size: 9.5)).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text(record.place)
+                    Text("·")
+                    AppleRelativeTime(date: record.usedAt)
+                }
+                .font(.system(size: 9.5)).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(record.usedAt, style: .relative).font(.system(size: 9.5)).foregroundStyle(.tertiary)
+            if let destination = record.destination {
+                Text(destination).font(.system(size: 9.5)).foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
     }

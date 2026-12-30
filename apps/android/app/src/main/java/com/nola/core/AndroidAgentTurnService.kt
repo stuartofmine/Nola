@@ -25,7 +25,7 @@ import kotlinx.serialization.json.*
 data class AndroidAgentTurnRequest(
     val model: AndroidTurnModelSnapshot?, val sessionId: String, val input: String,
     val history: List<AgentCoreMessage> = emptyList(), val tools: List<JsonElement>, val toolPlan: AgentCoreAndroidToolPlan,
-    val config: AgentCoreRuntimeConfig? = null, val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
+    val inputOrigin: DeviceAgentInputOrigin = DeviceAgentInputOrigin.INTERACTIVE_USER,
     val preparedReferences: List<AgentCoreMessage> = emptyList(),
     val responseStyle: String? = null, val customSystemPrompt: String? = null, val enableThinking: Boolean? = null,
     val attachments: List<ModelAttachment> = emptyList(), val canonicalTurn: AndroidCanonicalTurnDescriptor,

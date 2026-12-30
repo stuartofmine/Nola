@@ -1184,12 +1184,6 @@
 "data_source.contract.validated" = "%@ tervalidasi";
 "data_source.saved" = "%@ siap";
 "data_sources.usage.title" = "Penggunaan terbaru";
-"data_sources.usage.purpose.conversation_context" = "Konteks percakapan";
-"data_sources.usage.purpose.scheduled_refresh" = "Penyegaran terjadwal";
-"data_sources.usage.purpose.other" = "Akses data";
-"data_sources.usage.disclosure.cloud" = "Dibagikan dengan model cloud yang dikonfigurasi";
-"data_sources.usage.disclosure.local" = "Tetap di perangkat ini";
-"data_sources.usage.disclosure.pending" = "Rute model dicatat saat permintaan dikirim";
 "notifications.load_failed.title" = "Tidak dapat memuat notifikasi";
 "notifications.empty.all.title" = "Belum ada notifikasi";
 "notifications.empty.unread.title" = "Tidak ada notifikasi yang belum dibaca";
@@ -2803,8 +2797,6 @@
 "hub.manageRules" = "Kelola Aturan";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "Jadwal Mendatang";
-"hub.justNow" = "Sekarang";
-"hub.yesterday" = "Kemarin";
 "model.setup.step_provider" = "Pilih penyedia";
 "model.setup.step_credentials" = "Akses";
 "model.setup.endpoint_title" = "Endpoint dan kunci API";

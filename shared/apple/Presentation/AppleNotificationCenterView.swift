@@ -15,12 +15,6 @@ nonisolated private func appleNotifText(_ key: String, _ fallback: String) -> St
     return keyed == key ? Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil) : keyed
 }
 
-nonisolated private enum AppleNotificationDateFormat {
-    static func relative(_ date: Date) -> String {
-        RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
-    }
-}
-
 #if os(macOS)
 enum MacNotificationCenterLayoutPolicy {
     static func usesCompactNavigation(availableWidth: CGFloat) -> Bool { availableWidth < 760 }
@@ -355,9 +349,7 @@ struct AppleNotificationCenterView: View {
                 HStack(spacing: 5) {
                     deliveryStatusLabel(item, colorForDelivered: .secondary)
                     Spacer(minLength: 4)
-                    TimelineView(.everyMinute) { _ in
-                        Text(AppleNotificationDateFormat.relative(item.date)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    }
+                    AppleRelativeTime(date: item.date).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
             }
             if item.conversationID != nil {
@@ -692,9 +684,7 @@ struct AppleNotificationCenterView: View {
                     if let body = entity.body, !body.isEmpty {
                         Text(NSLocalizedString(body, value: body, comment: "Notification body")).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    TimelineView(.everyMinute) { _ in
-                        Text("\(source.label) · \(AppleNotificationDateFormat.relative(entity.createdAt))").font(.caption).foregroundStyle(.secondary)
-                    }
+                    AppleRelativeTime(date: entity.createdAt) { "\(source.label) · \($0)" }.font(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 4)

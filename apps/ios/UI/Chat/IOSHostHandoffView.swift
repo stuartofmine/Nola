@@ -305,7 +305,7 @@ private struct IOSHostConversationDirectory: View {
                     Text(verbatim: title).font(.body.weight(.semibold)).lineLimit(2)
                     Spacer(minLength: 0)
                     if let date = row.changedAt {
-                        Text(date, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                        AppleRelativeTime(date: date)
                             .font(.footnote).foregroundStyle(DesignTokens.secondaryContentColor)
                             .lineLimit(1).layoutPriority(1)
                     }

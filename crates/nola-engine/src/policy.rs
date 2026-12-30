@@ -746,6 +746,49 @@ pub fn sandbox_escalate_command_pattern(cmd: &str, workspace_root: &Path) -> Str
     format!("{}::{kind}", sandbox_escalate_resource_pattern(workspace_root))
 }
 
+/// What a saved pattern covers, so that no client has to know how patterns are written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RuleCoverage {
+    /// A command, a path or an address. Without one, the rule covers everything the tool does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// The subject is only how a command starts.
+    #[serde(default)]
+    pub prefix: bool,
+    #[serde(default)]
+    pub outside_sandbox: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// The rule belongs to one conversation.
+    #[serde(default)]
+    pub one_chat: bool,
+    /// The rule belongs to the automation with this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<String>,
+    /// The rule is for a whole type of tool, or for `any`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_domain: Option<String>,
+}
+
+pub fn describe_resource_pattern(pattern: Option<&str>) -> RuleCoverage {
+    let mut covers = RuleCoverage::default();
+    let mut rest = pattern.unwrap_or("");
+    if let Some(scope) = rest.strip_prefix("sandbox_escalate:") {
+        covers.outside_sandbox = true;
+        // Earlier versions saved the whole workspace.
+        let (workspace, kind) = scope.split_once("::").unwrap_or((scope, ""));
+        covers.workspace = Some(workspace.to_owned()).filter(|path| !path.is_empty());
+        rest = kind;
+    }
+    if let Some(prefix) = rest.strip_prefix("bash_prefix:") {
+        covers.prefix = true;
+        rest = prefix;
+    }
+    let subject = rest.strip_prefix("exact:").unwrap_or(rest);
+    covers.subject = Some(subject.to_owned()).filter(|text| !matches!(text.as_str(), "" | "*" | "set_workspace:session"));
+    covers
+}
+
 fn sandbox_escalation_covers(pattern: &str, cmd: &str, workspace_root: &Path) -> bool {
     let Some(kind) = pattern.strip_prefix(&sandbox_escalate_resource_pattern(workspace_root)) else { return false };
     // Earlier versions saved the whole workspace.

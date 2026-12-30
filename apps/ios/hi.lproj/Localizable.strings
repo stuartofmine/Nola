@@ -1184,12 +1184,6 @@
 "data_source.contract.validated" = "%@ मान्य किया गया";
 "data_source.saved" = "%@ तैयार है";
 "data_sources.usage.title" = "हाल का उपयोग";
-"data_sources.usage.purpose.conversation_context" = "बातचीत संदर्भ";
-"data_sources.usage.purpose.scheduled_refresh" = "शेड्यूल किया गया रीफ़्रेश";
-"data_sources.usage.purpose.other" = "डेटा एक्सेस";
-"data_sources.usage.disclosure.cloud" = "कॉन्फ़िगर किए गए क्लाउड मॉडल के साथ साझा किया गया";
-"data_sources.usage.disclosure.local" = "इस डिवाइस पर ही रहा";
-"data_sources.usage.disclosure.pending" = "अनुरोध भेजे जाने पर मॉडल रूट रिकॉर्ड किया जाता है";
 "notifications.load_failed.title" = "सूचनाएँ लोड नहीं की जा सकीं";
 "notifications.empty.all.title" = "अभी तक कोई सूचना नहीं";
 "notifications.empty.unread.title" = "कोई अपठित सूचना नहीं है";
@@ -2803,8 +2797,6 @@
 "hub.manageRules" = "नियम प्रबंधित करें";
 "hub.itemCount" = "%d";
 "hub.upcomingPlans" = "आगामी शेड्यूल";
-"hub.justNow" = "अभी";
-"hub.yesterday" = "कल";
 "model.setup.step_provider" = "प्रदाता चुनें";
 "model.setup.step_credentials" = "एक्सेस";
 "model.setup.endpoint_title" = "एंडपॉइंट और API कुंजी";

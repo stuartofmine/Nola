@@ -19,6 +19,11 @@ internal fun conversationModelIdentity(model: ModelInfo): String = when (model.s
     ModelInfo.ModelSource.WebHost -> error("Select a concrete Host model; the Host connection is not a model")
 }
 
+/** What Core is told about the model of a turn. Core decides what that model may read. */
+internal fun ModelInfo?.coreModelName(): String? =
+    if (this == null || source == ModelInfo.ModelSource.WebHost || (source == ModelInfo.ModelSource.Cloud && profileId.isNullOrBlank())) null
+    else conversationModelIdentity(this)
+
 internal fun resolveConversationModel(identity: String?, profile: (String) -> CanonicalModelProfile?,
     localModels: List<ModelInfo>): ModelInfo? = when {
     identity?.startsWith("configured:") == true -> profile(identity.removePrefix("configured:"))
