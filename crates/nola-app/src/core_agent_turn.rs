@@ -1209,6 +1209,7 @@ fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
         AgentEvent::ReasoningDelta { delta } => json!({"kind": "reasoning_delta", "delta": delta}),
         AgentEvent::StreamReset => json!({"kind": "stream_reset"}),
         AgentEvent::HostedToolStarted { name } => json!({"kind": "hosted_tool_started", "name": name}),
+        AgentEvent::ModelRetry(notice) => json!({"kind": "model_retry", "notice": notice}),
         AgentEvent::ToolStarted { call_id, name, arguments } => json!({
             "kind": "tool_started", "call_id": call_id, "name": name, "arguments": arguments, "meta": tool_meta(name),
         }),

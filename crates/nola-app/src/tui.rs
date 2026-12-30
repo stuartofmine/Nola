@@ -2398,6 +2398,7 @@ impl TuiApp {
                         printer.finish();
                         if let Some(rows) = rows.as_mut() { rows.finished(&call_id, &name, is_error, cancelled, &summary); }
                     }
+                    AgentEvent::ModelRetry(notice) => eprintln!("[retry] {}", notice.display_message(self.locale.code())),
                     AgentEvent::StreamReset => { printer.reset(); eprintln!("\n{}", self.locale.t("[retrying response stream]", "[正在重试响应流]")); }
                     AgentEvent::ToolStarted { name, arguments, .. } if verbose => {
                         printer.finish();
@@ -2551,6 +2552,7 @@ impl TuiApp {
                         self.streaming_text.push_str(&delta);
                         self.stream_arrived = Instant::now();
                     }
+                    AgentEvent::ModelRetry(notice) => self.push_system(notice.display_message(self.locale.code())),
                     AgentEvent::StreamReset => {
                         self.take_streaming_text();
                         self.streaming_reasoning.clear();

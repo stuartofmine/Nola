@@ -202,6 +202,9 @@ pub struct WorkItemState {
     /// Tool the agent is using right now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_tool: Option<String>,
+    /// The agent lost its model and tries again: which try, and how many it makes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retrying: Option<(u32, u32)>,
     /// Tools the agent has used so far.
     pub steps: u32,
     pub files_changed: usize,
@@ -448,7 +451,7 @@ fn stop_persisted_run(store: &Store, id: &str, gone: Option<&Value>) -> Result<O
                 }
                 item.status = WorkItemStatus::Cancelled;
                 item.finished_at_ms = Some(run.updated_at_ms);
-                item.state.active_tool = None;
+                (item.state.active_tool, item.state.retrying) = (None, None);
                 item.state.retry_at_ms = None;
                 put_item(tx, &mut item)?;
             }

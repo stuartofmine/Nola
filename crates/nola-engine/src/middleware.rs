@@ -483,6 +483,16 @@ impl ToolExecutionMiddleware {
         false
     }
 
+    /// Decide about a step that another agent program wants to take, by the rules for Nola's own tools.
+    /// `Err` carries the reason for the program.
+    pub fn permit(&self, spec: &ToolSpec, args: &Value, ctx: &ToolContext) -> Result<(), String> {
+        let refusal = self.enforce_policy(&ToolRegistry::default(), spec, args, ctx, &mut None);
+        refusal.map_or(Ok(()), |refusal| {
+            let told = refusal.payload.to_model_value();
+            Err(["message", "guidance"].iter().filter_map(|key| told[*key].as_str()).collect::<Vec<_>>().join(". "))
+        })
+    }
+
     fn effective_policy_snapshot(&self, workspace_root: &std::path::Path) -> EffectivePolicy {
         self.effective_policy_snapshot_with_source(workspace_root).0
     }

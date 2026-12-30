@@ -10,7 +10,7 @@ use nola_types::ExecutionTargetSpec;
 
 use super::*;
 use crate::config::{load_active_config, resolve_model_route, resolve_requested_model_selection};
-use crate::execution_backends::{run_external_agent_turn, ExternalAgentStreamEvent, ExternalTurnPolicy};
+use crate::execution_backends::{run_external_agent_turn, ExternalAgentStreamEvent};
 
 const MAX_SUMMARY_BYTES: usize = 4 * 1024;
 const MAX_VERIFY_OUTPUT_BYTES: usize = 32 * 1024;
@@ -28,14 +28,20 @@ pub(super) enum Outcome {
 }
 
 /// What the agent is doing, written by its events and read by the watch thread.
-struct Live { steps: u32, active_tool: Option<String>, open_tools: u32, session_id: Option<String>, last_sign: Instant, unsaved: bool }
+struct Live { steps: u32, active_tool: Option<String>, retrying: Option<(u32, u32)>, open_tools: u32, session_id: Option<String>, last_sign: Instant, unsaved: bool }
 
 impl Live {
     fn tool_started(&mut self, name: String) {
         self.steps = self.steps.saturating_add(1);
         self.open_tools += 1;
         self.active_tool = Some(name);
-        (self.last_sign, self.unsaved) = (Instant::now(), true);
+        (self.last_sign, self.unsaved, self.retrying) = (Instant::now(), true, None);
+    }
+
+    /// The model answers, or it does not and the agent tries again.
+    fn heard(&mut self, retrying: Option<(u32, u32)>) {
+        self.unsaved |= self.retrying != retrying;
+        (self.last_sign, self.retrying) = (Instant::now(), retrying);
     }
 
     fn tool_finished(&mut self) {
@@ -75,13 +81,13 @@ fn watched<T>(
                     }
                     let due = live.unsaved && saved_at.elapsed() >= SAVE_PROGRESS_EVERY;
                     if due { live.unsaved = false; }
-                    due.then(|| (live.steps, live.active_tool.clone(), live.session_id.clone()))
+                    due.then(|| (live.steps, live.active_tool.clone(), live.retrying, live.session_id.clone()))
                 };
-                let Some((steps, tool, session)) = progress else { continue };
+                let Some((steps, tool, retrying, session)) = progress else { continue };
                 saved_at = Instant::now();
                 let _ = update_item(store, item_id, |stored| {
                     if stored.status != WorkItemStatus::Running { return Err("not running".into()); }
-                    (stored.state.steps, stored.state.active_tool) = (steps, tool);
+                    (stored.state.steps, stored.state.active_tool, stored.state.retrying) = (steps, tool, retrying);
                     // Kept from the start, so the agent can continue even when Nola is closed meanwhile.
                     if session.is_some() { stored.external_session_id = session; }
                     Ok(())
@@ -97,6 +103,8 @@ fn watched<T>(
     }
     result
 }
+
+const SESSION_GONE: &str = "the agent no longer has this conversation";
 
 fn native_session(item_id: &str) -> String { format!("orch_work_{item_id}") }
 
@@ -133,6 +141,9 @@ fn instruction(store: &Store, root: &Path, item: &WorkItem, items: &[WorkItem]) 
             text.push_str(&format!("\n\nAn earlier attempt reported:\n{done}"));
         }
         text.push_str(&format!("\n\nNow do this:\n{followup}"));
+    }
+    if item.state.attempts > 0 && item.state.steps > 0 {
+        text.push_str("\n\nAn earlier attempt was interrupted. Check first what is already done in the working folder.");
     }
     text
 }
@@ -175,17 +186,24 @@ pub(super) fn attempt(
     }
     if cancel.load(Ordering::Relaxed) { return Outcome::Failed("cancelled".into()); }
     let folder = item.state.work_dir.as_deref().or(item.worktree_path.as_deref()).map_or_else(|| root.to_path_buf(), PathBuf::from);
-    let prompt = instruction(store, root, item, items);
+    let mut prompt = instruction(store, root, item, items);
     let steps_before = item.state.steps;
     let live = Mutex::new(Live {
-        steps: steps_before, active_tool: None, open_tools: 0, session_id: item.external_session_id.clone(), last_sign: Instant::now(), unsaved: false,
+        steps: steps_before, active_tool: None, retrying: None, open_tools: 0, session_id: item.external_session_id.clone(), last_sign: Instant::now(), unsaved: false,
     });
     let id = item.id.clone();
-    let result = watched(store, &id, cancel, &live, |stop| if item.backend == "nola" {
-        run_nola_agent(store, run.conversation_id.as_deref(), item, &prompt, &folder, stop, &live)
+    let work = |item: &mut WorkItem, prompt: &str| watched(store, &id, cancel, &live, |stop| if item.backend == "nola" {
+        run_nola_agent(store, run.conversation_id.as_deref(), item, prompt, &folder, stop, &live)
     } else {
-        run_external_agent(store, run.conversation_id.as_deref(), item, &prompt, &folder, stop, &live)
+        run_external_agent(store, run.conversation_id.as_deref(), item, prompt, &folder, stop, &live)
     });
+    let mut result = work(item, &prompt);
+    if matches!(&result, Err(reason) if reason == SESSION_GONE) && lock(&live).steps == steps_before {
+        // Tell a new conversation what the lost one knew.
+        (item.external_session_id, lock(&live).session_id) = (None, None);
+        prompt = instruction(store, root, item, items);
+        result = work(item, &prompt);
+    }
     let live = live.into_inner().unwrap_or_else(|e| e.into_inner());
     item.state.steps = live.steps;
     item.external_session_id = live.session_id;
@@ -204,7 +222,7 @@ pub(super) fn attempt(
         if cancel.load(Ordering::Relaxed) { return Outcome::Failed("cancelled".into()); }
         let announced = update_item(store, &item.id, |stored| {
             stored.status = WorkItemStatus::Verifying;
-            stored.state.active_tool = None;
+            (stored.state.active_tool, stored.state.retrying) = (None, None);
             stored.output_summary = item.output_summary.clone();
             Ok(())
         });
@@ -226,12 +244,12 @@ fn run_external_agent(
 ) -> Result<String, String> {
     let policy = crate::turn_context::resolve_turn_policy(store, &load_active_config(store), conversation, None, None);
     crate::turn_context::ensure_external_agent_allowed(&policy)?;
-    let plan_mode = conversation.is_some_and(|id| crate::runtime_state::load_conversation_control_state(store, id).plan_mode);
+    let permissions = crate::agent_permissions::AgentPermissions::unattended(store, conversation, folder, &policy, stop);
     let database = store.database_path().ok().flatten();
     let result = run_external_agent_turn(
         &item.backend, prompt, folder, database.as_deref(), conversation, item.model.as_deref(), item.reasoning_effort.as_deref(),
         item.external_session_id.as_deref(), crate::execution_backends::conversation_mcp_bridge_enabled(store, conversation.unwrap_or_default()),
-        ExternalTurnPolicy { permission_profile: policy.effective_permission_profile, plan_mode }, stop,
+        &permissions, stop,
         |event| {
             let mut live = lock(live);
             match event {
@@ -241,10 +259,16 @@ fn run_external_agent(
                     live.session_id = Some(session);
                     (live.last_sign, live.unsaved) = (Instant::now(), true);
                 }
-                _ => live.last_sign = Instant::now(),
+                ExternalAgentStreamEvent::Retrying(notice) => live.heard(Some((notice.attempt as u32, notice.max_retries as u32))),
+                // Notes of the program itself do not mean that its model is back.
+                ExternalAgentStreamEvent::Diagnostic(_) | ExternalAgentStreamEvent::Rewind { .. } => live.last_sign = Instant::now(),
+                _ => live.heard(None),
             }
         },
-    )?;
+    ).map_err(|reason| {
+        if item.external_session_id.is_some() && crate::execution_backends::session_is_gone(&reason) { return SESSION_GONE.to_owned(); }
+        crate::turn_context::classify_external_cli_error(reason).user_friendly_message()
+    })?;
     if result.cancelled { return Err("the agent stopped before it finished".into()); }
     Ok(result.final_text)
 }

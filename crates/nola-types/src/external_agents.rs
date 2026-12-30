@@ -219,7 +219,7 @@ pub const SUPPORTED_EXTERNAL_AGENTS: &[ExternalAgentSpec] = &[
         binary_name: "claude",
         binary_env_override: None,
         aliases: &["claude_code", "claude-code", "claude"],
-        supports_permission_bridge: false,
+        supports_permission_bridge: true,
         supports_cancel: true,
         supports_resume: true,
         accent_light: "#c96442",

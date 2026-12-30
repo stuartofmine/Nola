@@ -2818,7 +2818,8 @@ fn run_command_shows_steps_approval_and_formatted_reply_on_a_terminal_e2e() {
 fn tui_dispatches_work_that_goes_on_without_it_e2e() {
     const AGENT: &str = r#"#!/bin/sh
 [ "$1" = --version ] && { echo "2.0.0 (Claude Code)"; exit; }
-for prompt; do :; done
+read -r prompt
+prompt=$(printf %s "$prompt" | sed 's/.*"content":"\([^"]*\)".*/\1/')
 echo '{"type":"system","subtype":"init","session_id":"s1"}'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make"}}]}}'
 sleep 3

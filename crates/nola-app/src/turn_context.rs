@@ -461,7 +461,7 @@ pub(crate) fn run_external_agent_as_engine_turn<F, S>(
     model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
-    turn_policy: crate::execution_backends::ExternalTurnPolicy,
+    permissions: &crate::agent_permissions::AgentPermissions,
     cancel: &Arc<AtomicBool>,
     emit_turn_completed: bool,
     mut on_event: F,
@@ -582,7 +582,7 @@ where
             reasoning_effort,
             sid_opt,
             enable_mcp_bridge,
-            turn_policy,
+            permissions,
             cancel,
             |ev| match ev {
                 crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
@@ -663,8 +663,14 @@ where
                 crate::execution_backends::ExternalAgentStreamEvent::Error(err) => {
                     recorder.delta(Channel::Error, &err);
                 }
-                crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
-                | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_) => {}
+                crate::execution_backends::ExternalAgentStreamEvent::Retrying(notice) => on_event(AgentEvent::ModelRetry(notice)),
+                crate::execution_backends::ExternalAgentStreamEvent::Rewind { text, reasoning } => {
+                    recorder.delta(Channel::Output, "\n[the connection broke, starting again]\n");
+                    on_event(AgentEvent::StreamReset);
+                    if !reasoning.is_empty() { on_event(AgentEvent::ReasoningDelta { delta: reasoning }); }
+                    if !text.is_empty() { on_event(AgentEvent::TextDelta { delta: text }); }
+                }
+                _ => {}
             },
         );
         let cancelled = cancel.load(std::sync::atomic::Ordering::Acquire)
@@ -691,15 +697,7 @@ where
             if active_sid_for_run.is_some()
                 && !emitted_turn_activity.load(std::sync::atomic::Ordering::Acquire)
                 && !cancel.load(std::sync::atomic::Ordering::Acquire)
-                && {
-                    let lower = msg.to_ascii_lowercase();
-                    (lower.contains("session") || lower.contains("thread"))
-                        && (lower.contains("not found")
-                            || lower.contains("invalid")
-                            || lower.contains("expired")
-                            || lower.contains("unknown")
-                            || lower.contains("no conversation"))
-                } =>
+                && crate::execution_backends::session_is_gone(&msg) =>
         {
             // Stale external CLI session/thread: evict canonical persisted session key and retry fresh once.
             let _ = store.delete_kv(&crate::execution_backends::external_session_kv_key(conv_id, backend));
@@ -1108,6 +1106,16 @@ pub(crate) fn apply_reply_attribution_fields(
 /// Classify raw external CLI failure text into an actionable `LlmError` so clients
 /// receive typed `CanonicalError` codes and `RecoveryAction`s instead of generic wire errors.
 pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
+    // "unexpected status 503 Service Unavailable: detail, url: …" from Codex, "API Error: 529 detail" from Claude Code.
+    let answered = msg.strip_prefix("unexpected status ").or_else(|| msg.strip_prefix("API Error: ")).and_then(|rest| {
+        let status = rest.get(..3)?.parse().ok().filter(|code| (400..600).contains(code))?;
+        let detail = rest[3..].split_once(": ").map_or(&rest[3..], |(_, detail)| detail);
+        Some((status, detail.split(", url: ").next().unwrap_or(detail).trim().to_owned()))
+    });
+    if let Some((status, detail)) = answered {
+        let body = if detail.starts_with('{') { detail } else { json!({ "error": { "message": detail } }).to_string() };
+        return nola_llm::LlmError::Status { status, body };
+    }
     let lower = msg.to_ascii_lowercase();
     if lower.contains("context length")
         || lower.contains("context window")
@@ -1144,7 +1152,7 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     {
         return nola_llm::LlmError::Status { status: 404, body: msg };
     }
-    if lower.contains("timed out") || lower.contains("timeout") || lower.contains("connection refused") {
+    if lower.contains("request timed out") || lower.contains("connection timed out") || lower.contains("connection refused") {
         return nola_llm::LlmError::Http(msg);
     }
     // An agent can pass on the error envelope of its provider.

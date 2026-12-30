@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys
 if "--version" in sys.argv: print("2.0.0 (Claude Code)"); sys.exit(0)
-prompt = sys.argv[-1]
+prompt = json.loads(sys.stdin.readline())["message"]["content"]
 session = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else "session-" + str(os.getpid())
 def say(event): print(json.dumps(event), flush=True)
 with open(os.environ["AGENT_LOG"], "a") as log: log.write(json.dumps({"cwd": os.getcwd(), "session": session, "prompt": prompt}) + "\n")
@@ -20,6 +20,9 @@ output = ""
 for n, line in enumerate(l[2:] for l in prompt.splitlines() if l.startswith("$ ")):
     if line.startswith("fail "): say({"type": "result", "is_error": True, "result": line[5:]}); sys.exit(1)
     say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": line}}]}})
+    say({"type": "control_request", "request_id": f"r{n}", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": line}, "tool_use_id": f"t{n}"}})
+    answer = json.loads(sys.stdin.readline())["response"]["response"]
+    if answer["behavior"] == "deny": say({"type": "result", "is_error": True, "result": answer["message"]}); sys.exit(1)
     done = subprocess.run(line, shell=True, stdout=None if line.endswith("&") else subprocess.PIPE, text=True)
     output = (done.stdout or "").strip() or output
     say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": done.stdout or "", "is_error": done.returncode != 0}]}})

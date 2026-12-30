@@ -750,6 +750,7 @@ pub(super) fn handle_sse_chat_turn(
         },
     );
 
+    let agent_questions = Arc::clone(&user_input_cb);
     let tool_locale = req.headers().iter().find(|h| h.field.equiv("Accept-Language"))
         .map(|h| nola_modules::normalize_locale(Some(h.value.as_str())))
         .unwrap_or_else(|| crate::tui::tool_locale(None));
@@ -780,22 +781,20 @@ pub(super) fn handle_sse_chat_turn(
             Some(nola_types::ReplyAttribution::resolve(None, None, turn_execution_backend.as_deref(), initial_attribution_model)),
         );
 
-        let tx_retry = Mutex::new(tx.clone());
-        let crypto_retry = crypto_tok.clone();
         let conv_id_retry = conv_id_c.clone();
+        let retry_frame = move |notice: &nola_llm::RetryNotice| json!({
+            "type": "status_notice", "session_id": conv_id_retry,
+            "status": notice.status, "delay_ms": notice.delay_ms,
+            "attempt": notice.attempt, "max_retries": notice.max_retries,
+            "message": notice.display_message(tool_locale)
+        });
+        let (tx_retry, crypto_retry, model_retry_frame) = (Mutex::new(tx.clone()), crypto_tok.clone(), retry_frame.clone());
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
             Ok(c) => Arc::new(
                 c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
                     .with_fallbacks(fallback_routes)
                     .with_retry_notice(move |notice| {
-                        if let Ok(guard) = tx_retry.lock() {
-                            send_sse(&guard, &json!({
-                                "type": "status_notice", "session_id": conv_id_retry,
-                                "status": notice.status, "delay_ms": notice.delay_ms,
-                                "attempt": notice.attempt, "max_retries": notice.max_retries,
-                                "message": notice.display_message(tool_locale)
-                            }), crypto_retry.as_deref());
-                        }
+                        if let Ok(guard) = tx_retry.lock() { send_sse(&guard, &model_retry_frame(&notice), crypto_retry.as_deref()); }
                     }),
             ),
             Err(e) => {
@@ -957,6 +956,7 @@ pub(super) fn handle_sse_chat_turn(
 
         let on_sse_event = |mut ev: AgentEvent| {
             match &ev {
+                AgentEvent::ModelRetry(notice) => return send_sse(&tx, &retry_frame(notice), crypto_ref),
                 AgentEvent::StreamReset => {
                     ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
                     visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
@@ -1007,15 +1007,14 @@ pub(super) fn handle_sse_chat_turn(
         let mut external_reported_model = turn_execution_model.clone();
         let run_res = if is_external_turn {
             let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
-            let ext_policy = crate::execution_backends::ExternalTurnPolicy {
-                permission_profile: run_cfg.policy.profile,
-                plan_mode: run_cfg.policy.plan_mode,
-            };
+            let permissions = crate::agent_permissions::AgentPermissions::new(
+                Some((&store, &conv_id_c)), &effective_workspace_root, run_cfg.policy, run_cfg.approval, Some(agent_questions), &cancel,
+            );
             crate::turn_context::run_external_agent_as_engine_turn(
                 &store, &conv_id_c, ext_backend, &prompt,
                 if auto_recall_memory { &raw_prompt } else { "" }, &effective_workspace_root,
                 turn_execution_model.as_deref(), turn_reasoning_effort.as_deref(),
-                turn_external_session_id.as_deref(), ext_policy, &cancel, true, on_sse_event,
+                turn_external_session_id.as_deref(), &permissions, &cancel, true, on_sse_event,
                 |sid| send_sse(&tx, &json!({
                     "type": "status", "title": ext_backend,
                     "detail": "external_session_started", "text": sid, "session_id": conv_id_c

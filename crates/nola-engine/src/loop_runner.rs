@@ -176,6 +176,8 @@ pub enum AgentEvent {
     TextDelta { delta: String },
     ReasoningDelta { delta: String },
     StreamReset,
+    /// An agent lost its model and tries again. Nola's own retries go to `ModelCaller::on_retry`.
+    ModelRetry(RetryNotice),
     /// Progress from an agent that runs its own tools, see `ModelStreamDelta`.
     HostedToolStarted { name: String },
     ToolStarted { call_id: String, name: String, arguments: Value },

@@ -106,9 +106,10 @@ fn default_opencode_session_id() -> &'static str {
 
 /// Notification emitted immediately before a retry sleep (e.g. HTTP 429 / 5xx backoff)
 /// or fallback route switch so CLI/TUI/Web surfaces never sit silent during waits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RetryNotice {
     pub status: Option<u16>,
+    /// 0 when it is not known, as with some agents.
     pub delay_ms: u64,
     pub attempt: usize,
     pub max_retries: usize,
@@ -136,6 +137,15 @@ impl RetryNotice {
         }
         let delay = format!("{:.1} s", self.delay_ms as f64 / 1000.0);
         let label = match locale {
+            "zh-Hans" if self.delay_ms == 0 => "正在重新连接".into(),
+            "zh-Hant" if self.delay_ms == 0 => "正在重新連線".into(),
+            "ja" if self.delay_ms == 0 => "再接続しています".into(),
+            "ko" if self.delay_ms == 0 => "다시 연결하는 중".into(),
+            "de" if self.delay_ms == 0 => "Verbindung wird wiederhergestellt".into(),
+            "es" if self.delay_ms == 0 => "Reconectando".into(),
+            "fr" if self.delay_ms == 0 => "Reconnexion".into(),
+            "ru" if self.delay_ms == 0 => "Повторное подключение".into(),
+            _ if self.delay_ms == 0 => "Reconnecting".into(),
             "zh-Hans" => format!("{delay} 后重试"),
             "zh-Hant" => format!("{delay} 後重試"),
             "ja" => format!("{delay} 後に再試行"),

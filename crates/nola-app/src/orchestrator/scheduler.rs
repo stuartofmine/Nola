@@ -188,7 +188,7 @@ impl ExternalAgentOrchestrator {
                             stored.status = WorkItemStatus::Failed;
                             stored.error = Some("the task stopped unexpectedly. Send a follow-up to continue it".into());
                             stored.finished_at_ms = Some(now_ms());
-                            stored.state.active_tool = None;
+                            (stored.state.active_tool, stored.state.retrying) = (None, None);
                             Ok(())
                         });
                         if settled.is_ok() { wait = Duration::ZERO; }
@@ -226,7 +226,7 @@ impl ExternalAgentOrchestrator {
                     // The time shown is that of the whole instruction, retries included.
                     if stored.state.attempts == 0 { stored.started_at_ms = Some(now_ms()); stored.state.steps = 0; }
                     stored.state.retry_at_ms = None;
-                    stored.state.active_tool = None;
+                    (stored.state.active_tool, stored.state.retrying) = (None, None);
                     Ok(())
                 }) else { continue };
                 slots_used += 1;
@@ -276,7 +276,7 @@ impl ExternalAgentOrchestrator {
         let merging = (matches!(outcome, Outcome::Done(WorkItemStatus::ReadyToMerge)) && run.merge_policy == MergePolicy::AllowAll)
             .then(|| workspace::merge_guard(store));
         item.error = None;
-        item.state.active_tool = None;
+        (item.state.active_tool, item.state.retrying) = (None, None);
         match outcome {
             _ if cancel.load(Ordering::Relaxed) => item.status = WorkItemStatus::Cancelled,
             Outcome::Done(status) => {

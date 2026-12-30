@@ -49,7 +49,10 @@ fn progress(item: &WorkItem, items: &[WorkItem], locale: TuiLocale) -> Option<St
             let steps = (state.steps > 0).then(|| locale.pick([
                 "{} steps", "{} 步", "{} 步", "{} ステップ", "{}단계", "{} Schritte", "{} pasos", "{} étapes", "Шагов: {}",
             ]).replace("{}", &state.steps.to_string()));
-            let parts: Vec<String> = state.active_tool.iter().map(|tool| locale.tool_label(tool).to_owned()).chain(steps).collect();
+            let now = state.retrying.map(|(attempt, max)| format!("{} ({attempt}/{max})", locale.pick([
+                "Reconnecting", "正在重新连接", "正在重新連線", "再接続中", "다시 연결 중", "Verbindet neu", "Reconectando", "Reconnexion", "Переподключение",
+            ]))).or_else(|| Some(locale.tool_label(state.active_tool.as_ref()?).to_owned()));
+            let parts: Vec<String> = now.into_iter().chain(steps).collect();
             (!parts.is_empty()).then(|| parts.join(" · "))
         }
         WorkItemStatus::Queued if state.retry_at_ms.is_none() => {

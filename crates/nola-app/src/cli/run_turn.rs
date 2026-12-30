@@ -112,6 +112,10 @@ pub(super) fn parse_user_input_answer(msg: &Value, req_id: Option<&str>) -> Opti
     (!parts.is_empty()).then(|| Some(parts.join("\n")))
 }
 
+fn print_retry(notice: &nola_llm::RetryNotice, locale: &str) {
+    eprintln!("{}", crate::tui::reply_printer::for_stderr(&format!("\x1b[2m↻ {}\x1b[0m", notice.display_message(locale))));
+}
+
 pub(super) fn handle_run_subcommand(
     store: &Store, suite: &Arc<ModulesSuite>, db_path: &Path, workspace: &Path,
     home: &Option<PathBuf>, opts: &CliOptions, rest: &[String],
@@ -408,9 +412,7 @@ pub(super) fn execute_agent_turn(
         .with_fallbacks(fallbacks.clone());
     if !opts.json_mode && !opts.host_request_stdin {
         let retry_locale = crate::tui::tool_locale(opts.lang.as_deref());
-        http_caller = http_caller.with_retry_notice(move |notice| {
-            eprintln!("{}", crate::tui::reply_printer::for_stderr(&format!("\x1b[2m↻ {}\x1b[0m", notice.display_message(retry_locale))));
-        });
+        http_caller = http_caller.with_retry_notice(move |notice| print_retry(&notice, retry_locale));
     }
     let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
     let has_plan_mode_component = overrides.as_ref().is_some_and(|ov| ov.context_components.iter().any(|c| {
@@ -629,7 +631,7 @@ pub(super) fn execute_agent_turn(
         return run_canonical_mac_host_turn(
             store, workspace, opts, prompt, overrides.as_ref().unwrap(), &effective_session_id,
             &route_endpoint, &route_model, overrides.as_ref().and_then(|o| o.locale.as_deref()).or(effective_lang.as_deref()),
-            attachment_reads, &mut ctx, input, engine, run_cfg, cancel, stdout_lock, execution,
+            attachment_reads, &mut ctx, input, planning.user_input_callback_for_session(&effective_session_id), engine, run_cfg, cancel, stdout_lock, execution,
         );
     }
 
@@ -670,6 +672,7 @@ pub(super) fn execute_agent_turn(
                 ]);
                 eprintln!("\n\x1b[2m{label}\x1b[0m");
             }
+            AgentEvent::ModelRetry(notice) => print_retry(&notice, crate::tui::tool_locale(effective_lang.as_deref())),
             AgentEvent::ToolStarted { call_id, name, arguments, .. } => if let Some(rows) = rows.as_mut() {
                 printer.finish();
                 rows.started(call_id, name, &arguments);
@@ -826,6 +829,7 @@ fn run_canonical_mac_host_turn(
     store: &Store, workspace: &Path, opts: &CliOptions, prompt: &str, ov: &HostRunOverrides,
     conv_id: &str, route_endpoint: &str, route_model: &str, effective_lang: Option<&str>,
     attachment_reads: bool, ctx: &mut ToolContext, input: crate::turn_attachments::TurnAttachments,
+    questions: Option<UserInputCallback>,
     engine: AgentEngine, run_cfg: AgentRunConfig, cancel: Arc<AtomicBool>, stdout_lock: Arc<Mutex<()>>,
     execution: Option<nola_modules::goal_worker::GoalExecution>,
 ) -> Result<u8, String> {
@@ -1102,14 +1106,13 @@ fn run_canonical_mac_host_turn(
     let run_res = if is_external_turn {
         let ext_backend = turn_execution_backend.unwrap_or("codex");
         let norm_effort = normalize_reasoning_effort(run_cfg.route.reasoning_effort.as_deref());
-        let ext_policy = crate::execution_backends::ExternalTurnPolicy {
-            permission_profile: run_cfg.policy.profile,
-            plan_mode: run_cfg.policy.plan_mode,
-        };
+        let permissions = crate::agent_permissions::AgentPermissions::new(
+            Some((store, conv_id)), workspace, run_cfg.policy, run_cfg.approval, questions, &cancel,
+        );
         crate::turn_context::run_external_agent_as_engine_turn(
             store, conv_id, ext_backend, &effective_prompt,
             if run_cfg.auto_recall_memory { prompt } else { "" }, workspace, ov.execution_model.as_deref(),
-            norm_effort.as_deref(), ov.external_session_id.as_deref(), ext_policy, &cancel, false, on_event,
+            norm_effort.as_deref(), ov.external_session_id.as_deref(), &permissions, &cancel, false, on_event,
             |sid| emit_line(&json!({"type": "status", "title": ext_backend, "detail": "external_session_started", "text": sid, "session_id": conv_id})),
         ).map(|(res, model)| { if model.is_some() { external_reported_model = model; } res })
     } else {

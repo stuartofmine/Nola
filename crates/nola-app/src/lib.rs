@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Unified Nola v2 Application layer: CLI, TUI, WebHost, UDS Daemon, and C-ABI FFI.
 
+mod agent_permissions;
 mod auxiliary;
 mod bot_conversation;
 pub mod cli;

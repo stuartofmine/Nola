@@ -23,6 +23,8 @@ mod worker_lease;
 mod tool_activity;
 #[path = "real_runtime_e2e/dispatch.rs"]
 mod dispatch;
+#[path = "real_runtime_e2e/agent_programs.rs"]
+mod agent_programs;
 #[path = "real_runtime_e2e/failed_replies.rs"]
 mod failed_replies;
 #[path = "real_runtime_e2e/continuity.rs"]
@@ -14236,7 +14238,7 @@ fn real_all_external_cli_agents_mcp_bridge_tools_and_pty_takeover_e2e() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
 
-    // 1. Fake `claude` CLI: asserts `--mcp-config <file>`, `--allowedTools mcp__nola__*`, and `--` before multi-word prompt.
+    // 1. Fake `claude` CLI: asserts `--mcp-config <file>`, `--allowedTools mcp__nola__*`, and the prompt on its input.
     let fake_claude = tmp.path().join("fake-claude.sh");
     let claude_log = tmp.path().join("claude.log");
     write_exec(
@@ -14245,21 +14247,19 @@ fn real_all_external_cli_agents_mcp_bridge_tools_and_pty_takeover_e2e() {
             r#"#!/bin/sh
 mcp_cfg=""
 allowed=""
-saw_sep=0
-prompt=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --mcp-config) mcp_cfg="$2"; shift 2 ;;
     --allowedTools) allowed="$2"; shift 2 ;;
-    --) saw_sep=1; shift; prompt="$*"; break ;;
     *) shift ;;
   esac
 done
+read -r prompt
 mcp_body=""
 if [ -n "$mcp_cfg" ] && [ -f "$mcp_cfg" ]; then
   mcp_body=$(cat "$mcp_cfg")
 fi
-printf 'SEP=%s\nALLOWED=%s\nPROMPT=%s\nSECRET=%s\nMCP=%s\n' "$saw_sep" "$allowed" "$prompt" "$CLAUDE_TEST_SECRET" "$mcp_body" > "{}"
+printf 'ALLOWED=%s\nPROMPT=%s\nSECRET=%s\nMCP=%s\n' "$allowed" "$prompt" "$CLAUDE_TEST_SECRET" "$mcp_body" > "{}"
 echo '{{"type":"system","session_id":"cl-sess-1","model":"claude-sonnet-4-6"}}'
 echo '{{"type":"stream_event","session_id":"cl-sess-1","event":{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"toolu_1","name":"mcp__nola__automation_manage","input":{{}}}}}}}}'
 echo '{{"type":"stream_event","session_id":"cl-sess-1","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":"{{\"action\":\"create\"}}"}}}}}}'
@@ -14300,9 +14300,9 @@ if args and args[0] == "app-server":
             print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": "thr_1"}}, "model": "gpt-5.4"}}}}), flush=True)
         elif method == "turn/start":
             print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": "turn_1"}}}}}}), flush=True)
-            print(json.dumps({{"jsonrpc": "2.0", "id": 99, "method": "item/mcpToolCall/requestApproval", "params": {{"server": "nola", "tool": "automation_manage"}}}}), flush=True)
+            print(json.dumps({{"jsonrpc": "2.0", "id": 99, "method": "mcpServer/elicitation/request", "params": {{"serverName": "nola", "_meta": {{"codex_approval_kind": "mcp_tool_call"}}, "message": "Allow the nola MCP server to run tool \"automation_manage\"?"}}}}), flush=True)
         elif mid == 99:
-            decision = msg.get("result", {{}}).get("decision", "")
+            decision = msg.get("result", {{}}).get("action", "")
             with open("{}", "a") as f:
                 f.write("APPROVAL=" + decision + "\n")
             print(json.dumps({{"jsonrpc": "2.0", "method": "item/started", "params": {{"item": {{"id": "mc_1", "type": "mcpToolCall", "server": "nola", "tool": "automation_manage", "arguments": {{"action": "list"}}}}}}}}), flush=True)
@@ -14445,7 +14445,7 @@ echo '{{"type":"final","sessionId":"dsh-sess-1","reason":{{"kind":"completed"}},
     assert!(cl_sse.contains("tool_finished") && cl_sse.contains("scheduled-ok"), "claude tool_finished missing: {cl_sse}");
     assert!(cl_sse.contains("claude-code-mcp-ok"), "claude text missing: {cl_sse}");
     let cl_log_txt = std::fs::read_to_string(&claude_log).expect("claude log");
-    assert!(cl_log_txt.contains("SEP=1"), "claude must separate variadic flags with `--`: {cl_log_txt}");
+    assert!(cl_log_txt.contains("schedule daily news summary"), "claude must read its prompt: {cl_log_txt}");
     assert!(cl_log_txt.contains("ALLOWED=mcp__nola__*"), "claude must allow mcp__nola__*: {cl_log_txt}");
     assert!(cl_log_txt.contains("SECRET=sk-claude-secret-111"), "claude vault secret missing: {cl_log_txt}");
     assert!(cl_log_txt.contains("\"mcpServers\"") && cl_log_txt.contains("mcp-serve"), "claude mcp config missing: {cl_log_txt}");
