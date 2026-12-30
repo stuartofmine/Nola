@@ -4609,9 +4609,9 @@ class ChatViewModel @Inject constructor(
         val state = _uiState.value
         if (state.conversationId == null) return
         val request = ++reviewRead
-        launchHostAction(state, { it.copy(v2WorkspaceReview = V2WorkspaceReviewState(loading = true)) },
-            { it, msg -> it.copy(v2WorkspaceReview = V2WorkspaceReviewState(error = msg)) },
-            R.string.chat_v2_workspace_review_empty, stillRequested = { request == reviewRead }) { cfg, current ->
+        launchHostAction(state, { it.copy(v2WorkspaceReview = (it.v2WorkspaceReview ?: V2WorkspaceReviewState()).copy(loading = true, error = null)) },
+            { it, msg -> it.copy(v2WorkspaceReview = (it.v2WorkspaceReview ?: V2WorkspaceReviewState()).copy(loading = false, error = msg)) },
+            R.string.host_workspace_load_failed, stillRequested = { request == reviewRead }) { cfg, current ->
             val id = hostConversationId(HostConversationTarget(state))
             if (!current()) return@launchHostAction
             val raw = withContext(Dispatchers.IO) { webAgentProvider.v2WorkspaceReview(id, cfg) }
@@ -6034,6 +6034,7 @@ class ChatViewModel @Inject constructor(
             safeReviewText = safeReviewText ?: detail?.let { "$label: $it" } ?: label,
             supportsIntervention = supportsIntervention,
             riskLevel = riskLevel,
+            targetPreview = targetPreview?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -6272,7 +6273,7 @@ class ChatViewModel @Inject constructor(
             is SseEvent.V2PermissionRequested -> {
                 executionSession.v2DeltaCoalescer.flush(_uiState)
                 enqueueHostPermission(v2PermissionRequest(event.requestId.ifBlank { UUID.randomUUID().toString() }, _uiState.value.v2SessionId?.takeIf(String::isNotBlank) ?: convId,
-                    event.tool, event.reason, event.arguments, event.allowSessionGrant, event.suggestedPrefix, safeReviewText = event.safeReviewText, supportsIntervention = event.supportsIntervention, riskLevel = event.riskLevel))
+                    event.tool, event.reason, event.arguments, event.allowSessionGrant, event.suggestedPrefix, event.targetPreview, safeReviewText = event.safeReviewText, supportsIntervention = event.supportsIntervention, riskLevel = event.riskLevel))
             }
             is SseEvent.V2PermissionResolved -> {
                 val rid = event.requestId.trim()

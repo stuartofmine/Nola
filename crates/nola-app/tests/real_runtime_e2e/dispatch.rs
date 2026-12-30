@@ -19,6 +19,13 @@ say({"type": "system", "subtype": "init", "session_id": session})
 output = ""
 for n, line in enumerate(l[2:] for l in prompt.splitlines() if l.startswith("$ ")):
     if line.startswith("fail "): say({"type": "result", "is_error": True, "result": line[5:]}); sys.exit(1)
+    if line.startswith("drop_once "):
+        marker, reason = line[10:].split(" ", 1)
+        if not os.path.exists(marker):
+            open(marker, "w").close()
+            say({"type": "result", "is_error": True, "result": reason})
+            os.kill(os.getpid(), 15)
+        continue
     say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"t{n}", "name": "Bash", "input": {"command": line}}]}})
     say({"type": "control_request", "request_id": f"r{n}", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": line}, "tool_use_id": f"t{n}"}})
     answer = json.loads(sys.stdin.readline())["response"]["response"]
@@ -243,7 +250,7 @@ fn real_dispatch_recovers_from_failures_and_lost_connections() {
         {"id": "broken", "prompt": "$ echo begun > begun.txt\n$ fail the compiler is missing"},
         {"id": "next", "prompt": "$ cat fixed.txt > next.txt", "depends_on": ["broken"]},
         {"id": "last", "prompt": "$ cat next.txt > last.txt", "depends_on": ["next"]},
-        {"id": "flaky", "prompt": format!("$ echo half > half.txt\n$ test -e {0} || (touch {0}; echo '{{\"type\":\"result\",\"is_error\":true,\"result\":\"API Error: 529 overloaded\"}}' > /proc/$PPID/fd/1; kill $PPID)", once.display())},
+        {"id": "flaky", "prompt": format!("$ echo half > half.txt\n$ drop_once {} API Error: 529 overloaded", once.display())},
         {"id": "server", "prompt": "$ echo up > server.txt\n$ sleep 25 &"},
     ]));
     let started = Instant::now();
@@ -281,7 +288,7 @@ fn real_dispatch_shows_progress_and_survives_a_stop() {
     assert_eq!(names(&live["run"]["view"]["actions"]), ["cancel 停止"]);
     let work = id(&live, "slow");
     let (status, body) = host.post(&format!("work/{work}/followup"), json!({"prompt": "$ true"}));
-    assert!(status != 200 && body.to_string().contains("still running"), "{body}");
+    assert!(status != 200 && body.to_string().contains("仍在运行"), "{body}");
     assert_eq!(host.post(&format!("runs/{run}/cancel"), json!({})).0, 200);
     let stopped = host.run(&run);
     assert_eq!((&stopped["run"]["status"], &item(&stopped, "slow")["status"]), (&json!("cancelled"), &json!("cancelled")));
@@ -477,6 +484,17 @@ fn real_dispatch_to_nola_can_work_in_its_copy() {
         assert_eq!(std::fs::read_to_string(root.join("made.txt")).unwrap(), "made\n");
         assert!(!root.join(".env").exists(), "a secret file needs someone to allow it");
     }
+    // A type of tool that the person switched off stays off in work that Nola hands out to itself.
+    assert!(host.http.post(format!("{}/api/security/policy", host.base)).header("Origin", &host.base)
+        .json(&json!({"domain_policies": {"files": "deny"}})).send().unwrap().status().is_success());
+    let last = host.home.join("last");
+    std::fs::create_dir(&last).unwrap();
+    std::fs::write(last.join("shared.txt"), "one\n").unwrap();
+    let (status, made) = host.post("runs", json!({"title": "E2E", "workspace_root": last, "items": [
+        {"id": "own", "title": "own", "backend": "nola", "prompt": "Make the file.", "verify_cmd": "test ! -e made.txt"}]}));
+    assert_eq!(status, 200, "{made}");
+    let done = host.finished(text(&made["run"]["id"]));
+    assert_eq!((&item(&done, "own")["output_summary"], &item(&done, "own")["files_changed"]), (&json!("All done."), &json!(0)), "{done:#}");
 }
 
 /// A reply that only hands out work ends its program at once, on the Mac after every reply.

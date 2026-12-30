@@ -571,14 +571,15 @@ impl CodexExecutor {
         req: &StructuredModelRequest,
         params: &CallParams,
     ) -> Result<NormalizedModelResponse, LlmError> {
+        let mut active_route = route.clone();
         let mut input = req.clone();
         if let Some(check) = &params.before_send {
-            check(&mut input)?;
+            check(&mut active_route, &mut input)?;
         }
         let input = PrivacyRedactor::sanitize_request_with_secrets(
             "https://external.invalid",
             &input,
-            &[&route.api_key],
+            &[&active_route.api_key],
         );
         let dir = tempfile::tempdir()?;
         let schema = dir.path().join("reply.schema.json");
@@ -914,14 +915,15 @@ impl ExternalAgentExecutor {
         params: &CallParams,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
+        let mut active_route = route.clone();
         let mut input = req.clone();
         if let Some(check) = &params.before_send {
-            check(&mut input)?;
+            check(&mut active_route, &mut input)?;
         }
         let sanitized = PrivacyRedactor::sanitize_request_with_secrets(
             "https://external.invalid",
             &input,
-            &[&route.api_key],
+            &[&active_route.api_key],
         );
         let prompt = Self::format_prompt(&sanitized);
         let workspace = if self.workspace.is_dir() {

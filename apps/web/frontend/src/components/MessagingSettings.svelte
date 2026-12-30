@@ -716,7 +716,7 @@
     <p class="muted im-helper-text">{t($locale, 'messaging.blockUnknownDmPairingDetail')}</p>
 {/snippet}
 
-<section class="card im-section" id="channels">
+<section class="im-section" id="channels">
     <header class="im-header">
         <p class="muted">{t($locale, 'messaging.hint')}</p>
         <div class="im-header-actions">
@@ -732,7 +732,7 @@
                 <button type="button" class="im-quick-card" disabled={busy || workerLoading} onclick={() => open(undefined, p.kind)}>
                     {@render providerIcon(p.kind, 18)}
                     <strong>{t($locale, p.labelKey)}</strong>
-                    <span class="im-quick-plus" aria-hidden="true">+</span>
+                    <span class="im-quick-plus" aria-hidden="true"><PrototypeIcon name="plus" size={15} /></span>
                     <small>{t($locale, p.tagKey)}</small>
                 </button>
             {/each}
@@ -744,7 +744,7 @@
     {#if connectionNotice}<p role="status" class="im-notice">{t($locale, connectionNotice)}</p>{/if}
 
     {#if channelsLoaded}
-        <div class="im-channel-list">
+        <div class="card im-channel-list">
             {#each channels as channel (channel.connection_id)}
                 <article class="im-channel-card">
                     <div class="im-channel-main">
@@ -756,13 +756,14 @@
                                     <span class="im-status-dot"></span>
                                     {channel.enabled ? ['connected','degraded','awaiting_verification','ready','disabled'].includes(channel.state) ? t($locale, `messaging.${channel.state}`) : channel.state : t($locale, 'remote.disabled')}
                                 </span>
-                                <span class="im-meta-pill">{providerTransportBadge(channel.kind)}</span>
                                 {#if channel.has_webhook_secret}
                                     <span class="im-meta-pill">{t($locale, 'messaging.vaultProtected')}</span>
                                 {/if}
                             </div>
                             <div class="im-channel-sub">
                                 <span>{providerName(channel.kind)}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{providerTransportBadge(channel.kind)}</span>
                                 <span aria-hidden="true">·</span>
                                 <code>{channel.connection_id}</code>
                                 {#if channel.last_received_at}
@@ -784,8 +785,8 @@
         </div>
     {/if}
 
-    <details class="disclosure im-worker-disclosure" bind:this={workerPanel} bind:open={workerOpen}>
-        <summary>
+    <details class="card im-worker-disclosure" bind:this={workerPanel} bind:open={workerOpen}>
+        <summary class="disclosure-toggle">
             <span>{t($locale, 'messaging.worker')}</span>
             {#if settings?.running !== undefined}
                 <span class="im-status-pill" data-tone={settings.running ? 'ok' : 'paused'}>
@@ -1416,33 +1417,36 @@
 </dialog>
 
 <style>
-    .im-section { display: grid; gap: 20px; font-size: var(--text-panel); }
-    .im-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
+    .im-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; font-size: var(--text-panel); }
+    .im-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding-inline: 2px; }
     .im-header p, .im-card-title, .im-dialog-title h2, .im-wizard-head-row h2, .im-wizard-section-head h3, .im-prep-banner-left h3, .im-done-hero h3, p { margin: 0; }
     .im-header p { flex: 1 1 260px; align-self: center; font-size: var(--text-panel); line-height: 1.5; }
     .im-header-actions { display: flex; align-items: center; gap: 10px; margin-inline-start: auto; }
     .im-eyebrow { font-size: var(--text-detail); font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
-    .im-quick-block, .im-channel-list { display: grid; gap: 12px; }
+    .im-quick-block { display: grid; gap: 10px; }
+    .im-quick-block > .im-eyebrow { padding-inline: 2px; }
+    .im-channel-list { gap: 0; padding: 2px 16px; }
     .im-quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-    .im-quick-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 12px; overflow-wrap: anywhere; border-radius: var(--panel-radius); border: 1px solid var(--row-divider); background: var(--group-bg); color: var(--content); text-align: start; box-shadow: none; transition: border-color var(--motion-fast, 100ms), background-color var(--motion-fast, 100ms); }
-    .im-quick-card:hover:not(:disabled) { border-color: var(--control-hover-border); background: var(--row-selected); }
+    .im-quick-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 10px; padding: 12px 14px; overflow-wrap: anywhere; border-radius: var(--panel-radius); border: 0; background: var(--group-bg); color: var(--content); text-align: start; box-shadow: none; }
+    .im-quick-card:hover:not(:disabled) { background: color-mix(in srgb, var(--content) 4%, var(--group-bg)); }
     .im-quick-card strong { font-size: var(--text-section); font-weight: 600; }
     .im-quick-card small { grid-column: 1 / -1; font-size: var(--text-detail); color: var(--muted); }
-    .im-quick-plus { font-size: 1.2rem; color: var(--muted); font-weight: 500; }
-    .im-icon-badge { width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-subtle); color: var(--content); }
+    .im-quick-plus { display: inline-flex; color: var(--muted); }
+    .im-icon-badge { width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-subtle); color: var(--content); }
     .im-icon-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.14); color: #229ED9; }
     .im-icon-badge[data-accent='fs'] { background: rgba(51, 112, 255, 0.14); color: #3370FF; }
     .im-icon-badge[data-accent='lk'] { background: rgba(0, 168, 150, 0.14); color: #009988; }
     .im-icon-badge[data-accent='wx'] { background: rgba(7, 193, 96, 0.14); color: #07C160; }
     .im-icon-lg { width: 46px; height: 46px; border-radius: 13px; }
-    .im-channel-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 16px 18px; border-radius: var(--radius-panel, 16px); border: 1px solid var(--border); background: var(--surface); }
-    .im-channel-main { display: flex; align-items: center; gap: 14px; flex: 1 1 300px; min-width: 0; }
+    .im-channel-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; min-width: 0; padding-block: 12px; }
+    .im-channel-card + .im-channel-card { border-top: 1px solid var(--row-divider); }
+    .im-channel-main { display: flex; align-items: center; gap: 12px; flex: 1 1 300px; min-width: 0; }
     .im-channel-info { display: grid; gap: 5px; min-width: 0; }
     .im-channel-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .im-channel-title-row strong { font-size: var(--text-section); }
     .im-channel-sub, .im-conv-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--text-detail); color: var(--muted); }
     .im-channel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
-    .im-status-pill, .im-meta-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: var(--text-detail); font-weight: 500; background: var(--surface-subtle); color: var(--muted); }
+    .im-status-pill, .im-meta-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: var(--text-detail); font-weight: 500; background: color-mix(in srgb, currentColor 11%, transparent); color: var(--muted); }
     .im-status-pill { gap: 6px; }
     .im-meta-pill { border: 1px solid var(--hairline); }
     .im-status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -1450,11 +1454,10 @@
     .im-status-pill[data-tone='warn'], .im-weixin-poll-pill[data-state='warn'] { background: rgba(148, 84, 10, 0.12); border-color: transparent; color: var(--warning, #94540A); }
     .im-notice { padding: 10px 14px; border-radius: 10px; background: rgba(22, 110, 67, 0.10); color: var(--success, #166E43); font-size: var(--text-panel); }
     .im-empty { padding: 18px; text-align: center; font-size: var(--text-panel); }
-    .im-worker-disclosure { border-top: 1px solid var(--hairline); padding-top: 14px; font-size: var(--text-panel); min-width: 0; }
-    .im-worker-disclosure summary { cursor: pointer; line-height: 1.5; font-weight: 600; }
-    .im-worker-disclosure summary .im-status-pill { margin-inline-start: 6px; vertical-align: middle; }
+    .im-worker-disclosure { display: block; padding: 2px 16px; font-size: var(--text-panel); }
+    .im-worker-disclosure > summary { min-height: 44px; font-size: var(--text-body); }
     .im-worker-form, .im-worker-form fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; border: none; padding: 0; margin: 0; }
-    .im-worker-form { margin-top: 12px; }
+    .im-worker-form { padding-block: 4px 14px; }
     .im-worker-form label:not(.toggle), .im-service-options[open] { display: grid; gap: 6px; min-width: 0; }
     .im-service-options[open] { gap: 14px; }
     .im-worker-form small { font-size: var(--text-detail); line-height: 1.5; margin-top: -8px; }
@@ -1648,8 +1651,9 @@
     .im-editor .im-guide-steps { margin-top: 10px; }
     .im-quick-block { container-type: inline-size; }
     @container (max-width: 568px) {
-        .im-quick-grid { grid-template-columns: 1fr; }
-        .im-quick-card { padding: 10px 12px; row-gap: 2px; }
+        .im-quick-grid { grid-template-columns: minmax(0, 1fr); gap: 0; overflow: hidden; border-radius: var(--panel-radius); background: var(--group-bg); }
+        .im-quick-card { position: relative; padding: 10px 14px; gap: 1px 12px; border-radius: 0; background: transparent; }
+        .im-quick-card + .im-quick-card::before { content: ''; position: absolute; inset: 0 0 auto 60px; height: 1px; background: var(--row-divider); }
         .im-quick-card .im-icon-badge, .im-quick-card .im-quick-plus { grid-row: 1 / 3; }
         .im-quick-card .im-quick-plus { grid-column: 3; }
         .im-quick-card small { grid-column: 2; }

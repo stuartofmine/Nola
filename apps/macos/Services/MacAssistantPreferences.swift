@@ -112,12 +112,7 @@ enum MacAssistantPreferences {
     }
 
     nonisolated static func memoryEnabled(in store: MacApplicationPort) -> Bool {
-        value(for: MacProductSettingKeys.memoryEnabled, default: false, in: store)
-    }
-
-    static func setMemoryEnabled(_ enabled: Bool, in store: MacApplicationPort = MacApplicationPort.shared) {
-        set(enabled, for: MacProductSettingKeys.memoryEnabled, in: store)
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+        value(for: MacProductSettingKeys.memoryEnabled, default: true, in: store)
     }
 
     static var contextLimit: Int {
@@ -168,20 +163,9 @@ enum MacAssistantPreferences {
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 
-    static var defaultPermissionProfile: String {
-        value(for: MacProductSettingKeys.defaultPermissionProfile, default: "cautious", in: MacApplicationPort.shared)
-    }
-
-    static func setDefaultPermissionProfile(_ profile: String, in store: MacApplicationPort = MacApplicationPort.shared) {
-        let normalized: String
-        switch profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "cautious": normalized = "cautious"
-        case "workspace_auto": normalized = "workspace_auto"
-        case "allow_all": normalized = "allow_all"
-        default: normalized = "cautious"
-        }
-        set(normalized, for: MacProductSettingKeys.defaultPermissionProfile, in: store)
-        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    /// What a chat without a mode of its own uses.
+    nonisolated static func defaultPermissionMode(in store: MacApplicationPort) -> ApplePermissionMode {
+        ApplePermissionMode(rawValue: value(for: MacProductSettingKeys.defaultPermissionProfile, default: "", in: store)) ?? .workspaceAuto
     }
 
     static var defaultReasoningEffort: String {

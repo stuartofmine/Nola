@@ -175,8 +175,8 @@ impl RetryNotice {
 #[derive(Clone, Default)]
 pub struct CallParams {
     pub generation: GenerationParams,
-    /// Recheck mutable access before each physical attempt, including fallback routes.
-    pub before_send: Option<Arc<dyn Fn(&mut StructuredModelRequest) -> Result<(), LlmError> + Send + Sync>>,
+    /// Recheck mutable access and refresh candidate route trust tier before each physical attempt, including fallback routes.
+    pub before_send: Option<Arc<dyn Fn(&mut ModelRouteConfig, &mut StructuredModelRequest) -> Result<(), LlmError> + Send + Sync>>,
     /// Ordered fallback routes tried when the primary route fails with a
     /// retryable/exhausted status (408/429/5xx/529) or transport/timeout error.
     /// Never used when primary protocol is `ModelProtocol::SiwcResponses`.
@@ -366,7 +366,7 @@ pub struct LlmClient {
     request_timeout: Duration,
     max_retries: usize,
     max_timeout_retries: usize,
-    privacy_redaction: bool,
+    pub(crate) privacy_redaction: bool,
     audit_dir: Option<PathBuf>,
     default_fallbacks: Vec<ModelRouteConfig>,
 }
@@ -716,18 +716,18 @@ impl LlmClient {
         let mut timeout_retries_used = 0usize;
         for attempt in 0..=self.max_retries {
             check_cancelled(cancel)?;
-            let route = access.get();
+            let mut active_route = access.get().clone();
             let mut checked;
             let req = if let Some(check) = &call_params.before_send {
                 checked = req.clone();
-                check(&mut checked)?;
+                check(&mut active_route, &mut checked)?;
                 &checked
             } else {
                 req
             };
+            let route = &active_route;
             let sanitized = if self.privacy_redaction {
-                let extra_secrets: [&str; 1] = [route.api_key.as_str()];
-                PrivacyRedactor::sanitize_request_with_secrets(&route.endpoint, req, &extra_secrets)
+                PrivacyRedactor::request_for_route(route, req)
             } else {
                 req.clone()
             };

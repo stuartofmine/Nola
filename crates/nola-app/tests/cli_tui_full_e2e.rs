@@ -1899,27 +1899,27 @@ fn tui_real_pty_interactive_slash_commands_e2e() {
 
     // 3. `/status`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission: workspace_auto", m, t);
+    pty.wait_for("Permission mode: Workspace Auto", m, t);
 
     let m = pty.send_command("/diff");
     pty.wait_for("not a Git repository", m, t);
 
     // 4. `/permissions` under both of its names, and a mode that does not exist
     let m = pty.send_command("/permissions cautious");
-    pty.wait_for("Switched permission profile to 'cautious'", m, t);
+    pty.wait_for("Permission mode is now 'Cautious'", m, t);
 
     let m = pty.send_command("/allow workspace_auto");
-    pty.wait_for("Switched permission profile to 'workspace_auto'", m, t);
+    pty.wait_for("Permission mode is now 'Workspace Auto'", m, t);
 
     let m = pty.send_command("/allow allow_all");
-    pty.wait_for("Switched permission profile to 'allow_all'", m, t);
+    pty.wait_for("Permission mode is now 'Allow all'", m, t);
 
     let m = pty.send_command("/allow accept_edits");
     pty.wait_for("workspace_auto · cautious · allow_all", m, t);
 
     // Confirm permission stayed `allow_all` after rejected `/allow accept_edits`
     let m = pty.send_command("/status");
-    pty.wait_for("Permission: allow_all", m, t);
+    pty.wait_for("Permission mode: Allow all", m, t);
 
     // 5. `/thinking high` & `/thinking none`
     let m = pty.send_command("/thinking high");
@@ -2109,9 +2109,11 @@ fn tui_pty_2d_cjk_git_subdir_slash_menu_and_model_picker_persistence_e2e() {
 
     // 4. `/allow` opens interactive permission picker -> verify full box -> move to 全部允许
     let _ = pty.send_command("/allow");
-    pty.wait_screen_contains("选择权限模式", t);
+    pty.wait_screen_contains("权限模式 (2/3)", t);
     pty.vt.assert_all_boxes_closed_and_aligned();
-    let _ = pty.send_raw(b"\x1b[B\x1b[B");
+    let _ = pty.send_raw(b"\x1b[B");
+    pty.wait_screen_contains("不再询问，直接执行，包括删除和敏感文件", t);
+    pty.vt.assert_all_boxes_closed_and_aligned();
     thread::sleep(Duration::from_millis(80));
     let _ = pty.send_raw(b"\r");
     pty.wait_screen_contains("已切换权限模式为「全部允许」", t);
@@ -2233,15 +2235,15 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         "expected readable tool card with command preview:\n{s1}"
     );
     assert!(
-        !s1.contains("权限审批"),
+        !s1.contains("允许「"),
         "read-only `pwd` must NOT pop up approval modal:\n{s1}"
     );
 
     // --- Turn 2 ---
     let _ = pty.send_command("测试失败命令和前缀授权");
-    pty.wait_screen_contains("权限审批", t);
+    pty.wait_screen_contains("允许「运行命令」吗？", t);
     let modal_top = (0..pty.vt.rows)
-        .find(|&r| pty.vt.row_text(r).contains("╭─ 权限审批"))
+        .find(|&r| pty.vt.row_text(r).contains("╭─ 允许「运行命令」吗？"))
         .unwrap();
     pty.vt.assert_boxes_from_row(modal_top);
     assert!(
@@ -2277,14 +2279,19 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
     let _ = pty.send_command("/allow cautious");
     pty.wait_screen_contains("谨慎", t);
     let _ = pty.send_command("执行待拦截命令");
-    pty.wait_screen_contains("权限审批", t);
+    pty.wait_screen_contains("允许「运行命令」吗？", t);
     let modal_top = (0..pty.vt.rows)
-        .find(|&r| pty.vt.row_text(r).contains("╭─ 权限审批"))
+        .find(|&r| pty.vt.row_text(r).contains("╭─ 允许「运行命令」吗？"))
         .unwrap();
     pty.vt.assert_boxes_from_row(modal_top);
+    // Every other process that lists the chats sees that this one waits for the person.
+    let live = || env.run_json(&["sessions", "--json"])["sessions"][0]["live"].clone();
+    let until = Instant::now() + t;
+    while live()["waiting"] != true { assert!(Instant::now() < until, "another process must see the wait: {}", live()); }
     let _ = pty.send_raw(b"3");
     pty.wait_screen_contains("前暂停并回到输入框", t);
     pty.wait_screen_contains("◼ 已停止 ·", t);
+    while !live().is_null() { assert!(Instant::now() < until, "a stopped chat must not look busy: {}", live()); }
     assert!(
         !env.workspace.join("should_not_be_created.txt").exists(),
         "paused command must not have executed"
@@ -2792,7 +2799,7 @@ fn run_command_shows_steps_approval_and_formatted_reply_on_a_terminal_e2e() {
 
     steps(&mock);
     let mut pty = PtySession::spawn_command(&env, &env.workspace, "zh-Hans", 90, 40, &["run", "检查"]);
-    pty.wait_screen_contains("权限审批 · 运行命令", t);
+    pty.wait_screen_contains("允许「运行命令」吗？", t);
     let asked = pty.vt.screen_text();
     assert!(asked.contains("✓ 读取文件  notes.txt"), "finished step is missing:\n{asked}");
     assert!(asked.contains("sleep 1; mkdir -p build; rm -rf ./build") && asked.contains("1 允许一次"), "{asked}");

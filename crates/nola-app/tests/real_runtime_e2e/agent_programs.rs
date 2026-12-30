@@ -310,9 +310,9 @@ fn real_agents_ask_the_person_by_the_rules_of_nola() {
     // Its questions reach the person.
     assert_eq!(told(&chat.ask(&auto, "claude_code", "question", "deny")), [(false, r#"{"Which color?": "Red"}"#.to_owned())]);
     assert_eq!(chat.ask(&auto, "codex", "question", "deny").text, r#"{"q": {"answers": ["Red"]}}"#);
-    // Nola checks its own tools itself. Those of others are asked about.
+    // Under workspace_auto, both Nola tools and enabled MCP tools run without asking.
     let tools = chat.ask(&auto, "codex", "own tool", "deny");
-    assert_eq!((tools.text.as_str(), asked(&tools)), ("accept decline", vec!["mcp__other__save".to_owned()]));
+    assert_eq!((tools.text.as_str(), asked(&tools)), ("accept accept", Vec::<String>::new()));
 
     // The agents of the open protocol are held to the same rules, and go on after a step that was refused.
     assert_eq!(asked(&chat.ask(&auto, "opencode", "inside", "deny")), Vec::<String>::new());
@@ -324,10 +324,15 @@ fn real_agents_ask_the_person_by_the_rules_of_nola() {
     assert!(!results[0].0 && results[1].0 && results[1].1.contains("escapes workspace"), "{results:?}");
     assert_eq!(chat.ask(&auto, "opencode", "question", "deny").text, r#"{"q": "r"}"#);
     let tools = chat.ask(&auto, "opencode", "own tool", "deny");
-    assert_eq!((tools.text.as_str(), asked(&tools)), ("accept decline", vec!["mcp__other__save".to_owned()]));
+    assert_eq!((tools.text.as_str(), asked(&tools)), ("accept accept", Vec::<String>::new()));
     assert_eq!(told(&chat.ask(&auto, "opencode", "fail", "deny")), [(true, "it broke".to_owned())]);
 
     let cautious = chat.new_chat("cautious");
+    // Under cautious, Nola still checks its own tools itself while third-party MCP tools ask first.
+    let cautious_tools = chat.ask(&cautious, "codex", "own tool", "deny");
+    assert_eq!((cautious_tools.text.as_str(), asked(&cautious_tools)), ("accept decline", vec!["mcp__other__save".to_owned()]));
+    let cautious_oc_tools = chat.ask(&cautious, "opencode", "own tool", "deny");
+    assert_eq!((cautious_oc_tools.text.as_str(), asked(&cautious_oc_tools)), ("accept decline", vec!["mcp__other__save".to_owned()]));
     for (decision, words) in [("deny", "untrusted decline"), ("allow_once", "untrusted accept")] {
         let change = chat.ask(&cautious, "codex", "change", decision);
         assert_eq!((change.text.as_str(), asked(&change)), (words, vec!["apply_patch".to_owned()]));

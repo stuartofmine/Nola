@@ -9,7 +9,7 @@
     import InformationEmpty from './InformationEmpty.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
-    import ActionDisclosure from './ActionDisclosure.svelte';
+    import ActionMenu from './ActionMenu.svelte';
     import { menuOpener } from '../lib/dismissibleDisclosure';
     import SearchField from './SearchField.svelte';
     import MemoryEditor from './MemoryEditor.svelte';
@@ -161,11 +161,11 @@
             <article>
                 <div class="memory-row">
                     <p class="memory-content">{record.content}</p>
-                    <ActionDisclosure iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                    <ActionMenu label={t($locale, 'chatInspector.moreActions')}>
                         {#if record.scope !== 'global'}<button type="button" disabled={actionLocked} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>{/if}
                         <button type="button" disabled={actionLocked} onclick={event => edit(record, menuOpener(event.currentTarget))}>{t($locale, 'memoryCenter.revise')}</button>
                         <button type="button" class="danger" disabled={actionLocked} onclick={event => remove(record, menuOpener(event.currentTarget))}>{t($locale, 'memoryCenter.delete')}</button>
-                    </ActionDisclosure>
+                    </ActionMenu>
                 </div>
                 <p class="muted memory-facts">{facts(record)}</p>
             </article>

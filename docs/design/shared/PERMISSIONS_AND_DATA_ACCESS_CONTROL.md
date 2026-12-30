@@ -2,7 +2,7 @@
 
 # 权限与数据访问控制中心设计（Permissions & Data Access Control）
 
-更新：2026-12-09。本文定义 Nola 跨 5 端（macOS / Web / Windows / iOS / Android）统一的模型数据边界、工具执行权限、已授权规则审计与会话级临时覆盖架构，消除此前分散在设置页、检查器、数据中心和环境变量中的重复与割裂入口。
+更新：2026-12-29。本文定义 Nola 跨 5 端（macOS / Web / Windows / iOS / Android）统一的模型数据边界、工具执行权限、已授权规则审计与会话级临时覆盖架构，消除此前分散在设置页、检查器、数据中心和环境变量中的重复与割裂入口。
 
 ---
 
@@ -10,46 +10,54 @@
 
 1. **Rust Core 单一权威真源**：所有全局安全与数据边界策略统一归口为 `SecurityPolicySnapshot`（`schema_version = 1`，持久化于 SQLite KV `security_policy_v1` 并与 `agent_settings`、`assistant_memory_default`、`permission_rules` 双向同步），严禁客户端在 `UserDefaults` / `localStorage` 各自维护一套互不同步的权限状态。
 2. **唯一全局主入口 + 唯一会话临时覆盖入口**：
-   - 全局配置只放在 **「设置 → 权限与数据（Permissions & Data）」**，内分 3 个清晰页签：**数据边界**、**工具权限**、**已授权规则**。
+   - 全局配置只放在 **「设置 → 权限与数据（Permissions & Data）」**，内分 3 个清晰页签：**模型数据**、**工具权限**、**已保存授权**。
    - 单次会话只做轻量临时覆盖，统一放在桌面/Web 右侧边栏「当前会话」及移动端「会话访问面板」。
    - 模型中心连接卡片仅展示只读数据档位徽章（点击跳转到对应设置），不重复嵌表单。
 3. **严格校验、可审计、可撤销**：所有策略变更在写入前由 Rust Core 严格校验（`PermissionProfile::parse_strict`、`DataTrustTier`、`PiiRedactionMode`、`ToolDomainDecision`）；所有“始终允许”规则支持查看与一键撤销。
-4. **9 语言全覆盖**：所有权限档位、能力域名称、说明和错误反馈必须覆盖全部 9 种语言（`zh-Hans`、`zh-Hant`、`en`、`ja`、`ko`、`de`、`es`、`fr`、`ru`）。
+4. **一份词表**：模式、工具类型、数据范围的名称和说明只写在 `shared/localization/permissions.json`（9 种语言），Web、Android、iPhone、Mac 和终端都读它。`localization_coverage.py` 检查。
 
 ---
 
 ## 2. 三层统一心智模型
 
 ### 第一层：模型数据边界（Model Data Boundary）
-回答：**「什么数据可以发给哪个模型 / 外部代理？」**
+回答：**「什么数据可以发给哪个模型？」** 外部代理自己读取文件，不在此列。
 
-| 数据信任档位 (`DataTrustTier`) | 默认适用对象 | 允许外发的上下文 | 脱敏与拦截行为 |
-| --- | --- | --- | --- |
-| `local_trusted`（本地可信） | 本地模型、局域网私有部署 | 工作区文件、普通与敏感记忆、本地数据源 | 仅凭证脱敏，默认免 PII 脱敏 |
-| `controlled_cloud`（受控云端） | 云端 API、ChatGPT 账户、外部代理 | 工作区文件、普通记忆、标记为 `allow-cloud-context` 的数据源 | 自动凭证 + PII 脱敏；拦截敏感记忆与 `local-only` 数据源 |
-| `strict_isolated`（严格隔离） | 不可信/试用第三方模型 | 仅当前对话纯文本 | 禁止记忆、数据源、附件与工作区文件外发 |
+| 档位（`nola_types::DataTrustTier`，按模型连接保存） | 模型能收到 | 不会收到 |
+| --- | --- | --- |
+| `local_trusted`（全部数据） | 工作区文件、所有记忆、所有资料，包括敏感记忆和仅限本机的资料 | 凭证 |
+| `controlled_cloud`（不含敏感内容） | 工作区文件、普通记忆、允许云端使用的资料 | 凭证、敏感记忆、仅限本机的资料 |
+| `strict_isolated`（仅对话文字） | 双方在对话里写的文字 | 工具及其结果、附件、记忆、资料、工作区信息、自定义说明 |
 
-同页统一收口：
-- **PII 脱敏模式**（`auto` / `always` / `never`）：落库持久化并直接生效，不再仅依赖 `NOLA_REDACT_PII` 环境变量。
-- **记忆自动召回 / 检索默认值**：单一真源同步写入，消除 `assistant_memory_default` 与 `agent_settings.auto_recall_memory` 双 key 漂移。
-- **数据源云端放行清单**：5 端统一展示与切换各数据源的 `local-only` vs `allow-cloud-context`。
+- **没有选择时**：Nola 自己运行的本地模型按 `local_trusted`，其他模型按 `controlled_cloud`。页面显示的就是这个结果（`LocalModelProcessManager::may_receive_private_data`）。局域网地址不算本机模型，需要用户自己选。
+- **在哪里生效**：对话引擎每次发送前重新读取档位，改完后的下一次请求就按新档位发送，运行中的任务也一样。`PrivacyRedactor::request_for_route` 在发出前再检查一次，备用模型按它自己的档位处理。
+- **手机上手动添加的地址也是连接**：它没有单独的记录，由它的模型说明（`profiles::native_endpoints`）。手机只发送地址，Core 按地址和模型找到对应的档位；有多个时取最严格的。
+- **早前内容的摘要**：由工具结果写成的摘要不发给严格档；只由对话文字写成的可以发（`data_tier::SUMMARY_OF_CHAT`）。
+- **严格档无法判断内容的任务直接拒绝**（`data_tier::CHAT_TEXT_ONLY`）：应用自己拼的后台任务（日历摘要等）、设备上的模型任务（内含仓库文件）、带参考图的图片生成。
+- **个人信息隐藏**（`auto` / `always` / `never`）：`auto` 对本机、局域网和 `local_trusted` 的模型不隐藏，其他隐藏。凭证始终隐藏。
+- **资料的 `privacy`**：只有 `local-only` 和 `allow-cloud-context`，没有选择时为后者，由 `source_access::source_privacy` 统一判断。编辑资料时写入其他词不会改动用户的选择。
+- **默认自动引用长期记忆**：对话自己的选择优先，否则用这个默认值（`nola_modules::memory::brings_memories`）。设置页、对话和所有后台运行读的是同一处。
 
 ### 第二层：工具执行权限（Tool Execution Permissions）
 回答：**「模型能对我的电脑做什么？」**
 
-- **默认权限模式**（唯一一处）：`cautious`（谨慎确认）/ `workspace_auto`（工作区自动）/ `allow_all`（完全放行）。移除 macOS 设置中重复的“服务器模式 vs Agent 默认模式”分裂。
-- **6 大能力域策略矩阵**（每域 `allow` / `ask` / `deny`）：
-  1. **文件读写**（`files`）
-  2. **终端与命令执行**（`shell`，含本地开发工具总开关与允许目录）
-  3. **联网搜索与访问**（`network`，直接约束 `EffectivePolicy`，消除 `chat_sse.rs` 硬编码 `network_allowed = true`）
-  4. **MCP 与外部服务**（`mcp`）
-  5. **浏览器与桌面控制**（`browser_desktop`）
-  6. **外部代理执行**（`external_agents`，统一约束 Codex / Claude Code / Antigravity / OpenCode 调用准入）
+- **默认权限模式**（唯一一处，各端顺序相同）：`cautious`（谨慎）→ `workspace_auto`（工作区自主）→ `allow_all`（全部允许）。没有自己选过模式的对话都用它，Mac 也一样。选「全部允许」前要确认。
+- **单独限制某类工具**（`files`、`shell`、`network`、`mcp`、`browser_desktop`、`external_agents`）：
+  | 选择 | 含义 |
+  | --- | --- |
+  | `allow`（跟随默认） | 按权限模式处理。没有选过的都是这一项。 |
+  | `ask`（先询问） | 只读操作除外；上网每次都问。`allow_all` 模式不受影响。外部代理没有这一项。 |
+  | `deny`（禁止） | 任何模式都不能用。 |
+
+  每类可以选什么由 Core 给出（`tool_policy.domain_choices`），客户端不自己列。
+- **允许开发工具**：关闭后不能修改文件、运行命令和使用 Git。
+- **在哪里生效**：由引擎统一执行（`nola_engine::tool_policy`）。每次运行开始时读取，运行中每次调用工具前再读一次。对话、派发的任务、目标、专家室、消息渠道和定时任务都一样，入口不各自拼装。设置读不出来时按全部禁止处理。
+- **无人值守的运行**（目标、专家室、消息渠道、定时任务）一律用 `cautious`，由 `nola_modules::tool_policy::unattended` 给出。定时任务可以额外使用它获准的工具类型，但不能越过「禁止」。
 
 ### 第三层：已授权规则（Saved Rules & Grants）
 回答：**「我之前批准过哪些持久权限？如何撤销？」**
 
-- 列出所有通过「始终允许」落库的规则（`permission_rules`），支持单条撤销与一键清空。
+- 列出所有通过「始终允许」落库的规则（`permission_rules`），支持单条撤销，全部撤销前要确认。
 - 统一管理命令白名单前缀（`bash_prefixes`）。
 
 ### 会话级临时覆盖（Per-Conversation Access Override）

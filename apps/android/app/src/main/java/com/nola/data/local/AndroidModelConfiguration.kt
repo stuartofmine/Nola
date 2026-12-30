@@ -25,11 +25,8 @@ class DuplicateModelRoute : IllegalArgumentException()
 
 /** Public route facts from the account catalog. Core owns the bearer token. */
 class ChatGptPlanRoute internal constructor(
-    private val runtime: AndroidApplicationRuntime,
     val account: String, val model: String, val protocol: String, val capabilities: ModelExecutionCapabilities,
-) {
-    internal fun startStream(payload: ByteArray): Long = runtime.startAccountStream(payload)
-}
+)
 
 internal val CanonicalModelProfile.isChatGptPlan: Boolean
     get() = provider == "ChatGPT" && id.startsWith("chatgpt-plan:") && modelName == id
@@ -84,7 +81,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         if (model.isNullOrEmpty() || profile.id != "$account/$model" || protocol == null ||
             (protocol != "siwc_responses" && protocol != "responses") || capabilities == null ||
             resolved.str("endpoint")?.startsWith("https://") != true) throw UnavailableChatGptModel()
-        return ChatGptPlanRoute(runtime, account, model, protocol,
+        return ChatGptPlanRoute(account, model, protocol,
             NolaJson.Default.decodeFromJsonElement(ModelExecutionCapabilities.serializer(), capabilities))
     }
 

@@ -33,7 +33,7 @@ internal fun NolaGroup(title: String? = null, modifier: Modifier = Modifier, con
             title, Modifier.padding(start = NolaSpacing.xs, bottom = 6.dp).semantics { heading() },
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Column(Modifier.fillMaxWidth().nolaSurface(radius = NolaRadius.panel), content = content)
+        Column(Modifier.fillMaxWidth().nolaSurface(radius = NolaRadius.panel, border = Color.Transparent), content = content)
     }
 }
 

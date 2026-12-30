@@ -577,7 +577,7 @@ fn parse_route_config(store: &Store, conversation: &str, raw_route: Option<&Valu
         return Err("missing non-empty 'route.endpoint' for remote route".into());
     }
     let mut route = crate::core_llm_bridge::native_route(
-        Some(store), obj, if is_local_host { "" } else { endpoint }, &model,
+        store, obj, if is_local_host { "" } else { endpoint }, &model,
         if is_local_host { "local_host" } else { "core_agent_turn" },
     )?;
     route.prompt_cache_key.get_or_insert_with(|| {
@@ -745,11 +745,8 @@ fn run_agent_turn_worker(
         }
     }
     if !frozen_system_blocks.iter().any(|b| b.conversation_source_id().is_some()) {
-        let discloses_to_cloud = !req.is_local_host_model;
         frozen_system_blocks.extend(nola_modules::source_access::conversation_source_blocks(
-            &store,
-            &req.conversation_id,
-            discloses_to_cloud,
+            &store, &req.conversation_id, caller.discloses_externally(&req.route),
         ));
     }
     if !frozen_system_blocks.iter().any(|b| b.id == "available_subagent_experts") {

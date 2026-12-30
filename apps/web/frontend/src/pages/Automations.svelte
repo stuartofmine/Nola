@@ -23,7 +23,7 @@
     import { slideTabs } from '../lib/slideTabs';
     import { pushToast } from '../lib/toast';
     import { workspacePageApi, workspaceUnloadScope, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
-    import ActionDisclosure from '../components/ActionDisclosure.svelte';
+    import ActionMenu from '../components/ActionMenu.svelte';
     import { menuOpener } from '../lib/dismissibleDisclosure';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import SearchField from '../components/SearchField.svelte';
@@ -335,7 +335,7 @@
     });
 </script>
 
-{#snippet schedule(action: Automation, scheduledDisplay: string)}{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {(automationFrequencies as readonly string[]).includes(action.frequency) ? t($locale, `automation.${action.frequency}`) : action.frequency}{#if action.frequency === 'custom_cron' && action.cron}{' '}({action.cron}){:else if automationFrequencyNeedsTime(action.frequency)}{' '}{action.time}{/if} {action.frequency === 'weekly' && action.weekday ? automationWeekday(action.weekday, $locale) : ''} · {action.timezone === 'local' ? t($locale, 'modelDisplay.localTimezone') : action.timezone}{#if scheduledDisplay} · {t($locale, action.frequency === 'once' || action.oneShot ? 'automation.scheduledAt' : 'automation.nextRun')}: <time class="scheduled-at">{scheduledDisplay}</time>{/if}{/snippet}
+{#snippet schedule(action: Automation, scheduledDisplay: string)}{#if action.format !== 'agent'}{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {/if}{action.scheduleText}{#if scheduledDisplay} · {t($locale, action.frequency === 'once' || action.oneShot ? 'automation.scheduledAt' : 'automation.nextRun')}: <time class="scheduled-at">{scheduledDisplay}</time>{/if}{/snippet}
 {#snippet capabilityFieldset(selected: AutomationCapabilityDomain[], onToggle: (cap: AutomationCapabilityDomain) => void, disabled = false)}
     <fieldset class="authorization-fields" {disabled}>
         <legend>{t($locale, 'automation.executionAuthorization')}</legend>
@@ -349,12 +349,12 @@
 {/snippet}
 
 {#snippet filterTabs()}
-    <div class="mac-filter-tabs" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
-        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} class:active={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
+    <div class="tabs fill-phone" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
+        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
     </div>
 {/snippet}
 {#snippet pageActions()}
-    <PageAction icon={conceptIcons.computers} href="/workspace-review?verify=1" data-testid="automations-open-device-tasks" label={t($locale, 'settings.connections.openDeviceTasks')} />
+    <PageAction icon={conceptIcons.computers} href="/connections?section=sharing&target=worker" data-testid="automations-open-device-tasks" label={t($locale, 'verifyRuntime.deviceSetup')} />
     {#if actions.length > 0}<PageAction primary label={t($locale, 'automation.create')} data-testid="automation-create" disabled={busy || creating} onclick={() => openEditor()} />{/if}
 {/snippet}
 <ConfirmationDialog bind:this={confirmation} />
@@ -420,7 +420,7 @@
                     {#if workspaceInvalid || !draft.workspaceRoot.trim()}
                         <p id={workspaceHintId} role={workspaceInvalid ? 'alert' : undefined} class:error={workspaceInvalid} class="execution-hint">{t($locale, 'automation.workspacePathHint')}</p>
                     {/if}
-                    <label>{t($locale, 'automation.permissionProfile')}<select bind:value={draft.permissionProfile} required><option value="" disabled>{t($locale, 'automation.selectPermission')}</option>{#each automationPermissionProfiles as profile}<option value={profile}>{t($locale, `automation.permission.${profile}`)}</option>{/each}</select></label>
+                    <label>{t($locale, 'automation.permissionProfile')}<select bind:value={draft.permissionProfile} required><option value="" disabled>{t($locale, 'automation.selectPermission')}</option>{#each automationPermissionProfiles as profile}<option value={profile}>{t($locale, `securityPolicy.mode.${profile}`)}</option>{/each}</select></label>
                     {@render capabilityFieldset(draft.approvedCapabilities, toggleCapability)}
                     <div class="readonly-field"><span class="field-label">{t($locale, 'automation.modelSelection')}</span><span class="readonly-value">{t($locale, 'automation.currentDefault')}</span></div>
                     <details class="skill-picker" open={skillsFailed || undefined}>
@@ -509,7 +509,7 @@
         {@const latestSessionHref = latestConvId ? `/automation-session?${new URLSearchParams({ conversation: latestConvId, ...(latestRunId ? { run: latestRunId } : {}) })}` : ''}
         <article class="automation-row">
             <div class="heading">
-                <span class="task-icon"><PrototypeIcon name="automation" size={18} /></span>
+                <span class="icon-tile"><PrototypeIcon name="automation" size={18} /></span>
                 <div class="action-identity"><h2>{action.name}</h2><p class="muted">{@render schedule(action, scheduledDisplay)}</p></div>
                 <span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span>
                 <input type="checkbox" role="switch" aria-label={`${t($locale, 'automation.enabled')}: ${action.name}`} checked={statusKind === 'enabled'}
@@ -517,16 +517,16 @@
                     onclick={event => { event.preventDefault(); if (statusKind === 'pending') void openAuthorizeDialog(action, event.currentTarget); else void mutate(action, 'toggle'); }} />
             </div>
             {#if action.url && action.url !== executionSpec?.root}<p class="source">{sourceName(action)}</p>{/if}
-            {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `automation.permission.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt">{action.userPrompt}</p>{/if}
+            {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `securityPolicy.mode.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt">{action.userPrompt}</p>{/if}
             {#if action.approvedCapabilities?.length}<div class="capability-pills" aria-label={t($locale, 'automation.executionAuthorization')}>{#each action.approvedCapabilities as capability (capability)}<span class="nola-pill">{(automationCapabilityDomains as readonly string[]).includes(capability) ? t($locale, `securityPolicy.domain.${capability}`) : capability}</span>{/each}</div>{/if}
             {#if action.format === 'script'}<details open={action.scriptApproved !== true}><summary class="disclosure-toggle">{t($locale, 'automation.scriptPreview')}</summary>{#if script}<pre>{script.script}</pre><p>{t($locale, 'automation.cwd')}: {script.cwd || action.scriptCwd || t($locale, 'automation.unspecified')}</p><p class="muted">{t($locale, 'automation.policyHint')}</p>{:else}<p role="alert" class="error">{t($locale, 'automation.scriptUnavailable')}</p>{/if}</details>{/if}
             <div class="buttons">
                 {#if latestSessionHref}<a href={latestSessionHref} data-testid={`automation-latest-session-${action.id}`}>{t($locale, 'modelTest.openConversation')}</a>{/if}
-                <ActionDisclosure iconOnly label={`${t($locale, 'remote.more_actions')}: ${action.name}`}>
+                <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${action.name}`}>
                     <button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={event => openEditor(action, undefined, menuOpener(event.currentTarget))}>{t($locale, 'automation.edit')}</button>
                     <a class="button" href={automationHistoryLink(action)}>{t($locale, 'automation.history')}</a>
                     <button type="button" class="danger" aria-label={`${t($locale, 'automation.delete')}: ${action.name}`} disabled={busy} onclick={event => { menuOpener(event.currentTarget); void mutate(action, 'delete'); }}>{t($locale, 'automation.delete')}</button>
-                </ActionDisclosure>
+                </ActionMenu>
                 {#if statusKind === 'pending'}
                     <button type="button" class="primary" disabled={busy || creating} onclick={event => openAuthorizeDialog(action, event.currentTarget)}>{t($locale, 'automation.authorize')}</button>
                 {:else}
@@ -582,10 +582,6 @@
     .buttons > a { display: inline-flex; align-items: center; min-height: var(--control-hit-size); padding: 8px; text-decoration: underline; text-underline-offset: 3px; }
     .filters { padding-block: 4px 12px; } .mac-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .mac-search { flex: 1 1 260px; max-width: 360px; } .mac-search.wide { max-width: none; }
-    .mac-filter-tabs { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); }
-    .mac-filter-tabs button { min-height: var(--control-hit-size); padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: none; }
-    .mac-filter-tabs button:not(.active):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-    .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .skill-option { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; } .skill-option input { width: auto; flex: none; margin: 0; } .skill-option span { min-width: 0; }
     .heading, .buttons, .filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .heading { flex-wrap: nowrap; }
     aside { color: var(--muted); line-height: 1.5; } fieldset { border: 0; padding: 0; display: grid; gap: 14px; min-width: 0; }
@@ -594,16 +590,13 @@
     textarea { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: inherit; resize: vertical; }
     a { color: var(--accent); } .source { overflow-wrap: anywhere; font-size: var(--text-detail); }
     .grid { display: flex; gap: 12px; flex-wrap: wrap; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-caption); padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; max-height: 360px; overflow: auto; } summary { cursor: pointer; font-size: var(--text-detail); }
-    .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 18px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
-    .task-icon { display: grid; place-items: center; width: 32px; height: 32px; background: var(--surface-subtle); color: var(--muted); border-radius: 10px; }
+    .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 16px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: var(--button-radius); color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-button); }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     @media (max-width: 760px) {
-        .mac-filter-tabs { width: 100%; box-sizing: border-box; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-        .mac-filter-tabs button { flex: 1 0 auto; }
         .mac-search { max-width: none; }
     }
     /* The status moves under the title, so the schedule keeps the full line. */
-    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex-basis: 100%; margin-inline-start: 44px; } }
+    @media (max-width: 520px) { .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex: 0 0 calc(100% - 46px); margin-inline-start: 46px; } }
 </style>

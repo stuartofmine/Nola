@@ -4,16 +4,16 @@
     import { isAbortError } from '../lib/api';
     import { onCoreChange } from '../lib/changes';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { parseUnifiedDiffByFile } from '../lib/diffParser';
     import { locale, t } from '../lib/i18n';
+    import { isImeComposingKeyEvent } from '../lib/ime';
     import {
         controlDispatch, fetchDispatchDiff, fetchDispatchRuns, isOpenDispatch,
         type DispatchAction, type DispatchActionId, type DispatchDiff, type DispatchItem, type DispatchRun,
     } from '../lib/dispatch';
+    import ChangedFiles from './ChangedFiles.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import { replyMotion } from '../lib/replyMotion';
     import PrototypeIcon from './PrototypeIcon.svelte';
-    import WorkspaceDiffTable from './WorkspaceDiffTable.svelte';
 
     let { conversationId, active = true, open, count = $bindable(0), pending = $bindable(false), onmerged }: {
         conversationId: string;
@@ -34,6 +34,7 @@
     let diffs = $state.raw<Record<string, DispatchDiff | 'loading' | 'failed'>>({});
     let continuing = $state('');
     let instruction = $state('');
+    let continueCompositionEndMs = 0;
     let confirmation: ConfirmationHandle;
     let owner = '';
     let request: AbortController | undefined;
@@ -172,7 +173,7 @@
                                     <span>{view.agent}</span>
                                     {#if view.progress}<span class="progress">{view.progress}</span>{/if}
                                     {#if view.files}
-                                        <span>{view.files}{#if item.insertions || item.deletions}<span class="add">+{item.insertions}</span><span class="del">−{item.deletions}</span>{/if}</span>
+                                        <span>{view.files}<span class="line-counts">{#if item.insertions}<span class="added">+{item.insertions}</span>{/if}{#if item.deletions}<span class="removed">−{item.deletions}</span>{/if}</span></span>
                                     {/if}
                                 </p>
                                 {#if view.notice}
@@ -193,9 +194,11 @@
                                 {#if continuing === item.id}
                                     <form onsubmit={event => { event.preventDefault(); const send = offers(item, 'continue'); if (send && instruction.trim()) void act(send, item.id, instruction.trim()); }}>
                                         <textarea rows="2" bind:value={instruction} use:focus aria-label={t($locale, 'chatInspector.orchestrationContinueHint')} placeholder={t($locale, 'chatInspector.orchestrationContinueHint')}
+                                            oncompositionend={() => { continueCompositionEndMs = Date.now(); }}
                                             onkeydown={event => {
+                                                if (isImeComposingKeyEvent(event, continueCompositionEndMs)) return;
                                                 if (event.key === 'Escape') continuing = '';
-                                                else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) event.currentTarget.form?.requestSubmit();
+                                                else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit();
                                             }}></textarea>
                                         <button type="submit" class="send" disabled={!!busy || !instruction.trim()} aria-label={t($locale, 'chatPage.send')} title={t($locale, 'chatPage.send')}><PrototypeIcon name="arrow" size={16} /></button>
                                     </form>
@@ -205,21 +208,14 @@
                                 {:else if diff === 'failed'}
                                     <p role="alert" class="problem">{t($locale, 'chatInspector.diffUnavailable')}</p>
                                 {:else if diff}
-                                    {@const files = parseUnifiedDiffByFile(diff.patch)}
                                     <div class="files">
-                                        {#each files as file (file.path)}
-                                            <details open={files.length <= 3}>
-                                                <summary><bdi dir="ltr">{file.path}</bdi><span class="add">+{file.additions}</span><span class="del">−{file.deletions}</span></summary>
-                                                {#if file.hunks.length}
-                                                    <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
-                                                    <div class="diff-scroll-body" tabindex="0" role="region" aria-label={file.path}><WorkspaceDiffTable hunks={file.hunks} wrap={false} /></div>
-                                                {:else}
-                                                    <p class="facts">{t($locale, file.isBinary ? 'chatInspector.reviewBinaryFile' : 'chatInspector.reviewNoDiffContent')}</p>
-                                                {/if}
-                                            </details>
+                                        {#if diff.files.length}
+                                            <div class="file-box"><ChangedFiles groups={[{ id: item.id, label: '', files: diff.files }]} /></div>
+                                        {:else if diff.status}
+                                            <pre>{diff.status}</pre>
                                         {:else}
-                                            {#if diff.status}<pre>{diff.status}</pre>{:else}<p class="facts">{t($locale, 'chatInspector.noChanges')}</p>{/if}
-                                        {/each}
+                                            <p class="facts">{t($locale, 'chatInspector.noChanges')}</p>
+                                        {/if}
                                         {#if diff.checks}<pre>{diff.checks}</pre>{/if}
                                     </div>
                                 {/if}
@@ -261,9 +257,7 @@
     p { margin: 0; font-size: var(--text-caption); line-height: 1.5; overflow-wrap: anywhere; }
     .facts { display: flex; flex-wrap: wrap; color: var(--muted); font-variant-numeric: tabular-nums; }
     .facts > span + span::before { content: '·'; margin-inline: 6px; }
-    .facts .add, .facts .del { margin-inline-start: 6px; }
-    .add { color: var(--success); }
-    .del { color: var(--danger); }
+    .facts .line-counts:not(:empty) { margin-inline-start: 6px; }
     .note { color: var(--tone); }
     .note time { margin-inline-start: 6px; font-variant-numeric: tabular-nums; }
     .summary, .note { white-space: pre-line; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; }
@@ -281,11 +275,7 @@
         border-radius: 50%; background: var(--primary-bg); color: var(--on-primary-btn);
     }
     .files { display: grid; gap: 6px; min-width: 0; margin-top: 4px; }
-    details { min-width: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--canvas); }
-    summary { display: flex; gap: 8px; padding: 7px 12px; font: var(--text-caption)/1.5 var(--font-code, monospace); cursor: pointer; }
-    summary bdi { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    details > .facts { padding: 8px 12px; }
-    .diff-scroll-body { max-height: 360px; overflow: auto; border-top: 1px solid var(--hairline); }
+    .file-box { min-width: 0; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radius-control); }
     pre { max-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--surface-subtle); font: var(--text-caption)/1.6 var(--font-code, monospace); }
 
     @media (pointer: coarse), (max-width: 760px) {
@@ -294,7 +284,6 @@
         .choices { gap: 6px 4px; }
         .choices button, header button { min-height: 44px; padding-inline: 13px; }
         .send { width: 36px; min-height: 36px; }
-        summary { min-height: 44px; align-items: center; }
         ul { padding-inline: 14px; }
     }
     @media (prefers-reduced-motion: reduce) { .dot.live { animation: none; } }

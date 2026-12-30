@@ -171,7 +171,7 @@ nonisolated extension AppleConfigurationCommitResult {
     }
 }
 
-nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, CoreAccountStreamSource, @unchecked Sendable {
+nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, CoreModelStreamSource, @unchecked Sendable {
     static let expectedABI: UInt32 = 1
     static let expectedServiceProtocol: UInt32 = 1
     static var isAvailable: Bool {
@@ -236,7 +236,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         #endif
     }
 
-    func startAccountStream(_ request: Data) throws -> OpaquePointer {
+    func startModelStream(_ request: Data) throws -> OpaquePointer {
         #if canImport(NolaCore)
         var error: UnsafeMutablePointer<CChar>?
         defer { if let error { nola_core_free_c_string(error) } }
@@ -246,12 +246,13 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             }
         }
         guard let stream else {
-            if let error { throw IOSChatGPTPlanError(coreCode: String(cString: error)) }
-            throw IOSChatGPTPlanError.unavailable
+            guard let error else { throw NolaError.llm(.notConfigured) }
+            let reason = String(cString: error)
+            throw reason.hasPrefix("chatgpt_plan ") ? IOSChatGPTPlanError(coreCode: reason) : NolaError.llm(.invalidInput(reason: reason))
         }
         return stream
         #else
-        throw IOSChatGPTPlanError.unavailable
+        throw NolaError.llm(.notConfigured)
         #endif
     }
 
@@ -1379,11 +1380,18 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot {
-        try executeQuery(AppleDynamicRPCCommand(type: "conversation_runtime_snapshot", ["conversation_id": conversationID]))
+        try executeQuery(AppleDynamicRPCCommand(type: "conversation_runtime_snapshot", [
+            "conversation_id": conversationID,
+            "locale": Locale.preferredLanguages.first ?? "en",
+        ]))
     }
 
     func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) throws -> AppleConversationRuntimeSnapshot {
-        try executeMutation(AppleDynamicRPCCommand(type: "conversation_control_patch", ["conversation_id": conversationID, "patch": patch]))
+        try executeMutation(AppleDynamicRPCCommand(type: "conversation_control_patch", [
+            "conversation_id": conversationID,
+            "patch": patch,
+            "locale": Locale.preferredLanguages.first ?? "en",
+        ]))
     }
 
     func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult {

@@ -129,6 +129,7 @@ nonisolated enum IOSChatGPTPlanError: LocalizedError, Equatable {
 }
 
 nonisolated struct IOSResolvedCloudRunProfile {
+    let application: IOSApplicationRuntime
     let model: ModelInfo
     let profileID: String
     let revision: Int64
@@ -345,7 +346,7 @@ public final class ModelSelectionManager {
         let summary = runtime?["model_capabilities"]?.objectFields?["reasoning_summary_supported"] ?? .null
         let summarySupported = try AppleJSONCodec.decoder.decode(Bool?.self, from: AppleJSONCodec.encoder.encode(summary))
         return IOSResolvedCloudRunProfile(
-            model: current.withCloudCredential(binding, apiKey: key),
+            application: store, model: current.withCloudCredential(binding, apiKey: key),
             profileID: profile.id, revision: profile.revision, parametersJSON: profile.parametersJSON,
             reasoningSummarySupported: summarySupported, reasoningSelection: selection == .null ? nil : selection,
             reasoningTier: runtime?["reasoning_tier"]?.stringScalar ?? "balanced", chatGPTPlan: plan

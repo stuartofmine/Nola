@@ -163,21 +163,16 @@
     });
 </script>
 
-<section class="card preferences-card subagent-routing-settings-card" data-testid="subagent-routing-card">
-    <div class="routing-head">
+<section class="card preferences-card" data-testid="subagent-routing-card" aria-busy={routingLoading || routingSaving}>
+    <div class="card-head">
         <h2>{t($locale, 'models.subagentRoutingTitle')}</h2>
-        <div class="routing-meta">
-            {#if configuredRoutingCount > 0}
-                <span class="routing-pill">{t($locale, 'models.routingConfiguredCount', { count: configuredRoutingCount })}</span>
-            {/if}
-            {#if routingSaving}
-                <span class="muted" role="status">{t($locale, 'models.saving')}</span>
-            {:else if routingSaved}
-                <span class="routing-saved" role="status">{t($locale, 'models.routingSaved')}</span>
-            {/if}
+        <div class="routing-meta" role="status">
+            {#if routingSaving}{t($locale, 'models.saving')}
+            {:else if routingSaved}<span class="routing-saved">{t($locale, 'models.routingSaved')}</span>
+            {:else if configuredRoutingCount > 0}{t($locale, 'models.routingConfiguredCount', { count: configuredRoutingCount })}{/if}
         </div>
     </div>
-    <p class="routing-guide">{t($locale, 'models.subagentRoutingSubtitle')}</p>
+    <p class="muted">{t($locale, 'models.subagentRoutingSubtitle')}</p>
     {#if routingError}
         <p role="alert" class="error">{routingError}</p>
         {#if !routingReady}
@@ -185,58 +180,26 @@
         {/if}
     {/if}
     {#if routingReady}
-        <div class="routing-grid">
-            {#each routingSlots as slot (slot.field)}
-                <label class="routing-field">
-                    <span>{t($locale, slot.labelKey)}</span>
-                    <select value={routingConfig[slot.field]} data-route={slot.field} disabled={!routingReady || routingSaving} onchange={e => void updateSlot(slot.field, e.currentTarget.value)}>
-                        <option value="">{t($locale, 'models.routingInheritAuto')}</option>
-                        {#each routingOptionsWithFallback(routingConfig[slot.field]) as opt (opt.value)}
-                            <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
-                        {/each}
-                    </select>
-                    {#if missingSlots.includes(slot.field)}
-                        <span class="routing-hint model-missing" role="status">{t($locale, 'botEditor.modelUnavailable')}</span>
-                    {:else}
-                        <span class="routing-hint">{t($locale, slot.hintKey)}</span>
-                    {/if}
-                </label>
-            {/each}
-        </div>
+        {#each routingSlots as slot (slot.field)}
+            <label>{t($locale, slot.labelKey)}
+                <select value={routingConfig[slot.field]} data-route={slot.field} aria-describedby={`route-hint-${slot.field}`} disabled={routingSaving} onchange={e => void updateSlot(slot.field, e.currentTarget.value)}>
+                    <option value="">{t($locale, 'models.routingInheritAuto')}</option>
+                    {#each routingOptionsWithFallback(routingConfig[slot.field]) as opt (opt.value)}
+                        <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
+                    {/each}
+                </select>
+            </label>
+            {#if missingSlots.includes(slot.field)}<p id={`route-hint-${slot.field}`} class="model-missing" role="status">{t($locale, 'botEditor.modelUnavailable')}</p>
+            {:else}<p id={`route-hint-${slot.field}`}>{t($locale, slot.hintKey)}</p>{/if}
+        {/each}
     {:else if !routingError}
         <progress class="routing-loader" aria-label={t($locale, 'models.subagentRoutingTitle')}></progress>
     {/if}
 </section>
 
 <style>
-    .subagent-routing-settings-card { container: routing / inline-size; gap: 10px; padding: 16px; }
-    .routing-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-    .routing-head h2 { margin: 0; }
-    .routing-meta { display: flex; align-items: center; gap: 8px; font-size: var(--text-caption); }
-    .routing-pill { padding: 2px 8px; border-radius: 999px; background: var(--choice-bg); color: var(--muted); font-variant-numeric: tabular-nums; }
-    .routing-saved { color: var(--success, #16a34a); font-weight: 550; }
-    .routing-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
-    .routing-field { display: grid; gap: 5px; min-width: 0; grid-template-columns: minmax(0, 1fr); padding-block: 10px; }
-    .routing-field + .routing-field { border-top: 1px solid var(--row-divider); }
-    .routing-field:first-child { padding-top: 0; }
-    .routing-field:last-child { padding-bottom: 0; }
-    .routing-field > span:first-child { font-weight: 550; }
-    .routing-field select { min-width: 0; min-height: 44px; max-width: 100%; border-radius: var(--field-radius); text-overflow: ellipsis; }
-    .routing-guide, .routing-hint { font-size: var(--text-panel); line-height: 1.45; color: var(--content); }
-    .routing-hint.model-missing { color: var(--warning); }
-    .routing-guide { margin: 0; }
-    @container routing (min-width: 495px) {
-        .routing-field {
-            grid-template-columns: minmax(0, 1fr) minmax(0, 52%);
-            gap: 1px 12px; align-items: center; padding-block: 8px;
-        }
-        .routing-field select {
-            justify-self: end; width: auto; background-color: transparent; box-shadow: none;
-            border-color: transparent; text-align: end; text-align-last: end;
-        }
-        .routing-field select:not(:disabled):hover { background-color: var(--row-hover); }
-        .routing-field select:focus-visible { background-color: var(--input-bg); border-color: var(--input-focus-border); }
-        .routing-hint { grid-column: 1 / -1; }
-    }
+    .routing-meta { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
+    .routing-saved { color: var(--success); font-weight: 550; }
+    .preferences-card > p.model-missing { color: var(--warning); }
     .routing-loader { width: 100%; height: 6px; accent-color: currentColor; }
 </style>

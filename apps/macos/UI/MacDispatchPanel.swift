@@ -54,20 +54,19 @@ nonisolated enum MacDispatchScope: Equatable, Sendable {
 /// The changes of one item, by file.
 nonisolated struct MacDispatchDiff: Identifiable, Equatable, Sendable {
     struct File: Identifiable, Equatable, Sendable {
-        let id: Int
-        let path: String
+        let file: AppleChangedFile
         let hunks: [MacParsedDiffHunk]
+        var id: String { file.id }
     }
 
     let itemID, title, fallback: String
+    let verifyOutput: String?
     let files: [File]
     var id: String { itemID }
 
-    init(itemID: String, title: String, patch: String, fallback: String) {
-        (self.itemID, self.title, self.fallback) = (itemID, title, fallback)
-        files = AppleDispatchChanges(patch).files.map {
-            File(id: $0.id, path: $0.path, hunks: MacUnifiedDiffParser.parse($0.lines.joined(separator: "\n")))
-        }
+    init(itemID: String, title: String, changes: [AppleChangedFile], fallback: String, verifyOutput: String? = nil) {
+        (self.itemID, self.title, self.fallback, self.verifyOutput) = (itemID, title, fallback, verifyOutput)
+        files = changes.map { File(file: $0, hunks: MacUnifiedDiffParser.parse($0.patch)) }
     }
 }
 
@@ -97,26 +96,32 @@ final class MacDispatchModel {
         if scope != next { (scope, runs, diff, failure) = (next, [], nil, nil) }
         revision += 1
         let expected = revision
-        struct Page: Decodable, Sendable { let runs: [MacDispatchRun] }
-        let page = try? await Task.detached {
-            try JSONDecoder().decode(Page.self, from: client.executeRawCommand(Self.command("orchestration_list", next.arguments)))
-        }.value
-        // Keep what is shown when a read fails. The next change reads again.
-        guard expected == revision, !Task.isCancelled, let page else { return }
-        if runs != page.runs { runs = page.runs }
-        if let open = diff?.itemID, !runs.contains(where: { $0.work_items.contains { $0.id == open && $0.offers("diff") != nil } }) { diff = nil }
+        nonisolated struct Page: Decodable, Sendable { let runs: [MacDispatchRun] }
+        do {
+            let page = try await Task.detached {
+                try JSONDecoder().decode(Page.self, from: client.executeRawCommand(Self.command("orchestration_list", next.arguments)))
+            }.value
+            guard expected == revision, !Task.isCancelled else { return }
+            if runs != page.runs { runs = page.runs }
+            if failure?.id == "__load__" { failure = nil }
+            if let open = diff?.itemID, !runs.contains(where: { $0.work_items.contains { $0.id == open && $0.offers("diff") != nil } }) { diff = nil }
+        } catch {
+            // Keep what is shown when a background refresh fails; surface errors when nothing is loaded yet.
+            guard expected == revision, !Task.isCancelled else { return }
+            if runs.isEmpty { failure = ("__load__", error.localizedDescription) }
+        }
     }
 
     func showDiff(_ item: MacDispatchItem, client: any MacActivityApplicationClient) async {
         if diff?.itemID == item.id { diff = nil; return }
-        struct Report: Decodable, Sendable { let diff_patch, git_status: String }
+        nonisolated struct Report: Decodable, Sendable { let files: [AppleChangedFile]; let git_status: String; let verify_output: String? }
         failure = nil
         busyID = item.id
         defer { busyID = nil }
         do {
             diff = try await Task.detached {
                 let report = try JSONDecoder().decode(Report.self, from: client.executeRawCommand(Self.command("orchestration_diff", ["work_id": item.id])))
-                return MacDispatchDiff(itemID: item.id, title: item.title, patch: report.diff_patch, fallback: report.git_status)
+                return MacDispatchDiff(itemID: item.id, title: item.title, changes: report.files, fallback: report.git_status, verifyOutput: report.verify_output)
             }.value
         } catch { failure = (item.id, error.localizedDescription) }
     }
@@ -182,6 +187,9 @@ struct MacDispatchPanel: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if model.runs.isEmpty, let failure = model.failure, failure.id == "__load__" {
+                Text(failure.text).font(.system(size: 12)).foregroundStyle(MacDesignColor.danger)
+            }
             ForEach(model.runs) { run in
                 VStack(alignment: .leading, spacing: 0) {
                     runHeader(run.run)
@@ -228,7 +236,7 @@ struct MacDispatchPanel: View {
                 .font(.system(size: 11, weight: .medium))
                 ForEach(run.view.actions) { action in
                     Button { choose(action, run.id) } label: { Image(systemName: "stop.circle").font(.system(size: 13)) }
-                        .macToolbarIcon().help(action.label).accessibilityLabel(action.label).disabled(model.busyID != nil)
+                        .macToolbarIcon().help(action.label).accessibilityLabel(action.label).disabled(isBlocked || model.busyID != nil)
                 }
             }
             .frame(minHeight: 28)
@@ -270,9 +278,9 @@ struct MacDispatchPanel: View {
     private func facts(_ item: MacDispatchItem) -> some View {
         HStack(spacing: 5) {
             Text([item.view.agent, item.view.progress, item.view.files].compactMap { $0 }.joined(separator: " · ")).lineLimit(1).truncationMode(.middle)
-            if item.view.files != nil, item.insertions + item.deletions > 0 {
-                Text(verbatim: "+\(item.insertions)").foregroundStyle(MacDesignColor.success)
-                Text(verbatim: "−\(item.deletions)").foregroundStyle(MacDesignColor.danger)
+            if item.view.files != nil {
+                if item.insertions > 0 { Text(verbatim: "+\(item.insertions)").foregroundStyle(MacDesignColor.success) }
+                if item.deletions > 0 { Text(verbatim: "−\(item.deletions)").foregroundStyle(MacDesignColor.danger) }
             }
         }
         .font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
@@ -312,8 +320,12 @@ struct MacDispatchPanel: View {
                 .textFieldStyle(.plain).font(.system(size: 12)).lineLimit(1...5)
                 .onSubmit { if !text.isEmpty { perform("continue", item.id, prompt: text) } }
                 .onExitCommand { continuingID = nil }
-            Button { perform("continue", item.id, prompt: text) } label: { Image(systemName: "arrow.up.circle.fill").font(.system(size: 16)) }
-                .buttonStyle(.plain).disabled(text.isEmpty || model.busyID != nil).accessibilityLabel(String(localized: "Send"))
+            Button { perform("continue", item.id, prompt: text) } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle((text.isEmpty || isBlocked || model.busyID != nil) ? AnyShapeStyle(.tertiary) : AnyShapeStyle(MacDesignColor.primaryAction))
+            }
+                .buttonStyle(.plain).disabled(text.isEmpty || isBlocked || model.busyID != nil).accessibilityLabel(String(localized: "Send"))
         }
         .padding(.horizontal, 9).padding(.vertical, 6)
         .background(MacDesignColor.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -327,6 +339,7 @@ struct MacDispatchPanel: View {
 
 /// Above the composer: other agents still work, or a result waits for a decision.
 struct MacDispatchHint: View {
+    @Environment(\.colorScheme) private var colorScheme
     let model: MacDispatchModel
     let open: () -> Void
 
@@ -341,7 +354,9 @@ struct MacDispatchHint: View {
                     Circle().fill(dispatchTone(run.tone)).frame(width: 6, height: 6)
                     Text(verbatim: dispatchText("title") + " " + (run.count ?? run.status)).lineLimit(1).monospacedDigit()
                 }
-                .font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).frame(height: 26)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
+                .padding(.horizontal, 10).frame(height: 26)
                 .background(MacDesignColor.panel, in: Capsule(style: .continuous))
                 .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim))
                 .contentShape(Capsule(style: .continuous))
@@ -376,16 +391,33 @@ struct MacDispatchDiffDetail: View {
                 GeometryReader { viewport in
                     ScrollView([.horizontal, .vertical]) {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(diff.files) { file in
-                                Text(verbatim: file.path).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).textSelection(.enabled)
-                                    .padding(.horizontal, 12).padding(.top, file.id == 0 ? 10 : 18).padding(.bottom, 6)
-                                ForEach(file.hunks) { hunk in
+                            ForEach(diff.files) { entry in
+                                HStack(spacing: 8) {
+                                    Text(verbatim: entry.file.path).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).textSelection(.enabled)
+                                    if entry.file.added > 0 { Text(verbatim: "+\(entry.file.added)").foregroundStyle(MacDesignColor.success) }
+                                    if entry.file.removed > 0 { Text(verbatim: "−\(entry.file.removed)").foregroundStyle(MacDesignColor.danger) }
+                                }
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                .padding(.horizontal, 12).padding(.top, entry.id == diff.files.first?.id ? 10 : 18).padding(.bottom, 6)
+                                .help(entry.file.state)
+                                if entry.hunks.isEmpty {
+                                    Text(verbatim: entry.file.remark).font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.horizontal, 12)
+                                }
+                                ForEach(entry.hunks) { hunk in
                                     MacDiffHunkHeaderBar(hunk: hunk, isCopied: false) {
                                         NSPasteboard.general.clearContents()
                                         NSPasteboard.general.setString(hunk.rawText, forType: .string)
                                     }
                                     ForEach(hunk.lines) { MacDiffLineRow(line: $0, wrapLines: false) }
                                 }
+                            }
+                            if let check = diff.verifyOutput?.trimmingCharacters(in: .whitespacesAndNewlines), !check.isEmpty {
+                                Divider().padding(.top, 12)
+                                Text(verbatim: check)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .padding(12)
                             }
                         }
                         .padding(.bottom, 20).frame(minWidth: viewport.size.width, alignment: .topLeading)

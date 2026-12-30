@@ -362,8 +362,8 @@ async function run() {
         await geminiCard.locator('article.model').getByText('Gemini E2E', { exact: false }).first().waitFor({ state: 'visible' });
 
         // Open Configure… on Gemini model, edit display name, verify Save button is enabled & saves cleanly.
-        const geminiConfigBtn = geminiCard.locator('article.model .compact-menu button').filter({ hasText: /配置|Configure/i }).first();
-        await geminiCard.locator('article.model .icon-menu > summary').first().click();
+        const geminiConfigBtn = geminiCard.locator('article.model .menu-panel button').filter({ hasText: /配置|Configure/i }).first();
+        await geminiCard.locator('article.model .action-menu > summary').first().click();
         await geminiConfigBtn.click();
         const geminiConfigDialog = page.locator('dialog[open]').last();
         await geminiConfigDialog.waitFor({ state: 'visible' });
@@ -736,8 +736,8 @@ async function run() {
         await memArticle.waitFor({ state: 'visible' });
 
         // Revise memory fact & verify updated text persists across reload.
-        await memArticle.locator('.action-disclosure > summary').click();
-        await memArticle.locator('.disclosed-actions button:not(.danger)').filter({ hasText: /修订|修改|编辑|Revise|Edit/i }).first().click();
+        await memArticle.locator('.action-menu > summary').click();
+        await memArticle.locator('.menu-panel button:not(.danger)').filter({ hasText: /修订|修改|编辑|Revise|Edit/i }).first().click();
         const memReviseDialog = page.locator('dialog[open]').last();
         await memReviseDialog.waitFor({ state: 'visible' });
         const memoryProof = `LANTERN-${randomUUID()}`;

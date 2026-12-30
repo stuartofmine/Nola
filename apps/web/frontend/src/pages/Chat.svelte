@@ -31,7 +31,7 @@
 </script>
 
 <script lang="ts">
-    import { onCoreChange } from '../lib/changes';
+    import { liveChats, onCoreChange } from '../lib/changes';
     import { onMount, tick, untrack } from 'svelte';
     import { fade, fly, slide } from 'svelte/transition';
     import { SvelteMap } from 'svelte/reactivity';
@@ -65,11 +65,12 @@
     import { identitySolid } from '../lib/identityColors';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { emptyContentTabs, managementContentPath, openPageContentTab, selectContentTab, closeContentTab, updatePageContentLocation, conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
+    import { PERMISSION_PROFILE_MODES } from '../lib/securityPolicy';
     import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
         cancelV2Turn, compactV2Conversation, createV2Conversation, emptyV2TokenUsage,
-        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, expertDisplay, formatPermissionSummary,
+        mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, expertDisplay,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
         enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
@@ -96,7 +97,7 @@
     import { desktopPluginPath, extractPluginPageId, localizedPluginPageTitle, openChatWithPromptEvent, type DesktopPluginPage, type OpenChatWithPromptDetail } from '../lib/desktopPluginPages';
     import PanelResizeHandle from '../components/PanelResizeHandle.svelte';
     import WorkspacePrimaryQuickNav from '../components/WorkspacePrimaryQuickNav.svelte';
-    import ActionDisclosure from '../components/ActionDisclosure.svelte';
+    import ActionMenu from '../components/ActionMenu.svelte';
     import ConversationContentTabsView from '../components/ConversationContentTabs.svelte';
     import WorkspacePageTab from '../components/WorkspacePageTab.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
@@ -116,7 +117,7 @@
     const NEW_DRAFT_KEY = '__new__';
     const ownDialog = workspaceDialog();
 
-    let moreActions = $state<ActionDisclosure>();
+    let moreActions = $state<ActionMenu>();
     let contentTitle = $state<ConversationContentTabsView>();
     let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
     const notices = sidebarNotices();
@@ -1067,14 +1068,12 @@
     let accessButton = $state<HTMLButtonElement>();
     let accessPanel = $state<HTMLDivElement>();
     function permissionName(profile: V2PermissionProfile) {
-        return profile === 'allow_all' ? t($locale, 'chatSession.allowAll')
-        : profile === 'cautious' ? t($locale, 'chatSession.cautious')
-        : t($locale, 'chatSession.workspaceAuto');
+        return t($locale, `securityPolicy.mode.${profile}`);
     }
     const accessLabel = $derived(
         permissionSaving ? t($locale, 'models.saving')
         : permissionProfile ? permissionName(permissionProfile)
-        : t($locale, 'chatSession.permission')
+        : t($locale, 'securityPolicy.mode.label')
     );
     let canonicalError = $state<CanonicalError | null>(null);
     let recoveringError = $state(false);
@@ -1270,11 +1269,10 @@
 
     const pendingPermission = $derived(prompts[0]?.permission ?? null);
     const pendingQuestion = $derived(prompts[0]?.question ?? null);
-    const permissionSummary = $derived(pendingPermission ? formatPermissionSummary(pendingPermission) : null);
     let interactionCard = $state<HTMLDivElement>();
     let interactionVisible = $state(false);
     const interactionLabel = $derived(pendingQuestion ? t($locale, 'chatPage.stateWaitingInput')
-        : pendingPermission ? t($locale, 'chatPermission.title') : '');
+        : pendingPermission ? t($locale, 'chatPermission.waiting') : '');
     const jumpLabel = $derived(!interactionVisible && interactionLabel ? interactionLabel : t($locale, 'chatPage.latest'));
     const showJump = $derived(!isPinnedToBottom && transcriptHasMoreBelow && messages.length > 0 && transcriptRevealed && !interactionVisible);
     let composerGapWidth = $state(0);
@@ -2117,6 +2115,9 @@
         if (!sidebarOpen) frozenSidebarPreview = '';
         else if (!streaming) frozenSidebarPreview = formatSidebarPreview(findLastNonEmptyMessageContent(messages));
     });
+    /** Another chat needs the person while the list is out of sight. */
+    const waitingElsewhere = $derived(Object.entries($liveChats).find(([id, chat]) => chat.waiting && id !== active?.conversationId)?.[1].text ?? '');
+    const withWaiting = (label: string) => waitingElsewhere ? `${label} · ${waitingElsewhere}` : label;
     const activeSidebarPreview = $derived(sidebarOpen ? frozenSidebarPreview : '');
 
     function interruptedReply(msg: V2Message): V2Message {
@@ -3528,6 +3529,7 @@
             const glides = isPinnedToBottom && preSendMessageCount > 0 && transcriptRevealed;
             isPinnedToBottom = true;
             pendingForceScroll = !glides;
+            replyHolds.expectReply();
             if (!preserveDraft) {
                 draft = '';
                 if (draftKeyBeforeSend === NEW_DRAFT_KEY) {
@@ -4249,7 +4251,6 @@
     const conversationHeld = () => streaming || sending || loading || hydratingControls || modelSaving
         || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
 
-    onCoreChange(['conversations', 'agents'], () => conversationManager?.refresh());
     onCoreChange(['models', 'settings'], () => Promise.all([refreshModelChoices(), refreshHostIdentity()]));
     onCoreChange(['agents'], () => { if (expertsLoaded) return ensureExpertsLoaded(true); });
     onCoreChange(['capabilities'], () => { if (toolsetsLoaded) return ensureToolsetsLoaded(true); });
@@ -4546,7 +4547,7 @@
         <div class="composer-permission-anchor">
             <button type="button" class="composer-context-pill permission-control" bind:this={accessButton}
                 class:active={accessOpen} class:unrestricted={selectedExecutionBackend === 'nola' && permissionProfile === 'allow_all'}
-                aria-expanded={accessOpen} aria-label={[t($locale, 'chatSession.permission'), accessSummary].join(' · ')}
+                aria-expanded={accessOpen} aria-label={[t($locale, 'securityPolicy.mode.label'), accessSummary].join(' · ')}
                 title={accessSummary} disabled={loading} onclick={toggleAccess}>
                 <svg class="permission-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M12 3 4 6v6c0 4.5 4 7.5 8 9 4-1.5 8-4.5 8-9V6Z" />
@@ -4568,15 +4569,13 @@
             {#if accessOpen}
                 <div class="toolset-popover" bind:this={accessPanel} transition:fly={{ y: 6, duration: 150 }}>
                     <label class="access-mode">
-                        {t($locale, 'chatSession.permission')}
-                        <select class="toolbar-select" aria-label={t($locale, 'chatSession.permission')}
+                        {t($locale, 'securityPolicy.mode.label')}
+                        <select class="toolbar-select" aria-label={t($locale, 'securityPolicy.mode.label')}
                             value={permissionChange?.profile ?? permissionProfile ?? ''}
                             disabled={permissionSaving || permissionReadFailed || loading || hydratingControls || slashExecuting || (sending && !streaming) || (!active && conversationWriting)}
                             onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}>
-                            {#if !permissionProfile}<option value="" disabled>{t($locale, 'chatSession.permission')}</option>{/if}
-                            <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
-                            <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
-                            <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
+                            {#if !permissionProfile}<option value="" disabled>{t($locale, 'securityPolicy.mode.label')}</option>{/if}
+                            {#each PERMISSION_PROFILE_MODES as mode}<option value={mode}>{permissionName(mode)}</option>{/each}
                         </select>
                     </label>
                     {#if selectedExecutionBackend === 'nola'}
@@ -4681,7 +4680,7 @@
                     oncommands={() => palette?.toggle()}
                     onhandoff={canPickHandoff ? () => { pickingHandoff = true; } : undefined}
                     hostName={hostDisplayName}
-                    activePreview={shielded ? '' : streaming ? t($locale, 'chatPage.working') : activeSidebarPreview}
+                    activePreview={shielded ? '' : activeSidebarPreview}
                     activeLocked={shielded ? true : handoff.available ? false : undefined}
                     activeId={active?.conversationId ?? null}
                     highlightSelection={!managementContentSelected}
@@ -4744,8 +4743,9 @@
     <main id="page-main" tabindex="-1" class="chat-main">
         <header class="workspace-topbar">
             {#if viewportWidth <= 760 && isConversationTabActive}
-                <button type="button" class="icon-btn" aria-label={t($locale, 'chatPage.openConversations')} onclick={() => navigateWorkspace('/conversations')}>
+                <button type="button" class="icon-btn" aria-label={withWaiting(t($locale, 'chatPage.openConversations'))} onclick={() => navigateWorkspace('/conversations')}>
                     <PrototypeIcon name="back" size={18} />
+                    {#if waitingElsewhere}<span class="live-dot waiting" aria-hidden="true"></span>{/if}
                 </button>
                 {#if !newChatInMenu}
                     <button type="button" class="icon-btn" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={startNewChat}>
@@ -4754,8 +4754,9 @@
                 {/if}
             {:else if viewportWidth > 760 && !sidebarOpen}
                 <div class="topbar-leading-tools">
-                    <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = true)}>
+                    <button type="button" class="icon-btn sidebar-toggle" title={withWaiting(t($locale, 'shell.toggleSidebar'))} aria-label={withWaiting(t($locale, 'shell.toggleSidebar'))} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = true)}>
                         <PrototypeIcon name="sidebar" size={16} />
+                        {#if waitingElsewhere}<span class="live-dot waiting" aria-hidden="true"></span>{/if}
                     </button>
                     <button type="button" class="icon-btn new-conversation" data-conversation-nav title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={conversationWriting} aria-busy={conversationWriting} onclick={createFromSidebar}>
                         <PrototypeIcon name="edit" size={16} />
@@ -4898,7 +4899,7 @@
                     {#if viewportWidth > 600}{@render inspectorActions(false)}{/if}
                     {#if viewportWidth <= 600}
                         <div class="topbar-more">
-                            <ActionDisclosure bind:this={moreActions} iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                            <ActionMenu bind:this={moreActions} label={t($locale, 'chatInspector.moreActions')}>
                                 {#if newChatInMenu}
                                     <button type="button" class="topbar-pill topbar-icon-pill" data-testid="new-chat-compact"
                                         onclick={() => { moreActions?.close(); startNewChat(); }}>
@@ -4916,7 +4917,7 @@
                                     </button>
                                 {/if}
                                 {@render secondaryActions()}
-                            </ActionDisclosure>
+                            </ActionMenu>
                         </div>
                     {/if}
                 </div>
@@ -5022,8 +5023,8 @@
                                     {#key prompts[0].requestId}
                                         {@const requestId = prompts[0].requestId}
                                         <div class="pending-interaction" bind:this={interactionCard} tabindex="-1" role="group" aria-label={interactionLabel} in:fly|global={{ y: 8, duration: 180 }}>
-                                            {#if pendingPermission && permissionSummary}
-                                                <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} ondecision={decision => void handlePermissionDecision(requestId, decision)} />
+                                            {#if pendingPermission}
+                                                <ChatPermissionCard prompt={pendingPermission} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} ondecision={decision => void handlePermissionDecision(requestId, decision)} />
                                             {:else if pendingQuestion}
                                                 <ChatQuestionCard question={pendingQuestion} queueCount={prompts.length} submitting={permissionSubmitting || questionSubmitting} bind:draft={questionAnswerDraft} onanswer={answer => void handleQuestionAnswer(requestId, answer)} onskip={() => void handleQuestionAnswer(requestId, null)} />
                                             {/if}

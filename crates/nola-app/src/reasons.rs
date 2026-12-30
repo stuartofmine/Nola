@@ -136,6 +136,13 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "Der Agent hat alle {} Schritte verbraucht und ist noch nicht fertig. Mit „Fortsetzen“ geht es weiter.", "El agente usó sus {} pasos sin terminar. Pulsa «Continuar» para seguir.",
         "L’agent a utilisé ses {} étapes sans terminer. Choisissez « Continuer » pour poursuivre.", "Агент израсходовал все шаги ({}), но не закончил. Нажмите «Продолжить».",
     ]),
+    (nola_types::data_tier::CHAT_TEXT_ONLY, [
+        "This model may only receive the text of a chat. Choose another model, or change this under Permissions & Data.",
+        "这个模型只能接收对话文字。请换一个模型，或在“权限与数据”中更改。", "這個模型只能接收對話文字。請換一個模型，或在「權限與資料」中變更。",
+        "このモデルが受け取れるのはチャットの文章だけです。別のモデルを選ぶか、「権限とデータ」で変更してください。", "이 모델은 대화 텍스트만 받을 수 있습니다. 다른 모델을 선택하거나 ‘권한 및 데이터’에서 변경하세요.",
+        "Dieses Modell darf nur den Text eines Chats erhalten. Wähle ein anderes Modell oder ändere das unter „Berechtigungen & Daten“.", "Este modelo solo puede recibir el texto de un chat. Elige otro o cámbialo en «Permisos y datos».",
+        "Ce modèle ne peut recevoir que le texte d’une conversation. Choisissez-en un autre ou modifiez ce réglage dans « Permissions et données ».", "Эта модель может получать только текст чата. Выберите другую или измените это в разделе «Права и данные».",
+    ]),
     ("the agent stopped before it finished", [
         "The agent stopped before it finished.", "代理未完成就停止了。", "代理未完成就停止了。",
         "エージェントは完了前に停止しました。", "에이전트가 끝나기 전에 멈췄습니다.",
@@ -263,6 +270,48 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "Diese Unterhaltung wurde gleichzeitig in einem anderen Fenster geändert. Lade sie neu und versuche es erneut.", "Esta conversación se modificó a la vez desde otra ventana. Vuelve a cargarla e inténtalo de nuevo.",
         "Cette conversation a été modifiée en même temps depuis une autre fenêtre. Rechargez-la puis réessayez.", "Эту беседу одновременно изменили в другом окне. Обновите её и повторите попытку.",
     ]),
+    ("the follow-up has no text", [
+        "The follow-up has no text.", "继续指令不能为空。", "繼續指令不能為空。",
+        "続ける指示が空です。", "이어서 보낼 내용이 비어 있습니다.",
+        "Die Folgeanweisung enthält keinen Text.", "La instrucción de seguimiento no tiene texto.",
+        "La consigne de suivi est vide.", "Текст продолжения пуст.",
+    ]),
+    ("this task has not started yet", [
+        "This task has not started yet.", "此任务尚未开始。", "此任務尚未開始。",
+        "このタスクはまだ開始されていません。", "이 작업은 아직 시작되지 않았습니다.",
+        "Diese Aufgabe hat noch nicht begonnen.", "Esta tarea aún no ha empezado.",
+        "Cette tâche n’a pas encore commencé.", "Эта задача ещё не началась.",
+    ]),
+    ("this task is still running. Wait for it, or cancel the run first", [
+        "This task is still running. Wait for it, or cancel the run first.", "此任务仍在运行。请等待其完成，或先停止本轮任务。", "此任務仍在執行。請等待其完成，或先停止本輪任務。",
+        "このタスクは実行中です。完了を待つか、先に実行を中止してください。", "이 작업은 아직 실행 중입니다. 끝날 때까지 기다리거나 먼저 실행을 중지하세요.",
+        "Diese Aufgabe läuft noch. Warte ab oder brich den Lauf zuerst ab.", "Esta tarea sigue en curso. Espera a que termine o detén primero la ejecución.",
+        "Cette tâche est encore en cours. Attendez sa fin ou arrêtez d’abord l’exécution.", "Эта задача ещё выполняется. Дождитесь завершения или сначала остановите запуск.",
+    ]),
+    ("this result is already in the workspace. Undo it with Git instead", [
+        "This result is already in the workspace. Undo it with Git instead.", "此成果已合并进工作区。请改用 Git 撤销。", "此成果已合併進工作區。請改用 Git 復原。",
+        "この成果はすでにワークスペースにマージされています。Git で元に戻してください。", "이 결과는 이미 작업 공간에 병합되었습니다. Git으로 되돌리세요.",
+        "Dieses Ergebnis ist bereits im Arbeitsbereich. Mache es stattdessen mit Git rückgängig.", "Este resultado ya está en el espacio de trabajo. Deshazlo con Git.",
+        "Ce résultat est déjà dans l’espace de travail. Annulez-le plutôt avec Git.", "Этот результат уже в рабочей области. Отмените его через Git.",
+    ]),
+    ("this work item has no changes to merge", [
+        "This task has no changes to merge.", "此任务没有可合并的改动。", "此任務沒有可合併的變更。",
+        "このタスクにはマージする変更がありません。", "이 작업에는 병합할 변경 사항이 없습니다.",
+        "Diese Aufgabe hat keine Änderungen zum Zusammenführen.", "Esta tarea no tiene cambios para fusionar.",
+        "Cette tâche n’a aucune modification à fusionner.", "У этой задачи нет изменений для слияния.",
+    ]),
+    ("not allowed: {}", [
+        "Not allowed: {}", "不被允许：{}", "不被允許：{}",
+        "許可されていません: {}", "허용되지 않음: {}",
+        "Nicht erlaubt: {}", "No permitido: {}",
+        "Non autorisé : {}", "Не разрешено: {}",
+    ]),
+    ("the task crashed: {}", [
+        "The task crashed: {}", "任务异常退出：{}", "任務異常結束：{}",
+        "タスクが異常終了しました: {}", "작업이 비정상 종료되었습니다: {}",
+        "Die Aufgabe ist abgestürzt: {}", "La tarea falló inesperadamente: {}",
+        "La tâche s’est interrompue brutalement : {}", "Задача аварийно завершилась: {}",
+    ]),
     ("{} failed: {}", ["{} failed: {}", "{} 出错：{}", "{} 發生錯誤：{}", "{} でエラーが発生しました：{}", "{} 오류: {}", "{} ist fehlgeschlagen: {}", "{} falló: {}", "{} a échoué : {}", "{}: ошибка: {}"]),
 ];
 
@@ -318,7 +367,7 @@ pub(crate) fn explain(text: &str, locale: TuiLocale) -> String {
 }
 
 /// What stands in the places of `{}` when `text` was written with this pattern.
-fn values_in<'a>(pattern: &str, text: &'a str) -> Option<Vec<&'a str>> {
+pub(crate) fn values_in<'a>(pattern: &str, text: &'a str) -> Option<Vec<&'a str>> {
     let mut words = pattern.split("{}");
     let mut rest = text.strip_prefix(words.next()?)?;
     let mut words = words.peekable();

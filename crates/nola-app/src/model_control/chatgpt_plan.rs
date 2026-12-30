@@ -955,6 +955,7 @@ pub(crate) fn native_route(
 }
 
 pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<ModelRouteConfig> {
+    let data_tier = nola_store::data_tier::connection_tier(store, source).map_err(|_| "storage_error")?;
     let _guard = SESSION.lock().map_err(|_| "session_unavailable")?;
     if plan_vault_path(store).is_file() {
         let _account = account_lock(store)?;
@@ -977,7 +978,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 connection_id:source.to_owned(), endpoint:endpoint_url.into(), protocol,
                 model, api_key:account.access, context_window, compact_threshold_tokens:None,
                 max_output_tokens:None, temperature:None, top_p:None, top_k:None,
-                capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key), headers: Default::default(),
+                capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key), headers: Default::default(), data_tier,
             });
         }
     }
@@ -1009,6 +1010,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 reasoning_effort: None,
                 prompt_cache_key: Some(cache_key),
                 headers: Default::default(),
+                data_tier,
             };
             crate::config::ensure_fresh_route_credentials(store, &mut route);
             return Ok(route);

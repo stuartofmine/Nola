@@ -210,7 +210,7 @@ where
     resolve_model_route(&cfg).and_then(|mut route| {
         crate::config::ensure_fresh_route_credentials(store, &mut route);
         let caller: Arc<dyn ModelCaller> = Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-        let policy = EffectivePolicy::load(&suite.workspace_root, suite.user_home.as_deref(), false, Some(PermissionProfile::Cautious), true);
+        let policy = nola_modules::tool_policy::unattended(store, &suite.workspace_root, suite.user_home.as_deref());
         f(caller, route, policy)
     })
 }
@@ -234,6 +234,7 @@ use attachments::*;
 use auth::*;
 use chat_sse::*;
 pub(crate) use chat_sse::stage_binary_attachments_for_turn;
+
 use gateway::*;
 use helpers::*;
 use interactions::*;
@@ -242,6 +243,12 @@ use network_guard::*;
 use paired::*;
 use static_assets::*;
 use tailcat::*;
+
+/// The language of the person who asked.
+fn reader_locale(req: &Request) -> crate::tui::i18n::TuiLocale {
+    let wanted = req.headers().iter().find(|h| h.field.equiv("Accept-Language")).map(|h| nola_modules::normalize_locale(Some(h.value.as_str())));
+    crate::tui::i18n::TuiLocale::from_lang_str(wanted.unwrap_or_else(|| crate::tui::tool_locale(None)))
+}
 
 const MAX_CONCURRENT_SSE_REQUESTS: usize = 32;
 const MAX_CONCURRENT_API_REQUESTS: usize = 64;
@@ -588,9 +595,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     let pty_manager = Arc::new(PtyManager::default());
     let shell_pipeline = Arc::new(ShellExecutionPipeline::default());
     let initial_subagents = crate::config::http_model_caller(300).ok().map(|caller| {
-        let caller: Arc<dyn ModelCaller> = Arc::new(
-            caller.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route),
-        );
+        let caller: Arc<dyn ModelCaller> = Arc::new(caller);
         crate::execution_backends::ensure_external_expert_runner_registered();
         crate::execution_backends::hydrate_external_provider_env_policies(&store);
         let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
@@ -1316,8 +1321,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/changes") => {
             let cursor = parse_query_str(query, "cursor").map(|raw| percent_decode_path(&raw));
             let wait_ms = parse_query_i64(query, "wait_ms").unwrap_or(0).clamp(0, crate::change_feed::MAX_HTTP_WAIT_MS as i64) as u64;
-            match crate::change_feed::wait(&store, &conversation_runtime, cursor.as_deref(), wait_ms) {
-                Ok(set) => reply(req, 200, &json!(set)),
+            match crate::change_feed::wait(&store, &conversation_runtime, cursor.as_deref(), wait_ms, reader_locale(&req)) {
+                Ok(answer) => reply(req, 200, &json!(answer)),
                 Err(error) => reply(req, 500, &json!({"error": "change_feed_unavailable", "message": error.to_string()})),
             }
         }
@@ -1407,7 +1412,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 (Method::Get | Method::Post, "worktrees") => {
                     reply_pair(req, handle_workspace_worktrees(&root, method == Method::Post, &body));
                 }
-                (Method::Get, "diff") => reply_ok(req, &build_workspace_review(host_id, &id, &root), crypto_tok),
+                (Method::Get, "diff") => {
+                    let locale = reader_locale(&req);
+                    reply_ok(req, &build_workspace_review(host_id, &id, &root, locale), crypto_tok);
+                }
                 (Method::Get, "checkpoints") => match crate::web_api::list_workspace_checkpoints(&suite, &root) {
                     Ok(items) => reply(req, 200, &json!({"checkpoints": items})),
                     Err(error) => reply_err_msg(req, 500, "storage_error", error, crypto_tok),
@@ -1612,7 +1620,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let is_sessions = path == "/api/sessions";
             if !is_sessions && query_flag(query, "handoff_only") {
                 let args = json!({
-                    "handoff_only": true, "limit": parse_query_i64(query, "limit").map(|n| n.clamp(1, 500)),
+                    "handoff_only": true, "locale": reader_locale(&req).code(), "limit": parse_query_i64(query, "limit").map(|n| n.clamp(1, 500)),
                     "offset": parse_query_i64(query, "offset").map(|n| n.max(0)),
                     "expected_host_id": parse_query_str(query, "expected_host_id"),
                     "expected_source_store_epoch": parse_query_str(query, "expected_source_store_epoch")
@@ -2090,39 +2098,55 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/notifications/preferences") => core_command(req, "notifications_preferences_get", json!({})),
         (Method::Patch, "/api/notifications/preferences") => core_command(req, "notifications_preferences_patch", body),
         (Method::Post, "/api/notifications/focus") => core_command(req, "notifications_report_focus", body),
-        (Method::Get, "/api/orchestration/runs") => core_command(req, "orchestration_list", json!({
-            "conversation_id": parse_query_str(query, "conversation_id"), "locale": parse_query_str(query, "locale"),
-        })),
+        (Method::Get, "/api/orchestration/runs") => {
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_list", json!({
+                "conversation_id": parse_query_str(query, "conversation_id"), "locale": locale,
+            }));
+        }
         (Method::Post, "/api/orchestration/runs") => {
             let mut cmd_args = body;
             if let Some(obj) = cmd_args.as_object_mut() {
                 if !obj.contains_key("workspace_root") && !obj.contains_key("workspaceRoot") {
                     obj.insert("workspace_root".to_string(), json!(suite.workspace_root.to_string_lossy()));
                 }
+                if !obj.contains_key("locale") {
+                    obj.insert("locale".to_string(), json!(reader_locale(&req).code()));
+                }
             }
             core_command(req, "orchestration_create", cmd_args);
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/runs/") && !p.ends_with("/cancel") => {
             let run_id = strip_id(p, "/api/orchestration/runs/", "");
-            core_command(req, "orchestration_get", json!({"run_id": run_id, "locale": parse_query_str(query, "locale")}));
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_get", json!({"run_id": run_id, "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/runs/") && p.ends_with("/cancel") => {
-            core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel"), "locale": body["locale"]}));
+            let locale = body.str_non_empty(&["locale"]).map(str::to_owned).unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel"), "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/followup") => {
             let work_id = strip_id(p, "/api/orchestration/work/", "/followup");
             let mut cmd_args = body;
-            if let Some(obj) = cmd_args.as_object_mut() { obj.insert("work_id".to_string(), json!(work_id)); }
+            if let Some(obj) = cmd_args.as_object_mut() {
+                obj.insert("work_id".to_string(), json!(work_id));
+                if !obj.contains_key("locale") {
+                    obj.insert("locale".to_string(), json!(reader_locale(&req).code()));
+                }
+            }
             core_command(req, "orchestration_followup", cmd_args);
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/diff") => {
-            core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff")}));
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff"), "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/merge") => {
-            core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge"), "locale": body["locale"]}));
+            let locale = body.str_non_empty(&["locale"]).map(str::to_owned).unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge"), "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/discard") => {
-            core_command(req, "orchestration_discard", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/discard"), "locale": body["locale"]}));
+            let locale = body.str_non_empty(&["locale"]).map(str::to_owned).unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_discard", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/discard"), "locale": locale}));
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/access") => {
             core_err_msg(req, "get_conversation_access", json!({"conversation_id": conv_path_id(p, "/access")}));
@@ -2134,7 +2158,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             core_err_msg(req, "set_conversation_access", merged);
         }
         (Method::Get, "/api/chat/slash-commands") => {
-            let locale = parse_query_str(query, "locale");
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
             let running = query_flag(query, "running");
             core_command(req, "slash_commands_list", json!({"locale": locale, "running": running,}));
         }
@@ -2142,8 +2166,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") => {
             let conv_id = conv_path_id(p, "/runtime-snapshot");
             let follow = follow_live(&conv_id);
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
             let (status, mut snapshot) = dispatch_daemon_http(&store, &suite, "conversation_runtime_snapshot",
-                &json!({"conversation_id": conv_id, "locale": parse_query_str(query, "locale")}));
+                &json!({"conversation_id": conv_id, "locale": locale}));
             if status == 200 { snapshot["follow"] = json!(follow); }
             reply(req, status, &snapshot);
         }
@@ -2285,7 +2310,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
                 }
             } else {
-                core_err_msg(req, "conversation_control_patch", json!({"conversation_id": id, "patch": body, "locale": parse_query_str(query, "locale")}));
+                let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
+                core_err_msg(req, "conversation_control_patch", json!({"conversation_id": id, "patch": body, "locale": locale}));
             }
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue") => {
@@ -2542,7 +2568,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/tasks") => {
             let conv_id = conv_path_id(p, "/tasks");
-            match crate::runtime_state::conversation_task_list(&store, &conv_id, parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str)) {
+            let locale = parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str).unwrap_or_else(|| reader_locale(&req));
+            match crate::runtime_state::conversation_task_list(&store, &conv_id, Some(locale)) {
                 Ok(list) => reply(req, 200, &json!({
                     "conversationId": conv_id, "tasks": list.tasks, "todos": list.todos
                 })),
@@ -2562,8 +2589,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .or_else(|| header_value(&req, "last-event-id").and_then(|s| s.trim().parse::<i64>().ok())).unwrap_or(0);
             let timeout_ms = parse_query_i64(query, "timeoutMs").or_else(|| parse_query_i64(query, "timeout_ms")).map(|v| v.clamp(50, 30_000) as u64);
             let oneshot = parse_query_str(query, "oneshot").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let task_locale = parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str).unwrap_or_else(|| reader_locale(&req));
             stream_conversation_task_events(req, store.clone(), conv_id, after_cursor, oneshot, timeout_ms, raw_path.starts_with("/api/mobile/") || has_after_cursor,
-                parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str), crypto_tok.map(ToString::to_string));
+                Some(task_locale), crypto_tok.map(ToString::to_string));
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.contains("/tasks/") && p.ends_with("/stop") => {
             let rest = p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/stop");
@@ -2601,8 +2629,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             if expected_host.is_some() {
                 let include_tasks = parse_query_str(query, "include_tasks").as_deref() == Some("1") || body["include_tasks"] == true;
-                let locale = query_or_body_str(query, &body, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str);
-                let mut payload = match crate::runtime_state::inspector_projection(&store, &wire_id, include_tasks, locale) {
+                let locale = query_or_body_str(query, &body, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str).unwrap_or_else(|| reader_locale(&req));
+                let mut payload = match crate::runtime_state::inspector_projection(&store, &wire_id, include_tasks, Some(locale)) {
                     Ok(value) => value,
                     Err(error) => return reply_err_msg(req, 500, "storage_error", error.to_string(), crypto_tok),
                 };
@@ -2624,7 +2652,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 let todos = checklist.raw;
                 let event_count = store.count_events(&conv_id).unwrap_or(0);
-                let snap = conversation_runtime.snapshot(&conv_id);
+                let mut snap = conversation_runtime.snapshot(&conv_id);
+                crate::approval_words::describe_waiting(&mut snap.pending_interactions, reader_locale(&req));
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&snap.pending_interactions);
                 let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id,
@@ -2664,7 +2693,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let client_id = client_id_q.unwrap_or_else(|| "nola-client".into());
                     let expected_run_id = query_or_body_str(query, &body, "expected_run_id");
                     let expected_asst_id = query_or_body_str(query, &body, "assistant_message_id");
-                    match paired_run_observation(&store, host_id, &conv_id, &client_id, expected_run_id.as_deref(), expected_asst_id.as_deref(), conversation_runtime) {
+                    match paired_run_observation(&store, host_id, &conv_id, &client_id, expected_run_id.as_deref(), expected_asst_id.as_deref(), conversation_runtime, reader_locale(&req)) {
                         Ok(observation) => reply_ok(req, &observation, crypto_tok),
                         Err(error) => reply(req, 409, &json!({"error": error})),
                     }
@@ -2673,7 +2702,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let events = match store.events_after(&conv_id, 0, 500) { Ok(EventPage::Events(ev)) => ev, _ => Vec::new() };
                 let latest_seq = events.last().map(|e| e.seq).unwrap_or(0);
                 let recent: Vec<Value> = events.iter().rev().take(50).rev().filter_map(|e| serde_json::to_value(e).ok()).collect();
-                let snap = conversation_runtime.snapshot(&conv_id);
+                let mut snap = conversation_runtime.snapshot(&conv_id);
+                crate::approval_words::describe_waiting(&mut snap.pending_interactions, reader_locale(&req));
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&snap.pending_interactions);
                 let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id, "source_store_epoch": ensure_source_store_epoch(&store),
@@ -3481,11 +3511,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if let Some(entries) = &mut mcp { (changed_servers, removed_servers) = replace_settings_mcp_servers(tx, entries, &current)?; }
                 if let Some(obj) = merged.as_object_mut() { obj.remove("uploaded_skills"); }
                 crate::product_settings::project_agent_patch(tx, &mut merged, &body)?;
-                if let Some(ret_val) = body.get("retrieval_default").or_else(|| body.get("retrieval_enabled")) {
-                    if let Some(enabled) = ret_val.as_bool() {
-                        tx.set_kv("assistant_retrieval_default", &json!({"enabled": enabled}))?;
-                    } else if ret_val.is_object() { tx.set_kv("assistant_retrieval_default", ret_val)?; }
-                }
                 if body.get("enable_local_dev_tools").is_none() {
                     if let Some(enabled) = body.bool_any(&["local_dev_tools_enabled"]) { merged["enable_local_dev_tools"] = json!(enabled); }
                 }
@@ -3528,24 +3553,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"count": flat.len(), "tools": flat}));
         }
         (Method::Get, "/api/assistant/memory-default") => {
-            let enabled = store.get_kv("assistant_memory_default").ok().flatten()
-                .and_then(|v| v.bool_any(&["enabled"]).or_else(|| v.as_bool())).unwrap_or(true);
+            let enabled = nola_modules::memory::brings_memories(&store, None);
             reply(req, 200, &json!({"enabled": enabled, "hostAllowed": true}));
         }
         (Method::Put, "/api/assistant/memory-default") => {
             let enabled = body.bool_any(&["enabled"]).unwrap_or(true);
             match crate::security_policy::patch_security_policy(&store, &json!({"data_boundary": {"auto_recall_memory_default": enabled}})) {
                 Ok(_) => reply_ok(req, &json!({"enabled": enabled, "hostAllowed": true}), crypto_tok),
-                Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
-            }
-        }
-        (Method::Get, "/api/assistant/retrieval-default") => {
-            let val = store.get_kv("assistant_retrieval_default").ok().flatten().unwrap_or_else(|| json!({"enabled": true}));
-            reply_ok(req, &val, crypto_tok);
-        }
-        (Method::Put, "/api/assistant/retrieval-default") => {
-            match crate::security_policy::patch_security_policy(&store, &json!({"data_boundary": {"retrieval_default": body}})) {
-                Ok(snap) => reply_ok(req, &snap.data_boundary.retrieval_default, crypto_tok),
                 Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
             }
         }
@@ -3814,13 +3828,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let actions: Vec<Value> = suite.list_records::<Value>("automation").unwrap_or_default()
                 .iter().map(|raw| crate::automation_definition::response(&store, raw))
                 .filter(|rec| rec.str_any(&["id"]).is_some_and(|id| !id.is_empty() && seen_ids.insert(id.to_string()))).collect();
-            reply(req, 200, &json!({
+            let mut answer = json!({
                 "actions": actions, "automations": actions,
                 "executionCapabilities": {"manualRun": true, "scheduledDispatch": true, "promptAutomations": true}
-            }));
+            });
+            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            reply(req, 200, &answer);
         }
         (Method::Post, "/api/scheduled-actions" | "/api/automations") => {
-            reply_pair(req, crate::automation_definition::http(&store, None, "create", &body));
+            let (status, mut answer) = crate::automation_definition::http(&store, None, "create", &body);
+            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            reply(req, status, &answer);
         }
         (Method::Patch | Method::Delete | Method::Post, p) if p.starts_with("/api/scheduled-actions/") && !p.ends_with("/run-now") => {
             let (key, suffix) = p.trim_start_matches("/api/scheduled-actions/").split_once('/').unwrap_or((p.trim_start_matches("/api/scheduled-actions/"), ""));
@@ -3830,7 +3848,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 (Method::Post, "authorize" | "approve-script") => suffix,
                 _ => return reply(req, 404, &json!({"error": "not_found"})),
             };
-            reply_pair(req, crate::automation_definition::http(&store, Some(&percent_decode_path(key)), operation, &body));
+            let (status, mut answer) = crate::automation_definition::http(&store, Some(&percent_decode_path(key)), operation, &body);
+            crate::automation_schedule::describe(&mut answer, reader_locale(&req));
+            reply(req, status, &answer);
         }
         (Method::Post, p) if (p.starts_with("/api/scheduled-actions/") && p.ends_with("/run-now"))
                 || (p.starts_with("/api/automations/") && p.ends_with("/trigger")) =>
@@ -3904,7 +3924,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(error) => return reply(req, 500, &json!({"error": "storage_error", "message": error.to_string()})),
             };
             let network_allowed = turn_policy.network_allowed && active_caps.iter().any(|c| c == "network");
-            if format == "script" && !turn_policy.security_policy.tool_policy.domain_policies.script_allowed(turn_policy.enable_local_dev_tools, &active_caps) {
+            if format == "script" && !nola_engine::tool_policy::ToolLimits::saved(&store).script_allowed(&active_caps) {
                 return reply(req, 403, &json!({"error": "approval_required"}));
             }
             // Upsert conversation Session BEFORE running so Automation Center run detail never 404s,
@@ -3962,7 +3982,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 let mut policy = crate::turn_context::hydrate_effective_policy(
                                     &store, &ws_root_path, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
                                 );
-                                nola_modules::tool_policy::apply_grants(&mut policy, &active_caps);
+                                policy.grant_tool_types(&active_caps);
                                 let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
                                 let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
                                 let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), caller);

@@ -63,7 +63,7 @@ sealed class SseEvent {
         val requestId: String, val tool: String, val reason: String, val arguments: JsonElement? = null,
         val safeReviewText: String? = null, val supportsIntervention: Boolean = false,
         val allowSessionGrant: Boolean = false, val suggestedPrefix: String? = null,
-        val riskLevel: String? = null,
+        val riskLevel: String? = null, val targetPreview: String? = null,
     ) : V2()
     data class V2PermissionResolved(val requestId: String) : V2()
     data class V2UserQuestion(val requestId: String, val question: String, val options: List<String> = emptyList()) : V2()
@@ -288,6 +288,7 @@ private fun decodeV2AgentEvent(e: JsonObject): SseEvent? {
             e.bool("allow_session_grant") ?: (e.str("allow_session_grant") == "true"),
             e.str("suggested_prefix")?.trim()?.takeIf { it.isNotEmpty() },
             e.str("risk_level")?.trim()?.takeIf { it.isNotEmpty() },
+            e.str("target_preview")?.trim()?.takeIf { it.isNotEmpty() },
         )
         "permission_resolved" -> SseEvent.V2PermissionResolved(e.str("request_id").orEmpty())
         "user_question" -> SseEvent.V2UserQuestion(e.str("request_id").orEmpty(), e.str("question").orEmpty(), e.arr("options")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList())

@@ -49,7 +49,7 @@ impl AgentPermissions {
     }
 
     pub(crate) fn turn_policy(&self) -> ExternalTurnPolicy {
-        ExternalTurnPolicy { permission_profile: self.profile, plan_mode: self.plan_mode, attended: self.rules.approval.is_some() }
+        ExternalTurnPolicy { permission_profile: self.profile, plan_mode: self.plan_mode }
     }
 
     fn permit(&self, tool: &str, args: &Value) -> Result<(), String> {
@@ -108,10 +108,16 @@ impl AgentPermissions {
             _ => {}
         }
         // Claude Code runs commands without a sandbox and names the path that a command wants to leave the folder for.
-        let leaves = request["blocked_path"].as_str().is_some_and(|path| {
+        // Also run Nola's own shell workspace-escape check when blocked_path is absent.
+        let mut leaves = request["blocked_path"].as_str().is_some_and(|path| {
             let path = nola_tools::canonicalize_nearest_ancestor(&self.context.workspace_root.join(path));
             !nola_tools::path_within_workspace(&self.context.workspace_root, &path)
         });
+        if !leaves && name == "Bash" {
+            if let Some(cmd) = input["command"].as_str() {
+                leaves = nola_engine::policy::shell_command_leaves_folder(cmd, &self.context.workspace_root, &self.context.workspace_root);
+            }
+        }
         let (tool, args) = nola_call(name, input, leaves);
         match self.permit(&tool, &args) {
             Ok(()) => json!({ "behavior": "allow", "updatedInput": input }),
@@ -126,7 +132,19 @@ impl AgentPermissions {
         let accepts = |decision: Result<(), String>| if decision.is_ok() { "accept" } else { "decline" };
         Some(match method {
             "item/commandExecution/requestApproval" => {
-                let command = params["command"].as_str().map(crate::execution_backends::plain_command).unwrap_or_default();
+                let raw_command = params["command"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        params["command"].as_array().map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                    })
+                    .unwrap_or_default();
+                let command = crate::execution_backends::plain_command(&raw_command);
                 // Beyond the first check of every command, Codex asks when a command has to leave its sandbox.
                 let leaves = self.profile != PermissionProfile::Cautious || !params["reason"].is_null();
                 json!({ "decision": accepts(self.permit("bash", &shell_args(&command, params["cwd"].as_str(), leaves))) })

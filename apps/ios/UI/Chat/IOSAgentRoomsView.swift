@@ -833,7 +833,7 @@ struct IOSAgentRoomTimeline: View {
             if let id = ordinaryConversationID, let execution = container.chatManager.executionForConversation(id) {
                 IOSOrdinaryExpertTimelineMessage(conversationID: id, message: ordinary, execution: execution, isLatestAssistant: ordinaryMessages.last?.id == ordinary.id, expertOwnerIsRunning: expertGroupIsBusy, onEditAndResend: resend)
             } else {
-                ChatBubble(conversationID: ordinaryConversationID, message: ordinary, isLatestAssistant: false, isStreaming: ordinary.isCanonicalLive, isRetrieving: false, ownerIsRunning: ordinary.isCanonicalLive || expertGroupIsBusy, onEditAndResend: resend)
+                ChatBubble(conversationID: ordinaryConversationID, message: ordinary, isLatestAssistant: false, isStreaming: ordinary.isCanonicalLive, ownerIsRunning: ordinary.isCanonicalLive || expertGroupIsBusy, onEditAndResend: resend)
             }
         } else if let row = item.row {
             if row.message.role == .user, let author = peerInputAuthors[row.projected.messageID] {
@@ -857,7 +857,7 @@ struct IOSAgentRoomTimeline: View {
                             )
                         } else {
                             let isRunning = row.projected.state == .running || row.projected.state == .pending
-                            ChatBubble(conversationID: UUID(uuidString: row.participant.contextConversationID), message: row.message, isLatestAssistant: false, isStreaming: isRunning, isRetrieving: false, assistantBubbleFill: fill, ownerIsRunning: isRunning, surfaceInteractionsEnabled: false)
+                            ChatBubble(conversationID: UUID(uuidString: row.participant.contextConversationID), message: row.message, isLatestAssistant: false, isStreaming: isRunning, assistantBubbleFill: fill, ownerIsRunning: isRunning, surfaceInteractionsEnabled: false)
                         }
                     }
                     .accessibilityElement(children: .contain)
@@ -959,7 +959,6 @@ private struct IOSAgentRoomLiveMessage: View {
         ChatBubble(
             conversationID: UUID(uuidString: row.participant.contextConversationID), message: row.message,
             isLatestAssistant: isLatestAssistant, isStreaming: row.projected.state == .running || row.projected.state == .pending,
-            isRetrieving: false,
             assistantBubbleFill: bubbleFill, ownerIsRunning: execution.processingState.blocksInput, surfaceInteractionsEnabled: false
         )
         if isLatestAssistant {
@@ -1178,7 +1177,7 @@ private struct IOSOrdinaryExpertTimelineMessage: View {
         ChatBubble(
             conversationID: conversationID, message: message,
             isLatestAssistant: isLatestAssistant && message.role == .assistant,
-            isStreaming: message.isCanonicalLive, isRetrieving: execution.retrievalInProgress,
+            isStreaming: message.isCanonicalLive,
             ownerIsRunning: execution.processingState.blocksInput || expertOwnerIsRunning,
             onEditAndResend: onEditAndResend
         )

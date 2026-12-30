@@ -635,7 +635,7 @@ pub(super) fn handle_sse_chat_turn(
     // Multi-agent `@expert` room execution when `selectedExperts` is non-empty on legacy composers.
     if !main_agent_dispatch && !selected_expert_ids.is_empty() {
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
-            Ok(c) => Arc::new(c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route).with_fallbacks(fallback_routes)),
+            Ok(c) => Arc::new(c.with_fallbacks(fallback_routes)),
             Err(e) => {
                 drop(cancel_guard);
                 let _ = respond_api_json(req, 500, &json!({"error": e.user_friendly_message()}), crypto_tok.as_deref());
@@ -735,18 +735,23 @@ pub(super) fn handle_sse_chat_turn(
     if let Some(turn) = &paired_turn {
         send_sse(&tx, &json!({"type": "submission_receipt", "receipt": turn.receipt}), crypto_tok.as_deref());
     }
+    let locale = super::reader_locale(&req);
     let (tx_ap_req, crypto_ap_req) = (tx.clone(), crypto_tok.clone());
     let (tx_ap_res, crypto_ap_res, cancel_ap_res) = (tx.clone(), crypto_tok.clone(), Arc::clone(&cancel));
     let approval_cb: ApprovalCallback = crate::turn_context::build_hub_approval_callback(
         store.clone(), runtime.interactions(), conversation_id.clone(), Some(runtime_run_id.clone()),
         effective_workspace_root.clone(), String::new(), Duration::from_secs(120), Arc::clone(&cancel), None,
-        move |p| tx_ap_req.send(encode_sse_frame(&json!({
-            "type": "permission_requested", "request_id": p.request_id, "tool": p.tool_name,
-            "reason": p.reason, "risk_level": p.meta.risk_level, "allow_session_grant": p.meta.allow_session_grant,
-            "target_preview": p.meta.target_preview, "suggested_prefix": p.meta.suggested_prefix,
-            "safe_review_text": nola_engine::approval_review_text(p.tool_name, p.review_args),
-            "supports_intervention": false, "arguments": p.review_args
-        }), crypto_ap_req.as_deref())).is_ok(),
+        move |p| {
+            let mut request = json!({
+                "type": "permission_requested", "request_id": p.request_id, "tool": p.tool_name,
+                "reason": p.reason, "risk_level": p.meta.risk_level, "allow_session_grant": p.meta.allow_session_grant,
+                "target_preview": p.meta.target_preview, "suggested_prefix": p.meta.suggested_prefix,
+                "safe_review_text": nola_engine::approval_review_text(p.tool_name, p.review_args),
+                "supports_intervention": false, "arguments": p.review_args
+            });
+            crate::approval_words::describe(&mut request, p.tool_name, p.reason, locale);
+            tx_ap_req.send(encode_sse_frame(&request, crypto_ap_req.as_deref())).is_ok()
+        },
         move |req_id, tool_name, decision, timed_out_or_cancelled| {
             let reason = if timed_out_or_cancelled {
                 if cancel_ap_res.load(Ordering::SeqCst) { "cancelled" } else { "timeout" }
@@ -778,10 +783,6 @@ pub(super) fn handle_sse_chat_turn(
     );
 
     let agent_questions = Arc::clone(&user_input_cb);
-    let tool_locale = req.headers().iter().find(|h| h.field.equiv("Accept-Language"))
-        .map(|h| nola_modules::normalize_locale(Some(h.value.as_str())))
-        .unwrap_or_else(|| crate::tui::tool_locale(None));
-    let locale = crate::tui::i18n::TuiLocale::from_lang_str(tool_locale);
     let client_id_for_device_tools = body.get("client_id").or_else(|| body.get("clientId"))
         .or_else(|| body.pointer("/device_bridge/client_id")).or_else(|| body.pointer("/deviceBridge/clientId"))
         .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("nola-client").to_string();
@@ -810,15 +811,14 @@ pub(super) fn handle_sse_chat_turn(
 
         let conv_id_retry = conv_id_c.clone();
         let retry_frame = move |notice: &nola_llm::RetryNotice| {
-            let mut frame = notice.to_event(tool_locale);
+            let mut frame = notice.to_event(locale.code());
             frame["session_id"] = json!(conv_id_retry);
             frame
         };
         let (tx_retry, crypto_retry, model_retry_frame) = (Mutex::new(tx.clone()), crypto_tok.clone(), retry_frame.clone());
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
             Ok(c) => Arc::new(
-                c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
-                    .with_fallbacks(fallback_routes)
+                c.with_fallbacks(fallback_routes)
                     .with_retry_notice(move |notice| {
                         if let Ok(guard) = tx_retry.lock() { send_sse(&guard, &model_retry_frame(&notice), crypto_retry.as_deref()); }
                     }),
@@ -906,7 +906,7 @@ pub(super) fn handle_sse_chat_turn(
         let prompt = turn_attachments.render(&prompt, allow_read.then_some(&mut ctx));
         let user_media = turn_attachments.media;
         let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(registry), caller);
-        ctx.locale = tool_locale;
+        ctx.locale = locale.code();
         ctx.shell = shell_pipeline;
         ctx.pty = pty_manager;
         ctx.permission_profile = policy.profile;

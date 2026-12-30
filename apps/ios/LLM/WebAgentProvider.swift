@@ -1847,7 +1847,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     func permissionConfiguration(owner: IOSRemoteSubmissionIdentity,
-        expectedRevision: Int64? = nil, profile: IOSPermissionMode? = nil, minimumPolicyRevision: Int64? = nil) async throws -> IOSRemotePermissionConfiguration {
+        expectedRevision: Int64? = nil, profile: ApplePermissionMode? = nil, minimumPolicyRevision: Int64? = nil) async throws -> IOSRemotePermissionConfiguration {
         struct Request: Encodable {
             let operation: String
             let expected_host_id: String
@@ -1856,7 +1856,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             let expected_run_id: String
             let assistant_message_id: String
             let expected_revision: Int64?
-            let permission_profile: IOSPermissionMode?
+            let permission_profile: ApplePermissionMode?
             let minimum_policy_revision: Int64?
         }
         guard owner.source_host_id == config.expectedHostId, owner.client_id == config.clientId,
@@ -2072,12 +2072,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             payload = preparedPayload; digest = prepared.digest
         }
         payload["request_digest"] = digest
-        var request = try AppleRemoteHostHTTP.makeRequest(
+        let request = try AppleRemoteHostHTTP.makeRequest(
             url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(v2ConvID)/messages"),
             method: "POST", token: config.token, clientName: "nola-ios", timeout: timeout,
             accept: "text/event-stream", jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
         )
-        request.setValue(Bundle.main.preferredLocalizations.first ?? Locale.current.identifier, forHTTPHeaderField: "Accept-Language")
         try await sendStream(request, continuation: continuation)
     }
 
@@ -2315,7 +2314,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             if let v = input.userPrefs[prefKey]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty { payload[payloadKey] = v }
         }
         if let commandID = input.userPrefs["queued_user_command_id"] { payload["queued_user_command_id"] = commandID }
-        if let profile = input.userPrefs["permission_profile"]?.trimmingCharacters(in: .whitespacesAndNewlines), IOSPermissionMode(rawValue: profile) != nil {
+        if let profile = input.userPrefs["permission_profile"]?.trimmingCharacters(in: .whitespacesAndNewlines), ApplePermissionMode(rawValue: profile) != nil {
             payload["permission_profile"] = profile; payload["permissionProfile"] = profile
         }
         for key in ["response_style", "custom_system_prompt"] {

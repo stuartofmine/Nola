@@ -87,7 +87,7 @@ impl ChangeTopic {
             | "conv_resources" | "conv_room" | "plan" | "plan_mode" | "todos" | "tool_sources"
             | "session_queue" | "ui_queue" => &[ConversationState],
             "model_conn_selections" => &[Models, ConversationState],
-            "current_run" | "run_terminal" | "open_waits" | "pending_permissions" | "worktree_fanout" => &[Activity],
+            "current_run" | "live_turn" | "run_terminal" | "open_waits" | "pending_permissions" | "worktree_fanout" => &[Activity],
             "nola_v2_applied_config" | "external_agent_profiles_v1" | "external_provider_env_policies"
             | "web_model_profiles" | "siwc_account" | "siwc_connection" | "model_disabled_connections"
             | "model_disabled_models" | "model_gateway_access" | "model_catalog_refreshed" | "endpoint_cred_rev"
@@ -99,7 +99,7 @@ impl ChangeTopic {
             "permission_rules" | "security_policy_v1" => &[Permissions],
             "agent_settings" => &[Settings, Permissions],
             "notification_preferences" => &[Notifications, Settings],
-            "assistant_memory_default" | "assistant_retrieval_default" => &[Settings, Memory],
+            "assistant_memory_default" => &[Settings, Memory],
             "product_setting" | "tui_locale" => &[Settings],
             "latest_update_snapshot" => &[Updates],
             "paired_worker" | "paired_latest" | "relay" => &[Devices],

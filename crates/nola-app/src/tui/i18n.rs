@@ -333,15 +333,17 @@ impl TuiLocale {
         })
     }
 
+    /// Permission words are the same on every client.
+    pub(super) fn permission_word(self, key: &str) -> &'static str {
+        static CATALOG: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../shared/localization/permissions.json"))
+                .expect("valid shared permission words")
+        });
+        CATALOG[self.code()][format!("securityPolicy.{key}")].as_str().unwrap_or_default()
+    }
+
     pub(super) fn permission_label(self, profile: PermissionProfile) -> &'static str {
-        const WS_AUTO: [&str; 9] = ["workspace_auto", "工作区自主", "工作區自主", "ワークスペース自律", "워크스페이스 자율", "workspace_auto", "workspace_auto", "workspace_auto", "workspace_auto"];
-        const CAUTIOUS: [&str; 9] = ["cautious", "谨慎", "謹慎", "慎重", "신중", "vorsichtig", "prudente", "prudent", "осторожно"];
-        const ALLOW_ALL: [&str; 9] = ["allow_all", "全部允许", "全部允許", "すべて許可", "모두 허용", "alle zulassen", "permitir todo", "tout autoriser", "разрешить всё"];
-        self.pick(match profile {
-            PermissionProfile::WorkspaceAuto => WS_AUTO,
-            PermissionProfile::Cautious => CAUTIOUS,
-            PermissionProfile::AllowAll => ALLOW_ALL,
-        })
+        self.permission_word(&format!("mode.{}", profile.as_canonical_str()))
     }
 
     pub(crate) fn task_status_label(self, status: &TaskStatus) -> &'static str {
@@ -423,147 +425,6 @@ impl TuiLocale {
             }
         }
         Cow::Borrowed(raw)
-    }
-
-    pub(super) fn localize_approval_reason(self, reason: &str) -> String {
-        if self == Self::En {
-            return reason.to_string();
-        }
-        let r = reason.trim();
-        // (prefix, suffix, localize_captured_as_tool, 8 non-En templates: [ZhHans..Ru])
-        const RULES: &[(&str, &str, bool, [&str; 8])] = &[
-            ("workspace_auto profile requires approval for delete_file", "", false, [
-                "工作区自主模式下删除文件需要确认", "工作區自主模式下刪除檔案需要確認",
-                "ワークスペース自律モードではファイル削除に承認が必要です", "워크스페이스 자율 모드에서는 파일 삭제에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert das Löschen von Dateien eine Genehmigung", "El modo workspace_auto requiere aprobación para eliminar archivos",
-                "Le mode workspace_auto nécessite une approbation pour supprimer un fichier", "В режиме workspace_auto удаление файлов требует подтверждения",
-            ]),
-            ("workspace_auto profile requires approval for desktop control via computer", "", false, [
-                "工作区自主模式下桌面控制（computer）需要确认", "工作區自主模式下桌面控制（computer）需要確認",
-                "ワークスペース自律モードではデスクトップ操作（computer）に承認が必要です", "워크스페이스 자율 모드에서는 데스크톱 제어(computer)에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert die Desktop-Steuerung (computer) eine Genehmigung", "El modo workspace_auto requiere aprobación para el control de escritorio (computer)",
-                "Le mode workspace_auto nécessite une approbation pour le contrôle du bureau (computer)", "В режиме workspace_auto управление рабочим столом (computer) требует подтверждения",
-            ]),
-            ("workspace_auto profile requires approval for desktop control via computer_use", "", false, [
-                "工作区自主模式下桌面控制（computer_use）需要确认", "工作區自主模式下桌面控制（computer_use）需要確認",
-                "ワークスペース自律モードではデスクトップ操作（computer_use）に承認が必要です", "워크스페이스 자율 모드에서는 데스크톱 제어(computer_use)에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert die Desktop-Steuerung (computer_use) eine Genehmigung", "El modo workspace_auto requiere aprobación para el control de escritorio (computer_use)",
-                "Le mode workspace_auto nécessite une approbation pour le contrôle du bureau (computer_use)", "В режиме workspace_auto управление рабочим столом (computer_use) требует подтверждения",
-            ]),
-            ("workspace_auto profile requires approval for browser upload_file", "", false, [
-                "工作区自主模式下浏览器上传本地文件（upload_file）需要确认", "工作區自主模式下瀏覽器上傳本機檔案（upload_file）需要確認",
-                "ワークスペース自律モードではブラウザでのファイルアップロード（upload_file）に承認が必要です", "워크스페이스 자율 모드에서는 브라우저 파일 업로드(upload_file)에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert der Datei-Upload im Browser (upload_file) eine Genehmigung", "El modo workspace_auto requiere aprobación para subir archivos en el navegador (upload_file)",
-                "Le mode workspace_auto nécessite une approbation pour le téléversement de fichier (upload_file)", "В режиме workspace_auto загрузка файлов в браузере (upload_file) требует подтверждения",
-            ]),
-            ("reading another conversation requires confirmation", "", false, [
-                "读取其他会话的历史记录需要确认", "讀取其他對話的歷史記錄需要確認",
-                "他の会話履歴の読み取りには確認が必要です", "다른 대화 기록을 읽으려면 확인이 필요합니다",
-                "Das Lesen eines anderen Gesprächs erfordert eine Bestätigung", "Leer otra conversación requiere confirmación",
-                "La lecture d’une autre conversation nécessite une confirmation", "Чтение другого диалога требует подтверждения",
-            ]),
-            ("command requested execution outside workspace sandbox", "", false, [
-                "命令请求在工作区沙盒外执行，需要确认", "命令請求在工作區沙盒外執行，需要確認",
-                "ワークスペースサンドボックス外でのコマンド実行に確認が必要です", "워크스페이스 샌드박스 외부에서 명령을 실행하려면 확인이 필요합니다",
-                "Befehl soll außerhalb der Workspace-Sandbox ausgeführt werden", "El comando solicitó ejecutarse fuera del sandbox del espacio de trabajo",
-                "La commande demande une exécution hors du bac à sable de l’espace de travail", "Команда запрашивает выполнение вне песочницы рабочей папки",
-            ]),
-            ("sensitive file read requires confirmation: ", "", false, [
-                "读取敏感文件需要确认：{0}", "讀取敏感檔案需要確認：{0}",
-                "機密ファイルの読み取りには確認が必要です：{0}", "민감한 파일 읽기에 확인이 필요합니다: {0}",
-                "Lesen sensibler Dateien erfordert Bestätigung: {0}", "La lectura de archivo sensible requiere confirmación: {0}",
-                "La lecture d’un fichier sensible nécessite une confirmation : {0}", "Чтение конфиденциального файла требует подтверждения: {0}",
-            ]),
-            ("sensitive file access requires confirmation: ", "", false, [
-                "访问敏感文件需要确认：{0}", "存取敏感檔案需要確認：{0}",
-                "機密ファイルへのアクセスには確認が必要です：{0}", "민감한 파일 접근에 확인이 필요합니다: {0}",
-                "Zugriff auf sensible Dateien erfordert Bestätigung: {0}", "El acceso a archivo sensible requiere confirmación: {0}",
-                "L’accès à un fichier sensible nécessite une confirmation : {0}", "Доступ к конфиденциальному файлу требует подтверждения: {0}",
-            ]),
-            ("outbound external send via '", "' requires confirmation", true, [
-                "通过「{0}」对外发送消息需要确认", "透過「{0}」對外傳送訊息需要確認",
-                "「{0}」による外部送信には確認が必要です", "'{0}'을(를) 통한 외부 전송에는 확인이 필요합니다",
-                "Externes Senden über „{0}“ erfordert Bestätigung", "El envío externo mediante «{0}» requiere confirmación",
-                "L’envoi externe via « {0} » nécessite une confirmation", "Внешняя отправка через «{0}» требует подтверждения",
-            ]),
-            ("cautious profile requires approval to overwrite existing file via ", "", true, [
-                "谨慎模式下通过「{0}」覆盖已有文件需要确认", "謹慎模式下透過「{0}」覆寫既有檔案需要確認",
-                "慎重モードでは「{0}」による既存ファイルの上書きに承認が必要です", "신중 모드에서는 '{0}'로 기존 파일을 덮어쓰려면 승인이 필요합니다",
-                "Im vorsichtigen Modus erfordert das Überschreiben vorhandener Dateien per „{0}“ eine Genehmigung", "El modo prudente requiere aprobación para sobrescribir archivos existentes mediante «{0}»",
-                "Le mode prudent nécessite une approbation pour écraser un fichier existant via « {0} »", "В осторожном режиме перезапись существующего файла через «{0}» требует подтверждения",
-            ]),
-            ("cautious profile requires approval for ", "", true, [
-                "谨慎模式下执行「{0}」需要确认", "謹慎模式下執行「{0}」需要確認",
-                "慎重モードでは「{0}」の実行に承認が必要です", "신중 모드에서는 '{0}' 실행에 승인이 필요합니다",
-                "Im vorsichtigen Modus erfordert „{0}“ eine Genehmigung", "El modo prudente requiere aprobación para «{0}»",
-                "Le mode prudent nécessite une approbation pour « {0} »", "В осторожном режиме для «{0}» требуется подтверждение",
-            ]),
-            ("workspace_auto profile requires approval for ", " outside workspace", true, [
-                "工作区自主模式下在工作区外执行「{0}」需要确认", "工作區自主模式下在工作區外執行「{0}」需要確認",
-                "ワークスペース自律モードではワークスペース外での「{0}」に承認が必要です", "워크스페이스 자율 모드에서는 워크스페이스 외부의 '{0}' 실행에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert „{0}“ außerhalb des Arbeitsbereichs eine Genehmigung", "El modo workspace_auto requiere aprobación para «{0}» fuera del espacio de trabajo",
-                "Le mode workspace_auto nécessite une approbation pour « {0} » hors de l'espace de travail", "В режиме workspace_auto выполнение «{0}» вне рабочей области требует подтверждения",
-            ]),
-            ("workspace_auto profile requires approval for mutating MCP tool ", "", false, [
-                "工作区自主模式下写入型 MCP 工具「{0}」需要确认", "工作區自主模式下寫入型 MCP 工具「{0}」需要確認",
-                "ワークスペース自律モードでは変更系 MCP ツール「{0}」に承認が必要です", "워크스페이스 자율 모드에서는 변경형 MCP 도구 '{0}'에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert das schreibende MCP-Tool „{0}“ eine Genehmigung", "El modo workspace_auto requiere aprobación para la herramienta MCP de escritura «{0}»",
-                "Le mode workspace_auto nécessite une approbation pour l'outil MCP modifiant « {0} »", "В режиме workspace_auto изменяющий MCP-инструмент «{0}» требует подтверждения",
-            ]),
-            ("workspace_auto profile requires approval for network tool ", "", true, [
-                "工作区自主模式下联网工具「{0}」需要确认", "工作區自主模式下聯網工具「{0}」需要確認",
-                "ワークスペース自律モードではネットワークツール「{0}」に承認が必要です", "워크스페이스 자율 모드에서는 네트워크 도구 '{0}'에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert das Netzwerk-Tool „{0}“ eine Genehmigung", "El modo workspace_auto requiere aprobación para la herramienta de red «{0}»",
-                "Le mode workspace_auto nécessite une approbation pour l'outil réseau « {0} »", "В режиме workspace_auto сетевой инструмент «{0}» требует подтверждения",
-            ]),
-            ("workspace_auto profile requires approval for destructive git action ", "", false, [
-                "工作区自主模式下高风险 Git 操作（{0}）需要确认", "工作區自主模式下高風險 Git 操作（{0}）需要確認",
-                "ワークスペース自律モードでは破壊的な Git 操作（{0}）に承認が必要です", "워크스페이스 자율 모드에서는 위험한 Git 작업({0})에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert die destruktive Git-Aktion ({0}) eine Genehmigung", "El modo workspace_auto requiere aprobación para la acción Git destructiva ({0})",
-                "Le mode workspace_auto nécessite une approbation pour l'action Git destructive ({0})", "В режиме workspace_auto опасная операция Git ({0}) требует подтверждения",
-            ]),
-            ("workspace_auto profile requires approval for ", "", true, [
-                "工作区自主模式下执行「{0}」需要确认", "工作區自主模式下執行「{0}」需要確認",
-                "ワークスペース自律モードでは「{0}」の実行に承認が必要です", "워크스페이스 자율 모드에서는 '{0}' 실행에 승인이 필요합니다",
-                "Im Modus workspace_auto erfordert „{0}“ eine Genehmigung", "El modo workspace_auto requiere aprobación para «{0}»",
-                "Le mode workspace_auto nécessite une approbation pour « {0} »", "В режиме workspace_auto для «{0}» требуется подтверждение",
-            ]),
-            ("dangerous shell command (", ") requires approval", false, [
-                "高风险终端命令（{0}）需要确认", "高風險終端機命令（{0}）需要確認",
-                "危険なシェルコマンド（{0}）は承認が必要です", "위험한 셸 명령({0})은 승인이 필요합니다",
-                "Gefährlicher Shell-Befehl ({0}) erfordert eine Genehmigung", "El comando de shell peligroso ({0}) requiere aprobación",
-                "La commande shell dangereuse ({0}) nécessite une approbation", "Опасная команда оболочки ({0}) требует подтверждения",
-            ]),
-            ("modifying protected workspace metadata '", "' requires approval", false, [
-                "修改受保护的工作区元数据「{0}」需要确认", "修改受保護的工作區中繼資料「{0}」需要確認",
-                "保護されたワークスペースメタデータ「{0}」の変更には承認が必要です", "보호된 워크스페이스 메타데이터 '{0}' 수정에는 승인이 필요합니다",
-                "Das Ändern geschützter Arbeitsbereichs-Metadaten „{0}“ erfordert eine Genehmigung", "Modificar metadatos protegidos del espacio de trabajo «{0}» requiere aprobación",
-                "La modification des métadonnées protégées « {0} » nécessite une approbation", "Изменение защищённых метаданных рабочей области «{0}» требует подтверждения",
-            ]),
-            ("domain policy requires approval for mutating call '", "'", true, [
-                "域安全策略要求对写入调用「{0}」进行确认", "域安全策略要求對寫入呼叫「{0}」進行確認",
-                "ドメインポリシーにより変更呼び出し「{0}」の承認が必要です", "도메인 정책에 따라 변경 호출 '{0}'에 승인이 필요합니다",
-                "Die Domänenrichtlinie erfordert eine Genehmigung für den schreibenden Aufruf „{0}“", "La política de dominio requiere aprobación para la llamada de escritura «{0}»",
-                "La politique de domaine nécessite une approbation pour l'appel modifiant « {0} »", "Политика домена требует подтверждения изменяющего вызова «{0}»",
-            ]),
-        ];
-        for (prefix, suffix, is_tool, tpls) in RULES {
-            let captured = if suffix.is_empty() && !tpls[0].contains("{0}") {
-                (r == *prefix).then_some("")
-            } else {
-                r.strip_prefix(prefix).and_then(|s| s.strip_suffix(suffix))
-            };
-            if let Some(inner) = captured {
-                let tpl = tpls[(self as usize) - 1];
-                return if inner.is_empty() {
-                    tpl.to_string()
-                } else {
-                    let arg = if *is_tool { self.tool_label(inner) } else { inner };
-                    tpl.replace("{0}", arg)
-                };
-            }
-        }
-        reason.to_string()
     }
 
     pub(super) fn tool_result_unavailable(self) -> &'static str {
@@ -680,7 +541,7 @@ impl TuiLocale {
     pub(super) fn format_switched_permission(self, profile: PermissionProfile) -> String {
         let lbl = self.permission_label(profile);
         self.fmt([
-            "Switched permission profile to '{0}'", "已切换权限模式为「{0}」",
+            "Permission mode is now '{0}'", "已切换权限模式为「{0}」",
             "已切換權限模式為「{0}」", "権限モードを「{0}」に切り替えました",
             "권한 모드를 '{0}'(으)로 전환했습니다", "Berechtigungsmodus auf „{0}“ umgestellt",
             "Modo de permisos cambiado a «{0}»", "Mode de permissions changé sur « {0} »",
@@ -833,7 +694,7 @@ impl TuiLocale {
         let l_sess = self.pick(["Session", "会话", "工作階段", "セッション", "세션", "Sitzung", "Sesión", "Session", "Сессия"]);
         let l_model = self.pick(["Model", "模型", "模型", "モデル", "모델", "Modell", "Modelo", "Modèle", "Модель"]);
         let l_think = self.pick(["Thinking", "思考强度", "思考強度", "思考強度", "사고 강도", "Denktiefe", "Razonamiento", "Réflexion", "Мышление"]);
-        let l_perm = self.pick(["Permission", "权限模式", "權限模式", "権限モード", "권한 모드", "Berechtigung", "Permisos", "Permissions", "Права"]);
+        let l_perm = self.permission_word("mode.label");
         let l_plan = self.pick(["Plan Mode", "计划模式", "計畫模式", "プランモード", "플랜 모드", "Planmodus", "Modo Plan", "Mode Plan", "Режим плана"]);
         let l_exp = self.pick(["Expert", "当前专家", "目前專家", "エキスパート", "전문가", "Experte", "Experto", "Expert", "Эксперт"]);
         let l_state = self.pick(["State", "运行状态", "執行狀態", "状態", "상태", "Status", "Estado", "État", "Состояние"]);
@@ -899,7 +760,6 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("↑↓ Select · Type to filter · Enter Run · Esc Close", ["↑↓ 選擇 · 輸入過濾 · Enter 執行 · Esc 關閉", "↑↓ 選択 · 絞り込み入力 · Enter 実行 · Esc 閉じる", "↑↓ 선택 · 필터 입력 · Enter 실행 · Esc 닫기", "↑↓ Auswählen · Filtern · Enter Ausführen · Esc Schließen", "↑↓ Elegir · Filtrar · Enter Ejecutar · Esc Cerrar", "↑↓ Choisir · Filtrer · Entrée Lancer · Échap Fermer", "↑↓ Выбор · Фильтр · Enter Выполнить · Esc Закрыть"]),
     ("↑↓ Select · Type to filter · Enter Confirm · Esc Cancel", ["↑↓ 選擇 · 輸入關鍵字過濾 · Enter 確認切換 · Esc 取消", "↑↓ 選択 · 絞り込み入力 · Enter 決定 · Esc キャンセル", "↑↓ 선택 · 필터 입력 · Enter 확인 · Esc 취소", "↑↓ Auswählen · Filtern · Enter Bestätigen · Esc Abbrechen", "↑↓ Elegir · Filtrar · Enter Confirmar · Esc Cancelar", "↑↓ Choisir · Filtrer · Entrée Valider · Échap Annuler", "↑↓ Выбор · Фильтр · Enter Подтвердить · Esc Отмена"]),
     ("No matching items", ["沒有符合項目", "一致する項目がありません", "일치하는 항목 없음", "Keine Treffer", "Sin coincidencias", "Aucun élément correspondant", "Совпадений не найдено"]),
-    ("Permission Approval", ["權限審批", "権限の承認", "권한 승인", "Berechtigungsanfrage", "Aprobación de permisos", "Approbation de permission", "Подтверждение доступа"]),
     ("Tool", ["工具", "ツール", "도구", "Werkzeug", "Herramienta", "Outil", "Инструмент"]),
     ("Target", ["目標", "対象", "대상", "Ziel", "Objetivo", "Cible", "Цель"]),
     ("Reason", ["原因", "理由", "사유", "Grund", "Motivo", "Raison", "Причина"]),
@@ -915,7 +775,6 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("Select Model", ["選擇模型", "モデルを選択", "모델 선택", "Modell auswählen", "Seleccionar modelo", "Choisir un modèle", "Выбор модели"]),
     ("Reasoning Effort", ["選擇思考強度", "思考強度を選択", "사고 강도 선택", "Denktiefe auswählen", "Intensidad de razonamiento", "Choisir la réflexion", "Глубина мышления"]),
     ("Select Reasoning Effort", ["選擇思考強度", "思考強度を選択", "사고 강도 선택", "Denktiefe auswählen", "Intensidad de razonamiento", "Choisir la réflexion", "Глубина мышления"]),
-    ("Select Permission Mode", ["選擇權限模式", "権限モードを選択", "권한 모드 선택", "Berechtigungsmodus wählen", "Seleccionar modo de permisos", "Choisir les permissions", "Режим разрешений"]),
     ("Select Language", ["選擇介面語言", "言語を選択", "언어 선택", "Sprache wählen", "Seleccionar idioma", "Choisir la langue", "Выбор языка"]),
     ("Follow system environment locale", ["自動偵測終端環境語言", "システム環境変数に従う", "시스템 환경 언어 따르기", "Systemsprache aus Umgebung verwenden", "Seguir el idioma del sistema", "Suivre la langue du système", "Использовать язык системы"]),
     ("System Default", ["跟隨系統預設", "システム既定", "시스템 기본값", "Systemstandard", "Predeterminado del sistema", "Par défaut (système)", "Системный"]),
@@ -925,12 +784,6 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("low", ["輕度 (low)", "低 (low)", "낮음 (low)", "Niedrig (low)", "Bajo (low)", "Bas (low)", "Низкий (low)"]),
     ("medium", ["中等 (medium)", "中 (medium)", "보통 (medium)", "Mittel (medium)", "Medio (medium)", "Moyen (medium)", "Средний (medium)"]),
     ("high", ["深度 (high)", "高 (high)", "높음 (high)", "Hoch (high)", "Alto (high)", "Élevé (high)", "Высокий (high)"]),
-    ("workspace_auto", ["工作區自主 (workspace_auto)", "ワークスペース自律 (workspace_auto)", "워크스페이스 자율 (workspace_auto)", "Workspace-Auto (workspace_auto)", "Espacio auto (workspace_auto)", "Espace auto (workspace_auto)", "Авто-рабочая (workspace_auto)"]),
-    ("Auto-approve in-workspace edits & sandboxed commands", ["自動放行工作區編輯與沙盒命令，高風險操作需確認", "ワークスペース内編集・サンドボックス実行を自動許可", "워크스페이스 편집 및 샌드박스 명령 자동 승인", "Workspace-Bearbeitungen & Sandbox-Befehle automatisch erlauben", "Autoaprobar ediciones y comandos en sandbox del workspace", "Auto-approuver éditions et commandes sandboxées du workspace", "Авторазрешение правок и песочницы в рабочей области"]),
-    ("cautious", ["謹慎模式 (cautious)", "慎重 (cautious)", "신중 (cautious)", "Vorsichtig (cautious)", "Prudente (cautious)", "Prudent (cautious)", "Осторожный (cautious)"]),
-    ("allow_all", ["全部允許 (allow_all)", "すべて許可 (allow_all)", "모두 허용 (allow_all)", "Alle zulassen (allow_all)", "Permitir todo (allow_all)", "Tout autoriser (allow_all)", "Разрешить всё (allow_all)"]),
-    ("Ask before write/exec/network actions", ["寫檔案/執行命令/聯網操作前需確認", "書込・実行・通信の前に確認", "쓰기/실행/네트워크 전 확인", "Vor Schreib-/Shell-/Netzaktionen fragen", "Confirmar antes de escribir/ejecutar/red", "Demander avant écriture/exec/réseau", "Запрашивать перед записью/запуском/сетью"]),
-    ("Auto-approve workspace tools without prompts", ["自動放行工作區工具呼叫（免確認）", "ワークスペース内ツールを自動許可", "워크스페이스 도구 자동 승인", "Workspace-Tools ohne Rückfrage erlauben", "Autoaprobar herramientas del workspace", "Auto-approuver les outils du workspace", "Автоматически разрешать инструменты"]),
     ("Focus", ["目前專注", "フォーカス", "현재 포커스", "Fokus", "Enfoque", "Focus", "Фокус"]),
     ("done", ["完成", "完了", "완료", "fertig", "hecho", "terminé", "готово"]),
     ("Plan step", ["目前計畫", "現在の計画", "현재 계획", "Planschritt", "Paso del plan", "Étape du plan", "Шаг плана"]),
@@ -1018,8 +871,8 @@ const CATALOG: &[(&str, [&str; 7])] = &[
     ("Usage: /mouse [on|off]", ["用法：/mouse [on|off]", "使用法：/mouse [on|off]", "사용법: /mouse [on|off]", "Verwendung: /mouse [on|off]", "Uso: /mouse [on|off]", "Usage : /mouse [on|off]", "Использование: /mouse [on|off]"]),
     ("clipboard copy failed", ["複製到剪貼簿失敗", "クリップボードへのコピーに失敗", "클립보드 복사 실패", "Kopieren in Zwischenablage fehlgeschlagen", "Error al copiar al portapapeles", "Échec de la copie dans le presse-papiers", "Ошибка копирования в буфер обмена"]),
     ("Waiting for task", ["正在等待任務", "タスクを待機中", "작업 대기 중", "Warte auf Aufgabe", "Esperando tarea", "En attente de la tâche", "Ожидание задачи"]),
+    ("Do not ask again in this conversation", ["這個對話不再詢問", "この会話では今後確認しません", "이 대화에서는 다시 묻지 않습니다", "In diesem Chat nicht mehr fragen", "No volver a preguntar en este chat", "Ne plus demander dans cette conversation", "Больше не спрашивать в этом чате"]),
     ("Allow all in session", ["本工作階段全部自動放行", "このセッションですべて許可", "이 세션에서 모두 허용", "Alle in Sitzung erlauben", "Permitir todo en la sesión", "Tout autoriser dans la session", "Разрешить всё в сессии"]),
-    ("Switch this session to allow_all (no more prompts)", ["將本工作階段切至全部允許模式（不再重複彈窗）", "このセッションを allow_all に切替（以降の承認省略）", "이 세션을 allow_all 모드로 전환 (추가 확인 없음)", "Sitzung auf allow_all umstellen (keine Rückfragen mehr)", "Cambiar esta sesión a allow_all (sin más avisos)", "Passer cette session en allow_all (sans autre demande)", "Переключить сессию в allow_all (без подтверждений)"]),
     ("A compaction is already running in the background.", ["背景上下文壓縮已在執行中。", "バックグラウンドでコンテキスト圧縮を実行中です。", "백그라운드에서 컨텍스트 압축이 이미 실행 중입니다.", "Eine Komprimierung läuft bereits im Hintergrund.", "Ya hay una compactación en curso en segundo plano.", "Une compaction est déjà en cours en arrière-plan.", "Сжатие контекста уже выполняется в фоне."]),
     ("Context compaction is still running; wait for it to finish before sending.", ["上下文壓縮仍在執行，請等待完成後再傳送訊息。", "コンテキスト圧縮の完了を待ってから送信してください。", "컨텍스트 압축이 진행 중입니다. 완료 후 전송하세요.", "Kontextkomprimierung läuft noch; bitte vor dem Senden abwarten.", "La compactación sigue en curso; espera a que termine antes de enviar.", "La compaction est en cours ; attendez la fin avant d'envoyer.", "Сжатие контекста ещё идёт; дождитесь завершения перед отправкой."]),
     ("Mouse capture enabled (wheel scrolling active; run `/mouse off` for native terminal text selection).", ["已開啟滑鼠擷取（支援滾輪捲動；需要終端原生選取複製時可執行 `/mouse off`）。", "マウス捕捉を有効にしました（ホイールスクロール可；テキスト選択は `/mouse off`）。", "마우스 캡처 활성화 (휠 스크롤 사용 가능; 기본 텍스트 선택은 `/mouse off`).", "Maus-Erfassung aktiviert (Mausrad aktiv; `/mouse off` für native Textauswahl).", "Captura de ratón activada (rueda activa; usa `/mouse off` para seleccionar texto).", "Capture souris activée (molette active ; `/mouse off` pour sélectionner du texte).", "Захват мыши включён (прокрутка колесом; `/mouse off` для выделения текста)."]),

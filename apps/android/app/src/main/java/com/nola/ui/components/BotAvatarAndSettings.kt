@@ -23,8 +23,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.nola.R
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.data.local.OnCoreChange
-import com.nola.ui.screen.chat.permissionModeDescription
-import com.nola.ui.screen.chat.permissionModeLabel
 import com.nola.ui.screen.chat.reasoningEffortLabel
 import com.nola.ui.theme.NolaIcons
 import java.util.UUID
@@ -217,6 +215,7 @@ private fun BotModelSettings(editor: BotEditorViewModel, enabled: Boolean) {
     val fields = editor.draft.fields
     val botCopy = rememberBotEditorStrings()
     val missing = editor.modelChoices.isNotEmpty() && fields.model.isNotBlank() && editor.modelChoices.none { it.first == fields.model }
+    val permissionWords = rememberPermissionStrings()
     val permission = AndroidAgentPermissionMode.entries.firstOrNull { it.wireValue == fields.permission }
     NolaGroup(botCopy("modelReasoning")) {
         NolaChoiceRow(
@@ -239,8 +238,8 @@ private fun BotModelSettings(editor: BotEditorViewModel, enabled: Boolean) {
         NolaGroupDivider()
         NolaChoiceRow(
             botCopy("permissionProfile"), fields.permission,
-            listOf("" to botCopy("inherit")) + AndroidAgentPermissionMode.entries.map { it.wireValue to stringResource(permissionModeLabel(it)) },
-            { editor.edit(fields.copy(permission = it)) }, enabled = enabled, detail = permission?.let { stringResource(permissionModeDescription(it)) },
+            listOf("" to botCopy("inherit")) + AndroidAgentPermissionMode.entries.map { it.wireValue to permissionWords.mode(it) },
+            { editor.edit(fields.copy(permission = it)) }, enabled = enabled, detail = permission?.let { permissionWords.explain(it) },
         )
     }
 }

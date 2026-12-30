@@ -582,7 +582,7 @@
 <style>
     .engine-setup { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; border-block-end: 1px solid var(--border); padding: 12px 0; }
     .runtime-card {
-        display: grid; gap: 10px; min-width: 0; padding: 14px 16px; margin-block-end: 4px;
+        display: grid; gap: 10px; min-width: 0; padding: 16px; margin-block-end: 4px;
         border-radius: var(--panel-radius); background: var(--group-bg);
     }
     .runtime-header { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }

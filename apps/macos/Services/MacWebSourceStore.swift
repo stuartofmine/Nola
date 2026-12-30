@@ -80,25 +80,14 @@ nonisolated struct MacWebSource: Identifiable, Codable, Hashable, Sendable {
 
     var scheduleDescription: String {
         guard let scheduleFrequency else { return macWebSourceText("mac.web_sources.schedule.manual", "Manual") }
-        switch scheduleFrequency {
-        case .once:
+        if scheduleFrequency == .once {
             return scheduledDate?.formatted(date: .abbreviated, time: .shortened)
                 ?? macWebSourceText("mac.web_sources.schedule.not_set", "Schedule not set")
-        case .daily:
-            return String(format: macWebSourceText("mac.web_sources.schedule.daily_at", "Daily at %@"), scheduledTime)
-        case .weekly:
-            let weekday = Self.weekdayNames[max(0, min(6, (scheduledWeekday ?? 1) - 1))]
-            return "\(weekday) · \(scheduledTime)"
         }
-    }
-
-    private var scheduledTime: String {
-        String(format: "%02d:%02d", scheduledHour ?? 9, scheduledMinute ?? 0)
-    }
-
-    private static var weekdayNames: [String] {
-        let values = DateFormatter().weekdaySymbols ?? []
-        return values.count == 7 ? values : ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+        return AppleAutomationSchedule(
+            frequency: scheduleFrequency.rawValue, time: String(format: "%02d:%02d", scheduledHour ?? 9, scheduledMinute ?? 0),
+            weekday: scheduledWeekday ?? 1
+        ).text
     }
 }
 

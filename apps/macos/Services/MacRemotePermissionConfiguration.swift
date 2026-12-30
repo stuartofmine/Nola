@@ -5,7 +5,7 @@ import Foundation
 nonisolated struct MacRemotePermissionConfiguration: Decodable, Sendable {
     let conversation_id: String
     let configuration_revision: Int64
-    let permission_profile: MacPermissionMode?
+    let permission_profile: ApplePermissionMode?
     let active_run_id: String?
     let active_policy: MacActivePermissionPolicy?
     enum ApplicationState: String, Decodable, Sendable { case inactive, pending, active }

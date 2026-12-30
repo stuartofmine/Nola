@@ -795,7 +795,7 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithTag("chat.permissionMode.cautious").performProductClick()
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodes(hasTestTag("chat.composer.permissionMode") and isEnabled() and
-                hasContentDescription(context.getString(R.string.chat_permission_mode_cautious), substring = true)).fetchSemanticsNodes().isNotEmpty()
+                hasContentDescription(com.nola.ui.components.PermissionStrings(context).mode(AndroidAgentPermissionMode.Cautious), substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
         val prior = runtime.listConversations().map { it.id }.toSet()
         val file = File(runtime.databaseFile.parentFile, "review.txt")
@@ -869,7 +869,7 @@ class RealModelE2EAndroidTest {
         composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag("chat.conversations.new").fetchSemanticsNodes().size == 1 }
         composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
         val cautious = hasTestTag("chat.composer.permissionMode") and isEnabled() and
-            hasContentDescription(context.getString(R.string.chat_permission_mode_cautious), substring = true)
+            hasContentDescription(com.nola.ui.components.PermissionStrings(context).mode(AndroidAgentPermissionMode.Cautious), substring = true)
         val editor = hasTestTag("chat.composer.input") and isEnabled()
         composeRule.waitUntil(20_000) {
             composeRule.onAllNodes(cautious).fetchSemanticsNodes().size == 1 &&
@@ -1226,28 +1226,23 @@ class RealModelE2EAndroidTest {
         assertTrue(config.apiKey.isEmpty())
         assertEquals(item.id, config.model)
         assertEquals("siwc_responses", config.chatGptPlan?.protocol)
-        val client = io.ktor.client.HttpClient(io.ktor.client.engine.cio.CIO)
-        try {
-            val snapshot = com.nola.core.cloudTurnModelSnapshot(model, com.nola.domain.model.ModelParameters(),
-                config, com.nola.llm.provider.OpenAiProvider(client))
-            val route = com.nola.core.AndroidCoreAgentTurnRunner.buildRouteJson(snapshot, true)
-            assertFalse(route.containsKey("api_key"))
-            assertEquals(item.id, route.getValue("model").jsonPrimitive.content)
-            val expired = context.getString(R.string.models_chatgpt_expired)
-            val startError = runCatching {
-                runtime.startAgentTurn(buildJsonObject {
-                    put("conversation_id", UUID.randomUUID().toString())
-                    put("run_id", UUID.randomUUID().toString())
-                    put("prompt", "E2E")
-                    put("route", route)
-                }).close()
-            }.exceptionOrNull()
-            assertEquals(expired, startError?.message)
-            val streamError = runCatching { runBlocking { snapshot.client.chat("E2E", null, false, null) } }.exceptionOrNull()
-            assertEquals(expired, streamError?.message)
-        } finally {
-            client.close()
-        }
+        val snapshot = com.nola.core.cloudTurnModelSnapshot(model, com.nola.domain.model.ModelParameters(),
+            config, com.nola.llm.provider.OpenAiProvider(runtime))
+        val route = com.nola.core.AndroidCoreAgentTurnRunner.buildRouteJson(snapshot, true)
+        assertFalse(route.containsKey("api_key"))
+        assertEquals(item.id, route.getValue("model").jsonPrimitive.content)
+        val expired = context.getString(R.string.models_chatgpt_expired)
+        val startError = runCatching {
+            runtime.startAgentTurn(buildJsonObject {
+                put("conversation_id", UUID.randomUUID().toString())
+                put("run_id", UUID.randomUUID().toString())
+                put("prompt", "E2E")
+                put("route", route)
+            }).close()
+        }.exceptionOrNull()
+        assertEquals(expired, startError?.message)
+        val streamError = runCatching { runBlocking { snapshot.client.chat("E2E", null, false, null) } }.exceptionOrNull()
+        assertEquals(expired, streamError?.message)
         assertEquals("signed_out", runtime.chatgptPlanAction("disconnect").state)
         val unavailable = runCatching { runBlocking { repository.getApiModelConfigFor(model) } }.exceptionOrNull()
         assertEquals(context.getString(R.string.models_chatgpt_unavailable), unavailable?.message)

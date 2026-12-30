@@ -8,6 +8,7 @@ nonisolated struct AppleHostConversation: Decodable, Identifiable, Hashable, Sen
     let updated_at_ms, created_at_ms: Int64?
     let isPinned, isArchived: Bool?
     let handoff: Handoff?
+    let live: AppleLiveChat?
 }
 
 nonisolated struct AppleHostMessageWindow: Decodable, Sendable {
@@ -137,7 +138,8 @@ nonisolated struct AppleContinuityHost: Sendable {
         }
         guard offset >= 0 else { throw AppleContinuityError.invalid }
         var fields: [String: Any] = ["operation": "list", "expected_host_id": hostID,
-                                     "handoff_only": true, "offset": offset, "limit": AppleHostChatDirectory.pageSize]
+                                     "handoff_only": true, "offset": offset, "limit": AppleHostChatDirectory.pageSize,
+                                     "locale": ComposerCommand.locale]
         fields["expected_source_store_epoch"] = expectedStoreEpoch
         let request = try AppleRemoteHostHTTP.makeRequest(
             url: endpoint.url(path: "chat/conversations"), method: "POST", token: endpoint.token,

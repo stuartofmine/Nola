@@ -712,6 +712,26 @@ def audit_worker_pairing(quality: bool) -> list[str]:
     return failures
 
 
+def audit_permissions(quality: bool) -> list[str]:
+    """Core, the terminal and every app name modes, tools and data ranges with the same words."""
+    source = "shared/localization/permissions.json"
+    known: set[str] = set()
+    failures = audit_runtime_catalog(json.loads((ROOT / source).read_text(encoding="utf-8")), source, quality, known)
+    # A key that ends with a dot gets its last part from a value that Core sends.
+    call = re.compile(r'\b(?:words|ApplePermissionText\(\.current\))\(\s*"([\w.]+)["$]')
+    keys: set[str] = set()
+    for folder, glob in (("shared/apple", "*.swift"), ("apps/android/app/src/main/java", "*.kt")):
+        for path in (ROOT / folder).rglob(glob):
+            text = path.read_text(encoding="utf-8")
+            if "ApplePermissionText" in text or "PermissionStrings" in text:
+                keys.update(call.findall(text))
+    for name in sorted(keys):
+        key = f"securityPolicy.{name}"
+        if key not in known and not (name.endswith(".") and any(other.startswith(key) for other in known)):
+            failures.append(f"{source}: unregistered native key {key}")
+    return failures
+
+
 def audit_relay_pairing(quality: bool) -> list[str]:
     """Distributed relay pairing labels stay synchronized across all 9 locales."""
     source = "shared/localization/relay-pairing.json"
@@ -951,6 +971,7 @@ def main() -> int:
         failures.extend(audit_bot_editor(args.quality))
         failures.extend(audit_worker_pairing(args.quality))
         failures.extend(audit_relay_pairing(args.quality))
+        failures.extend(audit_permissions(args.quality))
     if args.platform in {"all", "mac"}:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)

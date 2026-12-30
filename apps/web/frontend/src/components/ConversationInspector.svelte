@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
+    import ChangedFiles from './ChangedFiles.svelte';
     import ConversationGoalPanel from './ConversationGoalPanel.svelte';
     import DispatchPanel from './DispatchPanel.svelte';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
@@ -152,7 +153,6 @@
     let knowledgeSubTab = $state<'points' | 'wiki' | 'recall'>('points');
     let accessSectionOpen = $state(true);
     let memoryEnabledOverride = $state<boolean | null>(null);
-    let useRetrieval = $state<boolean>(true);
     let workingContextSaving = $state(false);
     let workingContextError = $state('');
 
@@ -343,7 +343,7 @@
     let showWorktrees = $state(false), checkpointsFailed = $state(false);
     let diffSnapshot = $state.raw<WorkspaceReview | null>(null);
     let checkpointsLoading = $state(false);
-    const reviewFailed = $derived(diffSnapshot?.failed || diffSnapshot?.staged.failed || diffSnapshot?.unstaged.failed);
+    const reviewFailed = $derived(!!diffSnapshot?.failed);
     let checkpoints = $state<V2WorkspaceCheckpoint[]>([]);
     let diffLoading = $state(false);
     let diffBusy = $state(false);
@@ -669,7 +669,6 @@
             if (!current()) return;
             diffSnapshot = result;
             if (result.failed) diffError = 'chatInspector.reviewUnavailable';
-            else if (result.staged.failed || result.unstaged.failed) diffError = 'chatInspector.diffUnavailable';
         } catch (cause) {
             if (!current() || isAbortError(cause)) return;
             diffSnapshot = null;
@@ -815,7 +814,6 @@
             savedWiki = cfg.wikiMarkdown;
             knowledgeLoaded = true;
             memoryEnabledOverride = cfg.memoryEnabledOverride ?? null;
-            useRetrieval = cfg.useRetrieval ?? true;
             if (!wasKnowledgeDirty) {
                 keyPointsDraft = cfg.keyPointsMarkdown;
                 wikiDraft = cfg.wikiMarkdown;
@@ -863,7 +861,7 @@
     }
 
     async function patchWorkingContext(
-        patch: { memoryEnabledOverride?: boolean | null; useRetrieval?: boolean },
+        patch: { memoryEnabledOverride?: boolean | null },
         apply: () => void,
         rollback: () => void,
     ) {
@@ -1528,7 +1526,7 @@
                         {/if}
                         {#if diffSnapshot?.isGitRepository}
                             {#each (['undo', 'redo'] as const) as action}
-                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading || streaming || reviewFailed || (action === 'undo' && !diffSnapshot.entries.length)}
+                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading || streaming || reviewFailed || (action === 'undo' && !diffSnapshot.changes.count)}
                                     onclick={() => void handleWorkspaceAction(action)}>{t($locale, 'chatInspector.' + action)}</button>
                             {/each}
                         {/if}
@@ -1543,31 +1541,10 @@
                         <p class="inspector-muted" role="status">{t($locale, diffSnapshot.isGitRepository ? 'chatInspector.reviewTruncated' : 'chatInspector.filesTruncated')}</p>
                     {/if}
                     {#if diffSnapshot.isGitRepository}
-                        {#if !reviewFailed && !diffSnapshot.truncated && !diffSnapshot.entries.length && !diffSnapshot.staged.text && !diffSnapshot.unstaged.text}
+                        {#if diffSnapshot.changes.count}
+                            <div class="changes-box"><ChangedFiles groups={diffSnapshot.changes.groups} /></div>
+                        {:else if !reviewFailed && !diffSnapshot.truncated}
                             <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
-                        {:else}
-                            {#if diffSnapshot.entries.length > 0}
-                                <ul class="diff-file-list">
-                                    {#each diffSnapshot.entries as entry (entry.path)}
-                                        <li class="diff-file-item">
-                                            <code class="diff-status">{(entry.index + entry.worktree).trim() || 'M'}</code>
-                                            <span class="diff-path">{entry.path}</span>
-                                        </li>
-                                    {/each}
-                                </ul>
-                            {/if}
-                            {#if diffSnapshot.unstaged.text}
-                                <details class="diff-details" open>
-                                    <summary class="disclosure-toggle">{t($locale, 'chatInspector.unstaged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.unstaged.text}</pre>
-                                </details>
-                            {/if}
-                            {#if diffSnapshot.staged.text}
-                                <details class="diff-details">
-                                    <summary class="disclosure-toggle">{t($locale, 'chatInspector.staged')}</summary>
-                                    <pre class="diff-pre">{diffSnapshot.staged.text}</pre>
-                                </details>
-                            {/if}
                         {/if}
                     {:else if diffSnapshot.files.length > 0}
                         <ul class="diff-file-list">
@@ -1665,13 +1642,13 @@
                 <div class="section-row">
                     <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
                 </div>
-                <div class="knowledge-segmented-bar" role="tablist" aria-label={t($locale, 'chatInspector.tabKnowledge')}>
+                <div class="tabs fill" use:slideTabs={knowledgeSubTab} role="tablist" aria-label={t($locale, 'chatInspector.tabKnowledge')}>
                     {#each ([
                         ['points', 'chatInspector.knowledgeSegmentPoints'],
                         ['wiki', 'chatInspector.knowledgeSegmentWiki'],
                         ['recall', 'chatInspector.knowledgeSegmentRecall'],
                     ] as const) as [id, labelKey]}
-                        <button type="button" role="tab" class="knowledge-seg-btn" class:active={knowledgeSubTab === id}
+                        <button type="button" role="tab"
                             aria-selected={knowledgeSubTab === id} tabindex={knowledgeSubTab === id ? 0 : -1}
                             onkeydown={handleTabKeydown} onclick={() => (knowledgeSubTab = id)}>
                             {t($locale, labelKey)}{#if id === 'points' && knowledgePointCount} · {knowledgePointCount}{/if}
@@ -1704,22 +1681,18 @@
                 {/if}
             </section>
 
-            <!-- 3. Working Context: Long-term Memory Override + Use Retrieval + Capability Access -->
+            <!-- 3. Working Context: Long-term Memory Override + Capability Access -->
             <section class="inspector-section working-context-section" data-testid="inspector-working-context-section">
                 <h3>{t($locale, 'chatInspector.workingContext')}</h3>
                 <div class="working-context-controls">
                     <div class="wc-row">
                         <span class="wc-label">{t($locale, 'chatInspector.longTermMemory')}</span>
-                        <div class="wc-segmented" role="group" aria-label={t($locale, 'chatInspector.longTermMemory')}>
+                        <div class="tabs fill" use:slideTabs={String(memoryEnabledOverride)} role="group" aria-label={t($locale, 'chatInspector.longTermMemory')}>
                             {#each ([[null, 'chatInspector.memoryDefault'], [true, 'chatInspector.memoryEnabled'], [false, 'chatInspector.memoryDisabled']] as const) as [val, labelKey]}
-                                <button type="button" class="wc-seg-btn" class:active={memoryEnabledOverride === val} aria-pressed={memoryEnabledOverride === val} disabled={workingContextSaving} onclick={() => { const prev = memoryEnabledOverride; void patchWorkingContext({ memoryEnabledOverride: val }, () => (memoryEnabledOverride = val), () => (memoryEnabledOverride = prev)); }}>{t($locale, labelKey)}</button>
+                                <button type="button" aria-pressed={memoryEnabledOverride === val} disabled={workingContextSaving} onclick={() => { const prev = memoryEnabledOverride; void patchWorkingContext({ memoryEnabledOverride: val }, () => (memoryEnabledOverride = val), () => (memoryEnabledOverride = prev)); }}>{t($locale, labelKey)}</button>
                             {/each}
                         </div>
                     </div>
-                    <label class="access-option wc-toggle-row">
-                        <span>{t($locale, 'chatInspector.useRetrieval')}</span>
-                        <input type="checkbox" role="switch" checked={useRetrieval} disabled={workingContextSaving} onchange={event => { const next = event.currentTarget.checked; const prev = useRetrieval; void patchWorkingContext({ useRetrieval: next }, () => (useRetrieval = next), () => (useRetrieval = prev)); }} />
-                    </label>
                     {#if workingContextError}<p class="inspector-error" role="alert">{workingContextError}</p>{/if}
                 </div>
 
@@ -1950,12 +1923,11 @@
     .diff-file-list { gap: 0; border-radius: var(--panel-radius); padding-inline: 12px; }
     .diff-file-item { display: flex; align-items: baseline; gap: 6px; padding-block: 9px; font-size: var(--text-caption); }
     .diff-file-item + .diff-file-item { border-top: 1px solid var(--row-divider); }
-    .diff-status { font-size: var(--text-micro); color: var(--info); min-width: 18px; }
     .diff-path { overflow-wrap: anywhere; font-family: var(--font-code, monospace); }
     .diff-details { border-radius: var(--panel-radius); font-size: var(--text-caption); }
     .inspector-diff-section > .section-row { flex-wrap: wrap; }
     .diff-details > summary { padding: 10px 12px; font-size: var(--text-detail); font-weight: 550; color: var(--content); border-radius: inherit; }
-    .diff-pre { margin: 0 12px 12px; max-height: 240px; overflow: auto; font-size: var(--text-caption); white-space: pre; }
+    .changes-box { min-width: 0; overflow: hidden; border: 1px solid var(--glass-rim); border-radius: var(--panel-radius); background: var(--surface); }
     .checkpoint-item { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 14px; font-size: var(--text-caption); }
 
     /* Context panel & donut chart */
@@ -2094,24 +2066,9 @@
     .access-option { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 4px 0; font-size: var(--text-detail); overflow-wrap: anywhere; }
     .context-engine-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); font-size: var(--text-caption); }
     .context-engine-val { font-weight: 600; color: var(--content); }
-    .knowledge-segmented-bar,
-    .wc-segmented { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--glass-track-border); background: var(--glass-track-bg); }
-    .wc-segmented { display: flex; }
-    .wc-seg-btn { flex: 1 1 auto; }
-    .knowledge-seg-btn,
-    .wc-seg-btn {
-        min-height: var(--control-hit-size); min-width: 0; padding: 3px 6px; border: 0; border-radius: 8px; background: transparent;
-        color: var(--muted); font-size: var(--text-caption); font-weight: 500; white-space: normal; overflow-wrap: anywhere;
-        transition: background-color 120ms ease, color 120ms ease;
-    }
-    .knowledge-seg-btn:hover,
-    .wc-seg-btn:hover { color: var(--content); }
-    .knowledge-seg-btn.active,
-    .wc-seg-btn.active { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
     .working-context-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
     .wc-row { gap: 6px; }
     .wc-label { font-size: var(--text-caption); font-weight: 500; color: var(--content); }
-    .wc-toggle-row { min-height: var(--control-hit-size); padding: 2px 0; }
     .participant-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; font-size: var(--text-caption); }
     .participant-copy { min-width: 0; flex: 1; }
     .expert-history-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; font-size: var(--text-caption); }

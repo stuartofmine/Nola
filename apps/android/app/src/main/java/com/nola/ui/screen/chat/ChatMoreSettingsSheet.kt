@@ -38,18 +38,6 @@ private fun compactChatTokenCount(value: Int): String = when {
     else -> value.toString()
 }
 
-internal fun permissionModeLabel(mode: AndroidAgentPermissionMode): Int = when (mode) {
-    AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
-    AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
-    AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
-}
-
-internal fun permissionModeDescription(mode: AndroidAgentPermissionMode): Int = when (mode) {
-    AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto_desc
-    AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious_detail
-    AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all_detail
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PermissionModeSelector(
@@ -58,13 +46,14 @@ internal fun PermissionModeSelector(
     enabled: Boolean = true,
 ) {
     val haptics = rememberNolaHaptics()
-    Text(stringResource(R.string.chat_permission_mode), style = MaterialTheme.typography.labelMedium)
+    val words = rememberPermissionStrings()
+    Text(words("mode.label"), style = MaterialTheme.typography.labelMedium)
     Spacer(Modifier.height(NolaSpacing.sm))
     NolaSlidingTabs(
         items = AndroidAgentPermissionMode.entries, selected = selected, enabled = enabled,
-        title = { stringResource(permissionModeLabel(it)) }, tag = { "permission-mode-${it.wireValue}" },
+        title = { words.mode(it) }, tag = { "permission-mode-${it.wireValue}" },
     ) { haptics.selection(); onSelected(it) }
-    Text(stringResource(permissionModeDescription(selected)), style = MaterialTheme.typography.bodySmall,
+    Text(words.explain(selected), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = NolaSpacing.sm))
 }
 

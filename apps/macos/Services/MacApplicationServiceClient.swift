@@ -562,14 +562,26 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
     }
 
     func conversationRuntimeSnapshot(conversationID: String, queryCancellation: MacApplicationQueryCancellation? = nil) throws -> AppleConversationRuntimeSnapshot {
-        let data = try execute(commandData: try JSONSerialization.data(withJSONObject: ["type": "conversation_runtime_snapshot", "conversation_id": conversationID]),
-                               queryCancellation: queryCancellation)
+        let data = try execute(commandData: try JSONSerialization.data(withJSONObject: [
+            "type": "conversation_runtime_snapshot",
+            "conversation_id": conversationID,
+            "locale": Locale.preferredLanguages.first ?? "en",
+        ]), queryCancellation: queryCancellation)
         return try AppleJSONCodec.decoder.decode(AppleConversationRuntimeSnapshot.self, from: data)
     }
 
     func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) throws -> AppleConversationRuntimeSnapshot {
-        struct PatchCommand: Encodable { let type = "conversation_control_patch"; let conversation_id: String; let patch: AppleConversationControlPatch }
-        let data = try execute(commandData: try AppleJSONCodec.encoder.encode(PatchCommand(conversation_id: conversationID, patch: patch)))
+        struct PatchCommand: Encodable {
+            let type = "conversation_control_patch"
+            let conversation_id: String
+            let patch: AppleConversationControlPatch
+            let locale: String
+        }
+        let data = try execute(commandData: try AppleJSONCodec.encoder.encode(PatchCommand(
+            conversation_id: conversationID,
+            patch: patch,
+            locale: Locale.preferredLanguages.first ?? "en"
+        )))
         return try AppleJSONCodec.decoder.decode(AppleConversationRuntimeSnapshot.self, from: data)
     }
 

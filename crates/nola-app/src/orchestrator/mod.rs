@@ -396,6 +396,23 @@ pub(crate) fn still_working(store: &Store, conversation: &str, locale: TuiLocale
     ]).replace("{}", &open.to_string()))
 }
 
+/// Finished and all items of the runs that a living process looks after, by conversation.
+pub(crate) fn work_in_progress(store: &Store) -> HashMap<String, (usize, usize)> {
+    let mut work = HashMap::<String, (usize, usize)>::new();
+    let runs = store.list_kv_prefix(OWNER_PREFIX).unwrap_or_default().into_iter().filter_map(|(key, owner)| {
+        if crate::daemon::host_worker_alive(&owner) == Some(false) { return None; }
+        let run = store.get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &key[OWNER_PREFIX.len()..]).ok()??;
+        let items = store.with_read_snapshot(|view| load_run_items(view, &run)).ok()?;
+        let done = items.iter().filter(|item| item.status.is_terminal_for_run()).count();
+        Some((run.conversation_id.filter(|_| run.status == OrchestrationRunStatus::Running)?, done, items.len()))
+    });
+    for (conversation, done, total) in runs {
+        let counts = work.entry(conversation).or_default();
+        *counts = (counts.0 + done, counts.1 + total);
+    }
+    work
+}
+
 /// The process that looks after this run was killed. It must not look like it is still working.
 fn is_abandoned(store: &Store, run: &OrchestrationRun) -> bool {
     run.status == OrchestrationRunStatus::Running
@@ -419,14 +436,20 @@ pub(crate) fn recover_interrupted_runs(store: &Store) {
 
 /// Remove the copies of stopped items, except those with changes worth continuing. Of these, record how much there is.
 fn give_back_copies(store: &Store, run: &OrchestrationRun, items: Vec<WorkItem>) {
+    let _guard = workspace::merge_guard(store);
     for mut item in items.into_iter().filter(|item| item.status == WorkItemStatus::Cancelled && item.workspace_mode == WorkspaceMode::Worktree) {
         let had_copy = item.worktree_path.is_some();
         workspace::release_if_untouched(Path::new(&run.workspace_root), &mut item);
         if !had_copy { continue; }
         let _ = update_item(store, &item.id, |stored| {
-            // A copy that is still there can already be in use again.
-            if item.worktree_path.is_some() && stored.status != WorkItemStatus::Cancelled { return Err("changed".into()); }
-            (stored.worktree_path, stored.branch, stored.state) = (item.worktree_path.clone(), item.branch.clone(), item.state.clone());
+            // Never overwrite an item that already transitioned to Queued/Running via follow-up.
+            if stored.status != WorkItemStatus::Cancelled { return Err("changed".into()); }
+            stored.worktree_path = item.worktree_path.clone();
+            stored.branch = item.branch.clone();
+            stored.state.files_changed = item.state.files_changed;
+            stored.state.insertions = item.state.insertions;
+            stored.state.deletions = item.state.deletions;
+            stored.state.work_dir = item.state.work_dir.clone();
             Ok(())
         });
     }
@@ -434,10 +457,18 @@ fn give_back_copies(store: &Store, run: &OrchestrationRun, items: Vec<WorkItem>)
 
 /// Stop a run in the store. `gone` names a scheduler whose process no longer exists.
 fn stop_persisted_run(store: &Store, id: &str, gone: Option<&Value>) -> Result<Option<OrchestrationRun>, StoreError> {
+    stop_persisted_run_impl(store, id, gone, true)
+}
+
+fn stop_persisted_run_preserving_owner(store: &Store, id: &str, owner: &Value) -> Result<Option<OrchestrationRun>, StoreError> {
+    stop_persisted_run_impl(store, id, Some(owner), false)
+}
+
+fn stop_persisted_run_impl(store: &Store, id: &str, gone: Option<&Value>, delete_owner: bool) -> Result<Option<OrchestrationRun>, StoreError> {
     store.with_write_tx(|tx| {
         let key = owner_key(id);
         if gone.is_some() && tx.get_kv(&key)?.as_ref() != gone { return Ok(None); }
-        if gone.is_some() { tx.delete_kv(&key)?; }
+        if gone.is_some() && delete_owner { tx.delete_kv(&key)?; }
         let Some(mut run) = tx.get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, id)? else { return Ok(None) };
         if run.status == OrchestrationRunStatus::Running {
             run.status = OrchestrationRunStatus::Cancelled;
@@ -625,7 +656,11 @@ impl ExternalAgentOrchestrator {
         for (id, cancel) in ours() {
             // A run of another database is not ours to end.
             let Ok(Some(owner)) = store.get_kv(&owner_key(&id)) else { continue };
-            if let Err(error) = stop_persisted_run(store, &id, Some(&owner)) { eprintln!("nola: could not stop {id}: {error}"); }
+            // Mark cancelled while preserving owner_key until workers actually exit and Ownership::drop cleans it up,
+            // so concurrent follow-ups see RunIsStopping instead of racing in the same worktree.
+            if let Err(error) = stop_persisted_run_preserving_owner(store, &id, &owner) {
+                eprintln!("nola: could not stop {id}: {error}");
+            }
             cancel.store(true, Ordering::Relaxed);
             stopping.push(id);
         }
@@ -633,6 +668,10 @@ impl ExternalAgentOrchestrator {
         let deadline = Instant::now() + STOPPING_GRACE;
         while Instant::now() < deadline && ours().keys().any(|id| stopping.contains(id)) {
             wait_for_change(current_epoch(), Duration::from_millis(50));
+        }
+        // Clean up any remaining owner keys after grace period expires.
+        for id in stopping {
+            let _ = store.delete_kv(&owner_key(&id));
         }
     }
 

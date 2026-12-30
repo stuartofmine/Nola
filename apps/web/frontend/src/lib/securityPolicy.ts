@@ -20,7 +20,7 @@ export const TOOL_DOMAINS = [
 ] as const;
 export type ToolDomain = typeof TOOL_DOMAINS[number];
 
-export const TOOL_DOMAIN_DECISIONS = ['allow', 'ask', 'deny'] as const;
+const TOOL_DOMAIN_DECISIONS = ['allow', 'ask', 'deny'] as const;
 export type ToolDomainDecision = typeof TOOL_DOMAIN_DECISIONS[number];
 
 export const CONVERSATION_CAPABILITY_GROUPS = [
@@ -64,10 +64,10 @@ export interface SecurityPolicySnapshot {
     pii_redaction_mode: PiiRedactionMode;
     auto_recall_memory: boolean;
     memory_host_allowed: boolean;
-    retrieval_default: boolean;
     data_sources: DataSourceDisclosureEntry[];
     permission_profile: PermissionProfileMode;
     tool_domains: ToolDomainPolicy;
+    tool_choices: Record<ToolDomain, readonly ToolDomainDecision[]>;
     enable_local_dev_tools: boolean;
     default_workspace_dir: string;
     is_scratch_workspace: boolean;
@@ -81,7 +81,6 @@ export interface SecurityPolicyPatch {
     pii_redaction_mode?: PiiRedactionMode;
     auto_recall_memory?: boolean;
     auto_recall_memory_default?: boolean;
-    retrieval_default?: boolean | { mode: 'auto' | 'off' };
     data_source_privacy?: Record<string, 'allow-cloud-context' | 'local-only'>;
     permission_profile?: PermissionProfileMode;
     default_permission_profile?: PermissionProfileMode;
@@ -185,7 +184,7 @@ function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapshot {
     const tools = asRecord(root.tool_policy);
     const saved = asRecord(root.saved_rules);
     const domains = asRecord(tools.domain_policies);
-    const retrieval = asRecord(boundary.retrieval_default);
+    const choices = asRecord(tools.domain_choices);
     const roots = policyList(tools.shared_root_dirs);
     return {
         schema_version: root.schema_version,
@@ -209,13 +208,13 @@ function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapshot {
         pii_redaction_mode: policyValue(boundary.pii_redaction_mode, PII_REDACTION_MODES),
         auto_recall_memory: policyFlag(boundary.auto_recall_memory_default),
         memory_host_allowed: boundary.memory_host_allowed !== false,
-        retrieval_default: typeof retrieval.mode === 'string'
-            ? !['off', 'disabled', 'never'].includes(retrieval.mode.trim().toLowerCase())
-            : retrieval.enabled !== false,
         permission_profile: policyValue(tools.default_permission_profile, PERMISSION_PROFILE_MODES),
         tool_domains: Object.fromEntries(TOOL_DOMAINS.map(domain => [
             domain, policyValue(domains[domain], TOOL_DOMAIN_DECISIONS),
         ])) as ToolDomainPolicy,
+        tool_choices: Object.fromEntries(TOOL_DOMAINS.map(domain => [
+            domain, policyList(choices[domain]).map(choice => policyValue(choice, TOOL_DOMAIN_DECISIONS)),
+        ])) as Record<ToolDomain, ToolDomainDecision[]>,
         enable_local_dev_tools: policyFlag(tools.enable_local_dev_tools),
         default_workspace_dir: policyString(tools.default_workspace_dir),
         is_scratch_workspace: tools.is_scratch_workspace === true,

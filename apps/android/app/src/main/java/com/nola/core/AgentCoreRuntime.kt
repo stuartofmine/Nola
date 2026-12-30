@@ -83,7 +83,6 @@ internal object AgentCoreNative {
     external fun nativeChildPumpFree(handle: Long)
     external fun nativeApplicationFree(handle: Long)
     external fun nativeLlmStreamAbiVersion(): Int
-    external fun nativeLlmStreamStart(input: ByteArray): Long
     external fun nativeApplicationLlmStreamStart(application: Long, input: ByteArray): Long
     external fun nativeLlmStreamPoll(handle: Long, waitMs: Int): ByteArray?
     external fun nativeLlmStreamCancel(handle: Long)
@@ -116,6 +115,7 @@ internal object AgentCoreNative {
     external fun nativeRemoteHostStreamFree(handle: Long)
     external fun nativeLanDiscover(input: ByteArray): ByteArray?
     external fun nativeAutomationPlan(input: ByteArray): ByteArray?
+    external fun nativeApprovalWords(input: ByteArray): ByteArray?
 }
 
 /** Pure evaluation only: no execution handle or mutable reducer authority. */

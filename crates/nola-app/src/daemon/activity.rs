@@ -88,6 +88,7 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             "updated_at_ms": updated_ms
         })
     };
+    let locale = crate::continuity::locale(pick_str(&[input, args], &["locale"]));
     // 1. Live InteractionHub pending approvals, questions & device tools (authoritative FIFO).
     if include_interactions {
         let rt = crate::shared_conversation_runtime();
@@ -107,20 +108,14 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                         target_preview,
                         ..
                     } => {
-                        let preview = target_preview
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(target_key);
-                        let title = if preview.is_empty() {
-                            tool_name.clone()
-                        } else {
-                            format!("{tool_name} · {preview}")
-                        };
-                        let detail = if !reason.trim().is_empty() {
-                            format!("{} · {}", clean_summary(reason, 120), conv_title)
-                        } else {
-                            conv_title.clone()
-                        };
+                        let title = crate::approval_words::heading(locale.tool_label(tool_name), locale);
+                        let about = target_preview.as_deref().filter(|text| !text.trim().is_empty()).map(str::to_owned)
+                            .or_else(|| crate::approval_words::explanation(reason, locale))
+                            .or_else(|| (target_key != tool_name).then(|| target_key.clone()));
+                        // A list names what it is about in its first line. That is often the title of the chat.
+                        let about = about.as_deref().and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+                            .map(|line| clean_summary(line, 120)).filter(|line| *line != conv_title);
+                        let detail = about.map_or_else(|| conv_title.clone(), |about| format!("{about} · {conv_title}"));
                         (
                             title,
                             detail,
@@ -385,7 +380,6 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             || src.eq_ignore_ascii_case("orchestration")
     });
     // Clients show the label, ask what `confirm` holds and send `command` as it is.
-    let locale = crate::continuity::locale(pick_str(&[input, args], &["locale"]));
     let open_conversation = |style: &str, id: &str| {
         let mut action = crate::orchestrator::view::action("open", locale);
         action["id"] = json!("open_conversation");

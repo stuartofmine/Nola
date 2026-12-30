@@ -14,6 +14,7 @@ pub mod budget;
 pub mod changes;
 pub mod commands;
 pub mod conversation_access;
+pub mod data_tier;
 pub mod error;
 pub mod external_agents;
 pub mod identity_color;
@@ -28,6 +29,7 @@ pub mod tool;
 
 pub use budget::*;
 pub use changes::ChangeTopic;
+pub use data_tier::DataTrustTier;
 pub use error::{CanonicalError, ErrorCategory, RecoveryAction};
 pub use external_agents::{
     canonical_execution_backend_id, display_execution_backend_name, extract_semver,

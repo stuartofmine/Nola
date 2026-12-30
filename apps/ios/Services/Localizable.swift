@@ -267,7 +267,6 @@ extension L10n {
     // Generic connection failure
     // Chat / Conversation strings
     public static let chatAIThinking = string("chat.ai_thinking")
-    public static let chatRetrievalInProgress = string("chat.retrieval_in_progress")
 
     public static let chatThinkingActive = string("chat.thinking.active")
     public static let chatThinkingProcess = string("chat.thinking.process")

@@ -6,6 +6,7 @@
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
+    import ActionMenu from '../components/ActionMenu.svelte';
     import { credentialPath, credentialRequest, credentialSnapshot, type EndpointCredential } from '../lib/endpointCredentials';
     import { locale, localizedReasoningEffort, t } from '../lib/i18n';
     import { endpointAddress, endpointLabel, protocolTitle, type EndpointDraft } from '../lib/modelEndpoints';
@@ -315,9 +316,8 @@
                         <span class="edit-short">{t($locale, 'remote.edit_short')}</span>
                     </button>
                 </div>
-                <details class="compact-actions icon-menu" class:compact-only={!hasEditable} use:dismissibleDisclosure>
-                    <summary aria-label={`${t($locale, 'remote.more_actions')}: ${group.label || group.address}`} title={t($locale, 'remote.more_actions')}><PrototypeIcon name="more" size={16} /></summary>
-                    <div class="compact-menu" popover="manual" use:anchoredPopover>
+                <div class:compact-only={!hasEditable}>
+                    <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${group.label || group.address}`}>
                         <button class="compact-only" type="button" aria-label={t($locale, 'remote.credentials')}
                             disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined}
                             onclick={e => { closeMenu(e.currentTarget); credentialEditor.open(group.endpoint.id, group.endpoint.name || ''); }}>
@@ -329,8 +329,8 @@
                             <button type="button" aria-label={t($locale, 'remote.move_down')} disabled={busy || position >= editableGroups.length - 1} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, 1); }}>{t($locale, 'remote.move_down')}</button>
                             <button type="button" class="danger" aria-label={t($locale, 'remote.delete_endpoint')} disabled={busy} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('delete_endpoint', group.endpoint.id, group.endpoint.name); }}>{t($locale, 'remote.delete_endpoint')}</button>
                         {/if}
-                    </div>
-                </details>
+                    </ActionMenu>
+                </div>
             </header>
             {#if credentialsBlocked}<p class="muted credentials-hint">{t($locale, 'remote.credentials_save_first')}</p>{/if}
             <div class="model-toolbar row between"><h3>{t($locale, 'remote.models')} <span class="muted">{group.models.length}</span></h3>
@@ -339,7 +339,7 @@
                     {@const savedNames = new Set(group.models.map(m => m.modelName))}
                     <div class="actions">
                         {#if endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id) && discovered.length}
-                            <details class="discovered" use:dismissibleDisclosure><summary class="disclosure-toggle">{t($locale, 'remote.models')} ({discovered.length})</summary><div class="discovered-list" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy || !hasEditable || savedNames.has(name)} onclick={e => { closeMenu(e.currentTarget); creation?.open(group.endpoint, name); }}>{savedNames.has(name) ? '✓ ' : ''}{name}</button>{/each}</div></details>
+                            <details class="discovered" use:dismissibleDisclosure><summary class="disclosure-toggle">{t($locale, 'remote.models')} ({discovered.length})</summary><div class="discovered-list menu-panel" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy || !hasEditable || savedNames.has(name)} onclick={e => { closeMenu(e.currentTarget); creation?.open(group.endpoint, name); }}>{savedNames.has(name) ? '✓ ' : ''}{name}</button>{/each}</div></details>
                         {/if}
                         <button type="button" aria-label={discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')} disabled={busy || !!discoveringEndpoint || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)} onclick={() => discover(group)}>{discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')}</button>
                         {#if hasEditable}<button type="button" aria-label={t($locale, 'remote.add_model')} disabled={busy} onclick={() => creation?.open(group.endpoint)}>{t($locale, 'remote.add_model')}</button>{/if}
@@ -357,8 +357,8 @@
                                 {#if primaryModelId === model.id}<span class="default-badge">{t($locale, 'remote.default_active')}</span>{:else}<button type="button" class="use-default-btn" disabled={busy} onclick={() => setModelAsDefault(model)}>{t($locale, 'remote.set_default')}</button>{/if}
                             {/if}
                         </div>
-                        <details class="compact-actions icon-menu" use:dismissibleDisclosure><summary aria-label={`${t($locale, 'remote.more_actions')}: ${modelLabel}`} title={t($locale, 'remote.more_actions')}><PrototypeIcon name="more" size={16} /></summary><div class="compact-menu" popover="manual" use:anchoredPopover>
-                            {#if canTest}<a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)} onclick={e => closeMenu(e.currentTarget)}>{t($locale, 'modelTest.title')}</a>{/if}
+                        <ActionMenu label={`${t($locale, 'remote.more_actions')}: ${modelLabel}`}>
+                            {#if canTest}<a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)}>{t($locale, 'modelTest.title')}</a>{/if}
                             {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat') && primaryModelId !== model.id}<button class="compact-only" type="button" onclick={e => { closeMenu(e.currentTarget); setModelAsDefault(model); }} disabled={busy}>{t($locale, 'remote.set_default')}</button>{/if}
                             <button type="button" aria-label={`${t($locale, 'models.configure')}: ${modelLabel}`} onclick={e => { closeMenu(e.currentTarget); void edit(model); }} disabled={busy}>{t($locale, 'models.configure')}…</button>
                             {#if model.provider === 'openai-compatible'}
@@ -368,7 +368,7 @@
                                 <button type="button" aria-label={t($locale, 'remote.move_down')} disabled={busy || position >= members.length - 1} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('move_model', model.id, modelLabel, 1); }}>{t($locale, 'remote.move_down')}</button>
                                 <button type="button" class="danger" aria-label={t($locale, 'remote.delete_model')} disabled={busy || members.length <= 1} onclick={e => { closeMenu(e.currentTarget); void mutateCatalog('delete_model', model.id, modelLabel); }}>{t($locale, 'remote.delete_model')}</button>
                             {/if}
-                        </div></details>
+                        </ActionMenu>
                         {#if model.provider === 'openai-compatible'}<label class="inline-toggle model-toggle" title={t($locale, 'remote.enable_model')}><input type="checkbox" role="switch" checked={model.enabled} disabled={busy} aria-label={`${t($locale, 'remote.enable_model')}: ${modelLabel}`} onchange={e => setModelEnabled(model, e.currentTarget.checked)} /><span class="sr-only">{t($locale, 'remote.enable_model')}</span></label>{/if}
                     </div>
                     <p class="muted">{[
@@ -484,9 +484,8 @@
     </form>{/if}
 </dialog>
 <style>
-    .compact-menu a.button { text-align: start; justify-content: flex-start; }
     .endpoint-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; }
-    .endpoint-summary::-webkit-details-marker, .compact-actions summary::-webkit-details-marker, .discovered summary::-webkit-details-marker { display: none; }
+    .endpoint-summary::-webkit-details-marker, .discovered summary::-webkit-details-marker { display: none; }
     .endpoint-summary::after { content: ''; width: 12px; height: 12px; flex: none; background: currentColor; opacity: .65; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform var(--motion-fast) ease; }
     .endpoint-card[open] > .endpoint-summary::after { transform: rotate(180deg); } .endpoint-card[open] > summary { margin-bottom: 6px; }
     .catalog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: 16px 0; }
@@ -507,17 +506,10 @@
     .inline-toggle { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-size: .9rem; padding-inline: 0; } .inline-toggle input { width: auto; margin: 0; }
     .capability-notice { color: var(--warning); font-size: .9rem; } .credentials-hint { margin: 8px 0 12px; font-size: .8125rem; }
     .advanced-fields { padding-top: 12px; } .identity { min-width: 0; flex: 1 1 190px; overflow-wrap: anywhere; } .model .actions { flex: 0 1 auto; }
-    .compact-actions { position: relative; flex: none; }
-    .compact-actions summary, .discovered summary { cursor: pointer; border: 1px solid var(--glass-rim); border-radius: 8px; padding: 6px 12px; white-space: nowrap; list-style: none; }
-    .compact-menu[popover], .discovered-list[popover] { position: fixed; margin: 0; right: auto; min-width: 0; box-sizing: border-box; }
-    .compact-menu, .discovered-list { position: absolute; z-index: 3; right: 0; top: calc(100% + 4px); max-height: 260px; min-width: 220px; max-width: min(440px, 90vw); overflow: auto; background: var(--dialog-bg, var(--surface)); border: 1px solid var(--glass-rim); border-radius: 16px; box-shadow: var(--dialog-shadow); padding: 6px; display: grid; gap: 2px; }
-    .compact-actions[open] > .compact-menu, .discovered[open] > .discovered-list { animation: menu-enter var(--motion-base) ease-out; }
-    @keyframes menu-enter { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
-    .compact-menu button, .discovered-list button { text-align: start; overflow-wrap: anywhere; } .discovered { position: relative; }
-    .icon-menu > summary { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: var(--control-hit-size); height: var(--control-hit-size); padding: 0; border-color: transparent; border-radius: 999px; color: var(--muted); }
-    .icon-menu > summary:hover, .icon-menu[open] > summary { background: var(--row-hover); color: var(--content); }
+    .discovered summary { cursor: pointer; border: 1px solid var(--glass-rim); border-radius: 8px; padding: 6px 12px; white-space: nowrap; list-style: none; }
+    .discovered { position: relative; }
     .wide-actions { margin-inline-start: auto; align-items: center; }
-    @container (width > 650px) { .compact-only { display: none; } }
+    @container (width > 650px) { .compact-only, :global(.menu-panel) .compact-only { display: none; } }
     .edit-short { display: none; }
     @container (max-width: 650px) {
         .model .wide-actions, .endpoint-credentials, .edit-full { display: none; }
@@ -572,5 +564,5 @@
     .endpoint-summary-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .endpoint-pill { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: var(--text-caption); font-weight: 500; white-space: nowrap; }
     .endpoint-pill.active { border-color: transparent; background: var(--row-selected); color: var(--content); font-weight: 600; }
-    @media (max-width: 760px) { dialog { padding: 20px 16px; } .endpoint-summary { align-items: start; } .mac-endpoint-card { padding-inline: 12px; } .mac-endpoint-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; } .endpoint-summary-meta { grid-area: 2 / 2; flex-wrap: wrap; } .mac-endpoint-summary::after { grid-area: 1 / 3; } .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
+    @media (max-width: 760px) { dialog { padding: 20px 16px; } .endpoint-summary { align-items: start; } .mac-endpoint-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; } .endpoint-summary-meta { grid-area: 2 / 2; flex-wrap: wrap; } .mac-endpoint-summary::after { grid-area: 1 / 3; } .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
 </style>

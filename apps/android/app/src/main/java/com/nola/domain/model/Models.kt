@@ -294,6 +294,8 @@ data class HostAgentPermissionRequest(
     val permissionInstructions: List<AgentPermissionInstruction> = emptyList(), val safeReviewText: String? = null,
     val supportsIntervention: Boolean = false, val suggestedPrefix: String? = null,
     val riskLevel: String? = null,
+    /** A short line, or a list written for people. [safeReviewText] has everything. */
+    val targetPreview: String? = null,
 )
 
 object CanonicalTimestampSerializer : KSerializer<Long> {

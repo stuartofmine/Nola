@@ -38,7 +38,7 @@ struct IOSReadOnlyConversationHistory: View {
                     }
                     ForEach(messages) { message in
                         ChatBubble(conversationID: nil, message: message, isLatestAssistant: false,
-                            isStreaming: false, isRetrieving: false,
+                            isStreaming: false,
                             surfaceInteractionsEnabled: false,
                             readOnlyHistoryOwner: selection.id)
                     }

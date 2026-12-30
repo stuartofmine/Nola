@@ -24,20 +24,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+
+/** A conversation that works by itself, or waits for the person. Core finds and words it. */
+data class LiveChat(val waiting: Boolean, val text: String) {
+    companion object {
+        fun decode(raw: JsonObject) = LiveChat(raw.getValue("waiting").jsonPrimitive.boolean, raw.getValue("text").jsonPrimitive.content)
+    }
+}
 
 /**
  * What changed in Core, by topic. Core decides which stored records affect
@@ -47,6 +57,11 @@ class CoreChanges internal constructor(private val runtime: AndroidApplicationRu
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var cursor: String? = null
     private var counts = emptyMap<String, Long>()
+
+    private val _live = MutableStateFlow(emptyMap<String, LiveChat>())
+
+    /** What conversation lists mark on their rows, by conversation. Read with [versions]. */
+    val live: StateFlow<Map<String, LiveChat>> = _live.asStateFlow()
 
     /** Changes seen per topic. The cursor survives a pause, so nothing written meanwhile is lost. */
     val versions: StateFlow<Map<String, Long>> = flow {
@@ -61,6 +76,7 @@ class CoreChanges internal constructor(private val runtime: AndroidApplicationRu
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("CoreChanges", "Change feed read failed", error)
+                _live.value = emptyMap()
                 delay(RETRY_MS)
             }
             // A write from this app wakes at once. The timer covers agent runs and native workers.
@@ -74,7 +90,11 @@ class CoreChanges internal constructor(private val runtime: AndroidApplicationRu
 
     private fun read(): List<String>? {
         val since = cursor
-        val reply = runtime.executeQuery(runtime.cmd("changes_since") { since?.let { put("cursor", it) } }).jsonObject
+        val reply = runtime.executeQuery(runtime.cmd("changes_since") {
+            since?.let { put("cursor", it) }
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
+        }).jsonObject
+        _live.value = reply["live"]?.jsonObject.orEmpty().mapValues { LiveChat.decode(it.value.jsonObject) }
         cursor = reply.getValue("cursor").jsonPrimitive.contentOrNull
         if (since == null) return null
         // A restored store starts a new sequence, so everything may differ.
@@ -97,6 +117,14 @@ class CoreChanges internal constructor(private val runtime: AndroidApplicationRu
 @InstallIn(SingletonComponent::class)
 internal interface CoreChangesEntryPoint { fun applicationRuntime(): AndroidApplicationRuntime }
 
+@Composable
+fun coreChanges(): CoreChanges {
+    val context: Context = LocalContext.current.applicationContext
+    return remember(context) {
+        EntryPointAccessors.fromApplication(context, CoreChangesEntryPoint::class.java).applicationRuntime().changes
+    }
+}
+
 /**
  * Runs [refresh] when one of [topics] changed while this screen was visible,
  * and once on return when it changed in between. The first load stays with the
@@ -104,10 +132,7 @@ internal interface CoreChangesEntryPoint { fun applicationRuntime(): AndroidAppl
  */
 @Composable
 fun OnCoreChange(vararg topics: String, refresh: () -> Unit) {
-    val context: Context = LocalContext.current.applicationContext
-    val changes = remember(context) {
-        EntryPointAccessors.fromApplication(context, CoreChangesEntryPoint::class.java).applicationRuntime().changes
-    }
+    val changes = coreChanges()
     val current by rememberUpdatedState(refresh)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var seen by rememberSaveable { mutableLongStateOf(CoreChanges.total(changes.versions.value, topics)) }

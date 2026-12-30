@@ -33,29 +33,6 @@ const INFERRED_MIME_BY_EXT: Record<string, string> = {
     rar: 'application/vnd.rar',
 };
 
-const toolApprovalReason = /^(?:(?:cautious|workspace_auto) profile requires approval for|approval required for)\s+(.+)$/i;
-
-export function repeatsPermissionTitle(prompt: V2PermissionPrompt): boolean {
-    const generic = prompt.reason?.trim().match(toolApprovalReason);
-    return !!generic && generic[1].trim().toLowerCase() === prompt.tool.trim().toLowerCase();
-}
-
-const PERMISSION_REASON_RULES: ReadonlyArray<readonly [RegExp, string, 'detail' | 'tool' | 'path', boolean?]> = [
-    [/^matched (?:Default|Project|ProjectLocal|User|CliOverride) rule for '(.+)'$/, 'chatPermission.reasonRule', 'detail', true],
-    [/^cautious profile requires approval to overwrite existing file via (\S+)$/i, 'chatPermission.overwriteRequiresApproval', 'tool', true],
-    [/^workspace_auto profile requires approval for (.+) outside workspace$/i, 'chatPermission.reasonOutsideWorkspace', 'tool', true],
-    [/^workspace_auto profile requires approval for mutating mcp tool (.+)$/i, 'chatPermission.reasonMutatingMcp', 'tool', true],
-    [/^workspace_auto profile requires approval for network tool (.+)$/i, 'chatPermission.reasonNetworkTool', 'tool', true],
-    [/^workspace_auto profile requires approval for destructive git action '(.+)'$/i, 'chatPermission.reasonDestructiveGit', 'detail'],
-    [/^dangerous shell command \((.+)\) requires approval$/i, 'chatPermission.reasonDangerousShell', 'detail'],
-    [/^modifying protected workspace metadata '(.+)' requires approval$/i, 'chatPermission.reasonProtectedMetadata', 'detail'],
-    [/^command failed inside workspace sandbox \((.+)\)\. run outside sandbox\?$/i, 'chatPermission.reasonSandboxEscalation', 'detail'],
-    [/^sensitive file (?:read|access) requires confirmation:\s*(.+)$/i, 'chatPermission.reasonSensitiveFile', 'detail'],
-    [/^outbound external send via '(.+)' requires confirmation$/i, 'chatPermission.reasonOutboundSend', 'tool', true],
-    [/^switch active workspace to '([^']+)'/i, 'chatPermission.reasonSwitchWorkspace', 'path'],
-    [toolApprovalReason, 'chatPermission.cautiousRequiresApproval', 'tool', true],
-];
-
 export function shouldConvertPastedTextToFile(text: string): boolean {
     if (text.length >= LONG_PASTE_CHAR_THRESHOLD) return true;
     let newlines = 0;
@@ -154,25 +131,6 @@ export function formatToolInlinePreview(tc: V2ToolCall): string {
     const args = tc.arguments as Record<string, unknown> | undefined;
     const path = args?.path ?? args?.file_path ?? args?.filePath;
     return typeof path === 'string' && !/[\r\n?#=]/.test(path) ? basenameOf(path).slice(0, 80) : '';
-}
-
-export function formatPermissionReason(prompt: V2PermissionPrompt, currentLocale: Locale): string {
-    const raw = (prompt.reason ?? '').trim();
-    if (!raw) return t(currentLocale, 'chatPermission.ready');
-    const lower = raw.toLowerCase();
-    if (lower === 'computer control requires approval' || lower === 'workspace_auto profile requires approval for desktop control via computer') {
-        return t(currentLocale, 'chatPermission.reasonComputerControl');
-    }
-    if (lower === 'workspace_auto profile requires approval for delete_file') return t(currentLocale, 'chatPermission.reasonDeleteFile');
-    if (lower === 'command requested execution outside workspace sandbox') return t(currentLocale, 'chatPermission.reasonRequireEscalated');
-    for (const [re, key, param, localizeTool] of PERMISSION_REASON_RULES) {
-        const m = raw.match(re);
-        if (m) {
-            const val = localizeTool ? localizedToolName(currentLocale, m[1].trim()) : m[1].trim();
-            return t(currentLocale, key, { [param]: val });
-        }
-    }
-    return raw;
 }
 
 function parseJsonErrorMessage(jsonText: string): string {

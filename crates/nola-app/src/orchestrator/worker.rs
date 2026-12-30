@@ -227,7 +227,7 @@ pub(super) fn attempt(
             Ok(())
         });
         if let Err(error) = announced { return Outcome::Failed(error); }
-        match run_verify_command(store, &folder, &command, cancel) {
+        match run_verify_command(store, run.conversation_id.as_deref(), &folder, &command, cancel) {
             Ok(output) => item.verify_output = Some(output),
             Err(output) => {
                 let last = output.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no output").to_owned();
@@ -275,6 +275,7 @@ fn run_external_agent(
 
 fn run_verify_command(
     store: &Store,
+    conversation_id: Option<&str>,
     workspace: &Path,
     command: &str,
     cancel: &Arc<AtomicBool>,
@@ -282,15 +283,23 @@ fn run_verify_command(
     use nola_tools::{shell_pipeline::BashTool, ToolContext, ToolHandler};
     let args = json!({"command": command, "timeout_secs": 300});
     let cfg = crate::config::load_active_config(store);
-    let turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, None, None, None);
-    let policy = crate::turn_context::hydrate_effective_policy(
+    let home = crate::config::default_home_dir();
+    let turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, conversation_id, None, None);
+    let plan_mode = conversation_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|cid| crate::runtime_state::load_conversation_control_state(store, cid).plan_mode);
+    let mut policy = crate::turn_context::hydrate_effective_policy(
         store,
         workspace,
-        None,
+        Some(&home),
         &turn_policy,
         turn_policy.network_allowed,
-        false,
+        plan_mode,
     );
+    if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+        policy.apply_durable_grants(store, cid, workspace);
+    }
     let decision = policy.evaluate(&BashTool.spec(), &args, workspace);
     match decision.action {
         nola_types::PermissionAction::Allow => {}
@@ -349,7 +358,6 @@ fn run_nola_agent(
 
     let base_caller: Arc<dyn nola_engine::ModelCaller> = Arc::new(
         crate::config::http_model_caller(300).map_err(|e| e.to_string())?
-            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(crate::config::fallback_resolver(&cfg)),
     );
     let parsed_tier = item.model_tier.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ModelTier::parse_strict).transpose()?;
@@ -388,9 +396,20 @@ fn run_nola_agent(
     let mut reg = nola_tools::ToolRegistry::with_builtin_tools();
     reg.unregister("request_user_input");
     let home = Some(crate::config::default_home_dir());
-    let mut policy = nola_engine::EffectivePolicy::load(workspace_dir, home.as_deref(), workspace_trusted, Some(profile), network_allowed);
-    crate::web_api::apply_store_user_permission_rules(store, &mut policy);
-    crate::turn_context::apply_local_dev_tools_policy(&mut policy, turn_policy.enable_local_dev_tools);
+    let turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, conversation_id, None, None);
+    let plan_mode = conversation_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|cid| crate::runtime_state::load_conversation_control_state(store, cid).plan_mode);
+    let mut policy = crate::turn_context::hydrate_effective_policy(
+        store,
+        workspace_dir,
+        home.as_deref(),
+        &turn_policy,
+        network_allowed,
+        plan_mode,
+    );
+    policy.profile = profile;
     if let Some(cid) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
         policy.apply_durable_grants(store, cid, workspace_dir);
     }

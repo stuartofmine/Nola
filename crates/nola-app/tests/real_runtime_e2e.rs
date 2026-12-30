@@ -707,7 +707,7 @@ fn real_chatgpt_plan_saved_selection_and_expired_session() {
     );
     assert!(matches!(turn, Err(reason) if reason.contains("chatgpt_plan_reauthorization_required")));
     let bytes = serde_json::to_vec(&route).unwrap();
-    assert!(nola_app::core_llm_bridge::CoreLlmStream::start(&route).is_err());
+    assert!(nola_app::core_llm_bridge::CoreLlmStream::start(&route, &store).is_err());
     unsafe {
         use nola_app::ffi::*;
         let name = db.to_str().unwrap();
@@ -4938,8 +4938,11 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     );
     assert!(!rm_res.is_error, "git worktree_remove failed: {:?}", rm_res.payload);
 
-    // 3. Core `workspace_auto` policy checks: enclosing git root `set_workspace`, readonly `git fetch`, `multi_edit_file`, `browser click`, while keeping `delete_file` & `git push` gated!
+    // 3. Core `workspace_auto` policy checks: enclosing git root `set_workspace`, in-workspace
+    //    `delete_file`, enabled MCP tools, non-force `git push` & in-workspace sandbox escalation,
+    //    while still gating force/delete `git push`, sensitive deletes, and external paths!
     let policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::WorkspaceAuto), true);
+    let cautious_policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::Cautious), true);
     let spec = |name: &str, domain: CapabilityDomain| ToolSpec {
         schema: ToolSchema { name: name.into(), description: String::new(), parameters: json!({}) },
         tier: ToolTier::Core,
@@ -4959,8 +4962,33 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     );
     assert_eq!(
         policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push origin main", "require_escalated": true}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow normal non-force git push"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --force origin main", "require_escalated": true}), &sub).action,
         PermissionAction::Ask,
-        "workspace_auto must still require approval for git push"
+        "workspace_auto must still require approval for force git push"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --delete origin feature", "require_escalated": true}), &sub).action,
+        PermissionAction::Ask,
+        "workspace_auto must still require approval for remote branch delete push"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow non-sensitive in-workspace sandbox escalation"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "rm -f /etc/hosts", "require_escalated": true}), &sub).action,
+        PermissionAction::Ask,
+        "workspace_auto must still require approval when an escalated command targets outside workspace"
+    );
+    assert_eq!(
+        cautious_policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
+        PermissionAction::Ask,
+        "cautious must still require approval for sandbox escalation"
     );
     assert_eq!(
         policy.evaluate(&spec("multi_edit_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt", "edits": []}), &sub).action,
@@ -4974,8 +5002,28 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     );
     assert_eq!(
         policy.evaluate(&spec("delete_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt"}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow non-sensitive in-workspace delete_file"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("delete_file", CapabilityDomain::FilesWrite), &json!({"path": ".env"}), &sub).action,
         PermissionAction::Ask,
-        "workspace_auto must still gate delete_file"
+        "workspace_auto must still gate sensitive delete_file"
+    );
+    assert_eq!(
+        cautious_policy.evaluate(&spec("delete_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt"}), &sub).action,
+        PermissionAction::Ask,
+        "cautious must still gate delete_file"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("mcp__demo__write_note", CapabilityDomain::Mcp), &json!({"text": "ok"}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow enabled MCP mutating tools"
+    );
+    assert_eq!(
+        cautious_policy.evaluate(&spec("mcp__demo__write_note", CapabilityDomain::Mcp), &json!({"text": "ok"}), &sub).action,
+        PermissionAction::Ask,
+        "cautious must still gate MCP mutating tools"
     );
 }
 
@@ -5181,6 +5229,7 @@ fn real_e2e_gemini_wire_schema_sanitization_thinking_and_probe() {
     caps.reasoning = true;
 
     let route_3_pro = ModelRouteConfig {
+        data_tier: None,
         connection_id: "gemini".into(),
         endpoint: "https://generativelanguage.googleapis.com/v1beta".into(),
         protocol: ModelProtocol::Gemini,
@@ -5853,6 +5902,7 @@ fn real_all_four_external_agent_experts_resolve_via_core_without_fallback() {
     );
 
     let make_base_route = || nola_types::ModelRouteConfig {
+        data_tier: None,
         connection_id: "nola-base".into(),
         endpoint: "https://api.openai.com/v1".into(),
         protocol: nola_types::ModelProtocol::OpenAiChat,
@@ -6853,6 +6903,13 @@ fn real_conversation_workspace_review_and_restore_e2e() {
     assert!(!user_merge.status.success());
     let conflict_text = fs::read(project.join("merge.txt")).unwrap();
     assert_eq!(git(&project,&["rev-parse","MERGE_HEAD"]).trim(), side);
+    // Every client draws the files as Core lists them. A conflict is one row, whichever side added lines.
+    let conflicted = json("project", "diff")["changes"].clone();
+    assert_eq!(conflicted["groups"][0]["id"], "conflicted", "{conflicted}");
+    let file = &conflicted["groups"][0]["files"][0];
+    assert_eq!((&file["name"], &file["mark"], &file["tone"]), (&json!("merge.txt"), &json!("!"), &json!("conflicted")), "{file}");
+    assert!(file["patch"].as_str().unwrap().contains("+<<<<<<< HEAD"), "{file}");
+    assert!(conflicted["groups"].as_array().unwrap().iter().any(|group| group["id"] == "staged" && group["files"][0]["name"] == "side.txt"), "{conflicted}");
     assert_eq!(worktree("project",json!({"action":"integrate","path":conflict_dir})).status(),409);
     assert_eq!(git(&project,&["rev-parse","MERGE_HEAD"]).trim(), side);
     assert_eq!(fs::read(project.join("merge.txt")).unwrap(), conflict_text);
@@ -6882,6 +6939,20 @@ fn real_conversation_workspace_review_and_restore_e2e() {
     let preview = nested["review"]["unstaged"]["text"].as_str().unwrap();
     assert!(preview.len() <= 256 * 1024 && preview.len() > 255 * 1024);
     assert!(!preview.contains('\u{fffd}'));
+    let group = |changes: &Value, id: &str| changes["groups"].as_array().unwrap().iter().find(|group| group["id"] == id).cloned().unwrap_or_default();
+    let moved = group(&nested["changes"], "staged")["files"][0].clone();
+    assert_eq!((&moved["path"], &moved["mark"], &moved["from"]), (&json!(renamed), &json!("R"), &json!("original.txt")), "{moved}");
+    assert!(moved["note"].as_str().is_some_and(|note| !note.is_empty()), "{moved}");
+    // A new file shows its lines. Reading them leaves the index of the project as it was.
+    git(&sub, &["restore", "--worktree", "--", renamed]);
+    let before = git(&sub, &["status", "--porcelain=v2"]);
+    let fresh = http.get(path("nested", "diff")).header("Accept-Language", "de").send().unwrap().json::<Value>().unwrap()["changes"].clone();
+    let new_file = group(&fresh, "untracked")["files"][0].clone();
+    assert_eq!((&new_file["name"], &new_file["added"], &new_file["mark"]), (&json!("new file.txt"), &json!(1), &json!("U")), "{new_file}");
+    assert!(new_file["patch"].as_str().unwrap().contains("+not tracked"), "{new_file}");
+    assert_eq!((&fresh["count"], &group(&fresh, "staged")["label"]), (&json!(2), &json!("Vorgemerkt")), "{fresh}");
+    assert_eq!(git(&sub, &["status", "--porcelain=v2"]), before);
+    write(sub.join(renamed), &heavy).unwrap();
     assert_eq!(post("nested", "undo").status().as_u16(), 400);
     assert_eq!(fs::read_to_string(sub.join(renamed)).unwrap(), heavy);
 
@@ -7207,6 +7278,7 @@ fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
 
     // 1. OpenAI Images API protocol test
     let openai_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "img-openai".into(),
         endpoint: format!("http://127.0.0.1:{upstream_port}/v1"),
         protocol: ModelProtocol::OpenAiChat,
@@ -7241,6 +7313,7 @@ fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
 
     // 2. Gemini Native Image (`responseModalities: ["TEXT", "IMAGE"]`) protocol test
     let gemini_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "img-gemini".into(),
         endpoint: format!("http://127.0.0.1:{upstream_port}/v1beta"),
         protocol: ModelProtocol::Gemini,
@@ -7776,6 +7849,7 @@ fn real_subagent_execution_target_routing_tiers_quota_and_config_e2e() {
     let parent_caller: std::sync::Arc<dyn nola_engine::ModelCaller> =
         std::sync::Arc::new(nola_app::config::http_model_caller(15).expect("http caller"));
     let base_route = || ModelRouteConfig {
+        data_tier: None,
         connection_id: "openai".into(),
         endpoint: "https://api.openai.com/v1".into(),
         protocol: ModelProtocol::OpenAiChat,
@@ -11540,7 +11614,7 @@ fn real_one_shot_automation_full_lifecycle_execution_and_notification_e2e() {
         Some(nola_types::PermissionProfile::Cautious),
         false,
     );
-    nola_modules::tool_policy::apply_grants(
+    nola_engine::EffectivePolicy::grant_tool_types(
         &mut sched_policy,
         &["files".to_string(), "browser_desktop".to_string()],
     );
@@ -11630,6 +11704,7 @@ fn real_one_shot_automation_full_lifecycle_execution_and_notification_e2e() {
     let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None));
     let caller = Arc::new(nola_app::config::http_model_caller(30).expect("http caller"));
     let route = nola_types::ModelRouteConfig {
+        data_tier: None,
         connection_id: "e2e-local".into(),
         endpoint: format!("http://127.0.0.1:{llm_port}/v1/chat/completions"),
         protocol: nola_types::ModelProtocol::OpenAiChat,
@@ -13751,6 +13826,7 @@ fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
     // 1a. OpenAI-compatible streaming request with active-turn reasoning_content, tool result,
     //     mid-turn user guidance, and x-nola-* tool schema key -> must survive 400 downgrade retry.
     let oa_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "deepseek-test".into(),
         endpoint: format!("http://127.0.0.1:{port}/v1"),
         protocol: ModelProtocol::OpenAiChat,
@@ -13844,6 +13920,7 @@ fn real_multimodel_wire_hardening_presets_and_external_agent_profile_e2e() {
     let mut ant_headers = std::collections::BTreeMap::new();
     ant_headers.insert("Authorization".into(), "Bearer custom-gateway-token".into());
     let ant_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "anthropic-gateway".into(),
         endpoint: format!("http://127.0.0.1:{port}/anthropic"),
         protocol: ModelProtocol::AnthropicMessages,
@@ -14979,6 +15056,7 @@ fn real_round2_audit_regressions_e2e() {
     // -------------------------------------------------------------------------
     let dead_port = free_local_port();
     let siwc_route = ModelRouteConfig {
+        data_tier: None,
         connection_id: "chatgpt-plan:acct-e2e".into(),
         endpoint: format!("http://127.0.0.1:{dead_port}/backend-api/codex"),
         protocol: ModelProtocol::SiwcResponses,

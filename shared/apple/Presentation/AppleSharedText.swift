@@ -10,6 +10,7 @@ nonisolated private struct AppleSharedText: Sendable {
     static let botEditor = load("bot-editor")
     static let workerPairing = load("worker-pairing")
     static let relayPairing = load("relay-pairing")
+    static let permissions = load("permissions")
 
     private static func load(_ name: String) -> Catalog {
         guard let url = Bundle.main.url(forResource: name, withExtension: "json"),
@@ -91,6 +92,12 @@ nonisolated struct AppleWorkerText: Sendable {
         if let source = modelSourceLabel(modelSource) { parts.append(source) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+}
+
+nonisolated struct ApplePermissionText: Sendable {
+    private let text: AppleSharedText
+    init(_ locale: Locale) { text = AppleSharedText(locale, catalog: AppleSharedText.permissions) }
+    func callAsFunction(_ name: String) -> String { text.value("securityPolicy." + name, [:]) }
 }
 
 nonisolated struct AppleContinuityText: Sendable {

@@ -656,9 +656,8 @@ struct ChatView: View {
     @State private var hasMoreHistory = false
     @State private var historySequence: UInt64?
 
-    @State private var enableRetrieval: Bool = false
-    @State private var permissionMode: IOSPermissionMode = .workspaceAuto
-    @State private var failedPermissionMode: IOSPermissionMode? = nil
+    @State private var permissionMode: ApplePermissionMode = .workspaceAuto
+    @State private var failedPermissionMode: ApplePermissionMode? = nil
     @State private var permissionApplicationStatus = "saved"
     @State private var permissionChangeID: UUID?
     @State private var currentConversationTitle: String = L10n.chatConversationDefaultTitle
@@ -911,7 +910,6 @@ struct ChatView: View {
                 hybridClipboardEnabled: $hybridClipboardEnabled,
                 hybridLocationEnabled: $hybridLocationEnabled,
                 hybridCalendarEnabled: $hybridCalendarEnabled,
-                enableRetrieval: $enableRetrieval,
                 permissionMode: Binding(
                     get: { permissionMode },
                     set: { mode in
@@ -1110,8 +1108,6 @@ struct ChatView: View {
             if request != nil { schedulePendingScopedResourceImporterPresentation(delayMilliseconds: 0) }
             else { deferredScopedResourceImporterTask?.cancel(); deferredScopedResourceImporterTask = nil }
         }
-        enableRetrieval = mgr.enableRetrieval
-        observeOnMain(mgr.$enableRetrieval) { if enableRetrieval != $0 { enableRetrieval = $0 } }
 
         func presentConversation(_ convId: UUID?) {
             hostPermissionSubmissionError = mgr.hostPermissionSubmissionError
@@ -1324,9 +1320,15 @@ struct ChatView: View {
 
     private var compactConversationHeader: some View {
         HStack(spacing: 10) {
-            Button(action: leaveConversation) { headerCircleIcon("chevron.backward") }
+            // The list is out of sight, so the button says that another chat needs the person.
+            let waiting = AppleLiveChats.shared.waiting(except: container.chatManager.currentConversationId?.uuidString)
+            Button(action: leaveConversation) {
+                headerCircleIcon("chevron.backward")
+                    .overlay(alignment: .topTrailing) { if let waiting { AppleLiveDot(chat: waiting).padding(6) } }
+            }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text("common.back"))
+                .accessibilityValue(Text(verbatim: waiting?.text ?? ""))
                 .accessibilityIdentifier("chat.navigation.back")
 
             ChatRenderSection { chatTopBar(showsHistoryToggle: false, presentation: .model) }
@@ -1549,11 +1551,6 @@ struct ChatView: View {
 
     private var chatWithSheets: some View {
         chatWithInspector
-            .onChange(of: enableRetrieval) { _, enabled in
-                if container.chatManager.enableRetrieval != enabled {
-                    container.chatManager.enableRetrieval = enabled
-                }
-            }
             .onChange(of: hybridDeviceToolsEnabled) { _, _ in saveHybridCapabilitySettings() }
             .onChange(of: hybridFilesEnabled) { _, _ in saveHybridCapabilitySettings() }
             .onChange(of: hybridClipboardEnabled) { _, _ in saveHybridCapabilitySettings() }
@@ -1878,7 +1875,6 @@ struct ChatView: View {
                     && conversationLoadRecovery.confirmedConversationID != container.chatManager.currentConversationId
                     && messages.isEmpty,
                 activeAssistantMessageID: activeAssistantMessageID,
-                retrievalInProgress: container.chatManager.retrievalInProgress,
                 modelRetry: container.chatManager.modelRetry,
                 modelChoices: modelChoices,
                 modelNotice: emptyTimeline ? visibleModelNotice : nil,
@@ -2562,7 +2558,7 @@ struct ChatView: View {
         activeSheet = .moreSettings
     }
 
-    private func applyPermissionMode(_ mode: IOSPermissionMode) {
+    private func applyPermissionMode(_ mode: ApplePermissionMode) {
         guard permissionChangeID == nil else { return }
         let owner = container.chatManager.currentConversationId
         let previousMode = permissionMode
@@ -2642,7 +2638,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("chat.controls.permission.status")
                 Divider()
             }
-            ForEach(IOSPermissionMode.allCases, id: \.self) { mode in
+            ForEach(ApplePermissionMode.allCases, id: \.self) { mode in
                 Button {
                     applyPermissionMode(mode)
                 } label: {
@@ -4123,7 +4119,7 @@ struct ChatView: View {
         container.chatManager.submissionUseCase.start(prepared, input: .init(
             prompt: promptMessage, displayText: userMessage, metadata: userAttachmentMeta,
             attachments: ChatAttachmentDraft.modelAttachments(for: attachmentsToSend),
-            responseStyle: selectedResponseStyle, retrievalEnabled: enableRetrieval,
+            responseStyle: selectedResponseStyle,
             preferredHostID: container.chatManager.preferredNativeAppHostId,
             hybridToolsEnabled: hybridSurfaceActive, hybridCapabilities: capabilities, selectedExperts: selectedExperts,
             expertMentions: mentionSegments, expertSelectionSourceEpoch: selectedExpertSourceEpoch, queuedMessageID: queued?.id),

@@ -2,8 +2,8 @@ package com.nola.core
 
 /** Canonical product modes shared with the CLI permission panel. */
 enum class AndroidAgentPermissionMode(val wireValue: String) {
-    WorkspaceAuto("workspace_auto"),
     Cautious("cautious"),
+    WorkspaceAuto("workspace_auto"),
     AllowAll("allow_all");
 
     companion object {

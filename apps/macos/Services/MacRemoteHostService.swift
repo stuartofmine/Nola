@@ -506,37 +506,6 @@ nonisolated enum MacPermissionGrantScope: String, Sendable {
     var wireScope: String { switch self { case .once: "once"; case .conversation: "session"; case .always: "always" } }
 }
 
-nonisolated enum MacPermissionMode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case workspaceAuto = "workspace_auto", cautious, allowAll = "allow_all"
-    var id: String { rawValue }
-    var permissionProfile: String { rawValue }
-    var networkPolicy: String { self == .allowAll ? "allow" : "ask" }
-    var autoApprovesReversibleWork: Bool { true }
-    var title: String {
-        switch self {
-        case .workspaceAuto: String(localized: "Workspace Auto", table: "Permissions")
-        case .cautious: String(localized: "Cautious", table: "Permissions")
-        case .allowAll: String(localized: "Allow All")
-        }
-    }
-    var detail: String {
-        switch self {
-        case .workspaceAuto: String(localized: "Auto-allow inside workspace sandbox; ask for sensitive paths, destructive commands, or actions outside the workspace.", table: "Permissions")
-        case .cautious: String(localized: "Confirm deletion, overwrites, sensitive data access, outgoing content, and new connections. Ordinary reads and new files proceed.", table: "Permissions")
-        case .allowAll: String(localized: "No Nola approval prompts in this conversation. System permissions still apply.", table: "Permissions")
-        }
-    }
-    private var rank: Int { switch self { case .cautious: 0; case .workspaceAuto: 1; case .allowAll: 2 } }
-    func permitsResuming(frozen: Self) -> Bool { rank >= frozen.rank }
-    static func configured(_ value: String?) throws -> Self {
-        guard let value else { return .workspaceAuto }
-        guard let mode = Self(rawValue: value) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission mode must be workspace_auto, cautious, or allow_all."))
-        }
-        return mode
-    }
-}
-
 nonisolated struct MacRemotePermissionDecision: Sendable {
     let protocolVersion: Int?
     let nonce, requestID, hostID, clientID, sessionID, toolName: String
@@ -1177,7 +1146,7 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
     func expertJournalMarkdown(at cursor: MacAssistantJournalCursor, target: MacRemoteSubmissionTarget) async throws -> String?
     func expertRooms(command: MacCanonicalJSONValue, target: MacRemoteSubmissionTarget) async throws -> AppleExpertRoomHostResponse<MacCanonicalJSONValue>
     func permissionConfiguration(identity: MacRemoteSubmissionIdentity, target: MacRemoteSubmissionTarget,
-                                 expectedRevision: Int64?, profile: MacPermissionMode?, minimumPolicyRevision: Int64?) async throws -> MacRemotePermissionConfiguration
+                                 expectedRevision: Int64?, profile: ApplePermissionMode?, minimumPolicyRevision: Int64?) async throws -> MacRemotePermissionConfiguration
     func refreshSubmission(conversationID: String, target: MacRemoteSubmissionTarget, cancel: Bool, expectedIdentity: MacRemoteSubmissionIdentity?) async throws -> MacRemoteSubmissionIntent?
     func observeRun(conversationID: String, expectedRunID: String?, assistantMessageID: String?,
                     target: MacRemoteSubmissionTarget) async throws -> MacRemoteRunObservationBatch
@@ -1824,7 +1793,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func permissionConfiguration(identity: MacRemoteSubmissionIdentity, target: MacRemoteSubmissionTarget,
-                                 expectedRevision: Int64?, profile: MacPermissionMode?, minimumPolicyRevision: Int64?) async throws -> MacRemotePermissionConfiguration {
+                                 expectedRevision: Int64?, profile: ApplePermissionMode?, minimumPolicyRevision: Int64?) async throws -> MacRemotePermissionConfiguration {
         guard identity.source_host_id == target.configuration.expectedHostID,
               identity.client_id == target.clientID,
               expectedRevision.map({ $0 >= 0 && $0 < Int64.max }) ?? true,

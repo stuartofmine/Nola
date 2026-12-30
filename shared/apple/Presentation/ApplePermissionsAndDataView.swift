@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unified cross-platform Permissions & Data Access Control view backed by Rust Core.
+// Permissions and data. Core holds every value and says what may be chosen.
 
 import SwiftUI
 
@@ -9,24 +9,16 @@ typealias MacPermissionsAndDataSettingsView = ApplePermissionsAndDataView
 typealias IOSPermissionsAndDataView = ApplePermissionsAndDataView
 #endif
 
-nonisolated private func applePermText(_ suffix: String, _ fallback: String) -> String {
-    #if os(macOS)
-    let key = suffix.hasPrefix("settings.permissions.") ? "mac." + suffix : suffix
-    #else
-    let key = suffix
-    #endif
-    let localized = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
-    return localized != key ? localized : Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil)
-}
+nonisolated private func words(_ key: String) -> String { ApplePermissionText(.current)(key) }
 
 private enum ApplePermissionsTab: String, CaseIterable, Identifiable {
     case dataBoundary, toolPermissions, savedRules
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .dataBoundary: return applePermText("settings.permissions.tab.data_boundary", "Data Boundary")
-        case .toolPermissions: return applePermText("settings.permissions.tab.tool_permissions", "Tool Permissions")
-        case .savedRules: return applePermText("settings.permissions.tab.saved_rules", "Saved Rules")
+        case .dataBoundary: return words("tab.data_boundary")
+        case .toolPermissions: return words("tab.tool_permissions")
+        case .savedRules: return words("tab.saved_rules")
         }
     }
 }
@@ -39,11 +31,33 @@ private extension View {
         self
         #endif
     }
+
+    @ViewBuilder func platformRowButtonStyle() -> some View {
+        #if os(macOS)
+        self.buttonStyle(MacActionButtonStyle()).controlSize(.small)
+        #else
+        self.buttonStyle(.borderless).font(.subheadline)
+        #endif
+    }
 }
 
-@MainActor private enum ApplePermissionsPolicyCache { static var policy: AppleSecurityPolicyState? }
+/// What a row changes, and under it what that means.
+private struct PermissionRowLabel: View {
+    let title: String
+    var detail: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+}
 
 struct ApplePermissionsAndDataView: View {
+    /// Shown at once when the page opens again, then read anew.
+    @MainActor private static var lastSeen: AppleSecurityPolicyState?
+
     #if os(iOS)
     @EnvironmentObject var container: ServiceContainer
     @State private var showingClearDataAlert = false; @State private var showingExportSheet = false
@@ -54,57 +68,31 @@ struct ApplePermissionsAndDataView: View {
     #endif
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @State private var webSources = MacAssistantPreferences.retrievalEnabled
     #endif
     @State private var selectedTab: ApplePermissionsTab = .dataBoundary
-    @State private var policy: AppleSecurityPolicyState
-    @State private var isLoading = false; @State private var isRefreshing = false
-    @State private var errorMessage: String?; @State private var newBashPrefix = ""
-    @State private var pendingMutationTask: Task<Void, Never>?
-
-    init() { _policy = State(initialValue: ApplePermissionsPolicyCache.policy ?? Self.initialFallbackPolicy()) }
-    private var isUpdatingPolicy: Bool { pendingMutationTask != nil }
-    private var policyLocked: Bool { policy.usingLocalFallback || isLoading || isUpdatingPolicy }
-
-    @MainActor private static func initialFallbackPolicy() -> AppleSecurityPolicyState {
-        var state = AppleSecurityPolicyState()
-        #if os(macOS)
-        state.defaultPermissionProfile = AppleUnifiedPermissionProfile(rawValue: MacAssistantPreferences.defaultPermissionProfile) ?? .cautious
-        state.memoryAutoRecall = MacAssistantPreferences.memoryEnabled; state.retrievalEnabled = MacAssistantPreferences.retrievalEnabled
-        state.usingLocalFallback = true
-        #endif
-        return state
-    }
+    @State private var policy: AppleSecurityPolicyState? = Self.lastSeen
+    @State private var failure: String?
+    @State private var newBashPrefix = ""
+    @State private var confirmingAllowAll = false
+    @State private var confirmingRevokeAll = false
+    /// Changes go to Core one after the other. Its answer to the last one is what the page shows.
+    @State private var lastChange: Task<Void, Never>?
+    @State private var changes = 0
+    @State private var unanswered = 0
 
     var body: some View {
         let content = VStack(spacing: 0) {
             headerSection
             Form {
-                switch selectedTab {
-                case .dataBoundary:
-                    dataBoundarySections.disabled(policyLocked)
-                    #if os(iOS)
-                    localDataSection
-                    #elseif os(macOS)
-                    Section(String(localized: "mac.window.data_management")) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(String(localized: "mac.window.data_management"))
-                                    .font(.body.weight(.medium))
-                                Text(String(localized: "mac.settings.data_management.summary", defaultValue: "Back up, restore, or clear local Nola data."))
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(String(localized: "Open")) {
-                                openWindow(id: "data-management")
-                            }
-                            .buttonStyle(MacActionButtonStyle())
-                        }
+                if let policy {
+                    switch selectedTab {
+                    case .dataBoundary: dataBoundarySections(policy)
+                    case .toolPermissions: toolPermissionsSections(policy)
+                    case .savedRules: savedRulesSections(policy)
                     }
-                    #endif
-                case .toolPermissions: toolPermissionsSections.disabled(policyLocked)
-                case .savedRules: savedRulesSections.disabled(policyLocked)
                 }
+                if selectedTab == .dataBoundary { localDataSection }
             }
             #if os(macOS)
             .formStyle(.grouped).scrollContentBackground(.hidden)
@@ -112,17 +100,21 @@ struct ApplePermissionsAndDataView: View {
             .scrollContentBackground(.hidden).background(NolaPageBackground())
             #endif
         }
+        .alert(words("allowAll.title"), isPresented: $confirmingAllowAll) {
+            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(words("allowAll.confirm"), role: .destructive) { setMode(.allowAll) }
+        } message: { Text(words("allowAll.body")) }
         #if os(macOS)
-        content.task { await loadPolicy() }
-        .onCoreChange([.permissions]) { Task { await loadPolicy() } }
+        content.task { await load() }
+        .onCoreChange([.permissions]) { Task { await load() } }
         #else
         content
             .background(NolaPageBackground())
-            .navigationTitle(applePermText("settings.navigation.permissionsAndData", "Permissions & Data"))
+            .navigationTitle(words("title"))
             .navigationBarTitleDisplayMode(.inline)
-            .task { refreshLocalDataSize(); await loadPolicy() }
-            .onCoreChange([.permissions]) { Task { await loadPolicy() } }
-            .refreshable { refreshLocalDataSize(); await loadPolicy() }
+            .task { refreshLocalDataSize(); await load() }
+            .onCoreChange([.permissions]) { Task { await load() } }
+            .refreshable { refreshLocalDataSize(); await load() }
             .alert(L10n.settingsClearAllData, isPresented: $showingClearDataAlert) {
                 Button(L10n.cancel, role: .cancel) {}
                 Button(L10n.settingsClearAllData, role: .destructive) { beginClearAllData() }
@@ -143,6 +135,10 @@ struct ApplePermissionsAndDataView: View {
                     .accessibilityIdentifier("settings.permissions.tab_picker")
                 Spacer(minLength: 0)
             }
+            if let failure {
+                MacInlineNotice(message: failure, kind: .failure, actionTitle: words("reload"), action: { Task { await load() } },
+                                dismiss: policy == nil ? nil : { self.failure = nil })
+            }
             #else
             NolaSlidingTabs(
                 items: ApplePermissionsTab.allCases, selected: selectedTab, title: \.title,
@@ -150,23 +146,13 @@ struct ApplePermissionsAndDataView: View {
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.permissions.tab_picker")
-            #endif
-            if let errorMessage, !errorMessage.isEmpty {
-                #if os(macOS)
-                MacInlineNotice(title: applePermText("settings.permissions.error.title", "Could not sync security policy"), message: errorMessage, kind: .failure, dismiss: { self.errorMessage = nil })
-                #else
-                iosBanner(message: errorMessage, isError: true) { self.errorMessage = nil }
-                #endif
+            if let failure {
+                iosBanner(message: failure, isError: true, reload: { Task { await load() } }) { self.failure = nil }
             }
-            #if os(iOS)
             if let operationMessage, !operationMessage.isEmpty {
                 iosBanner(message: operationMessage, isError: operationIsError) { withAnimation(DesignTokens.responsiveAnimation) { self.operationMessage = nil } }
             }
             #endif
-            if policy.usingLocalFallback {
-                Text(applePermText("settings.permissions.fallback_notice", "Showing local defaults. Changes will sync once the Nola Application Service is running."))
-                    .font(.subheadline).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-            }
         }
         #if os(macOS)
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 14)
@@ -177,11 +163,12 @@ struct ApplePermissionsAndDataView: View {
     }
 
     #if os(iOS)
-    private func iosBanner(message: String, isError: Bool, dismiss: @escaping () -> Void) -> some View {
+    private func iosBanner(message: String, isError: Bool, reload: (() -> Void)? = nil, dismiss: @escaping () -> Void) -> some View {
         let tint = isError ? DesignTokens.dangerColor : DesignTokens.successColor
         return HStack(alignment: .top, spacing: 8) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.caption.weight(.semibold)).foregroundStyle(tint)
             Text(message).font(.caption).foregroundStyle(DesignTokens.contentColor).frame(maxWidth: .infinity, alignment: .leading)
+            if let reload { Button(words("reload"), action: reload).font(.caption.weight(.semibold)).buttonStyle(.borderless) }
             Button(action: dismiss) { Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor) }
                 .buttonStyle(.plain).accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close action"))
         }
@@ -191,293 +178,225 @@ struct ApplePermissionsAndDataView: View {
     }
     #endif
 
-    @ViewBuilder private var dataBoundarySections: some View {
-        AppleConnectionTrustSection(entries: policy.connectionTrustTiers, update: updateConnectionTrustTier)
-        Section(applePermText("settings.permissions.section.privacy_memory", "Privacy & Memory Defaults")) {
-            Picker(applePermText("settings.permissions.pii_mode", "PII redaction"), selection: Binding(
-                get: { policy.piiRedactionMode },
-                set: { mode in patchPolicy(["pii_redaction_mode": mode.rawValue]) { $0.piiRedactionMode = mode } }
-            )) { ForEach(ApplePiiRedactionMode.allCases) { Text($0.title).tag($0) } }
-            Toggle(applePermText("settings.permissions.memory_auto_recall", "Auto-recall long-term memory by default"), isOn: Binding(
-                get: { policy.memoryAutoRecall },
-                set: { enabled in
-                    #if os(macOS)
-                    MacAssistantPreferences.setMemoryEnabled(enabled)
-                    #endif
-                    patchPolicy(["auto_recall_memory_default": enabled]) { $0.memoryAutoRecall = enabled }
+    @ViewBuilder private func dataBoundarySections(_ policy: AppleSecurityPolicyState) -> some View {
+        Section {
+            if policy.connectionTrustTiers.isEmpty {
+                Text(words("trustTier.noConnections")).font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(policy.connectionTrustTiers) { entry in
+                    Picker(entry.displayName, selection: Binding(get: { entry.trustTier }, set: { setTrustTier($0, for: entry.id) })) {
+                        ForEach(AppleDataTrustTier.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-            )).platformPermissionToggleStyle()
-            Toggle(applePermText("settings.permissions.retrieval_default", "Use indexed retrieval by default"), isOn: Binding(
-                get: { policy.retrievalEnabled },
-                set: { enabled in
-                    #if os(macOS)
-                    MacAssistantPreferences.setRetrievalEnabled(enabled)
-                    #endif
-                    patchPolicy(["retrieval_default": ["mode": enabled ? "auto" : "off"]]) { $0.retrievalEnabled = enabled }
+                DisclosureGroup(words("trustTier.compare")) {
+                    ForEach(AppleDataTrustTier.allCases) { PermissionRowLabel(title: $0.title, detail: $0.detail).padding(.vertical, 2) }
                 }
-            )).platformPermissionToggleStyle()
+                .disclosureGroupStyle(AppleFullRowDisclosureStyle())
+            }
+        } header: { Text(words("trustTier.title")) } footer: {
+            if !policy.connectionTrustTiers.isEmpty { Text(words("trustTier.subtitle")) }
         }
-        Section(applePermText("settings.permissions.section.data_sources", "Data Source Cloud Disclosure")) {
+        Section(words("privacy.title")) {
+            Picker(selection: Binding(
+                get: { policy.piiRedactionMode }, set: { mode in change(["pii_redaction_mode": mode.rawValue]) { $0.piiRedactionMode = mode } }
+            )) { ForEach(ApplePiiRedactionMode.allCases) { Text($0.title).tag($0) } } label: {
+                PermissionRowLabel(title: words("pii.label"), detail: words("pii.hint"))
+            }
+            Toggle(isOn: Binding(
+                get: { policy.memoryAutoRecall }, set: { on in change(["auto_recall_memory_default": on]) { $0.memoryAutoRecall = on } }
+            )) { PermissionRowLabel(title: words("memoryDefault"), detail: words("memoryHint")) }.platformPermissionToggleStyle()
+            #if os(macOS)
+            // Only the Mac has web pages of its own to bring along.
+            Toggle(words("webSourcesDefault"), isOn: Binding(
+                get: { webSources }, set: { webSources = $0; MacAssistantPreferences.setRetrievalEnabled($0) }
+            )).platformPermissionToggleStyle()
+            #endif
+        }
+        Section {
             if policy.dataSourceDisclosures.isEmpty {
-                Text(applePermText("settings.permissions.data_sources.empty", "No data sources configured yet. New data sources default to local-only.")).font(.footnote).foregroundStyle(.secondary)
+                Text(words("dataSources.empty")).font(.footnote).foregroundStyle(.secondary)
             } else {
                 ForEach(policy.dataSourceDisclosures) { source in
-                    Toggle(isOn: Binding(get: { source.allowCloudContext }, set: { updateDataSourceDisclosure(id: source.id, allowCloud: $0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(source.name)
-                            Text(source.allowCloudContext ? applePermText("settings.permissions.disclosure.allow_cloud", "Allow cloud context") : applePermText("settings.permissions.disclosure.local_only", "Local only"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                    Toggle(isOn: Binding(get: { source.allowCloudContext }, set: { setCloudUse($0, for: source.id) })) {
+                        PermissionRowLabel(title: source.name, detail: words(source.allowCloudContext ? "dataSources.allowCloud" : "dataSources.localOnly"))
                     }.platformPermissionToggleStyle()
                 }
             }
+        } header: { Text(words("dataSources.title")) } footer: {
+            if !policy.dataSourceDisclosures.isEmpty { Text(words("dataSources.subtitle")) }
         }
     }
 
-    @ViewBuilder private var toolPermissionsSections: some View {
+    @ViewBuilder private func toolPermissionsSections(_ policy: AppleSecurityPolicyState) -> some View {
         Section {
-            Picker(applePermText("settings.permissions.default_profile", "Default permission mode"), selection: Binding(
-                get: { policy.defaultPermissionProfile },
-                set: { profile in
-                    #if os(macOS)
-                    MacAssistantPreferences.setDefaultPermissionProfile(profile.rawValue)
-                    #endif
-                    patchPolicy(["default_permission_profile": profile.rawValue]) { $0.defaultPermissionProfile = profile }
-                }
-            )) { ForEach(AppleUnifiedPermissionProfile.allCases) { Text($0.title).tag($0) } }.accessibilityIdentifier("settings.permissions.default_profile")
-            #if os(macOS)
-            Text(policy.defaultPermissionProfile.detail).font(.caption).foregroundStyle(.secondary)
-            #endif
-            Toggle(applePermText("settings.permissions.local_dev_tools", "Enable local developer tools"), isOn: Binding(
-                get: { policy.localDevToolsEnabled },
-                set: { enabled in patchPolicy(["enable_local_dev_tools": enabled]) { $0.localDevToolsEnabled = enabled } }
-            )).platformPermissionToggleStyle()
-        } header: { Text(applePermText("settings.permissions.section.default_profile", "Default Permission Profile")) } footer: {
-            #if os(iOS)
-            Text(policy.defaultPermissionProfile.detail)
-            #endif
+            Picker(selection: Binding(
+                get: { policy.defaultPermissionProfile }, set: { mode in if mode == .allowAll { confirmingAllowAll = true } else { setMode(mode) } }
+            )) { ForEach(ApplePermissionMode.allCases) { Text($0.title).tag($0) } } label: {
+                PermissionRowLabel(title: words("mode.title"), detail: policy.defaultPermissionProfile.detail)
+            }.accessibilityIdentifier("settings.permissions.default_profile")
+            Toggle(isOn: Binding(
+                get: { policy.localDevToolsEnabled }, set: { on in change(["enable_local_dev_tools": on]) { $0.localDevToolsEnabled = on } }
+            )) { PermissionRowLabel(title: words("devTools.label"), detail: words("devTools.hint")) }.platformPermissionToggleStyle()
         }
-        Section(applePermText("settings.permissions.section.domain_matrix", "Capability Domain Matrix")) {
+        Section {
             ForEach(AppleToolCapabilityDomain.allCases) { domain in
                 HStack(spacing: 10) {
-                    Image(systemName: domain.symbol).foregroundStyle(.secondary).frame(width: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(domain.title).font(.subheadline.weight(.medium))
-                        Text(domain.detail).font(.caption).foregroundStyle(.secondary)
-                    }
+                    Image(systemName: domain.symbol).foregroundStyle(.secondary).frame(width: 20).accessibilityHidden(true)
+                    PermissionRowLabel(title: domain.title, detail: domain.detail)
                     Spacer(minLength: 8)
                     Picker(domain.title, selection: Binding(
                         get: { policy.domainDecisions[domain] ?? .ask },
-                        set: { decision in patchPolicy(["domain_policies": [domain.rawValue: decision.rawValue]]) { $0.domainDecisions[domain] = decision } }
-                    )) { ForEach(AppleToolDomainDecision.allCases) { Text($0.title).tag($0) } }
-                        .labelsHidden()
-                        #if os(macOS)
-                        .frame(width: 110)
-                        #else
-                        .pickerStyle(.menu)
-                        #endif
+                        set: { decision in change(["domain_policies": [domain.rawValue: decision.rawValue]]) { $0.domainDecisions[domain] = decision } }
+                    )) { ForEach(policy.domainChoices[domain] ?? []) { Text($0.title).tag($0) } }
+                        .labelsHidden().pickerStyle(.menu).fixedSize()
+                        .accessibilityIdentifier("settings.permissions.domain." + domain.rawValue)
                 }.padding(.vertical, 2)
             }
-        }
+        } header: { Text(words("matrix.title")) } footer: { Text(words("matrix.subtitle")) }
     }
 
-    @ViewBuilder private var savedRulesSections: some View {
+    @ViewBuilder private func savedRulesSections(_ policy: AppleSecurityPolicyState) -> some View {
         Section {
             if policy.savedRules.isEmpty {
-                Text(applePermText("settings.permissions.saved_rules.empty", "No saved \"Always Allow\" rules yet.")).font(.footnote).foregroundStyle(.secondary)
-            } else {
-                ForEach(policy.savedRules) { rule in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(rule.toolPattern).font(.subheadline.monospaced().weight(.medium))
-                                Text(rule.action.uppercased()).font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 6).padding(.vertical, 1.5).background(Color.accentColor.opacity(0.14), in: Capsule())
-                            }
-                            if let resource = rule.resourcePattern, !resource.isEmpty {
-                                Text(resource).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
+                Text(words("rules.empty")).font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(policy.savedRules) { rule in
+                let detail = [rule.action == "allow" ? nil : rule.actionTitle, rule.resourcePattern].compactMap { $0 }.filter { !$0.isEmpty }
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(rule.toolPattern).font(.subheadline.monospaced())
+                        if !detail.isEmpty {
+                            Text(detail.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                         }
-                        Spacer(minLength: 8)
-                        Button(applePermText("settings.permissions.revoke", "Revoke"), role: .destructive) { revokeRule(id: rule.id) }
-                            #if os(macOS)
-                            .buttonStyle(MacActionButtonStyle())
-                            #else
-                            .buttonStyle(.bordered)
-                            #endif
-                            .controlSize(.small)
                     }
+                    Spacer(minLength: 8)
+                    Button(words("rules.revoke"), role: .destructive) { revoke(rule.id) }.platformRowButtonStyle()
                 }
             }
-        } header: {
-            HStack {
-                Text(applePermText("settings.permissions.section.saved_rules", "Saved Always-Allow Rules")); Spacer()
-                if !policy.savedRules.isEmpty {
-                    Button(applePermText("settings.permissions.clear_all", "Clear All"), role: .destructive) { clearAllRules() }
-                        #if os(macOS)
-                        .buttonStyle(.borderless).controlSize(.small)
-                        #else
-                        .font(.caption.weight(.semibold))
-                        #endif
-                }
+            if policy.savedRules.count > 1 {
+                Button(words("rules.clearAll"), role: .destructive) { confirmingRevokeAll = true }.platformRowButtonStyle()
+                    .alert(words("rules.clearAllTitle"), isPresented: $confirmingRevokeAll) {
+                        Button(String(localized: "Cancel"), role: .cancel) {}
+                        Button(words("rules.clearAll"), role: .destructive) { revoke(nil) }
+                    } message: { Text(words("rules.clearAllBody")) }
             }
+        } header: { Text(words("rules.title")) } footer: {
+            if !policy.savedRules.isEmpty { Text(words("rules.subtitle")) }
         }
         Section {
-            #if os(macOS)
-            Text(applePermText("settings.permissions.bash_prefixes.detail", "Shell command prefixes approved for automatic execution inside the workspace.")).font(.caption).foregroundStyle(.secondary)
-            #endif
-            HStack(spacing: 8) {
-                TextField(applePermText("settings.permissions.bash_prefixes.placeholder", "e.g. git status, cargo test"), text: $newBashPrefix)
-                    #if os(macOS)
-                    .textFieldStyle(.roundedBorder)
-                    #else
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    #endif
-                    .onSubmit { addBashPrefix() }
-                Button(applePermText("settings.permissions.add", "Add")) { addBashPrefix() }
-                    #if os(macOS)
-                    .buttonStyle(MacActionButtonStyle())
-                    #else
-                    .buttonStyle(.bordered).controlSize(.small)
-                    #endif
-                    .disabled(newBashPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            if policy.bashPrefixes.isEmpty {
-                Text(applePermText("settings.permissions.bash_prefixes.empty", "No custom command prefixes configured.")).font(.footnote).foregroundStyle(.secondary)
-            } else {
-                ForEach(policy.bashPrefixes, id: \.self) { prefix in
-                    HStack {
-                        Text(prefix).font(.subheadline.monospaced()); Spacer()
-                        Button(applePermText("settings.permissions.remove", "Remove"), role: .destructive) { removeBashPrefix(prefix) }
-                            #if os(macOS)
-                            .buttonStyle(.borderless).controlSize(.small)
-                            #else
-                            .font(.footnote)
-                            #endif
-                    }
+            ForEach(policy.bashPrefixes, id: \.self) { prefix in
+                HStack(spacing: 10) {
+                    Text(prefix).font(.subheadline.monospaced())
+                    Spacer(minLength: 8)
+                    Button(words("prefixes.remove"), role: .destructive) { setPrefixes(policy.bashPrefixes.filter { $0 != prefix }) }.platformRowButtonStyle()
                 }
             }
-        } header: { Text(applePermText("settings.permissions.section.bash_prefixes", "Allowed Command Prefixes")) } footer: {
-            #if os(iOS)
-            Text(applePermText("settings.permissions.bash_prefixes.detail", "Shell command prefixes approved for automatic execution inside the workspace."))
+            HStack(spacing: 8) {
+                TextField(words("prefixes.title"), text: $newBashPrefix, prompt: Text(words("prefixes.example")))
+                    .labelsHidden().font(.subheadline.monospaced())
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    #endif
+                    .onSubmit(addPrefix)
+                Button(words("prefixes.add"), action: addPrefix).platformRowButtonStyle()
+                    .disabled(newBashPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        } header: { Text(words("prefixes.title")) } footer: { Text(words("prefixes.hint")) }
+    }
+
+    private func execute(_ command: [String: Any]) async -> AppleSecurityPolicyState? {
+        guard let data = try? JSONSerialization.data(withJSONObject: command) else { return nil }
+        #if os(macOS)
+        let answer = await Task.detached(priority: .userInitiated) { try? MacApplicationPort.shared.executeRawCommand(data) }.value
+        #else
+        let runtime = container.applicationRuntime
+        let answer = await Task.detached(priority: .userInitiated) { () -> Data? in
+            guard let command = try? AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: data) else { return nil }
+            return try? AppleJSONCodec.encoder.encode(runtime.executeAgentCommand(command))
+        }.value
+        #endif
+        return answer.flatMap(AppleSecurityPolicyState.decode(from:))
+    }
+
+    private func load(keeping message: String? = nil) async {
+        guard unanswered == 0 else { return }
+        let asked = changes
+        let answer = await execute(["type": "security_policy_get"])
+        // A change made in the meantime brings its own answer.
+        guard unanswered == 0, asked == changes else { return }
+        if let answer { show(answer) }
+        failure = message ?? (answer == nil ? words("loadError") : nil)
+        #if os(macOS)
+        webSources = MacAssistantPreferences.retrievalEnabled
+        #endif
+    }
+
+    private func show(_ answer: AppleSecurityPolicyState) {
+        Self.lastSeen = answer
+        if policy != answer { policy = answer }
+    }
+
+    /// Shows the choice at once and lets Core confirm it.
+    private func send(_ command: [String: Any], showing edit: (inout AppleSecurityPolicyState) -> Void) {
+        guard var edited = policy else { return }
+        edit(&edited)
+        policy = edited; failure = nil; changes += 1; unanswered += 1
+        let (mine, earlier) = (changes, lastChange)
+        lastChange = Task { @MainActor in
+            await earlier?.value
+            let answer = await execute(command)
+            unanswered -= 1
+            if let answer { if mine == changes { show(answer) } } else { failure = words("saveError"); await load(keeping: failure) }
+            #if os(macOS)
+            // Open chats use the default mode and the memory default from here.
+            MacAssistantPreferences.invalidateCache()
+            NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
             #endif
         }
     }
 
-    private func syncLocalPreferences(from state: AppleSecurityPolicyState) {
-        #if os(macOS)
-        MacAssistantPreferences.setDefaultPermissionProfile(state.defaultPermissionProfile.rawValue)
-        MacAssistantPreferences.setMemoryEnabled(state.memoryAutoRecall); MacAssistantPreferences.setRetrievalEnabled(state.retrievalEnabled)
-        #endif
+    private func change(_ fields: [String: Any], showing edit: (inout AppleSecurityPolicyState) -> Void) {
+        send(fields.merging(["type": "security_policy_patch"]) { $1 }, showing: edit)
     }
 
-    private func executeCoreRaw(_ data: Data) async -> Result<Data, Error> {
-        #if os(macOS)
-        return await Task.detached(priority: .userInitiated) {
-            do { return .success(try MacApplicationPort.shared.executeRawCommand(data)) } catch { return .failure(error) }
-        }.value
-        #else
-        let runtime = container.applicationRuntime
-        return await Task.detached(priority: .userInitiated) {
-            do {
-                let command = try AppleJSONCodec.decoder.decode(AgentCoreJSONValue.self, from: data)
-                return .success(try AppleJSONCodec.encoder.encode(runtime.executeAgentCommand(command)))
-            } catch { return .failure(error) }
-        }.value
-        #endif
+    private func setMode(_ mode: ApplePermissionMode) {
+        change(["default_permission_profile": mode.rawValue]) { $0.defaultPermissionProfile = mode }
     }
-
-    private func executeCoreCommand(_ payload: [String: Any]) async -> Result<Data, Error> {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return .failure(CocoaError(.coderInvalidValue)) }
-        return await executeCoreRaw(data)
-    }
-
-    private static var invalidResponseMessage: String {
-        #if os(macOS)
-        MacApplicationPortError.invalidResponse.localizedDescription
-        #else
-        IOSApplicationRuntimeError.invalidResponse.localizedDescription
-        #endif
-    }
-
-    private func loadPolicy(preservingError: Bool = false) async {
-        guard !isLoading, !isRefreshing, !isUpdatingPolicy || preservingError else { return }
-        let isColdLoad = policy.usingLocalFallback
-        if isColdLoad { isLoading = true } else { isRefreshing = true }
-        defer { if isColdLoad { isLoading = false } else { isRefreshing = false } }
-        let result = await executeCoreCommand(["type": "security_policy_get"])
-        guard isColdLoad || !isUpdatingPolicy else { return }
-        switch result {
-        case .success(let data):
-            if let decoded = AppleSecurityPolicyState.decode(from: data) {
-                ApplePermissionsPolicyCache.policy = decoded; policy = decoded; if !preservingError { errorMessage = nil }
-            } else {
-                #if os(iOS)
-                if isColdLoad { policy = AppleSecurityPolicyState() }
-                #endif
-                errorMessage = Self.invalidResponseMessage
-            }
-        case .failure(let error):
-            errorMessage = error.localizedDescription; if isColdLoad { policy = Self.initialFallbackPolicy() }
+    private func setTrustTier(_ tier: AppleDataTrustTier, for id: String) {
+        change(["connection_trust_tiers": [id: tier.rawValue]]) { policy in
+            if let row = policy.connectionTrustTiers.firstIndex(where: { $0.id == id }) { policy.connectionTrustTiers[row].trustTier = tier }
         }
     }
+    private func setCloudUse(_ allowed: Bool, for id: String) {
+        change(["data_source_privacy": [id: allowed ? "allow-cloud-context" : "local-only"]]) { policy in
+            if let row = policy.dataSourceDisclosures.firstIndex(where: { $0.id == id }) { policy.dataSourceDisclosures[row].allowCloudContext = allowed }
+        }
+    }
+    private func setPrefixes(_ prefixes: [String]) { change(["bash_prefixes": prefixes]) { $0.bashPrefixes = prefixes } }
+    private func addPrefix() {
+        let prefix = newBashPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        newBashPrefix = ""
+        guard let known = policy?.bashPrefixes, !prefix.isEmpty, !known.contains(prefix) else { return }
+        setPrefixes(known + [prefix])
+    }
+    /// One saved rule, or all of them.
+    private func revoke(_ id: String?) {
+        let target: [String: Any] = id.map { ["rule_id": $0] } ?? ["clear_all": true]
+        send(target.merging(["type": "security_policy_revoke_rule"]) { $1 }) { policy in policy.savedRules.removeAll { id == nil || $0.id == id } }
+    }
 
-    private func enqueueMutation(rollbackPolicy: AppleSecurityPolicyState, commandData: Data) {
-        guard !policyLocked else { return }
-        pendingMutationTask = Task { @MainActor in
-            defer { pendingMutationTask = nil }
-            switch await executeCoreRaw(commandData) {
-            case .success(let data):
-                if let decoded = AppleSecurityPolicyState.decode(from: data) {
-                    ApplePermissionsPolicyCache.policy = decoded; policy = decoded; syncLocalPreferences(from: decoded); errorMessage = nil
-                } else { policy = rollbackPolicy; syncLocalPreferences(from: rollbackPolicy); errorMessage = Self.invalidResponseMessage }
-            case .failure(let error):
-                errorMessage = error.localizedDescription
-                if case .success(let data) = await executeCoreCommand(["type": "security_policy_get"]),
-                   let decoded = AppleSecurityPolicyState.decode(from: data) {
-                    ApplePermissionsPolicyCache.policy = decoded; policy = decoded; syncLocalPreferences(from: decoded)
-                } else { policy = rollbackPolicy; syncLocalPreferences(from: rollbackPolicy) }
+    #if os(macOS)
+    private var localDataSection: some View {
+        Section {
+            HStack {
+                PermissionRowLabel(title: String(localized: "mac.window.data_management"),
+                                   detail: String(localized: "mac.settings.data_management.summary", defaultValue: "Back up, restore, or clear local Nola data."))
+                Spacer(minLength: 8)
+                Button(String(localized: "Open")) { openWindow(id: "data-management") }.buttonStyle(MacActionButtonStyle())
             }
         }
     }
-
-    private func patchPolicy(_ patch: [String: Any], optimistic: (inout AppleSecurityPolicyState) -> Void) {
-        let previous = policy; optimistic(&policy)
-        var payload: [String: Any] = ["type": "security_policy_patch"]; for (k, v) in patch { payload[k] = v }
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { policy = previous; syncLocalPreferences(from: previous); return }
-        enqueueMutation(rollbackPolicy: previous, commandData: data)
-    }
-
-    private func updateConnectionTrustTier(id: String, tier: AppleDataTrustTier) {
-        patchPolicy(["connection_trust_tiers": [id: tier.rawValue]]) {
-            if let idx = $0.connectionTrustTiers.firstIndex(where: { $0.id == id }) { $0.connectionTrustTiers[idx].trustTier = tier }
-        }
-    }
-    private func updateDataSourceDisclosure(id: String, allowCloud: Bool) {
-        patchPolicy(["data_source_privacy": [id: allowCloud ? "allow-cloud-context" : "local-only"]]) {
-            if let idx = $0.dataSourceDisclosures.firstIndex(where: { $0.id == id }) { $0.dataSourceDisclosures[idx].allowCloudContext = allowCloud }
-        }
-    }
-    private func revokeRule(id: String) {
-        let prev = policy; policy.savedRules.removeAll { $0.id == id }
-        guard let d = try? JSONSerialization.data(withJSONObject: ["type": "security_policy_revoke_rule", "rule_id": id]) else { policy = prev; return }
-        enqueueMutation(rollbackPolicy: prev, commandData: d)
-    }
-    private func clearAllRules() {
-        let prev = policy; policy.savedRules.removeAll()
-        guard let d = try? JSONSerialization.data(withJSONObject: ["type": "security_policy_revoke_rule", "clear_all": true]) else { policy = prev; return }
-        enqueueMutation(rollbackPolicy: prev, commandData: d)
-    }
-    private func addBashPrefix() {
-        guard !policyLocked else { return }
-        let trimmed = newBashPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !policy.bashPrefixes.contains(trimmed) else { newBashPrefix = ""; return }
-        let next = policy.bashPrefixes + [trimmed]; newBashPrefix = ""; patchPolicy(["bash_prefixes": next]) { $0.bashPrefixes = next }
-    }
-    private func removeBashPrefix(_ prefix: String) {
-        guard !policyLocked else { return }
-        let next = policy.bashPrefixes.filter { $0 != prefix }; patchPolicy(["bash_prefixes": next]) { $0.bashPrefixes = next }
-    }
+    #endif
 
     #if os(iOS)
     private var localDataSection: some View {

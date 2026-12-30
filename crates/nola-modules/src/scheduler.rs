@@ -514,14 +514,8 @@ impl ModelCaller for LlmClientCaller {
         stream: bool,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        self.client.complete_cancellable(
-            route,
-            req,
-            &call_params.generation,
-            call_params.cancel.clone(),
-            stream,
-            on_delta,
-        )
+        self.client
+            .complete_with_call_params(route, req, call_params, stream, on_delta)
     }
 }
 
@@ -561,15 +555,7 @@ pub fn scheduler_tick_with_cancel(
     AutomationScheduler::spawn_due_with_optional_llm(
         suite,
         llm_route,
-        // The scheduler has no interactive approver. Use explicit host rules at
-        // execution time, without trusting project files or inheriting a chat grant.
-        EffectivePolicy::load(
-            &suite.workspace_root,
-            suite.user_home.as_deref(),
-            false,
-            Some(nola_types::PermissionProfile::Cautious),
-            true,
-        ),
+        crate::tool_policy::unattended(&suite.store, &suite.workspace_root, suite.user_home.as_deref()),
         Utc::now(),
         Arc::clone(cancel),
     );
@@ -1211,17 +1197,13 @@ fn execute_automation_turn(
         crate::automations_messaging::active_automation_approved_capabilities(&suite.store, &rec.id, def)
     }).unwrap_or_default();
     let mut effective_policy = policy.clone();
-    let policy_apply_res =
-        crate::tool_policy::apply_scheduled(&suite.store, &mut effective_policy, &active_caps);
-    let shell_allowed = policy_apply_res.as_ref().copied().unwrap_or(false);
+    let shell_allowed = crate::tool_policy::apply_scheduled(&suite.store, &mut effective_policy, &active_caps);
     let network_allowed = effective_policy.network_allowed;
     let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
     let approval_needed = Arc::new(AtomicBool::new(false));
     let mut terminal_ok_status = "answered";
 
-    let outcome: Result<String, String> = if let Err(policy_err) = policy_apply_res {
-        Err(format!("scheduled policy error: {policy_err}"))
-    } else if live_revision != Some(expected_revision) {
+    let outcome: Result<String, String> = if live_revision != Some(expected_revision) {
         Err(format!(
             "stale occurrence aborted: automation '{}' revision changed after admission (expected {}, live {:?})",
             rec.id, expected_revision, live_revision
@@ -1335,7 +1317,7 @@ fn execute_automation_turn(
             stream: false,
             json_schema: None,
             cancel,
-            auto_recall_memory: true,
+            auto_recall_memory: crate::memory::brings_memories(&suite.store, None),
             inbox: None,
         };
         engine

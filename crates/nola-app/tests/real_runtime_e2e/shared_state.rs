@@ -56,7 +56,12 @@ impl App {
         serde_json::from_str(raw).unwrap()
     }
     fn cursor(&self) -> Value { self.native("changes_since", json!({}))["cursor"].clone() }
-    fn topics(&self, cursor: &Value) -> String { self.native("changes_since", json!({"cursor": cursor}))["topics"].to_string() }
+    /// Without "activity": it tells of the whole process, so also of the tests that run beside this one.
+    fn topics(&self, cursor: &Value) -> String {
+        let mut topics = self.native("changes_since", json!({"cursor": cursor}))["topics"].clone();
+        topics.as_array_mut().unwrap().retain(|topic| topic != "activity");
+        topics.to_string()
+    }
 }
 
 /// Web lists its saved drafts, native pickers list catalog profiles. Each must see
@@ -526,4 +531,279 @@ fn real_reply_is_followed_live_from_another_screen_e2e() {
             assert!(texts.windows(2).all(|pair| pair[1].starts_with(&pair[0])), "{texts:?}");
         });
     }
+}
+
+/// A model that opens `plan.txt` when it can, and keeps everything it was sent.
+fn curious_model() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let body: Value = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+        let can_read = body["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "read_file"));
+        let asked = body["messages"].as_array().and_then(|rows| rows.last()).is_some_and(|row| row["role"] == "user");
+        let (delta, end) = if can_read && asked {
+            (json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"plan.txt\"}"}}]}), "tool_calls")
+        } else {
+            (json!({"content": "All done."}), "stop")
+        };
+        kept.lock().unwrap().push(body);
+        let _ = request.respond(tiny_http::Response::from_string(format!(
+            "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]}),
+        )).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+    });
+    (address, seen)
+}
+
+/// What the person lets a connection receive decides what is really sent, from the next message on.
+#[test]
+fn real_data_tier_decides_what_a_model_receives_e2e() {
+    let app = App::new();
+    let (address, seen) = curious_model();
+    app.models_at(&address, [64_000, 64_000]);
+    let work = app.suite.workspace_root.clone();
+    std::fs::write(work.join("plan.txt"), "The launch code name is Heron.").unwrap();
+    std::fs::create_dir(work.join("diary")).unwrap();
+    std::fs::write(work.join("diary/a.md"), "A quiet day").unwrap();
+    app.web(Method::POST, "/api/data-sources", json!({
+        "id": "diary", "name": "Private diary", "kind": "localFolder", "location": work.join("diary"),
+        "accessPolicy": "defaultEnabled", "privacy": "local-only",
+    }));
+    app.web(Method::POST, "/api/data-sources/diary/index", json!({}));
+    for (title, content, sensitivity) in [("Tea order", "The usual tea order is oolong", "normal"), ("Tea allergy", "The tea allergy is to chamomile", "sensitive")] {
+        app.web(Method::POST, "/api/memory", json!({"title": title, "content": content, "kind": "fact", "sensitivity": sensitivity}));
+    }
+    let chat = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Tea"}))["conversationId"].as_str().unwrap().to_owned();
+    let send = |text: &str, attachments: Value| {
+        seen.lock().unwrap().clear();
+        let reply = app.http.post(format!("{}/api/chat/conversations/{chat}/messages", app.base)).header("Origin", &app.base)
+            .header("Accept", "text/event-stream").json(&json!({"content": text, "stream": true, "attachments": attachments})).send().unwrap().text().unwrap();
+        assert!(reply.contains("All done."), "{reply}");
+        seen.lock().unwrap().iter().filter(|body| body["messages"].to_string().contains(text)).cloned().collect::<Vec<_>>()
+    };
+    let shown = || app.web(Method::GET, "/api/security/policy", Value::Null)["data_boundary"]["connections"][0].clone();
+    let choose = |tier: &str| {
+        let id = shown()["id"].as_str().unwrap().to_owned();
+        nola_app::security_policy::patch_security_policy(&app.store, &json!({"connection_trust_tiers": {id: tier}})).unwrap();
+        assert_eq!(shown()["trust_tier"], tier);
+    };
+
+    let source = || app.web(Method::GET, "/api/security/policy", Value::Null)["data_boundary"]["data_sources"][0]["privacy"].clone();
+    assert_eq!(source(), "local-only");
+    // An editor that writes its own word here does not undo the choice.
+    app.native("data_source", json!({"command": {"type": "update", "id": "diary", "input": {"name": "Private diary", "privacy": "local"}}}));
+    assert_eq!(source(), "local-only");
+
+    // Nobody chose: a model at an address is not one that Nola runs itself.
+    assert_eq!(shown()["trust_tier"], "controlled_cloud", "{}", shown());
+    let sent = json!(send("Which tea order and tea allergy do I have?", json!([]))).to_string();
+    for part in ["read_file", "oolong", "Heron"] { assert!(sent.contains(part), "{part} in {sent}"); }
+    for part in ["chamomile", "Private diary"] { assert!(!sent.contains(part), "{part} in {sent}"); }
+
+    choose("local_trusted");
+    let sent = json!(send("Again: which tea order and tea allergy?", json!([{"filename": "blend.txt", "text": "Mostly rooibos", "mime_type": "text/plain"}]))).to_string();
+    for part in ["read_file", "oolong", "chamomile", "Private diary", "rooibos"] { assert!(sent.contains(part), "{part} in {sent}"); }
+
+    choose("strict_isolated");
+    let requests = send("Once more: which tea order and tea allergy?", json!([]));
+    assert_eq!(requests.len(), 1);
+    let sent = requests[0].to_string();
+    assert!(requests[0].get("tools").is_none() && requests[0].get("tool_choice").is_none(), "{sent}");
+    for part in ["read_file", "oolong", "chamomile", "Private diary", "Heron", "plan.txt", "blend.txt", "rooibos", work.to_str().unwrap()] { assert!(!sent.contains(part), "{part} in {sent}"); }
+    let words: Vec<_> = requests[0]["messages"].as_array().unwrap().iter().filter(|row| row["role"] != "system")
+        .map(|row| (row["role"].as_str().unwrap(), row["content"].as_str().unwrap())).collect();
+    assert_eq!(words, [
+        ("user", "Which tea order and tea allergy do I have?"), ("assistant", "All done."),
+        ("user", "Again: which tea order and tea allergy?\n\n[An attachment was not sent to this model.]"), ("assistant", "All done."),
+        ("user", "Once more: which tea order and tea allergy?"),
+    ]);
+
+    // What a summary keeps of the earlier work with tools does not go out either.
+    let folded = app.web(Method::POST, &format!("/api/chat/conversations/{chat}/compact"), json!({}));
+    assert_eq!(folded["compacted"], true, "{folded}");
+    let sent = json!(send("And now?", json!([]))).to_string();
+    for part in ["plan.txt", "Heron", "rooibos", "working_state_json"] { assert!(!sent.contains(part), "{part} in {sent}"); }
+    assert!(sent.contains("summary of earlier work"), "{sent}");
+
+    // Nor does a task run whose text an app put together from other things than the chat.
+    nola_app::config::save_applied_config(&app.store, &{
+        let mut config = nola_app::config::load_active_config(&app.store);
+        config.llm.default_model = Some(nola_app::config::DefaultModelSelection { connection: config.llm.connections[0].id.clone(), model: "model-a".into() });
+        config
+    }).unwrap();
+    seen.lock().unwrap().clear();
+    let task = json!({"operation_id": "summary", "scenario": "event_summary", "prompt": "Dentist at nine"});
+    app.web(Method::POST, "/api/auxiliary/admit", task.clone());
+    let refused = app.http.post(format!("{}/api/auxiliary/invoke", app.base)).header("Origin", &app.base).json(&task).send().unwrap().json::<Value>().unwrap();
+    assert!(refused["ok"] == false && refused["error"].as_str().unwrap().contains("text of a chat"), "{refused}");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// A phone sends where to call and not which connection it means. The choice made for that
+/// address on its permissions page counts all the same, for a chat and for a task of the app.
+#[test]
+fn real_data_tier_counts_for_a_model_saved_on_a_phone_e2e() {
+    let app = App::new();
+    let (address, seen) = curious_model();
+    app.native("model", json!({"command": {"type": "upsert_profile", "expected_revision": 0, "input": {
+        "id": "pocket", "provider": "openai-compatible", "runtime": "remote", "display_name": "Pocket", "model_name": "pocket-model",
+        "parameters_json": "{}", "selected": true, "enabled": true, "revision": 0,
+        "source_json": json!({"schemaVersion": 2, "endpointID": "pocket-endpoint", "endpointName": "Pocket AI", "baseURL": address,
+            "endpointEnabled": true, "modelEnabled": true, "wireProtocol": "chat_completions", "capabilities": ["chat"]}).to_string(),
+    }}}));
+    let shown = || app.native("security_policy_get", json!({}))["data_boundary"]["connections"].clone();
+    let listed = shown();
+    let row = listed.as_array().unwrap().iter().find(|row| row["endpoint"] == address.as_str()).unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!((&row["display_name"], &row["trust_tier"]), (&json!("Pocket AI"), &json!("controlled_cloud")));
+    let route = json!({"protocol": "openai_chat", "endpoint": address, "model": "pocket-model", "api_key": "k", "capabilities": {"toolCalls": true}});
+    let chat = |text: &str| {
+        seen.lock().unwrap().clear();
+        let turn = nola_app::core_agent_turn::CoreAgentTurnPump::start(app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
+            "conversation_id": "pocket-chat", "route": route, "prompt": text, "system_prompt": "The calendar says: dentist at nine.", "mobile_safe_builtins": true,
+        })).unwrap();
+        while !matches!(turn.poll(5_000)["kind"].as_str(), Some("turn_completed" | "error" | "eof")) {}
+        json!(seen.lock().unwrap().iter().filter(|body| body.to_string().contains(text)).collect::<Vec<_>>()).to_string()
+    };
+    let task = |body: Value| {
+        let mut request = route.clone();
+        request.as_object_mut().unwrap().extend(body.as_object().cloned().unwrap());
+        nola_app::core_llm_bridge::CoreLlmStream::start(&request, &app.store).map(|_| ())
+    };
+    let summary = json!({"locale": "zh-Hans", "system_prompt": "Summarize the calendar: dentist at nine.", "messages": [{"role": "user", "content": "Go"}]});
+    assert!(chat("What is up?").contains("dentist at nine"));
+    assert!(task(summary.clone()).is_ok());
+
+    app.native("security_policy_patch", json!({"connection_trust_tiers": {row["id"].as_str().unwrap(): "strict_isolated"}}));
+    let sent = chat("What else?");
+    assert!(sent.contains("What else?") && sent.contains("What is up?") && !sent.contains("dentist") && !sent.contains("\"tools\""), "{sent}");
+    let refused = task(summary).unwrap_err();
+    assert!(refused.contains("只能接收对话文字"), "{refused}");
+    assert!(task(json!({"messages": [{"role": "user", "content": "Hello"}]})).is_ok());
+}
+
+/// What the permissions page shows for a type of tool is what happens when a model uses one.
+#[test]
+fn real_tool_type_settings_do_what_they_say_e2e() {
+    let app = App::new();
+    let shown = || app.web(Method::GET, "/api/security/policy", Value::Null)["tool_policy"].clone();
+    // Starts a turn whose model uses `tool` once. The answer to a question is always no.
+    let asks = |profile: &str, tool: &str, arguments: Value| {
+        let pump = nola_app::core_agent_turn::CoreAgentTurnPump::start(
+            app.store.clone(), app.suite.clone(), app.suite.workspace_root.clone(), &json!({
+                "conversation_id": nola_types::new_id(), "route": {"mode": "local_host", "model": "device"},
+                "prompt": "Go on", "permission_profile": profile, "resume": false,
+            })).unwrap();
+        let (mut called, mut asked) = (false, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "{tool} stalled");
+            let event = pump.poll(100);
+            let request = &event["request_id"];
+            match event["kind"].as_str().unwrap() {
+                "local_model_request" => {
+                    let reply = if called { json!({"request_id": request, "kind": "completed", "content": "Done"}) } else {
+                        json!({"request_id": request, "kind": "completed", "tool_calls": [{"id": nola_types::new_id(), "name": tool, "arguments": arguments}]})
+                    };
+                    called = true;
+                    assert_eq!(pump.respond(&reply)["ok"], true);
+                }
+                "approval_request" => {
+                    asked = true;
+                    assert_eq!(pump.respond(&json!({"request_id": request, "decision": "deny"}))["ok"], true, "{event}");
+                }
+                "turn_completed" | "turn_failed" | "eof" => { assert!(called, "{event}"); return asked; }
+                _ => {}
+            }
+        }
+    };
+    let page = || json!({"url": "http://127.0.0.1:9/"});
+    let set = |domain: &str, choice: &str| nola_app::security_policy::patch_security_policy(&app.store, &json!({"domain_policies": {domain: choice}}));
+
+    // Earlier versions saved "ask" for types nobody had chosen, and never asked.
+    app.store.set_kv("security_policy_v1", &json!({"domain_policies": {
+        "files": "ask", "shell": "ask", "network": "allow", "mcp": "ask", "browser_desktop": "ask", "external_agents": "ask",
+    }, "explicit_domains": ["shell"]})).unwrap();
+    assert_eq!(shown()["domain_policies"], json!({
+        "files": "allow", "shell": "ask", "network": "allow", "mcp": "allow", "browser_desktop": "allow", "external_agents": "allow",
+    }));
+    assert!(asks("workspace_auto", "bash", json!({"command": "touch made.txt"})));
+    assert!(!asks("workspace_auto", "bash", json!({"command": "pwd"})));
+    assert!(!asks("workspace_auto", "write_file", json!({"path": "note.txt", "content": "a"})));
+
+    assert!(!asks("workspace_auto", "web_fetch", page()));
+    set("network", "ask").unwrap();
+    assert!(asks("workspace_auto", "web_fetch", page()));
+    assert!(!asks("allow_all", "web_fetch", page()));
+    set("network", "allow").unwrap();
+    assert!(!asks("workspace_auto", "web_fetch", page()));
+
+    // An external agent asks on its own, so that choice is not offered and not taken.
+    assert_eq!(shown()["domain_choices"]["external_agents"], json!(["allow", "deny"]));
+    assert_eq!(shown()["domain_choices"]["network"], json!(["allow", "ask", "deny"]));
+    assert!(set("external_agents", "ask").is_err());
+    set("external_agents", "deny").unwrap();
+    assert_eq!(shown()["domain_policies"]["external_agents"], "deny");
+}
+
+/// A goal, a room and a chat app start work with nobody watching. They keep to the settings too.
+#[test]
+fn real_unattended_work_follows_the_settings_e2e() {
+    use nola_modules::{goal_worker::GoalWorker, im_gateway::run_im_agent_turn, tool_policy::unattended, RoomRuntime};
+    let app = App::new();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", server.server_addr().to_ip().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let kept = seen.clone();
+    // Makes the file it is asked for, then says it is done.
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let body: Value = serde_json::from_reader(request.as_reader()).unwrap_or_default();
+        let last = body["messages"].as_array().and_then(|rows| rows.last()).cloned().unwrap_or_default();
+        let words = last["content"].as_str().map_or_else(|| last["content"].to_string(), str::to_owned);
+        let file = words.split_whitespace().find(|word| word.ends_with(".txt")).filter(|_| last["role"] == "user").map(str::to_owned);
+        let (message, reason) = match file {
+            Some(path) => (json!({"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function",
+                "function": {"name": "write_file", "arguments": json!({"path": path, "content": "tea"}).to_string()}}]}), "tool_calls"),
+            None => (json!({"role": "assistant", "content": "All done."}), "stop"),
+        };
+        kept.lock().unwrap().push(body);
+        let _ = request.respond(tiny_http::Response::from_string(json!({"choices": [{"index": 0, "message": message, "finish_reason": reason}]}).to_string())
+            .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()));
+    });
+    let work = app.suite.workspace_root.clone();
+    let caller = || std::sync::Arc::new(nola_app::config::http_model_caller(30).unwrap());
+    let route = nola_types::ModelRouteConfig {
+        data_tier: None, connection_id: "shared".into(), endpoint: address, protocol: nola_types::ModelProtocol::OpenAiChat, model: "model-a".into(),
+        api_key: String::new(), context_window: 32_768, compact_threshold_tokens: None, max_output_tokens: None, temperature: None, top_p: None, top_k: None,
+        capabilities: Default::default(), reasoning_effort: None, prompt_cache_key: None, headers: Default::default(),
+    };
+    app.web(Method::POST, "/api/memory", json!({"title": "Tea order", "content": "The usual tea order is oolong", "kind": "fact"}));
+    app.store.put_module_record("expert_peer", "host", &json!({"id": "host", "name": "Host", "role": "host", "system_prompt": "", "model_override": null,
+        "allowed_tools": [], "availability": "active", "updated_at_ms": 1})).unwrap();
+    let channel = nola_types::MessagingChannel { id: "chat".into(), kind: "feishu".into(), name: "Chat".into(), endpoint: String::new(), enabled: true, updated_at_ms: 1 };
+    // What each of them made, and whether it was reminded of the usual order.
+    let run = |round: &str| ["goal", "room", "chat"].map(|who| {
+        let (name, id) = (format!("{who}-{round}.txt"), format!("{who}-{round}"));
+        let ask = format!("Note the usual tea order in {name} please");
+        let policy = unattended(&app.store, &work, None);
+        seen.lock().unwrap().clear();
+        match who {
+            "goal" => {
+                app.store.put_module_record("goal", &id, &json!({"id": id, "title": "Tea", "objective": ask, "workspace_root": work, "status": "pending",
+                    "created_at_ms": 1, "updated_at_ms": 1})).unwrap();
+                GoalWorker::execute_goal(&app.suite, caller(), route.clone(), policy, &id, 6, Default::default()).unwrap();
+            }
+            "room" => {
+                app.store.put_module_record("agent_room", &id, &json!({"id": id, "name": "Tea", "workspace_root": work, "participant_expert_ids": ["host"],
+                    "session_id": id, "created_at_ms": 1, "updated_at_ms": 1})).unwrap();
+                RoomRuntime::send_message(&app.suite, caller(), route.clone(), policy, &id, &ask).unwrap();
+            }
+            _ => { run_im_agent_turn(&app.store, caller(), route.clone(), &work, &channel, &id, "u1", &ask, |_| {}).unwrap(); }
+        }
+        assert!(!seen.lock().unwrap().is_empty(), "{id} asked no model");
+        (work.join(name).exists(), json!(*seen.lock().unwrap()).to_string().contains("oolong"))
+    });
+    assert_eq!(run("before"), [(true, true); 3]);
+    app.web(Method::POST, "/api/security/policy", json!({"domain_policies": {"files": "deny"}, "auto_recall_memory_default": false}));
+    assert_eq!(run("after"), [(false, false); 3]);
 }

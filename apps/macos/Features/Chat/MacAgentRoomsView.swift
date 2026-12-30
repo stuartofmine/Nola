@@ -1808,8 +1808,8 @@ struct MacBotsCenterView: View {
                                                     .foregroundStyle(.primary)
                                                 Picker(botCopy("permissionProfile"), selection: $form.permissionProfile) {
                                                     Text(botCopy("inheritHostDefault")).tag("")
-                                                    ForEach(MacPermissionMode.allCases) { mode in
-                                                        Text(mode.title).tag(mode.permissionProfile)
+                                                    ForEach(ApplePermissionMode.allCases) { mode in
+                                                        Text(mode.title).tag(mode.rawValue)
                                                     }
                                                 }
                                                 .labelsHidden()

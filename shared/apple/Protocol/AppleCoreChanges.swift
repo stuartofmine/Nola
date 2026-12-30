@@ -12,6 +12,64 @@ nonisolated enum AppleCoreTopic: String, CaseIterable, Sendable {
     case dataSources = "data_sources"
 }
 
+/// A conversation that works by itself, or waits for the person. Core finds and words it.
+nonisolated struct AppleLiveChat: Decodable, Hashable, Sendable {
+    let waiting: Bool
+    let text: String
+}
+
+/// What conversation lists mark on their rows, by conversation. A view that
+/// reads it is drawn again when it changes.
+@MainActor
+@Observable
+final class AppleLiveChats {
+    static let shared = AppleLiveChats()
+    fileprivate(set) var chats: [String: AppleLiveChat] = [:]
+
+    private init() {}
+
+    subscript(id: String) -> AppleLiveChat? { chats[id] ?? chats[id.lowercased()] }
+
+    /// What a closed group or a hidden list shows. A chat that needs the person comes first.
+    func summary(of ids: some Sequence<String>) -> AppleLiveChat? {
+        let live = ids.compactMap { self[$0] }
+        return live.first(where: \.waiting) ?? live.first
+    }
+
+    func waiting(except id: String?) -> AppleLiveChat? {
+        // An app can write an identifier in capitals.
+        chats.first { $0.value.waiting && $0.key.caseInsensitiveCompare(id ?? "") != .orderedSame }?.value
+    }
+}
+
+/// Takes the place of a preview line while a conversation works or waits.
+struct AppleLiveLine: View {
+    let chat: AppleLiveChat
+
+    var body: some View {
+        HStack(spacing: 6) {
+            AppleLiveDot(chat: chat)
+            Text(verbatim: chat.text).foregroundStyle(chat.waiting ? AnyShapeStyle(Color("NolaWarning")) : AnyShapeStyle(.secondary)).lineLimit(1)
+        }
+    }
+}
+
+struct AppleLiveDot: View {
+    #if os(macOS)
+    private static let running = MacDesignColor.info
+    #else
+    private static let running = DesignTokens.infoColor
+    #endif
+    let chat: AppleLiveChat
+
+    var body: some View {
+        Image(systemName: "circle.fill").font(.system(size: 7))
+            .foregroundStyle(chat.waiting ? Color("NolaWarning") : Self.running)
+            .symbolEffect(.pulse, options: .repeating, isActive: !chat.waiting)
+            .accessibilityHidden(true)
+    }
+}
+
 @MainActor
 final class AppleCoreChanges {
     static let shared = AppleCoreChanges()
@@ -23,6 +81,7 @@ final class AppleCoreChanges {
         let cursor: String
         let reset: Bool
         let topics: [String]
+        let live: [String: AppleLiveChat]?
     }
 
     private static let pollInterval: Duration = .milliseconds(1_500)
@@ -90,11 +149,16 @@ final class AppleCoreChanges {
     }
 
     private func read() async -> Bool {
-        let since = cursor
-        let page = await Task.detached(priority: .utility) { try? Self.fetch(since: since) }.value
-        guard let page else { return false }
+        let since = cursor, locale = ComposerCommand.locale
+        let page = await Task.detached(priority: .utility) { try? Self.fetch(since: since, locale: locale) }.value
+        guard let page else {
+            AppleLiveChats.shared.chats = [:]
+            return false
+        }
         guard !Task.isCancelled else { return true }
         cursor = page.cursor
+        let live = page.live ?? [:]
+        if AppleLiveChats.shared.chats != live { AppleLiveChats.shared.chats = live }
         guard since != nil else { return true }
         // A restored store starts a new sequence, so everything may differ.
         let changed = page.reset ? AppleCoreTopic.allCases.map(\.rawValue) : page.topics
@@ -104,8 +168,8 @@ final class AppleCoreChanges {
         return true
     }
 
-    private nonisolated static func fetch(since cursor: String?) throws -> Page? {
-        let command = AppleDynamicRPCCommand(type: "changes_since", ["cursor": cursor])
+    private nonisolated static func fetch(since cursor: String?, locale: String) throws -> Page? {
+        let command = AppleDynamicRPCCommand(type: "changes_since", ["cursor": cursor, "locale": locale])
         #if os(macOS)
         return try MacApplicationPort.shared.executeCommand(command)
         #else

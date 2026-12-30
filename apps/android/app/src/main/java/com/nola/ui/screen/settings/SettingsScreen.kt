@@ -54,7 +54,7 @@ import com.nola.util.DiagnosticLog
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.*
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonElement
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,7 +106,7 @@ fun SettingsMain(
     val appearance by viewModel.appearance.collectAsStateWithLifecycle(AppearancePreference.System)
     val readingFont by viewModel.readingFont.collectAsStateWithLifecycle(ReadingFontPreference.System)
     OnCoreChange("agents", "models") { viewModel.refreshLoadedBots() }
-    OnCoreChange("permissions") { viewModel.refreshSecurityPolicy() }
+    OnCoreChange("permissions") { viewModel.loadSecurityPolicy() }
     val uiFont by viewModel.uiFont.collectAsStateWithLifecycle(ReadingFontPreference.System)
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle(FontScalePreference.Standard)
     SettingsContent(
@@ -121,10 +121,8 @@ fun SettingsMain(
         onOpenIntelligence = onOpenIntelligence, onOpenExperts = onOpenExperts,
         onLoadBots = viewModel::loadBots,
         onStartBotConversation = { record -> viewModel.startBotConversation(record) { convId -> onOpenConversation?.invoke(convId) } },
-        onLoadSecurityPolicy = viewModel::loadSecurityPolicy, onPatchSecurityPolicy = viewModel::patchSecurityPolicy,
-        onRevokeSecurityPolicyRule = viewModel::revokeSecurityPolicyRule, onRefreshSecurityPolicy = viewModel::refreshSecurityPolicy,
-        onApplySecurityPolicyPatch = viewModel::applySecurityPolicyPatch, onApplySecurityPolicyPrefixEdit = viewModel::applySecurityPolicyPrefixEdit,
-        onApplyRevokeSecurityPolicyRule = viewModel::applyRevokeSecurityPolicyRule, detailState = detailState,
+        onLoadSecurityPolicy = viewModel::loadSecurityPolicy, onChangeSecurityPolicy = viewModel::changeSecurityPolicy,
+        onEditCommandPrefixes = viewModel::editCommandPrefixes, onRevokePermissionRule = viewModel::revokePermissionRule, detailState = detailState,
     )
 }
 
@@ -151,13 +149,10 @@ internal fun SettingsContent(
     onOpenExperts: () -> Unit = {},
     onLoadBots: () -> Unit = {},
     onStartBotConversation: (MobileBotRecord) -> Unit = {},
-    onLoadSecurityPolicy: suspend () -> Result<AndroidSecurityPolicyState> = { Result.success(AndroidSecurityPolicyState.localFallback()) },
-    onPatchSecurityPolicy: suspend (JsonObject) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
-    onRevokeSecurityPolicyRule: suspend (String?) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
-    onRefreshSecurityPolicy: (() -> Unit)? = null,
-    onApplySecurityPolicyPatch: ((JsonObject) -> Unit)? = null,
-    onApplySecurityPolicyPrefixEdit: (((List<String>) -> List<String>) -> Unit)? = null,
-    onApplyRevokeSecurityPolicyRule: ((String?) -> Unit)? = null,
+    onLoadSecurityPolicy: () -> Unit = {},
+    onChangeSecurityPolicy: (String, JsonElement) -> Unit = { _, _ -> },
+    onEditCommandPrefixes: ((List<String>) -> List<String>) -> Unit = {},
+    onRevokePermissionRule: (String?) -> Unit = {},
     detailState: MutableState<String?> = rememberSaveable { mutableStateOf<String?>(null) },
 ) {
     val context = LocalContext.current
@@ -286,19 +281,19 @@ internal fun SettingsContent(
 
             if (activeDetail == null) {
                 NolaRootPageTitle(stringResource(R.string.settings_title))
-                NolaGroup(stringResource(R.string.settings_group_preferences)) {
+                NolaGroup {
                     IMSettingsRow(NolaConcepts.Settings, R.string.settings_general) { detailSection = "general" }
+                    NolaGroupDivider(inset = 50.dp)
+                    IMSettingsRow(NolaConcepts.Permissions, rememberPermissionStrings()("title")) { detailSection = "privacy" }
                 }
-                NolaGroup(stringResource(R.string.settings_group_connections)) {
+                NolaGroup {
                     IMSettingsRow(NolaConcepts.Bots, rememberBotEditorStrings()("title")) { detailSection = "bots" }
                     NolaGroupDivider(inset = 50.dp)
                     IMSettingsRow(NolaConcepts.Experts, R.string.chat_experts, onOpenExperts)
                     NolaGroupDivider(inset = 50.dp)
                     IMSettingsRow(NolaConcepts.Capabilities, R.string.settings_capabilities, onOpenIntelligence)
                 }
-                NolaGroup(stringResource(R.string.settings_group_security)) {
-                    IMSettingsRow(NolaConcepts.Permissions, R.string.settings_permissions_and_data) { detailSection = "privacy" }
-                    NolaGroupDivider(inset = 50.dp)
+                NolaGroup {
                     IMSettingsRow(NolaConcepts.About, R.string.settings_about) { detailSection = "about" }
                 }
                 return@SettingsPage
@@ -355,7 +350,9 @@ internal fun SettingsContent(
                     val versionName = remember(context) {
                         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty().ifBlank { "—" }
                     }
-                    SettingsInfoRow("GitHub", "https://github.com/stuartofmine/Nola")
+                    SettingsInfoRow("GitHub", "stuartofmine/Nola", end = NolaIcons.External) {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/stuartofmine/Nola"))) }
+                    }
                     NolaGroupDivider()
                     SettingsInfoRow("Android", "Android ${Build.VERSION.RELEASE}")
                     NolaGroupDivider()
@@ -366,17 +363,16 @@ internal fun SettingsContent(
                     SoftwareUpdateControls()
                     NolaGroupDivider()
                     var showLogsDialog by rememberSaveable { mutableStateOf(false) }
-                    SettingsNavRow(stringResource(R.string.settings_diagnostic_logs), icon = NolaConcepts.Diagnostics) { showLogsDialog = true }
+                    SettingsNavRow(stringResource(R.string.settings_diagnostic_logs)) { showLogsDialog = true }
                     NolaGroupDivider()
                     if (showLogsDialog) DiagnosticLogsDialog { showLogsDialog = false }
-                    SettingsCopyRow(stringResource(R.string.settings_client_uuid), state.clientUuid.ifBlank { stringResource(R.string.settings_generating) }, state.clientUuid.isNotBlank()) {
-                        if (state.clientUuid.isNotBlank()) {
-                            context.getSystemService(ClipboardManager::class.java)?.let {
-                                it.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.settings_client_uuid), state.clientUuid))
-                                Toast.makeText(context, context.getString(R.string.settings_client_uuid_copied), Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
+                    val uuid = state.clientUuid
+                    val uuidLabel = stringResource(R.string.settings_client_uuid)
+                    SettingsInfoRow(uuidLabel, uuid.ifBlank { stringResource(R.string.settings_generating) }, end = NolaIcons.Copy.takeIf { uuid.isNotBlank() },
+                        onClick = if (uuid.isBlank()) null else { {
+                            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(uuidLabel, uuid))
+                            Toast.makeText(context, context.getString(R.string.settings_client_uuid_copied), Toast.LENGTH_SHORT).show()
+                        } })
                 }
                 Column(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     val poemColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
@@ -421,13 +417,9 @@ internal fun SettingsContent(
 
             if (activeDetail == "privacy") {
                 PermissionsAndDataSection(
-                    onLoadPolicy = onLoadSecurityPolicy, onPatchPolicy = onPatchSecurityPolicy, onRevokeRule = onRevokeSecurityPolicyRule,
-                    cachedPolicy = state.securityPolicy, cachedLoading = state.securityPolicyLoading, cachedError = state.securityPolicyError,
-                    onRefreshPolicy = onRefreshSecurityPolicy, onApplyPatch = onApplySecurityPolicyPatch,
-                    onApplyPrefixEdit = onApplySecurityPolicyPrefixEdit, onApplyRevokeRule = onApplyRevokeSecurityPolicyRule,
-                )
-                NolaGroup(stringResource(R.string.settings_data_management)) {
-                    SettingsInfoRow(stringResource(R.string.settings_local_data_size), sizeStr)
+                    state.securityPolicy, state.securityPolicyFailed, onLoadSecurityPolicy, onChangeSecurityPolicy, onEditCommandPrefixes, onRevokePermissionRule,
+                ) { NolaGroup(stringResource(R.string.settings_data_management)) {
+                    SettingsInfoRow(stringResource(R.string.settings_local_data_size), sizeStr, NolaIcons.Data)
                     NolaGroupDivider()
                     SettingsNavRow(
                         stringResource(R.string.settings_export_data),
@@ -438,7 +430,7 @@ internal fun SettingsContent(
                     SettingsActionRow(stringResource(R.string.settings_clear_all_data), NolaIcons.Trash, NolaColors.danger, isClearingData, !isExportingData && !isClearingData) {
                         clearError = false; showDeleteDialog = true
                     }
-                }
+                } }
             }
         }
     }
@@ -632,12 +624,11 @@ private fun SettingsPage(
             } else {
                 val title = when (section) {
                     "general" -> R.string.settings_general
-                    "privacy" -> R.string.settings_permissions_and_data
                     "about" -> R.string.settings_about
                     "notifications" -> R.string.notifications_title
                     else -> R.string.settings_title
                 }
-                stringResource(title)
+                if (section == "privacy") rememberPermissionStrings()("title") else stringResource(title)
             }
             NolaTopAppBar(titleText, Modifier.widthIn(max = 720.dp), onBack = onBack, actions = actions)
         }
@@ -802,7 +793,7 @@ private fun SettingsFeedbackCard(message: String, isError: Boolean, onDismiss: (
 
 @Composable
 fun SettingsNavRow(
-    label: String, description: String? = null, icon: ImageVector,
+    label: String, description: String? = null, icon: ImageVector? = null,
     isBusy: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     Row(
@@ -810,7 +801,7 @@ fun SettingsNavRow(
             .heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
     ) {
-        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
+        if (icon != null) SettingsRowIcon(icon)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -820,51 +811,37 @@ fun SettingsNavRow(
     }
 }
 
+/** A fact: its name on the left, what it is on the right. */
 @Composable
-fun SettingsInfoRow(label: String, value: String) {
-    AdaptiveSettingsValueRow(label, Modifier.fillMaxWidth().heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm), 3.dp) { wide ->
-        Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = if (wide) TextAlign.End else TextAlign.Start, modifier = if (wide) Modifier.weight(1f) else Modifier)
+fun SettingsInfoRow(label: String, value: String, icon: ImageVector? = null, end: ImageVector? = null, onClick: (() -> Unit)? = null) {
+    val valueColor = if (onClick == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+    Row(
+        Modifier.fillMaxWidth().then(if (onClick == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick))
+            .heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md),
+    ) {
+        if (icon != null) SettingsRowIcon(icon)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = valueColor, textAlign = TextAlign.End,
+            maxLines = if (end == null) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+        if (end != null) Icon(end, null, Modifier.size(15.dp), tint = valueColor)
     }
 }
 
+/** Every row of settings starts its icon and its text at the same places. */
 @Composable
-fun SettingsCopyRow(label: String, value: String, enabled: Boolean = true, onClick: () -> Unit) {
-    val valueColor = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    AdaptiveSettingsValueRow(label, Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = onClick).heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm), 4.dp) { wide ->
-        Row(if (wide) Modifier.weight(1f) else Modifier, horizontalArrangement = if (wide) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.CenterVertically) {
-            Text(value, style = MaterialTheme.typography.bodySmall, color = valueColor, maxLines = if (wide) 1 else 2, overflow = TextOverflow.Ellipsis,
-                textAlign = if (wide) TextAlign.End else TextAlign.Start, modifier = if (wide) Modifier.weight(1f, false) else Modifier.weight(1f))
-            if (enabled) { Spacer(Modifier.width(6.dp)); Icon(NolaIcons.Copy, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary) }
-        }
+private fun SettingsRowIcon(icon: ImageVector, tint: Color = MaterialTheme.colorScheme.onSurface, busy: Boolean = false) =
+    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = tint) else Icon(icon, null, Modifier.size(20.dp), tint = tint)
     }
-}
-
-@Composable
-private fun AdaptiveSettingsValueRow(label: String, modifier: Modifier, stackedSpacing: Dp, valueContent: @Composable RowScope.(Boolean) -> Unit) {
-    BoxWithConstraints(modifier) {
-        if (maxWidth >= 360.dp) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)); valueContent(true)
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(stackedSpacing)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium); Row(verticalAlignment = Alignment.CenterVertically) { valueContent(false) }
-            }
-        }
-    }
-}
 
 @Composable
 fun SettingsActionRow(
     label: String, icon: ImageVector, tint: Color = MaterialTheme.colorScheme.error, isBusy: Boolean = false, enabled: Boolean = true, onClick: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClick = onClick).heightIn(min = NolaSize.rowCompact).padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            if (isBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = tint) else Icon(icon, null, Modifier.size(18.dp), tint = tint)
-        }
-        Spacer(Modifier.width(NolaSpacing.md))
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NolaSpacing.md)) {
+        SettingsRowIcon(icon, tint, isBusy)
         Text(label, style = MaterialTheme.typography.bodyMedium, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     }
 }

@@ -15,8 +15,7 @@ struct ChatMoreSettingsSheet: View {
     @Binding var hybridClipboardEnabled: Bool
     @Binding var hybridLocationEnabled: Bool
     @Binding var hybridCalendarEnabled: Bool
-    @Binding var enableRetrieval: Bool
-    @Binding var permissionMode: IOSPermissionMode
+    @Binding var permissionMode: ApplePermissionMode
     @Binding var autoCompactTriggerPercent: Int
     @Binding var responseStyle: PromptResponseStyle?
     let onOpenContextSettings: () -> Void
@@ -109,9 +108,8 @@ struct ChatMoreSettingsSheet: View {
                 ForEach(PromptResponseStyle.allCases) { style in Text(style.displayName).tag(Optional(style)) }
             }
             .pickerStyle(.menu)
-            Toggle(tr("chat.more_settings.retrieval", "Search connected knowledge", comment: "Conversation retrieval toggle"), isOn: $enableRetrieval)
             Picker(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title"), selection: $permissionMode) {
-                ForEach(IOSPermissionMode.allCases) { mode in Text(mode.title).tag(mode) }
+                ForEach(ApplePermissionMode.allCases) { mode in Text(mode.title).tag(mode) }
             }
             Button {
                 if contextDestination != nil { showContextDestination = true } else { onOpenContextSettings() }

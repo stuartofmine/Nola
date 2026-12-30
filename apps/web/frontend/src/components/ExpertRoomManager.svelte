@@ -499,5 +499,5 @@
         .form-preview-banner { flex-wrap: wrap; }
         .form-preview-banner > :global(.identity-colors) { flex: 1 0 100%; max-width: none; }
     }
-    @media (max-width: 760px) { .mgr-standalone .mgr-subtitle { font-size: var(--text-section); } .mgr-header { border-bottom: none; padding-bottom: 2px; } .mgr-form-col { padding: 14px; } .field :is(input, textarea, select) { font-size: max(16px, 1rem); min-width: 0; } .mgr-standalone .form-actions { bottom: var(--mobile-navigation-clearance, env(safe-area-inset-bottom, 0px)); } }
+    @media (max-width: 760px) { .mgr-standalone .mgr-subtitle { font-size: var(--text-button); } .mgr-header { border-bottom: none; padding-bottom: 2px; } .mgr-form-col { padding: 14px; } .field :is(input, textarea, select) { font-size: max(16px, 1rem); min-width: 0; } .mgr-standalone .form-actions { bottom: var(--mobile-navigation-clearance, env(safe-area-inset-bottom, 0px)); } }
 </style>

@@ -151,10 +151,6 @@ JNI_METHOD(jbyteArray, GithubSkillPackage)(
     return consume_json(env, nola_mobile_github_skill_package_json(path.c_str(), body.c_str()));
 }
 
-JNI_METHOD(jlong, LlmStreamStart)(JNIEnv* env, jobject, jbyteArray input) {
-    return start(env, input, nola_core_llm_stream_start);
-}
-
 JNI_METHOD(jlong, ApplicationLlmStreamStart)(JNIEnv* env, jobject, jlong application, jbyteArray input) {
     return application ? start(env, input, nola_core_application_llm_stream_start, from_handle<NolaCoreApplication>(application)) : 0;
 }
@@ -251,6 +247,7 @@ REQUEST(WebToolExecute, nola_core_web_tool_execute_json)
 REQUEST(RemoteHostRequest, nola_core_remote_host_request_json)
 REQUEST(LanDiscover, nola_core_lan_discover_json)
 REQUEST(AutomationPlan, nola_core_automation_plan_json)
+REQUEST(ApprovalWords, nola_core_approval_words_json)
 
 POLL(ChildPumpPoll, NolaCoreChildPump, nola_core_child_pump_poll)
 POLL(LlmStreamPoll, NolaCoreLlmStream, nola_core_llm_stream_poll)

@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy } from 'svelte';
     import { SvelteSet } from 'svelte/reactivity';
-    import type { DiffHunk, DiffLine } from '../lib/diffParser';
+    import type { DiffHunk, DiffLine } from '../lib/changeList';
     import { locale, t } from '../lib/i18n';
 
     let { hunks, wrap }: { hunks: DiffHunk[]; wrap: boolean } = $props();
@@ -88,11 +88,10 @@
     .diff-code-table.wrap-lines { width: 100%; }
     .diff-hunk-row {
         display: flex; align-items: center; gap: 10px; padding: 4px 12px;
-        background: color-mix(in srgb, var(--info) 8%, var(--surface-subtle));
-        border-block: 1px solid var(--hairline); color: var(--muted); font-size: var(--text-caption);
+        background: var(--row-hover); color: var(--muted); font-size: var(--text-caption);
     }
     .diff-hunk-gutter { width: 112px; flex: none; text-align: center; opacity: 0.6; user-select: none; }
-    .diff-hunk-header { color: var(--info); font-size: var(--text-caption); line-height: 1.25rem; white-space: pre; }
+    .diff-hunk-header { font-size: var(--text-caption); line-height: 1.25rem; white-space: pre; }
     .wrap-lines .diff-hunk-header { white-space: pre-wrap; overflow-wrap: anywhere; }
     .diff-line { display: flex; align-items: stretch; min-width: 100%; }
     .diff-line[data-kind='add'] { background: color-mix(in srgb, var(--success) 11%, transparent); }
@@ -108,9 +107,10 @@
     .diff-code { flex: 1 1 auto; padding: 0 12px 0 4px; white-space: pre; color: var(--content); }
     .wrap-lines .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
-    @media (max-width: 760px) {
-        .diff-ln { width: 42px; padding: 0 4px; }
+    /* A narrow place has room for one number: where the line is now, or where a removed line was. */
+    @container diff (max-width: 520px) {
+        .diff-line:not([data-kind='delete']) .diff-ln-old, .diff-line[data-kind='delete'] .diff-ln-new, .diff-hunk-gutter { display: none; }
+        .diff-ln { width: 40px; padding: 0 6px; }
         .diff-sign { width: 18px; }
-        .diff-hunk-gutter { width: 84px; }
     }
 </style>

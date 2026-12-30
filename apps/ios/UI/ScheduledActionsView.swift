@@ -458,17 +458,10 @@ private struct ScheduledActionsEmptyCard: View {
 extension URLDataSource {
     var scheduleSummary: String? {
         guard isScheduledAutomation, let freq = ScheduledTimeParser.normalizeFrequency(scheduleFrequency) else { return nil }
-        let freqLabel = ScheduledTimeParser.localizedFrequencyLabel(freq)
-        if freq == "manual" { return freqLabel }
-        if freq == "custom_cron", let cron = scheduleCron, !cron.isEmpty { return "\(freqLabel) · \(cron)" }
-        if freq == "once", let targetDate = scheduledDate { return "\(freqLabel) · \(targetDate.formatted(date: .abbreviated, time: .shortened))" }
-        if freq == "weekly", let wd = scheduledWeekday, (1...7).contains(wd), let time = scheduledTimeISO, !time.isEmpty {
-            let symbols = Calendar.current.weekdaySymbols
-            let dayName = symbols.count == 7 ? symbols[wd - 1] : "\(wd)"
-            return "\(freqLabel) · \(dayName) · \(time)"
-        }
-        if ScheduledTimeParser.frequencyRequiresTime(freq), let time = scheduledTimeISO, !time.isEmpty { return "\(freqLabel) · \(time)" }
-        return freqLabel
+        guard freq == "once" || freq == "manual" else { return recurringPlan?.text }
+        let text = AppleAutomationSchedule(frequency: freq).text
+        guard freq == "once", let scheduledDate else { return text }
+        return "\(text) · \(scheduledDate.formatted(date: .abbreviated, time: .shortened))"
     }
 }
 

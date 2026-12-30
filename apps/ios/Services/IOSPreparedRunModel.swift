@@ -344,7 +344,7 @@ struct IOSPreparedRunModel {
             chatGPTPlan: resolved.chatGPTPlan)
         let admission = try admitOutput(route, configuration.maxCompletionTokens)
         try IOSPreparedHostOutputAdmission.requireExact(admission, route: route, outputTokens: configuration.maxCompletionTokens)
-        let client = OpenAIProvider(config: configuration, application: resolved.chatGPTPlan?.application)
+        let client = OpenAIProvider(config: configuration, application: resolved.application)
         return IOSPreparedRunModel(client: client, parameters: parameters,
             modelName: configuration.model, supportsToolCalls: configuration.executionCapabilities.toolCalls,
             executionSource: .http(configuration: configuration, profile: resolved), outputAdmission: admission)

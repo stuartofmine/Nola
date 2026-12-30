@@ -448,7 +448,9 @@
         const description = kind === 'relay' ? 'settings.connections.share.revokeHint'
             : bound ? 'verifyRuntime.revokeNotice' : 'verifyRuntime.revokePending';
         if (busy || !await confirmation?.ask({
-            title: t($locale, 'verifyRuntime.confirmRevoke'), description: t($locale, description),
+            title: t($locale, 'verifyRuntime.confirmRevoke'),
+            // The other computer has read the host's own key. Ending the pairing does not take it back.
+            description: [description, ...(bound && pairings?.find(p => p.token_id === id)?.source === 'delegated' ? ['verifyRuntime.rotateNotice'] : [])].map(key => t($locale, key)).join(' '),
             details: [{label: t($locale, 'settings.connections.share.' + kind), value: name}],
             confirmLabel: label, destructive: true,
         }) || !alive) return;
@@ -618,7 +620,7 @@
         <fieldset disabled={!!busy} class="stack">
             <div class="field">
                 <span>{t($locale, 'verifyRuntime.pairDeviceOS')}</span>
-                <div class="tabs segments" use:slideTabs={os} role="group" aria-label={t($locale, 'verifyRuntime.pairDeviceOS')}>
+                <div class="tabs fill-phone" use:slideTabs={os} role="group" aria-label={t($locale, 'verifyRuntime.pairDeviceOS')}>
                     {#each platforms as value (value)}
                         <button type="button" data-platform={value} aria-pressed={os === value}
                             onclick={() => os = value}>{verifyOsName(value)}</button>
@@ -627,7 +629,7 @@
             </div>
             <div class="field">
                 <span>{t($locale, 'settings.connections.share.worker.networkMode')}</span>
-                <div class="tabs segments" use:slideTabs={network} role="group" aria-label={t($locale, 'settings.connections.share.worker.networkMode')}>
+                <div class="tabs fill-phone" use:slideTabs={network} role="group" aria-label={t($locale, 'settings.connections.share.worker.networkMode')}>
                     <button type="button" data-net="lan" aria-pressed={network === 'lan'} onclick={() => network = 'lan'}>
                         {t($locale, 'settings.connections.share.worker.modeLan')}
                     </button>
@@ -1021,7 +1023,7 @@
 <div class="connections-page" class:standalone={!page.key} bind:this={root}>
     {#if manageable || !session && !viaRelay}
         <nav bind:offsetHeight={navHeight} aria-label={t($locale, 'settings.connections.tabTitle')}>
-            <div class="tabs segments" class:connection-subnav={phone} use:slideTabs={topSection}
+            <div class="tabs" class:connection-subnav={phone} use:slideTabs={topSection}
                 style:--active-section={directions.findIndex(item => item.key === topSection)}
                 style:--section-count={directions.length}>
                 {#each directions as item (item.key)}
@@ -1063,7 +1065,7 @@
             {@render connection(session)}
         {:else if topSection === 'remoteHost'}
             {#if desktop}
-                <div class="tabs segments roles" use:slideTabs={asWorker} role="group" aria-label={t($locale, 'settings.connections.nav.remoteHost')}>
+                <div class="tabs fill-phone" use:slideTabs={asWorker} role="group" aria-label={t($locale, 'settings.connections.nav.remoteHost')}>
                     <button type="button" aria-pressed={!asWorker} onclick={() => select('remoteHost', false)}>
                         {@render directionIcon('out')}
                         {t($locale, 'settings.connections.nav.remoteHost')}
@@ -1123,7 +1125,7 @@
     .computer-chats strong { display: block; margin-bottom: 3px; font-size: 1rem; }
     .computer-chats:active { background: color-mix(in srgb, var(--content) 7%, var(--group-bg)); }
     .body .flow, .body :global(:focus-visible) { scroll-margin-block-start: calc(var(--nav-height) + 16px); }
-    .card { padding: 18px; margin: 0; border-radius: var(--panel-radius); background: var(--group-bg); border: 0; box-shadow: none; }
+    .card { margin: 0; border-radius: var(--panel-radius); background: var(--group-bg); border: 0; box-shadow: none; }
     .row, .device, .health { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
     .row, .device { justify-content: space-between; }
     .row > :first-child { flex: 1 1 12rem; min-width: 0; }
@@ -1132,28 +1134,13 @@
     h1 { font-size: 1.0625rem; }
     h2 { font-size: 1rem; }
     h2, fieldset, .field, label { color: var(--content); }
-    button, .button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        min-height: var(--control-hit-size);
-        height: auto;
-        max-width: 100%;
-        padding: 7px 14px;
-        font-size: 0.875rem;
-        line-height: 1.35;
-        white-space: normal;
-    }
-    .segments { flex-wrap: nowrap; min-width: 0; }
-    .segments button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 0; min-width: 0; }
-    .segments svg { width: 16px; height: 16px; }
-    nav .segments button { flex: 1 1 auto; }
-    @media (min-width: 761px) and (pointer: fine) { .segments button { min-height: 28px; padding: 4px 14px; font-size: .8125rem; } }
-    .segments .compact { display: none; }
-    .segments svg, .flow svg { flex: none; }
-    .segments.roles { align-self: flex-start; }
-    .segments.roles button { flex-basis: auto; }
+    button, .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; max-width: 100%; white-space: normal; }
+    nav .tabs { flex-wrap: nowrap; min-width: 0; }
+    nav .tabs button { flex: 1 1 auto; min-width: 0; }
+    nav .compact { display: none; }
+    .tabs svg { width: 16px; height: 16px; }
+    .tabs svg, .flow svg { flex: none; }
+    .stack > .tabs { align-self: flex-start; }
     .share-role-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -1220,8 +1207,8 @@
     .room { padding-top: 14px; }
     .room > :first-child { flex: none; }
     .room code { flex: 1 1 10rem; }
-    .advanced { padding: 0 18px; }
-    .advanced > .stack, .options[open] > .stack { padding-bottom: 18px; }
+    .card.advanced { padding-block: 0; }
+    .advanced > .stack, .options[open] > .stack { padding-bottom: 16px; }
     summary {
         display: flex;
         width: 100%;
@@ -1296,32 +1283,27 @@
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     @media (hover:hover) {
         .computer-chats:hover:not(:active) { background: color-mix(in srgb, var(--content) 4%, var(--group-bg)); }
-        .segments button[aria-pressed='false']:hover { background: var(--row-hover); border-color: transparent; color: var(--content); }
         summary:hover::after { color: var(--content); }
         .session-actions button.danger:not(:disabled):hover { background: var(--row-hover); }
     }
     .session-actions button.danger:not(:disabled):active { background: var(--danger-active-bg); }
     @container (max-width: 640px) {
         nav { padding: 9px 12px; }
-        nav .segments { width: 100%; }
+        nav .tabs { width: 100%; border-radius: var(--panel-radius); }
         .body { padding: 16px 12px; gap: 16px; }
-        .card { padding: 16px; }
-        .advanced { padding-block: 0; }
-        nav .segments { border-radius: var(--panel-radius); }
-        nav .segments button {
+        nav .tabs button {
             min-height: 58px;
             flex: 1 1 0;
             flex-direction: column;
             gap: 4px;
+            padding: 7px 5px;
             border-radius: var(--field-radius);
-            font-size: .8125rem;
         }
-        .segments .compact { display: block; }
-        .segments .label { display: none; }
+        nav .compact { display: block; }
+        nav .label { display: none; }
         .direction-heading { gap: 10px; font-size: 1rem; }
         .direction-heading span { gap: 6px; }
         button, .button { min-height: 44px; }
-        .segments button { padding: 7px 5px; font-size: 0.875rem; }
         .mobile-pair { flex-direction: column; gap: 12px; }
         .mobile-pair > .stack { width: 100%; }
         .stack > button, .stack > a { align-self: stretch; }
@@ -1333,17 +1315,17 @@
     }
     @media (max-width: 760px) {
         .standalone nav { padding: 0 var(--mobile-gutter, 16px); }
-        .standalone nav .segments {
+        .standalone nav .tabs {
             width: 100%; background: transparent; padding: 0; border: 0; gap: 0; box-shadow: none;
             border-radius: 0; border-bottom: 1px solid var(--hairline);
         }
-        .standalone nav .segments button {
+        .standalone nav .tabs button {
             min-height: 44px; padding: 6px 3px;
             border: 0; border-radius: 8px; background: transparent; box-shadow: none;
             color: var(--content-muted); font-size: .875rem; font-weight: 550; text-wrap: balance;
         }
-        .standalone nav .segments button[aria-pressed='true'] { color: var(--content); }
-        .standalone nav .segments button svg { display: none; }
+        .standalone nav .tabs button[aria-pressed='true'] { color: var(--content); }
+        .standalone nav .tabs button svg { display: none; }
         .standalone nav .compact { display: inline; }
         .standalone nav .label { display: none; }
         .standalone .body { padding: 16px var(--mobile-gutter, 16px); gap: 16px; }

@@ -50,10 +50,10 @@ nonisolated func coreToolPresentationMeta(_ toolName: String) -> CoreToolPresent
     #endif
 }
 
-/// The account owner opens the stream without exposing credentials. The
-/// shared client takes ownership of the returned stream, never the application.
-nonisolated protocol CoreAccountStreamSource: Sendable {
-    func startAccountStream(_ request: Data) throws -> OpaquePointer
+/// The application opens the stream: it holds the accounts and what the person lets
+/// each model receive. The client owns the returned stream, never the application.
+nonisolated protocol CoreModelStreamSource: Sendable {
+    func startModelStream(_ request: Data) throws -> OpaquePointer
 }
 
 /// Remote LLM streaming client shared by the Apple targets.
@@ -68,7 +68,7 @@ nonisolated enum CoreRemoteLlmStreamClient {
 
     static func stream(
         payload: [String: Any],
-        application: (any CoreAccountStreamSource)? = nil,
+        application: (any CoreModelStreamSource)?,
         producer: LLMStreamProducerControl? = nil
     ) -> AsyncThrowingStream<LLMStreamEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -76,21 +76,8 @@ nonisolated enum CoreRemoteLlmStreamClient {
                 #if canImport(NolaCore)
                 do {
                     let reqData = try JSONSerialization.data(withJSONObject: payload)
-                    let handle: OpaquePointer
-                    if let application {
-                        handle = try application.startAccountStream(reqData)
-                    } else {
-                        var errPtr: UnsafeMutablePointer<CChar>? = nil
-                        let stream = reqData.withUnsafeBytes { bytes in
-                            nola_core_llm_stream_start(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &errPtr)
-                        }
-                        defer { if let errPtr { nola_core_free_c_string(errPtr) } }
-                        guard let stream else {
-                            if let errPtr { throw NolaError.llm(.invalidInput(reason: String(cString: errPtr))) }
-                            throw NolaError.llm(.notConfigured)
-                        }
-                        handle = stream
-                    }
+                    guard let application else { throw NolaError.llm(.notConfigured) }
+                    let handle = try application.startModelStream(reqData)
                     defer {
                         nola_core_llm_stream_cancel(handle)
                         nola_core_llm_stream_free(handle)

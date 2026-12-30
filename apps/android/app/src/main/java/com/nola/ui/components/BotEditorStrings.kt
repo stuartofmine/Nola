@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
+import com.nola.core.AndroidAgentPermissionMode
 import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -43,12 +44,25 @@ internal class WorkerPairingStrings(locale: Locale) : CatalogStrings(locale, "wo
     constructor(context: Context) : this(context.resources.configuration.locales[0])
 }
 
+/** What the permission settings are called on every client. */
+internal class PermissionStrings(locale: Locale) : CatalogStrings(locale, "permissions", "securityPolicy") {
+    constructor(context: Context) : this(context.resources.configuration.locales[0])
+    fun mode(mode: AndroidAgentPermissionMode) = this("mode.${mode.wireValue}")
+    fun explain(mode: AndroidAgentPermissionMode) = this("modeDesc.${mode.wireValue}")
+}
+
 internal class ConnectionStrings(locale: Locale, section: String) : CatalogStrings(locale, "relay-pairing", "connections.$section")
 
 @Composable
 internal fun rememberConnectionStrings(section: String): ConnectionStrings {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale, section) { ConnectionStrings(locale, section) }
+}
+
+@Composable
+internal fun rememberPermissionStrings(): PermissionStrings {
+    val locale = LocalConfiguration.current.locales[0]
+    return remember(locale) { PermissionStrings(locale) }
 }
 
 @Composable

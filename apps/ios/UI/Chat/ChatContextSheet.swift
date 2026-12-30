@@ -1311,7 +1311,11 @@ struct ChatContextSheet: View {
         guard let conversationID else { delegatedTasks = []; planTodos = []; return }
         let runtime = container.applicationRuntime, convKey = conversationID.uuidString
         let loaded: ([AppleInspectorTaskList.Item], [IOSPlanTodoNode]) = await Task.detached(priority: .userInitiated) {
-            guard let response = try? runtime.executeAgentCommand(.object(["type": .string("load_conversation_task_projection_v1"), "conversation_id": .string(convKey)])),
+            guard let response = try? runtime.executeAgentCommand(.object([
+                "type": .string("load_conversation_task_projection_v1"),
+                "conversation_id": .string(convKey),
+                "locale": .string(Locale.preferredLanguages.first ?? "en"),
+            ])),
                   case .object(let root) = response, root["conversation_id"]?.stringScalar == convKey else { return ([], []) }
             let tasksOut = root["task_projection"].flatMap { value -> [AppleInspectorTaskList.Item]? in
                 guard let data = try? AppleJSONCodec.encoder.encode(value),

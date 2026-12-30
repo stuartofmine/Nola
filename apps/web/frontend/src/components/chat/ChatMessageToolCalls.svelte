@@ -10,9 +10,10 @@
     import { localizedToolSummary } from '../../lib/toolSummary';
     import type { V2ToolCall } from '../../lib/v2Chat';
 
-    let { toolCalls, singleCall, onreveal }: {
+    let { toolCalls, singleCall, revealedCall, onreveal }: {
         toolCalls: V2ToolCall[];
         singleCall?: V2ToolCall;
+        revealedCall?: string;
         onreveal: (trigger: HTMLElement) => void;
     } = $props();
     const labels = { command: 'chatPage.toolCommand', out: 'chatPage.toolOutputSummary', in: 'chatPage.toolInput' };
@@ -26,6 +27,8 @@
     // and pane when more calls arrive. Never auto-open calls added to an open history.
     const selected = new SvelteMap<string, Pane | 'auto'>();
     const directId = untrack(() => {
+        const revealed = toolCalls.find(call => call.callId === revealedCall);
+        if (revealed) selected.set(revealed.callId, initialPane(revealed));
         const call = singleCall;
         if (!call) return undefined;
         selected.set(call.callId, initialPane(call));
@@ -85,7 +88,13 @@
                         onreveal(event.currentTarget);
                     }
                 }}>
-                <summary hidden={direct}>
+                <summary hidden={direct} onclick={event => {
+                    // The browser reports the toggle later. A call can finish in between, so the click decides what to show.
+                    event.preventDefault();
+                    const card = event.currentTarget.parentElement!;
+                    if (pane) selected.delete(tc.callId);
+                    else { selected.set(tc.callId, initialPane(tc)); onreveal(card); }
+                }}>
                     <svg class="status-mark" viewBox="0 0 20 20" aria-hidden="true">{#if tc.status === 'completed'}<path d="m4 10 4 4 8-9" />{:else if tc.status === 'failed'}<circle cx="10" cy="10" r="7.5" /><path d="M10 6v5m0 3v.1" />{:else if tc.status === 'cancelled'}<circle cx="10" cy="10" r="7.5" /><path d="M6 10h8" />{:else}<circle cx="10" cy="10" r="6" />{/if}</svg>
                     <span class="tool-name" title={tc.name}>{localizedToolName($locale, tc.name)}</span>
                     {#if preview}<span class="tool-inline-preview" class:command={!!command} title={preview}>{preview}</span>{/if}

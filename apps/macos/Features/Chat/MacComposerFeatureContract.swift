@@ -30,10 +30,10 @@ struct MacComposerDisplayState: Equatable {
     var draftRevision: UInt64 = 0
     var reasoningOptions: [String] = []
     var reasoningPreference: String = "automatic"
-    var permissionMode: MacPermissionMode = .workspaceAuto
+    var permissionMode: ApplePermissionMode = .workspaceAuto
     var isPlanMode: Bool = false
     var permissionConfigurationState: MacPermissionConfigurationState = .draft
-    var activePermissionMode: MacPermissionMode? = nil
+    var activePermissionMode: ApplePermissionMode? = nil
     var isSubmissionBlocked: Bool = false
     var isHandedOff: Bool = false
     var submissionBlockReason: String? = nil
@@ -74,7 +74,7 @@ enum MacComposerAction {
     case removeAttachment(conversationID: String, attachmentID: UUID)
     case dismissAttachmentImportNotice(conversationID: String)
     case selectReasoningPreference(conversationID: String, String)
-    case selectPermissionMode(conversationID: String, MacPermissionMode)
+    case selectPermissionMode(conversationID: String, ApplePermissionMode)
     case setPlanMode(conversationID: String, Bool)
     case reloadPermissionConfiguration(conversationID: String)
 }

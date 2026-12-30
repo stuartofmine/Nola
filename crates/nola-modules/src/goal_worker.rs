@@ -334,7 +334,7 @@ impl GoalWorker {
             stream: false,
             json_schema: None,
             cancel: Arc::clone(&run_cancel),
-            auto_recall_memory: true,
+            auto_recall_memory: crate::memory::brings_memories(&suite.store, Some(&goal.id)),
             inbox: None,
         };
 
@@ -562,13 +562,7 @@ where
                                 if shutdown.load(Ordering::Relaxed) {
                                     break;
                                 }
-                                let policy = EffectivePolicy::load(
-                                    &suite.workspace_root,
-                                    suite.user_home.as_deref(),
-                                    false,
-                                    Some(nola_types::PermissionProfile::Cautious),
-                                    true,
-                                );
+                                let policy = crate::tool_policy::unattended(&suite.store, &suite.workspace_root, suite.user_home.as_deref());
                                 let _ = GoalWorker::execute_goal_ext(
                                     &suite,
                                     Arc::clone(&caller),

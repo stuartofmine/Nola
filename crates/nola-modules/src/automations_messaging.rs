@@ -299,6 +299,18 @@ impl ModelCaller for MessagingLlmCaller {
     ) -> Result<NormalizedModelResponse, LlmError> {
         self.client.complete(route, req, stream, on_delta)
     }
+
+    fn call_cancellable(
+        &self,
+        route: &ModelRouteConfig,
+        req: &StructuredModelRequest,
+        call_params: &nola_llm::CallParams,
+        stream: bool,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<NormalizedModelResponse, LlmError> {
+        self.client
+            .complete_with_call_params(route, req, call_params, stream, on_delta)
+    }
 }
 
 fn sanitize_thread_segment(raw: &str) -> String {

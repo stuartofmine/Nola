@@ -277,6 +277,9 @@ pub struct ModelRouteConfig {
     pub prompt_cache_key: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// What the person lets this connection receive, if they chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_tier: Option<crate::DataTrustTier>,
 }
 
 impl std::fmt::Debug for ModelRouteConfig {

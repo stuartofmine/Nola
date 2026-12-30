@@ -170,7 +170,7 @@ class AndroidApplicationRuntime(
         withPlanErrors { CoreAgentTurnClient.start(handle, input) }
     }
 
-    internal fun startAccountStream(input: ByteArray): Long = rwLock.read {
+    internal fun startModelStream(input: ByteArray): Long = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         withPlanErrors { AgentCoreNative.nativeApplicationLlmStreamStart(handle, input) }
     }
@@ -285,7 +285,10 @@ class AndroidApplicationRuntime(
         putProductSetting(DEFAULT_PERMISSION_SETTING, JsonPrimitive(mode.wireValue).toString(), System.currentTimeMillis())
 
     fun conversationRuntimeSnapshot(conversationId: String): ConversationRuntimeSnapshot =
-        ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_runtime_snapshot") { put("conversation_id", conversationId) })
+        ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_runtime_snapshot") {
+            put("conversation_id", conversationId)
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
+        })
 
     internal fun conversationHandoff(id: String) = HandoffStatus.decode(
         query("conversation_handoff_status") { put("conversation_id", id) }.jsonObject, id,
@@ -325,7 +328,11 @@ class AndroidApplicationRuntime(
         return decodePromotedSideConversation(result)
     }
     fun patchConversationControlState(conversationId: String, patch: ConversationControlPatch): ConversationRuntimeSnapshot =
-        ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_control_patch") { put("conversation_id", conversationId); put("patch", patch.toJsonObject()) })
+        ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_control_patch") {
+            put("conversation_id", conversationId)
+            put("patch", patch.toJsonObject())
+            put("locale", java.util.Locale.getDefault().toLanguageTag())
+        })
     fun enqueueConversationMessage(
         conversationId: String, content: String, mode: String = "queue", expectedRunId: String? = null,
     ): ConversationQueueResponse = queueAction("enqueue", conversationId) {

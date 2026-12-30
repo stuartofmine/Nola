@@ -63,6 +63,7 @@
     import trash from '../../../../../assets/icons/trash.svg?raw';
     import tune from '../../../../../assets/icons/tune.svg?raw';
     import warning from '../../../../../assets/icons/warning.svg?raw';
+    import wrap from '../../../../../assets/icons/wrap.svg?raw';
     const icons = {
         archive,
         arrow,
@@ -128,6 +129,7 @@
         trash,
         tune,
         warning,
+        wrap,
     };
     let {name, size = 20}: {name: keyof typeof icons; size?: number} = $props();
 </script>

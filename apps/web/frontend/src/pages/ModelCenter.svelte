@@ -764,7 +764,7 @@
         <div class="models-toolbar-actions">
             {#if modelChoices.length}
                 <label class="default-model-picker">
-                    <span class="muted">{t($locale, 'settings.providers.selected')}</span>
+                    <span class="muted">{t($locale, 'settings.models.defaultChat')}</span>
                     <select
                         value={activeDefaultModel?.id ?? ''}
                         disabled={defaultModelSaving}
@@ -966,7 +966,8 @@
                     {@const activeModelId = savedDefault?.modelId || item.default_model_id || ''}
                     {@const activeModel = item.models?.find(m => m.id === activeModelId) ?? item.models?.find(m => m.is_default)}
                     {@const efforts = activeModel?.reasoning_efforts ?? item.models?.[0]?.reasoning_efforts ?? []}
-                    {@const activeEffort = savedDefault?.reasoningEffort || item.default_reasoning_effort || activeModel?.default_reasoning_effort || ''}
+                    {@const savedEffort = efforts.find(level => level.toLowerCase() === savedDefault?.reasoningEffort?.toLowerCase()) ?? ''}
+                    {@const agentEffort = item.default_reasoning_effort || activeModel?.default_reasoning_effort || ''}
                     {@const isExpanded = !!expandedExternalAgentIds[item.id]}
                     {@const allItemModels = item.models ?? []}
                     {@const modelQuery = externalModelSearch[item.id] ?? ''}
@@ -1042,41 +1043,24 @@
                             </div>
                         {/if}
 
-                        {#if item.available && (activeModel || item.default_model_id || efforts.length > 0 || (item.models && item.models.length > 0))}
-                            <div class="external-agent-footer">
-                                <div class="external-agent-meta-pills">
-                                    {#if activeModel?.display_name || activeModelId}
-                                        <span class="meta-pill primary-meta">{activeModel?.display_name || activeModelId}</span>
-                                    {/if}
-                                    {#if efforts.length > 0}
-                                        <div class="effort-strip" role="group" aria-label={t($locale, 'remote.execution.reasoning')}>
-                                            {#each efforts as level (level)}
-                                                {@const isEffortActive = Boolean(activeEffort && level.toLowerCase() === activeEffort.toLowerCase())}
-                                                <button
-                                                    type="button"
-                                                    class="effort-chip"
-                                                    aria-pressed={isEffortActive}
-                                                    data-active={isEffortActive || undefined}
-                                                    onclick={() => updateExternalAgentDefault(item.id, { reasoningEffort: level })}
-                                                >{localizedReasoningEffort($locale, level)}</button>
-                                            {/each}
-                                        </div>
-                                    {/if}
-                                </div>
-                                {#if allItemModels.length > 0}
-                                    <button
-                                        type="button"
-                                        class="models-toggle-btn"
-                                        aria-expanded={isExpanded}
-                                        onclick={() => toggleExternalAgentModels(item.id)}
-                                    >
-                                        <span>{t($locale, 'models.title')} · {allItemModels.length}</span>
+                        <ul class="row-list">
+                            {#if item.available && efforts.length > 0}
+                                <li>
+                                    <span>{t($locale, 'remote.thinking.effort')}</span>
+                                    <select name="reasoningEffort" aria-label={`${item.display_name || item.id} · ${t($locale, 'remote.thinking.effort')}`}
+                                        value={savedEffort} onchange={e => updateExternalAgentDefault(item.id, { reasoningEffort: e.currentTarget.value || undefined })}>
+                                        <option value="">{t($locale, 'chatSession.automatic')}{agentEffort ? ` · ${localizedReasoningEffort($locale, agentEffort)}` : ''}</option>
+                                        {#each efforts as level (level)}<option value={level}>{localizedReasoningEffort($locale, level)}</option>{/each}
+                                    </select>
+                                </li>
+                            {/if}
+                            {#if item.available && allItemModels.length > 0}
+                                <li>
+                                    <button type="button" class="agent-row" aria-expanded={isExpanded} onclick={() => toggleExternalAgentModels(item.id)}>
+                                        <span>{t($locale, 'models.title')}</span>
+                                        <span class="agent-row-value">{activeModel?.display_name || activeModelId || allItemModels.length}</span>
                                         <span class="toggle-chevron" data-open={isExpanded || undefined} aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
                                     </button>
-                                {/if}
-                            </div>
-
-                            {#if allItemModels.length > 0}
                                 <div class="external-models-drawer" data-open={isExpanded || undefined}>
                                     <div class="external-models-drawer-inner">
                                         {#if allItemModels.length > 8}
@@ -1126,65 +1110,68 @@
                                         {/if}
                                     </div>
                                 </div>
+                                </li>
+                            {:else if item.available && (activeModel?.display_name || activeModelId)}
+                                <li><span>{t($locale, 'models.title')}</span><span class="agent-row-value">{activeModel?.display_name || activeModelId}</span></li>
                             {/if}
-                        {/if}
-                        <div class="external-profile-bar">
-                            <button type="button" class="models-toggle-btn" aria-expanded={profileOpen}
-                                aria-label={`${item.display_name || item.id} · ${t($locale, 'models.cliTitle')}`}
-                                onclick={() => toggleExternalAgentProfile(item.id)}>
-                                <span>{t($locale, 'models.cliTitle')}</span>
-                                <span class="toggle-chevron" data-open={profileOpen || undefined} aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
-                            </button>
-                        </div>
-                        {#if profileOpen}
-                            <div class="external-profile-editor" aria-busy={profileRead === 'loading' || !!profileDraft?.saving}>
-                                {#if profileRead === 'loading'}
-                                    <p role="status">{t($locale, 'capability.loading')}</p>
-                                {:else if profileRead === 'failed'}
-                                    <p class="error" role="alert">{t($locale, 'settings.readFailed')}</p>
-                                    <button type="button" onclick={() => void loadExternalAgentProfile(item.id)}>{t($locale, 'models.retry')}</button>
-                                {:else if profileDraft}
-                                    <fieldset disabled={profileDraft.saving} oninput={() => {
-                                        profileDraft.saved = false;
-                                        profileDraft.error = undefined;
-                                        profileDraft.invalidLine = undefined;
-                                    }}>
-                                        <label>
-                                            <span>{t($locale, 'models.cliPath')}</span>
-                                            <input name="customBinaryPath" bind:value={profileDraft.customBinaryPath}
-                                                placeholder={t($locale, 'models.cliAutoPath')} spellcheck="false" autocomplete="off" autocapitalize="off" />
-                                        </label>
-                                        <label>
-                                            <span>{t($locale, 'capability.launchArgs')}</span>
-                                            <textarea name="extraArgs" rows="2" bind:value={profileDraft.extraArgs}
-                                                placeholder={'--profile\nProject QA'} spellcheck="false" autocapitalize="off"></textarea>
-                                        </label>
-                                        <label>
-                                            <span>{t($locale, 'models.cliEnv')}</span>
-                                            <textarea name="envText" rows="3" bind:value={profileDraft.envText} aria-invalid={!!profileDraft.invalidLine}
-                                                placeholder="KEY=VALUE" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
-                                        </label>
-                                    </fieldset>
-                                    {#if profileDraft.secretKeys.length > 0}
-                                        <div class="quota-buckets">
-                                            {#each profileDraft.secretKeys as sk (sk)}
-                                                <span class="bucket-pill">{sk} •••</span>
-                                            {/each}
-                                        </div>
-                                    {/if}
-                                    {#if profileDraft.error}
-                                        <p class="error" role="alert">{t($locale, profileDraft.error, {line: profileDraft.invalidLine ?? 0})}</p>
-                                    {/if}
-                                    <div class="external-profile-actions">
-                                        <button type="button" class="primary" disabled={profileDraft.saving || !profileDirty(profileDraft)}
-                                            onclick={() => void saveExternalAgentProfile(item.id)}>
-                                            {t($locale, profileDraft.saving ? 'models.saving' : 'models.save')}
-                                        </button>
-                                        {#if profileDraft.saved}<span role="status">{t($locale, 'models.routingSaved')}</span>{/if}
+                            <li class="external-profile-bar">
+                                <button type="button" class="agent-row" aria-expanded={profileOpen}
+                                    aria-label={`${item.display_name || item.id} · ${t($locale, 'models.cliTitle')}`}
+                                    onclick={() => toggleExternalAgentProfile(item.id)}>
+                                    <span>{t($locale, 'models.cliTitle')}</span>
+                                    <span class="toggle-chevron" data-open={profileOpen || undefined} aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span>
+                                </button>
+                                {#if profileOpen}
+                                    <div class="external-profile-editor" aria-busy={profileRead === 'loading' || !!profileDraft?.saving}>
+                                        {#if profileRead === 'loading'}
+                                            <p role="status">{t($locale, 'capability.loading')}</p>
+                                        {:else if profileRead === 'failed'}
+                                            <p class="error" role="alert">{t($locale, 'settings.readFailed')}</p>
+                                            <button type="button" onclick={() => void loadExternalAgentProfile(item.id)}>{t($locale, 'models.retry')}</button>
+                                        {:else if profileDraft}
+                                            <fieldset disabled={profileDraft.saving} oninput={() => {
+                                                profileDraft.saved = false;
+                                                profileDraft.error = undefined;
+                                                profileDraft.invalidLine = undefined;
+                                            }}>
+                                                <label>
+                                                    <span>{t($locale, 'models.cliPath')}</span>
+                                                    <input name="customBinaryPath" bind:value={profileDraft.customBinaryPath}
+                                                        placeholder={t($locale, 'models.cliAutoPath')} spellcheck="false" autocomplete="off" autocapitalize="off" />
+                                                </label>
+                                                <label>
+                                                    <span>{t($locale, 'capability.launchArgs')}</span>
+                                                    <textarea name="extraArgs" rows="2" bind:value={profileDraft.extraArgs}
+                                                        placeholder={'--profile\nProject QA'} spellcheck="false" autocapitalize="off"></textarea>
+                                                </label>
+                                                <label>
+                                                    <span>{t($locale, 'models.cliEnv')}</span>
+                                                    <textarea name="envText" rows="3" bind:value={profileDraft.envText} aria-invalid={!!profileDraft.invalidLine}
+                                                        placeholder="KEY=VALUE" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+                                                </label>
+                                            </fieldset>
+                                            {#if profileDraft.secretKeys.length > 0}
+                                                <div class="quota-buckets">
+                                                    {#each profileDraft.secretKeys as sk (sk)}
+                                                        <span class="bucket-pill">{sk} •••</span>
+                                                    {/each}
+                                                </div>
+                                            {/if}
+                                            {#if profileDraft.error}
+                                                <p class="error" role="alert">{t($locale, profileDraft.error, {line: profileDraft.invalidLine ?? 0})}</p>
+                                            {/if}
+                                            <div class="external-profile-actions">
+                                                <button type="button" class="primary" disabled={profileDraft.saving || !profileDirty(profileDraft)}
+                                                    onclick={() => void saveExternalAgentProfile(item.id)}>
+                                                    {t($locale, profileDraft.saving ? 'models.saving' : 'models.save')}
+                                                </button>
+                                                {#if profileDraft.saved}<span role="status">{t($locale, 'models.routingSaved')}</span>{/if}
+                                            </div>
+                                        {/if}
                                     </div>
                                 {/if}
-                            </div>
-                        {/if}
+                            </li>
+                        </ul>
                     </article>
                 {/each}
         </section>
@@ -1312,24 +1299,18 @@
     }
     .copy-pill { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 8px; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
     .copy-pill[data-copied] { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
-    .external-agent-footer { margin-top: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-    .external-agent-meta-pills { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; }
-    .external-agent-meta-pills .meta-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
-    .external-agent-meta-pills .primary-meta { color: var(--content); font-weight: 500; background: var(--row-selected); border-color: transparent; }
-    .effort-strip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--border) 32%, transparent); }
-    .effort-chip {
-        border: 0; border-radius: 6px; background: transparent; box-shadow: none; min-height: 28px; padding: 3px 8px;
-        font-size: var(--text-detail); color: var(--muted); cursor: pointer;
-        transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    .external-agent-card > .row-list { margin-block: -6px -10px; border-top: 1px solid var(--row-divider); }
+    .external-agent-card > .row-list > li { font-size: var(--text-panel); row-gap: 0; }
+    .agent-row {
+        display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; min-height: 32px; padding: 0;
+        border: 0; background: transparent; box-shadow: none; color: var(--content); font-size: inherit; font-weight: 400; text-align: start;
     }
-    .effort-chip:hover:not([data-active]) { background: var(--row-hover); color: var(--content); }
-    .effort-chip[data-active] { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
-    .models-toggle-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; min-height: 32px; font-size: var(--text-button); color: var(--content); background: transparent; border: 1px solid transparent; border-radius: var(--button-radius); cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
-    .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); border-color: transparent; color: var(--content); }
+    .agent-row-value { flex: 1; min-width: 0; text-align: end; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+    .agent-row > .toggle-chevron { margin-inline-start: auto; color: var(--muted); }
+    .agent-row > .agent-row-value + .toggle-chevron { margin-inline-start: 0; }
     .toggle-chevron { display: inline-flex; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
     .toggle-chevron[data-open] { transform: rotate(90deg); }
-    .external-models-drawer { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
-    .external-models-drawer:not([data-open]) { margin-top: -14px; }
+    .external-models-drawer { flex: 0 0 100%; min-width: 0; display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
     .external-models-drawer[data-open] { grid-template-rows: 1fr; opacity: 1; }
     .external-models-drawer-inner { overflow: hidden; }
     .external-models-search { padding: 8px 0 2px; }
@@ -1347,9 +1328,8 @@
     .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); flex: none; }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
     .external-models-count { margin: 6px 2px 0; font-size: .72rem; }
-    .external-profile-bar { border-top: 1px solid var(--row-divider); padding-top: 4px; }
-    .external-profile-bar button { width: 100%; justify-content: space-between; font-size: var(--text-panel); min-height: 36px; }
     .external-profile-editor, .external-profile-editor fieldset { display: grid; min-width: 0; gap: 12px; padding: 0; border: 0; margin: 0; }
+    .external-profile-editor { flex: 0 0 100%; padding-block: 8px 10px; }
     .external-profile-editor p { margin: 0; line-height: 1.5; font-size: var(--text-panel); }
     .external-profile-editor label { display: grid; gap: 6px; font-size: var(--text-panel); font-weight: 500; color: var(--content); }
     .external-profile-editor input, .external-profile-editor textarea {
@@ -1375,7 +1355,7 @@
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
     @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .models-toolbar-actions { width: 100%; } .default-model-picker { flex: 1 1 200px; padding-inline: 0; } .models-toolbar-actions:has(> :global(:nth-child(3))) .default-model-picker { flex-basis: 100%; } .models-toolbar-actions:has(> :global(:nth-child(3))) > :global(.page-action) { flex: 1 1 auto; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .model-row { padding: 14px; } dialog { padding: 20px 16px; } }
-    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .models-toggle-btn, .effort-chip, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .external-model-btn { min-height: 44px; } .copy-pill { width: 44px; height: 44px; min-width: 44px; min-height: 44px; } }
     .models-content.mobile-section {
         padding-inline: var(--mobile-gutter, 16px); gap: 16px;
     }

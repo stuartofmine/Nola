@@ -431,6 +431,7 @@ pub(super) fn handle_remote_submission_reconciliation(
 pub(super) fn paired_run_observation(
     store: &Store, host: &str, conv: &str, client: &str,
     expected: Option<&str>, assistant: Option<&str>, runtime: &ConversationRuntime,
+    locale: crate::tui::i18n::TuiLocale,
 ) -> Result<Value, String> {
     let get = |key: String| store.get_kv(&key).map_err(|e| e.to_string());
     let latest = get(format!("paired_latest:{conv}:{client}"))?;
@@ -447,7 +448,7 @@ pub(super) fn paired_run_observation(
     let paired_worker = if worker_present { get(format!("paired_worker:{conv}"))? } else { None };
     let active = worker_present && paired_worker.as_ref().and_then(Value::as_str) == Some(run);
     let seal = if active { Value::Null } else { get(format!("run_terminal_seal:{conv}:{run}"))?.unwrap_or(Value::Null) };
-    let permissions = if active && seal.is_null() { pending_permissions_list(runtime, conv, run, host, client) } else { Vec::new() };
+    let permissions = if active && seal.is_null() { pending_permissions_list(runtime, conv, run, host, client, locale) } else { Vec::new() };
     let (status, worker, recovery) = if !seal.is_null() { ("sealed", "absent", "terminal") }
         else if active { ("running", "running", "observe") }
         else { ("running", "absent", "inconsistent") };

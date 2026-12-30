@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 
 use nola_types::{now_ms, CanonicalError, PermissionProfile, ReplyAttribution, TokenUsage};
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,11 @@ pub enum PendingInteractionView {
         target_preview: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suggested_prefix: Option<String>,
+        /// The question a person answers and what the reason adds to it, in their language.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explanation: Option<String>,
         created_at_ms: i64,
         expires_at_ms: i64,
     },
@@ -123,7 +128,22 @@ impl PendingInteractionView {
     pub fn run_id(&self) -> Option<&str> { view_field!(self, run_id).as_deref() }
     pub fn created_at_ms(&self) -> i64 { *view_field!(self, created_at_ms) }
     pub fn expires_at_ms(&self) -> i64 { *view_field!(self, expires_at_ms) }
+    /// None: a device answers it.
+    pub fn person_needed(&self) -> Option<PersonNeeded> {
+        match self {
+            Self::Approval { .. } => Some(PersonNeeded::Approval),
+            Self::UserQuestion { .. } => Some(PersonNeeded::Answer),
+            Self::DeviceTool { .. } => None,
+        }
+    }
 }
+
+/// What a conversation waits for when only the person can go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonNeeded { Approval, Answer }
+
+type PersonNeededObserver = Box<dyn Fn(&str, Option<PersonNeeded>) + Send + Sync>;
 
 // Keep the published bool receiver API while letting Core act on the exact decision.
 enum ApprovalDelivery {
@@ -155,6 +175,8 @@ struct PendingInteractionRecord {
 struct InteractionHubState {
     queues: BTreeMap<String, VecDeque<PendingInteractionRecord>>,
     session_grants: HashSet<(String, String, String)>,
+    /// What the observer was told last.
+    needed: BTreeMap<String, PersonNeeded>,
 }
 
 /// Unified, thread-safe, per-conversation FIFO hub for approvals, user questions,
@@ -162,6 +184,7 @@ struct InteractionHubState {
 #[derive(Default)]
 pub struct InteractionHub {
     state: Mutex<InteractionHubState>,
+    observer: OnceLock<PersonNeededObserver>,
 }
 
 impl InteractionHub {
@@ -171,7 +194,28 @@ impl InteractionHub {
         let now = now_ms();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune_expired_locked(&mut st, now);
-        f(&mut st, now)
+        let result = f(&mut st, now);
+        self.report_person_needed(&mut st);
+        result
+    }
+
+    /// `observer` hears when a conversation begins or stops to need the person. It must
+    /// return at once and must not use the hub. The first observer stays.
+    pub fn observe_person_needed(&self, observer: impl Fn(&str, Option<PersonNeeded>) + Send + Sync + 'static) {
+        let _ = self.observer.set(Box::new(observer));
+    }
+
+    fn report_person_needed(&self, st: &mut InteractionHubState) {
+        let Some(observer) = self.observer.get() else { return };
+        // The oldest request is the one on the screen.
+        let needed: BTreeMap<String, PersonNeeded> = st.queues.iter()
+            .filter_map(|(id, queue)| Some((id.clone(), queue.iter().find_map(|rec| rec.view.person_needed())?))).collect();
+        if needed == st.needed { return; }
+        for (id, need) in &needed {
+            if st.needed.get(id) != Some(need) { observer(id, Some(*need)); }
+        }
+        for id in st.needed.keys().filter(|id| !needed.contains_key(*id)) { observer(id, None); }
+        st.needed = needed;
     }
 
     fn grant_key(conv_id: &str, tool_name: &str, target_key: &str) -> (String, String, String) {
@@ -354,6 +398,7 @@ impl InteractionHub {
                 allow_session_grant: meta.allow_session_grant,
                 target_preview: meta.target_preview,
                 suggested_prefix: meta.suggested_prefix,
+                title: None, explanation: None,
                 created_at_ms: now, expires_at_ms,
             };
             (view, InteractionResponder::Approval { tool_name, target_key, tx: delivery(tx) })
@@ -407,14 +452,15 @@ impl InteractionHub {
 
     /// Remove a specific pending interaction (e.g. when a waiter times out or cancels locally).
     pub fn remove_interaction(&self, conversation_id: &str, request_id: &str) -> bool {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(queue) = st.queues.get_mut(conversation_id) else { return false; };
-        let Some(pos) = queue.iter().position(|r| r.view.request_id() == request_id) else {
-            return false;
-        };
-        queue.remove(pos);
-        if queue.is_empty() { st.queues.remove(conversation_id); }
-        true
+        self.with_pruned(|st, _| {
+            let Some(queue) = st.queues.get_mut(conversation_id) else { return false; };
+            let Some(pos) = queue.iter().position(|r| r.view.request_id() == request_id) else {
+                return false;
+            };
+            queue.remove(pos);
+            if queue.is_empty() { st.queues.remove(conversation_id); }
+            true
+        })
     }
 
     /// Inspect a pending approval without removing it. Returns `(tool_name, arguments, allow_session_grant)`.
@@ -498,13 +544,30 @@ impl InteractionHub {
     }
 
     /// Resolve a device-tool request strictly matching `request_id` (and optional `conversation_id`).
+    /// Parallel read-only device tools may complete out of order, so locate the matching
+    /// DeviceTool anywhere in the conversation queue without relaxing FIFO for Approvals/Questions.
     pub fn resolve_device_tool(
         &self, conversation_id: Option<&str>, request_id: &str, payload: Value,
     ) -> bool {
+        let responder = self.with_pruned(|st, _| {
+            let is_match = |r: &PendingInteractionRecord| {
+                r.view.request_id() == request_id
+                    && matches!(r.responder, InteractionResponder::DeviceTool { .. })
+            };
+            let cid = match conversation_id {
+                Some(cid) => cid.to_string(),
+                None => st.queues.iter()
+                    .find(|(_, q)| q.iter().any(is_match))
+                    .map(|(cid, _)| cid.clone())?,
+            };
+            let queue = st.queues.get_mut(&cid)?;
+            let pos = queue.iter().position(is_match)?;
+            let rec = queue.remove(pos)?;
+            if queue.is_empty() { st.queues.remove(&cid); }
+            Some(rec.responder)
+        });
         matches!(
-            self.take_matching_responder(conversation_id, request_id, |r| {
-                matches!(r, InteractionResponder::DeviceTool { .. })
-            }),
+            responder,
             Some(InteractionResponder::DeviceTool { tx }) if tx.send(payload).is_ok()
         )
     }
@@ -513,18 +576,17 @@ impl InteractionHub {
     pub fn cancel_conversation_for_run(
         &self, conversation_id: &str, run_id: Option<&str>, clear_grants: bool,
     ) -> usize {
-        let drained = {
-            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = self.with_pruned(|st, _| {
             if clear_grants {
                 st.session_grants.retain(|(cid, _, _)| cid != conversation_id);
             }
             match run_id {
                 None => st.queues.remove(conversation_id).unwrap_or_default(),
-                Some(target) => Self::drain_conv_matching(&mut st, conversation_id, |r| {
+                Some(target) => Self::drain_conv_matching(st, conversation_id, |r| {
                     r.view.run_id() == Some(target)
                 }),
             }
-        };
+        });
         let count = drained.len();
         for rec in drained {
             Self::notify_cancelled(rec.responder, "conversation_cancelled");

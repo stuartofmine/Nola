@@ -53,8 +53,8 @@
         return () => { disposed = true; controller?.abort(); };
     });
 </script>
-<section class="card" aria-busy={loading}>
-    <header>
+<section class="card preferences-card" aria-busy={loading}>
+    <div class="card-head">
         {#if failed}
             <p role="alert" class="error">{t($locale, snapshot ? 'diagnostics.stale' : 'diagnostics.failed')}</p>
         {:else}
@@ -64,13 +64,13 @@
             </p>
         {/if}
         <RefreshButton {loading} {refresh} />
-    </header>
+    </div>
     <p>{t($locale, 'diagnostics.scope')}</p>
     {#if snapshot}
-        <dl>
+        <dl class="fact-list">
             <dt>{t($locale, 'diagnostics.service')}</dt><dd>{snapshot.service}</dd>
             <dt>{t($locale, 'diagnostics.mode')}</dt><dd>{snapshot.mode}</dd>
-            <dt>{t($locale, 'settings.host')}</dt><dd>{snapshot.hostId}</dd>
+            <dt>{t($locale, 'settings.host')}</dt><dd><code>{snapshot.hostId}</code></dd>
             <dt>{t($locale, 'diagnostics.protocol')}</dt><dd>{snapshot.permissionProtocolVersion}</dd>
         </dl>
         <p class="muted">{t($locale, 'activity.updated', { time: resultTime(checkedAt, $locale) })}</p>
@@ -85,15 +85,7 @@
     {#if logsError}<p role="alert" class="error">{t($locale, 'diagnostics.openLogsFailed')}</p>{/if}
 </section>
 <style>
-    header, .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    header p { flex: 1 1 8rem; }
     .diag-heading { display: flex; align-items: center; gap: 8px; font-weight: 600; }
     .dot { width: .55em; height: .55em; border-radius: 50%; background: var(--success); flex-shrink: 0; }
-    p, dl { margin: 0; text-wrap: pretty; }
-    .muted { font-size: var(--text-panel); font-variant-numeric: tabular-nums; }
-    dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
-    dt, dd { padding-block: 10px; border-block-end: 1px solid var(--row-divider); overflow-wrap: anywhere; }
-    dt { color: var(--muted); padding-inline-end: 12px; }
-    dd { margin: 0; font-variant-numeric: tabular-nums; user-select: text; }
-    @media (max-width: 520px) { dl { grid-template-columns: minmax(0, 1fr); } dt { padding-block-end: 0; border-block-end: 0; font-size: var(--text-detail); } dd { padding-block-start: 2px; } }
+    .fact-list + .muted { margin-block: 0 10px; font-variant-numeric: tabular-nums; }
 </style>

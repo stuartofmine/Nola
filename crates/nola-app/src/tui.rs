@@ -2297,6 +2297,7 @@ impl TuiApp {
                         let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
                         let here_tag = self.locale.t("here", "本目录");
                         let empty_preview = self.locale.t("(no messages yet)", "（暂无消息）");
+                        let live = crate::live_chats::list(&self.store, &crate::shared_conversation_runtime(), self.locale);
                         let mut items = vec![PickerItem::new(
                             "__new__",
                             self.locale.t("+ New Session", "+ 新建会话"),
@@ -2328,7 +2329,7 @@ impl TuiApp {
                                 PickerItem::new(
                                     s.id.clone(),
                                     format!("{short_id}  {title}"),
-                                    format!("{rel} · {count}{msgs_unit} · {ws_tag}"),
+                                    live.get(&s.id).map_or_else(|| format!("{rel} · {count}{msgs_unit} · {ws_tag}"), |chat| format!("● {} · {ws_tag}", chat.text)),
                                     s.id == self.session_id,
                                 ).with_preview(preview_meta, preview_body)
                             }));
@@ -2628,8 +2629,7 @@ impl TuiApp {
 
         let mut effective_turn_policy = self.base_policy.clone();
         effective_turn_policy.network_allowed = turn_policy.network_allowed;
-        crate::turn_context::apply_local_dev_tools_policy(&mut effective_turn_policy, turn_policy.enable_local_dev_tools);
-        crate::turn_context::apply_security_domain_policies(&mut effective_turn_policy, &turn_policy);
+        effective_turn_policy.apply_saved_limits(&self.store);
 
         let run_cfg = AgentRunConfig {
             session_id: Some(self.session_id.clone()),
@@ -3618,14 +3618,10 @@ impl TuiApp {
         if rest.is_empty() {
             if self.interactive {
                 let cur = self.permission_profile.as_canonical_str();
-                let items = [
-                    ("workspace_auto", "workspace_auto", "工作区自主 (workspace_auto)", "Auto-approve in-workspace edits & sandboxed commands", "自动放行工作区编辑与沙盒命令，高风险操作需确认"),
-                    ("cautious", "cautious", "谨慎模式 (cautious)", "Ask before write/exec/network actions", "写文件/执行命令/联网操作前需确认"),
-                    ("allow_all", "allow_all", "全部允许 (allow_all)", "Auto-approve workspace tools without prompts", "自动放行工作区工具调用（免确认）"),
-                ].into_iter().map(|(val, l_en, l_zh, d_en, d_zh)| {
-                    PickerItem::new(val, self.locale.t(l_en, l_zh), self.locale.t(d_en, d_zh), cur == val)
-                }).collect();
-                self.open_picker(PickerKind::Permission, self.locale.t("Select Permission Mode", "选择权限模式"), items);
+                let items = ["cautious", "workspace_auto", "allow_all"].into_iter().map(|mode| PickerItem::new(
+                    mode, self.locale.permission_word(&format!("mode.{mode}")), "", cur == mode,
+                ).with_preview("", self.locale.permission_word(&format!("modeDesc.{mode}")))).collect();
+                self.open_picker(PickerKind::Permission, self.locale.permission_word("mode.label"), items);
                 return;
             }
             return self.push_setting("/permissions", self.permission_profile.as_canonical_str());
@@ -5221,17 +5217,16 @@ impl TuiApp {
         let (box_w, inner_w) = (modal_box_width(cols), modal_box_width(cols).saturating_sub(4));
         let raw_box = match modal {
             ActiveModal::Approval { tool_name, target_key, summary, reason, selected, scroll, reply } => {
-                let base_title = self.locale.t("Permission Approval", "权限审批");
-                let title = if self.pending_modals.is_empty() { base_title.to_string() } else { format!("{base_title} (1/{})", self.pending_modals.len() + 1) };
+                let title = crate::approval_words::heading(self.locale.tool_label(tool_name), self.locale);
+                let title = if self.pending_modals.is_empty() { title } else { format!("{title} (1/{})", self.pending_modals.len() + 1) };
                 let prompt = self.locale.t("↑↓ Select · Enter Confirm · 1/y 2/a 3/r/Esc 4/n 5/s", "↑↓ 选择 · Enter 确认 · 快捷键 1/y 2/a 3/r/Esc 4/n 5/s");
                 let prompt = if reply.can_grant { prompt.to_owned() } else { prompt.replace(" 2/a", "") };
-                let localized_tool = localized_tool_title(self.locale, tool_name);
-                let localized_reason = self.locale.localize_approval_reason(reason);
-                let mut body = wrap_modal_labeled_field(self.locale.t("Tool", "工具"), &localized_tool, inner_w, 1, true);
+                let mut body = Vec::new();
                 if !matches!(tool_name.as_str(), "bash" | "pty_exec") && target_key != tool_name {
                     body.extend(wrap_modal_labeled_field(self.locale.t("Target", "目标"), target_key, inner_w, 3, false));
                 }
-                let reason_lines = wrap_modal_labeled_field(self.locale.t("Reason", "原因"), &localized_reason, inner_w, 3, false);
+                let reason_lines = crate::approval_words::explanation(reason, self.locale)
+                    .map(|text| wrap_modal_labeled_field(self.locale.t("Reason", "原因"), &text, inner_w, 3, false)).unwrap_or_default();
                 // Nothing that is being approved may be cut off without saying so.
                 let review: Vec<String> = summary.lines().flat_map(|line| {
                     let style = if line.starts_with("+ ") { "\x1b[38;5;114m" } else if line.starts_with("- ") { "\x1b[38;5;203m" } else { "\x1b[38;5;255m" };
@@ -5240,12 +5235,12 @@ impl TuiApp {
                 let room = max_rows.saturating_sub(body.len() + reason_lines.len() + 9).clamp(1, 14);
                 let start = (*scroll).min(review.len().saturating_sub(room));
                 let end = (start + room).min(review.len());
-                if !review.is_empty() { body.push(String::new()); }
+                if !review.is_empty() && !body.is_empty() { body.push(String::new()); }
                 body.extend(review[start..end].iter().map(|line| format!("  {line}")));
                 if review.len() > room {
                     body.push(format!("  \x1b[38;5;215m{}-{end} / {} · PgUp/PgDn\x1b[0m", start + 1, review.len()));
                 }
-                if !review.is_empty() { body.push(String::new()); }
+                if !review.is_empty() && !reason_lines.is_empty() { body.push(String::new()); }
                 body.extend(reason_lines);
                 body.push(String::new());
                 let options = [
@@ -5253,7 +5248,7 @@ impl TuiApp {
                     ("2", "Allow in session", "本会话始终允许", "Grant for this target in session", "本会话对该目标自动放行"),
                     ("3", "Pause & return", "暂停并返回输入", "Cancel turn and return to prompt", "暂停当前轮次回到输入框"),
                     ("4", "Deny", "拒绝", "Reject this tool call", "拒绝本次工具执行"),
-                    ("5", "Allow all in session", "本会话全部自动放行", "Switch this session to allow_all (no more prompts)", "将本会话切至全部允许模式（不再重复弹窗）"),
+                    ("5", "Allow all in session", "本会话全部允许", "Do not ask again in this conversation", "这个会话不再询问"),
                 ];
                 let sel_idx = *selected;
                 for (idx, (num, l_en, l_zh, d_en, d_zh)) in options.iter().filter(|row| reply.can_grant || row.0 != "2").enumerate() {
@@ -5375,7 +5370,12 @@ impl TuiApp {
     fn draw_list_picker_modal(&self, picker: &PickerState, box_w: usize, inner_w: usize, max_rows: usize) -> Vec<String> {
         let filtered = picker.filtered_indices();
         let show_session_preview = picker.kind == PickerKind::Session && max_rows >= 8;
-        let preview_reserve = if show_session_preview { 3 } else { 0 };
+        // A choice that needs a sentence shows it below the list, always in the same height.
+        let explained = |item: &PickerItem| wrap_modal_paragraph(&item.preview_body, inner_w.saturating_sub(4), 4);
+        let explain_rows = if picker.kind == PickerKind::Permission && max_rows >= 10 {
+            picker.items.iter().map(|item| explained(item).len()).max().unwrap_or(0)
+        } else { 0 };
+        let preview_reserve = if show_session_preview { 3 } else if explain_rows > 0 { explain_rows + 1 } else { 0 };
         let (total, max_visible) = (filtered.len(), max_rows.saturating_sub(3 + preview_reserve).clamp(1, 10));
         let mut scroll = picker.scroll.min(total.saturating_sub(max_visible.min(total)));
         if total > 0 {
@@ -5426,6 +5426,11 @@ impl TuiApp {
                     body.push(format!("  \x1b[38;5;252m{}\x1b[0m", truncate_with_ellipsis(&sel.preview_body, inner_w.saturating_sub(4))));
                 }
             }
+        }
+        if explain_rows > 0 {
+            body.push(format!("  \x1b[38;5;238m{}\x1b[0m", "─".repeat(inner_w.saturating_sub(4).max(8))));
+            let lines = picker.selected_item().map(explained).unwrap_or_default();
+            body.extend((0..explain_rows).map(|row| format!("  \x1b[38;5;252m{}\x1b[0m", lines.get(row).map_or("", String::as_str))));
         }
         let hint = if picker.kind == PickerKind::Model {
             self.locale.t("↑↓ Model · ←→ Thinking · Type to filter · Enter Next · Esc Cancel", "↑↓ 选择模型 · ←→ 切换思考强度 · 输入过滤 · Enter 下一步 · Esc 取消")
@@ -5997,11 +6002,6 @@ fn is_subagent_tool(name: &str) -> bool {
     matches!(name, "spawn_agent" | "delegate_expert" | "task_control" | "list_experts")
 }
 
-fn localized_tool_title(locale: TuiLocale, tool_name: &str) -> String {
-    let lbl = locale.tool_label(tool_name);
-    if lbl == tool_name { tool_name.to_string() } else { format!("{lbl} ({tool_name})") }
-}
-
 /// The first line says what happened. ^T shows the arguments in full.
 fn finished_tool_body(
     locale: TuiLocale, workspace: &Path, name: &str, target: &str, summary: &str, status: Option<ToolCallStatus>, diff_badge: Option<&str>,
@@ -6227,7 +6227,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let retry_tx = Mutex::new(worker_tx.clone());
     let caller: Arc<dyn ModelCaller> = Arc::new(TuiModelCaller {
         inner: crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
-            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(fallbacks.clone())
             .with_retry_notice(move |notice| {
                 let msg = notice.display_message(locale.code());
@@ -6238,7 +6237,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     });
     let raw_caller: Arc<dyn ModelCaller> = Arc::new(
         crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
-            .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(fallbacks),
     );
     let llm_client = LlmClient::new(120).ok();
@@ -6252,7 +6250,6 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let network_allowed = startup_turn_policy.network_allowed;
     let mut base_policy = EffectivePolicy::load(workspace, suite.user_home.as_deref(), workspace_trusted, explicit_cli_profile, network_allowed);
     crate::web_api::apply_store_user_permission_rules(&store, &mut base_policy);
-    crate::turn_context::apply_local_dev_tools_policy(&mut base_policy, startup_turn_policy.enable_local_dev_tools);
     if explicit_cli_profile.is_none() && base_policy.profile == PermissionProfile::default() && startup_turn_policy.effective_permission_profile != PermissionProfile::default() {
         base_policy.profile = startup_turn_policy.effective_permission_profile;
     }
@@ -6801,7 +6798,7 @@ fn prompt_approval_line_mode(
         (ApprovalChoice::AllowForTargetInSession, "2", locale.t("Allow in session", "本会话始终允许")),
         (ApprovalChoice::ReturnToInput, "3", locale.t("Return", "返回")),
         (ApprovalChoice::Deny, "4", locale.t("Deny", "拒绝")),
-        (ApprovalChoice::AllowAllInSession, "5", locale.t("Allow all in session", "本会话全部自动放行")),
+        (ApprovalChoice::AllowAllInSession, "5", locale.t("Allow all in session", "本会话全部允许")),
     ];
     let field = |name: &str, value: &str| format!("\x1b[38;5;245m{name}\x1b[0m  {value}");
     let mut body = Vec::new();
@@ -6814,11 +6811,13 @@ fn prompt_approval_line_mode(
         }));
         body.push(String::new());
     }
-    body.push(field(locale.t("Reason", "原因"), &locale.localize_approval_reason(reason)));
-    body.push(String::new());
+    if let Some(text) = crate::approval_words::explanation(reason, locale) {
+        body.push(field(locale.t("Reason", "原因"), &text));
+        body.push(String::new());
+    }
     body.push(labels.iter().filter(|(choice, ..)| can_grant || *choice != ApprovalChoice::AllowForTargetInSession)
         .map(|(_, key, label)| format!("\x1b[1;38;5;215m{key}\x1b[0m {label}")).collect::<Vec<_>>().join("   "));
-    print_line_mode_card("\x1b[38;5;215m", &format!("{} · {}", locale.t("Permission Approval", "权限审批"), localized_tool_title(locale, tool_name)), &body);
+    print_line_mode_card("\x1b[38;5;215m", &crate::approval_words::heading(locale.tool_label(tool_name), locale), &body);
     eprint!("  › ");
     let _ = io::stderr().flush();
 

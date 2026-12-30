@@ -215,6 +215,37 @@ fn adopt_configured_connections(store: &Store) -> Outcome<()> {
     Ok(())
 }
 
+/// An address that a native client saved with its models. It is a connection to the person, but it
+/// has no record of its own: its models name it.
+pub(crate) struct NativeEndpoint { pub id: String, pub name: String, pub address: String, pub protocol: String, pub models: Vec<String> }
+
+pub(crate) fn native_endpoints(store: &Store) -> Outcome<Vec<NativeEndpoint>> {
+    let mut found: Vec<NativeEndpoint> = Vec::new();
+    for row in store.list_module_records::<Value>("model").storage_err()?.iter().filter(|row| live(row) && row["runtime"] == "remote") {
+        let source = source(row);
+        let Some(address) = source.str_non_empty(&["baseURL"]).filter(|_| source.str_non_empty(&["connectionID"]).is_none()) else { continue };
+        let id = source.str_non_empty(&["endpointID"]).unwrap_or(address);
+        let model = row.str_or(&["model_name"], "").to_owned();
+        match found.iter_mut().find(|item| item.id == id) {
+            Some(item) => item.models.push(model),
+            None => found.push(NativeEndpoint {
+                id: id.to_owned(), name: source.str_non_empty(&["endpointName"]).unwrap_or(address).to_owned(), address: address.to_owned(),
+                protocol: source.str_or(&["wireProtocol"], "chat_completions").to_owned(), models: vec![model],
+            }),
+        }
+    }
+    Ok(found)
+}
+
+/// The saved address that a native client means when it only sends where to call. When several
+/// accounts use the same address and model, the one that may receive the least counts.
+pub(crate) fn native_endpoint_id(store: &Store, address: &str, model: &str) -> Result<Option<String>, String> {
+    let tiers = nola_store::data_tier::connection_tiers(store).map_err(|e| e.to_string())?;
+    let same = |item: &NativeEndpoint| item.address.trim_end_matches('/') == address.trim_end_matches('/') && item.models.iter().any(|m| m == model);
+    Ok(native_endpoints(store).map_err(|(_, detail)| detail)?.into_iter().filter(same).map(|item| item.id)
+        .max_by_key(|id| tiers.get(id).copied().unwrap_or(nola_types::DataTrustTier::ControlledCloud)))
+}
+
 pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {
     if !allow_web { adopt_configured_connections(store)?; }
     move_parameters_to_catalog(store)?;

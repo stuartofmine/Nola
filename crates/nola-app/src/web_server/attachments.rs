@@ -151,7 +151,7 @@ pub(super) fn save_data_source(
     }
     let mut source = previous.clone();
     if op != "probe" {
-        for field in ["name", "kind", "accessPolicy", "maximumAgeMinutes"] {
+        for field in ["name", "kind", "accessPolicy", "maximumAgeMinutes", "privacy"] {
             if let Some(v) = body.get(field) {
                 source[field] = v.clone();
             }
@@ -298,7 +298,7 @@ pub(super) fn save_data_source(
     let policy_changed = op == "create" || source["accessPolicy"] != previous["accessPolicy"];
     let stored_kind = raw["kind"].as_str().filter(|_| kind == previous["kind"]).unwrap_or(wire);
     let mut input =
-        json!({"name":source["name"],"kind":stored_kind,"configuration":config,"freshness_policy":freshness});
+        json!({"name":source["name"],"kind":stored_kind,"configuration":config,"freshness_policy":freshness,"privacy":source["privacy"]});
     if policy_changed {
         input["access_policy"] = source["accessPolicy"].clone();
     }

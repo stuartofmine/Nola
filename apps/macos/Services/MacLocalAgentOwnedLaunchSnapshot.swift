@@ -85,7 +85,7 @@ nonisolated struct MacFrozenLaunchDescriptor: Decodable, Sendable {
         func canonical(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
         let current = Set(([authorization.projectURL] + authorization.authorizedWorkspaceURLs).map(canonical))
         guard canonical(authorization.projectURL) == project_path,
-              let frozenMode = MacPermissionMode(rawValue: permission_mode),
+              let frozenMode = ApplePermissionMode(rawValue: permission_mode),
               authorization.permissionMode.permitsResuming(frozen: frozenMode),
               Set([project_path] + authorized_workspace_paths).isSubset(of: current) else {
             throw MacLocalAgentResumeError.authorizationChanged
@@ -96,7 +96,7 @@ nonisolated struct MacFrozenLaunchDescriptor: Decodable, Sendable {
 nonisolated struct MacLocalAgentResumeAuthorization: Sendable {
     let projectURL: URL
     let authorizedWorkspaceURLs: [URL]
-    let permissionMode: MacPermissionMode
+    let permissionMode: ApplePermissionMode
 }
 
 nonisolated enum MacLocalAgentResumeError: LocalizedError {
@@ -172,9 +172,9 @@ nonisolated struct MacLocalAgentFrozenAuthorization: Sendable {
     private let originalURLs: [URL]
     private let authorizedPaths: Set<String>
     private let projectPath: String
-    private let permissionMode: MacPermissionMode
+    private let permissionMode: ApplePermissionMode
 
-    init(projectURL: URL, authorizedWorkspaceURLs: [URL], permissionMode: MacPermissionMode) {
+    init(projectURL: URL, authorizedWorkspaceURLs: [URL], permissionMode: ApplePermissionMode) {
         self.originalURLs = [projectURL] + authorizedWorkspaceURLs
         self.projectPath = Self.path(projectURL)
         self.authorizedPaths = Set(([projectURL] + authorizedWorkspaceURLs).map(Self.path))

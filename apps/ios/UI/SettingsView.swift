@@ -837,7 +837,7 @@ nonisolated enum IOSRemoteBotAPI {
         )
         guard UUID(uuidString: receipt.conversation_id) == id,
               let bot = receipt.bot, bot.id == botID,
-              let permission = IOSPermissionMode(rawValue: bot.permission_profile ?? "workspace_auto")
+              let permission = ApplePermissionMode(rawValue: bot.permission_profile ?? "workspace_auto")
         else { throw URLError(.badServerResponse) }
         return IOSHostBotBinding(
             conversationID: id,
@@ -1500,12 +1500,12 @@ struct IOSBotSettingsEditorSheet: View {
         Section {
             Picker(botCopy("permissionProfile"), selection: $permissionProfile) {
                 Text(botCopy("inherit")).tag("")
-                ForEach(IOSPermissionMode.allCases) { mode in
+                ForEach(ApplePermissionMode.allCases) { mode in
                     Text(mode.title).tag(mode.rawValue)
                 }
             }
         } footer: {
-            if let mode = IOSPermissionMode(rawValue: permissionProfile) {
+            if let mode = ApplePermissionMode(rawValue: permissionProfile) {
                 Text(mode.detail)
             }
         }

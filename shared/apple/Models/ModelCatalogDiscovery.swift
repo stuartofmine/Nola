@@ -85,6 +85,14 @@ nonisolated func appleCoreDiscoverLanHosts(timeoutMs: Int = 900) -> [[String: An
     #endif
 }
 
+nonisolated func appleCoreApprovalWords(_ request: [String: Any]) -> [String: Any]? {
+    #if canImport(NolaCore)
+    return coreJSONCall(request, nola_core_approval_words_json)
+    #else
+    return nil
+    #endif
+}
+
 nonisolated func appleCorePlanAutomation(_ request: [String: Any]) -> [String: Any]? {
     #if canImport(NolaCore)
     return coreJSONCall(request, nola_core_automation_plan_json)

@@ -16,6 +16,12 @@ use crate::json_args::JsonValueExt;
 const GIT_REVIEW_TIMEOUT: Duration = Duration::from_secs(5);
 // Never treat local runtime state, checkpoint manifests or staged attachments as project edits.
 const SCOPE: [&str; 4] = ["--", ".", ":(exclude).nola", ":(exclude).nola-staged-attachments"];
+// Keep the path format stable even when a repository configures diff.noprefix or mnemonicPrefix.
+// All review clients match these names to the inventory.
+const DIFF: [&str; 7] = [
+    "diff", "--relative", "--src-prefix=a/", "--dst-prefix=b/",
+    "--no-ext-diff", "--no-textconv", "--no-color",
+];
 
 fn scoped<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let mut args = args.to_vec();
@@ -133,12 +139,7 @@ pub(crate) fn workspace_diff_summary(root: &Path, staged: bool) -> Result<(Strin
 }
 
 fn review_diff(root: &Path, staged: bool) -> Value {
-    // Keep the path format stable even when a repository configures diff.noprefix
-    // or mnemonicPrefix. All review clients match these names to the inventory.
-    let mut args = vec![
-        "diff", "--relative", "--src-prefix=a/", "--dst-prefix=b/",
-        "--no-ext-diff", "--no-textconv", "--no-color",
-    ];
+    let mut args = DIFF.to_vec();
     if staged {
         args.push("--cached");
     }
@@ -149,7 +150,33 @@ fn review_diff(root: &Path, staged: bool) -> Value {
     }
 }
 
-pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path) -> Value {
+/// The files Git does not follow yet, written as added files. They get a list of their own,
+/// so neither the project's index nor its objects change.
+fn new_files_diff(root: &Path, entries: &[Value], budget: usize) -> Option<(String, bool)> {
+    let shown = |path: &&str| {
+        let Ok(meta) = root.join(path).symlink_metadata() else { return false };
+        meta.is_symlink() || meta.is_file() && meta.len() <= MAX_REVIEW_DIFF_BYTES as u64 && std::fs::File::open(root.join(path)).is_ok()
+    };
+    let paths: Vec<&str> = entries.iter().filter(|e| e["index_status"] == "?").filter_map(|e| e["path"].as_str())
+        .filter(|path| !path.ends_with('/')).filter(shown).collect();
+    if paths.is_empty() || budget == 0 {
+        return None;
+    }
+    let dir = tempfile::tempdir().ok()?;
+    let index = dir.path().join("index");
+    let envs = [("GIT_INDEX_FILE", index.to_str()?)];
+    let bin = nola_modules::local_models_plugins::find_binary_on_path("git").unwrap_or_else(|| PathBuf::from("git"));
+    let git = |args: &[&str], limit| {
+        let args: Vec<&str> = args.iter().copied().chain(["--"]).chain(paths.iter().copied()).collect();
+        nola_tools::git::workspace_git_bytes(&bin, root, &args, &envs, GIT_REVIEW_TIMEOUT, limit).ok()
+    };
+    git(&["--literal-pathspecs", "add", "--intent-to-add"], 1024)?;
+    let out = git(&[&["--literal-pathspecs"][..], &DIFF[..]].concat(), budget)?;
+    let truncated = out.len() > budget;
+    Some((String::from_utf8_lossy(&out[..out.len().min(budget)]).into_owned(), truncated))
+}
+
+pub(crate) fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path, locale: crate::tui::i18n::TuiLocale) -> Value {
     let Some(prefix) = git_prefix(root) else {
         let mut files = Vec::new();
         let mut truncated = false;
@@ -187,11 +214,21 @@ pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path)
     };
 
     let (entries, status_truncated, status_error) = inventory(root, &prefix);
-    let unstaged_obj = review_diff(root, false);
+    let mut unstaged_obj = review_diff(root, false);
+    if unstaged_obj["error"].is_null() && unstaged_obj["truncated"] == false {
+        let tracked = unstaged_obj["text"].as_str().unwrap_or_default();
+        if let Some((added, truncated)) = new_files_diff(root, &entries, MAX_REVIEW_DIFF_BYTES.saturating_sub(tracked.len())) {
+            unstaged_obj["text"] = Value::String(format!("{tracked}{added}"));
+            unstaged_obj["truncated"] = Value::Bool(truncated);
+        }
+    }
     let staged_obj = review_diff(root, true);
     let any_truncated = status_truncated || unstaged_obj["truncated"] == true || staged_obj["truncated"] == true;
     let top_error = [&status_error, &staged_obj["error"], &unstaged_obj["error"]]
         .into_iter().find(|err| !err.is_null()).cloned().unwrap_or_default();
+
+    let text = |diff: &Value| diff["text"].as_str().unwrap_or_default().to_owned();
+    let changes = crate::change_list::workspace(&entries, &text(&staged_obj), &text(&unstaged_obj), locale);
 
     json!({
         "source_host_id": host_id,
@@ -201,6 +238,7 @@ pub fn build_workspace_review(host_id: &str, conversation_id: &str, root: &Path)
         "is_session_sandbox": false,
         "truncated": any_truncated,
         "error": top_error,
+        "changes": changes,
         "review": {
             "inventory": {
                 "entries": entries,

@@ -36,9 +36,6 @@ Local Rust Host method/path tuples and Application command tags are indexed belo
 | HEAD | `/api/assistant/memory-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | PUT | `/api/assistant/memory-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | POST | `/api/agent/settings` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| GET | `/api/assistant/retrieval-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| HEAD | `/api/assistant/retrieval-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
-| PUT | `/api/assistant/retrieval-default` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | GET | `/api/messaging-channel-worker` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | HEAD | `/api/messaging-channel-worker` | [route](../../../../crates/nola-app/src/web_server.rs) |
 | PUT | `/api/messaging-channel-worker` | [route](../../../../crates/nola-app/src/web_server.rs) |

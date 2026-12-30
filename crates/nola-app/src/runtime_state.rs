@@ -686,7 +686,7 @@ pub(crate) fn hydrated_conversation_snapshot(
     })
 }
 
-/// With a locale, work handed to other agents carries the texts that Core writes for it.
+/// With a locale, work handed to other agents and requests to the person carry the texts that Core writes for them.
 pub(crate) fn try_hydrated_conversation_snapshot(
     store: &Store, runtime: &ConversationRuntime, conversation_id: &str, locale: Option<TuiLocale>,
 ) -> Result<ConversationSnapshot, nola_store::StoreError> {
@@ -705,6 +705,7 @@ pub(crate) fn try_hydrated_conversation_snapshot(
     snapshot.queued_messages = queued;
     snapshot.handoff = Some(handoff);
     snapshot.background_tasks = tasks;
+    if let Some(locale) = locale { crate::approval_words::describe_waiting(&mut snapshot.pending_interactions, locale); }
     Ok(snapshot)
 }
 
@@ -717,7 +718,7 @@ pub fn patch_conversation_control_state(
     conversation_id: &str,
     patch: &Value,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
-    patch_control_with_commit(store, runtime, conversation_id, patch, |_| Ok(()))
+    patch_control_with_commit(store, runtime, conversation_id, patch, None, |_| Ok(()))
 }
 
 /// Native transports persist the request receipt in the same SQLite transaction.
@@ -727,10 +728,11 @@ pub(crate) fn patch_control_with_commit(
     runtime: &ConversationRuntime,
     conversation_id: &str,
     patch: &Value,
+    locale: Option<crate::tui::i18n::TuiLocale>,
     commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
     let owner = commit_control(store, runtime, conversation_id, patch, RevisionOwner::Control, commit, str::to_owned)?;
-    Ok(hydrated_conversation_snapshot(store, runtime, &owner, None))
+    Ok(hydrated_conversation_snapshot(store, runtime, &owner, locale))
 }
 
 /// Acknowledgement-only callers must not hydrate the live transcript or task history.

@@ -286,39 +286,18 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     }
 
     var scheduleDescription: String {
-        if oneShot == true {
-            let label = Self.localizedOneTimeLabel
-            if let runAtMs {
-                let date = Date(timeIntervalSince1970: Double(runAtMs) / 1_000)
-                return "\(label) · \(date.formatted(date: .abbreviated, time: .shortened))"
-            }
-            return label
-        }
-        let time = String(format: "%02d:%02d", hour, minute)
-        switch frequency {
-        case .hourly: return String(format: String(localized: "Hourly at minute %d"), minute)
-        case .daily: return String(format: String(localized: "Daily at %@"), time)
-        case .weekdays: return String(format: String(localized: "Weekdays at %@", table: "AutomationCenter"), time)
-        case .weekly: return String(format: String(localized: "%1$@ at %2$@"), Self.weekdayNames[max(0, min(6, weekday))], time)
-        case .monthly: return String(format: String(localized: "Monthly (1st) at %@", table: "AutomationCenter"), time)
-        case .every30m, .every15m, .every5m, .manual: return frequency.title
-        case .customCron:
-            let trimmed = cron?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? frequency.title : "Cron · \(trimmed)"
-        }
+        guard oneShot == true else { return schedule.text }
+        let once = AppleAutomationSchedule(frequency: "once").text
+        guard let runAtMs else { return once }
+        return "\(once) · \(Date(timeIntervalSince1970: Double(runAtMs) / 1_000).formatted(date: .abbreviated, time: .shortened))"
     }
 
-    static var localizedOneTimeLabel: String {
-        let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
-        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") || lang.hasPrefix("zh-mo") { return "一次性" }
-        if lang.hasPrefix("zh") { return "一次性" }
-        if lang.hasPrefix("ja") { return "1回のみ" }
-        if lang.hasPrefix("ko") { return "일회성" }
-        if lang.hasPrefix("de") { return "Einmalig" }
-        if lang.hasPrefix("es") { return "Una vez" }
-        if lang.hasPrefix("fr") { return "Unique" }
-        if lang.hasPrefix("ru") { return "Однократно" }
-        return "One-time"
+    private var schedule: AppleAutomationSchedule {
+        AppleAutomationSchedule(
+            frequency: frequency.rawValue, time: String(format: "%02d:%02d", hour, minute),
+            weekday: weekday + 1, cron: cron,
+            timezone: timezone ?? (effectiveIsCoreBridged ? "UTC" : TimeZone.current.identifier)
+        )
     }
 
     var nextRun: Date? {
@@ -327,11 +306,7 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
             return runAtMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) }
                 .flatMap { $0 > .now ? $0 : nil }
         }
-        return AppleAutomationSchedule(
-            frequency: frequency.rawValue, time: String(format: "%02d:%02d", hour, minute),
-            weekday: weekday + 1, cron: cron,
-            timezone: timezone ?? (effectiveIsCoreBridged ? "UTC" : TimeZone.current.identifier)
-        ).next(after: .now)
+        return schedule.next(after: .now)
     }
 
     static var weekdayNames: [String] {
@@ -982,7 +957,7 @@ final class MacAutomationStore {
             contextWindowTokens: provider.contextWindowTokens, reasoningConfiguration: provider.reasoning,
             modelParameters: provider.parameters, modelExecutionCapabilities: provider.executionCapabilities,
             wireProtocol: provider.wireProtocol, inputOrigin: "scheduled_action", memoryEnabled: false,
-            permissionMode: MacPermissionMode(rawValue: claim.executionSpec.permissionProfile) ?? .cautious,
+            permissionMode: ApplePermissionMode(rawValue: claim.executionSpec.permissionProfile) ?? .cautious,
             databaseURLOverride: canonicalDatabaseURL, appEnvironment: appEnvironment, applicationPort: applicationPort
         )
         request.allowedDirectoryArguments = ["--allow-dir", request.projectURL.standardizedFileURL.path]
@@ -1035,7 +1010,7 @@ final class MacAutomationStore {
         let descriptor = try MacFrozenLaunchDescriptor.load(exact)
         let project = URL(fileURLWithPath: descriptor.project_path, isDirectory: true)
         let authorized = descriptor.authorized_workspace_paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        guard let permissionMode = MacPermissionMode(rawValue: descriptor.permission_mode),
+        guard let permissionMode = ApplePermissionMode(rawValue: descriptor.permission_mode),
               ([project] + authorized).allSatisfy(authorizationResolver) else {
             throw MacLocalAgentResumeError.authorizationChanged
         }
@@ -1251,7 +1226,7 @@ final class MacAutomationStore {
     private static func decodeDefinition(_ record: MacCanonicalAutomation) throws -> MacAutomation {
         guard case .agent(let spec) = record.executionSpec,
               case .localWorkspace(let workspaceRoot) = spec.executionScope,
-              MacPermissionMode(rawValue: spec.permissionProfile) != nil, spec.modelSelection == "use_current_default_at_admission",
+              ApplePermissionMode(rawValue: spec.permissionProfile) != nil, spec.modelSelection == "use_current_default_at_admission",
               spec.skillRefs.count <= 1, spec.contextRefs.allSatisfy({ ["personal_data", "web_source"].contains($0.kind) }),
               var fields = try JSONSerialization.jsonObject(with: Data(record.metadataJSON.utf8)) as? [String: Any] else {
             throw CocoaError(.coderInvalidValue)
@@ -1296,7 +1271,7 @@ final class MacAutomationStore {
     private static func validateExecutionSpec(_ spec: MacAutomationExecutionSpec, for automation: MacAutomation) throws {
         guard spec.prompt == automation.prompt, !spec.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               spec.executionScope == .localWorkspace(root: automation.workspacePath),
-              MacPermissionMode(rawValue: spec.permissionProfile) != nil,
+              ApplePermissionMode(rawValue: spec.permissionProfile) != nil,
               spec.modelSelection == "use_current_default_at_admission",
               Set(spec.contextRefs).count == spec.contextRefs.count,
               Set(spec.skillRefs).count == spec.skillRefs.count else { throw CocoaError(.coderInvalidValue) }

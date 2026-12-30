@@ -21,7 +21,7 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
     }
 
     init(draftText: String = "", draftAttachments: [AppleCanonicalJSONValue] = [], draftExperts: [AppleCanonicalJSONValue] = [],
-         permissionProfile: String = "cautious", planMode: Bool = false, projectionCursor: UInt64 = 0, modelOverride: String? = nil,
+         permissionProfile: String = "workspace_auto", planMode: Bool = false, projectionCursor: UInt64 = 0, modelOverride: String? = nil,
          reasoningEffort: String? = nil, activeToolsetIDs: [String] = [], updatedAtMs: Int64 = 0) {
         self.draftText = draftText; self.draftAttachments = draftAttachments; self.draftExperts = draftExperts
         self.permissionProfile = permissionProfile; self.planMode = planMode; self.projectionCursor = projectionCursor
@@ -33,7 +33,7 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
         draftText = try c.decodeIfPresent(String.self, forKey: .draftText) ?? ""
         draftAttachments = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .draftAttachments) ?? []
         draftExperts = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .draftExperts) ?? []
-        permissionProfile = try c.decodeIfPresent(String.self, forKey: .permissionProfile) ?? "cautious"
+        permissionProfile = try c.decodeIfPresent(String.self, forKey: .permissionProfile) ?? "workspace_auto"
         planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode) ?? false
         projectionCursor = try c.decodeIfPresent(UInt64.self, forKey: .projectionCursor) ?? 0
         modelOverride = try c.decodeIfPresent(String.self, forKey: .modelOverride)
@@ -78,7 +78,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
 }
 
 nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifiable, Sendable {
-    let kind, requestID, conversationID: String; let runId, toolName, targetKey, reason: String?
+    let kind, requestID, conversationID: String; let runId, toolName, targetKey, reason, title, explanation: String?
     let arguments: AppleCanonicalJSONValue?; let riskLevel: String?; let allowSessionGrant: Bool?
     let targetPreview, suggestedPrefix, question: String?; let options: [String]?
     let capability, clientId: String?; let createdAtMs, expiresAtMs: Int64?
@@ -96,7 +96,7 @@ nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifia
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, reason, arguments, question, options, capability
+        case kind, reason, title, explanation, arguments, question, options, capability
         case requestID = "request_id", conversationID = "conversation_id", runId = "run_id", toolName = "tool_name"
         case targetKey = "target_key", riskLevel = "risk_level", allowSessionGrant = "allow_session_grant"
         case targetPreview = "target_preview", suggestedPrefix = "suggested_prefix", clientId = "client_id"
@@ -598,29 +598,19 @@ nonisolated struct AppleDispatchedTask: Decodable, Equatable, Sendable {
     var isOpen: Bool { ["active", "waiting", "attention"].contains(tone) }
 }
 
-/// The changes of one task as Core reports them, by file.
-nonisolated struct AppleDispatchChanges: Equatable, Sendable {
-    struct File: Identifiable, Equatable, Sendable {
-        let id: Int
-        let path: String
-        let lines: [Substring]
-        /// Without the lines that only name the file.
-        var body: ArraySlice<Substring> { lines.drop { !$0.hasPrefix("@@") } }
-    }
+/// A changed file as Core reads it from Git, with every word in the language of the reader.
+nonisolated struct AppleChangedFile: Decodable, Identifiable, Equatable, Sendable {
+    let id, path, name, folder, mark, tone, state, patch: String
+    let from, note: String?
+    let added, removed: Int
 
-    let files: [File]
-
-    init(_ patch: String) {
-        var chunks: [[Substring]] = []
-        for line in patch.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line.hasPrefix("diff --git ") { chunks.append([line]) } else if !chunks.isEmpty { chunks[chunks.count - 1].append(line) }
-        }
-        files = chunks.enumerated().map { index, lines in
-            let head = lines.prefix { !$0.hasPrefix("@@") }
-            let named = head.first { $0.hasPrefix("+++ b/") } ?? head.first { $0.hasPrefix("--- a/") }
-            return File(id: index, path: named.map { String($0.dropFirst(6)) } ?? lines[0].components(separatedBy: " b/").last ?? "", lines: lines)
-        }
+    /// The changed lines, without the lines that only name the file.
+    var body: String {
+        if patch.hasPrefix("@@") { return patch }
+        return patch.range(of: "\n@@").map { String(patch[patch.index(after: $0.lowerBound)...]) } ?? ""
     }
+    /// Stands in place of lines when the file has none to show.
+    var remark: String { [from.map { "\($0) → \(path)." }, note].compactMap { $0 }.joined(separator: " ") }
 }
 
 nonisolated struct AppleInspectorTaskList: Decodable, Equatable, Sendable {

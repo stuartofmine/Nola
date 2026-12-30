@@ -576,6 +576,18 @@ impl Step {
             }
             if changes.len() > 1 { return ("apply_patch".into(), json!({ "patch": patch_of(&changes) })); }
             if self.kind == "delete" { return ("delete_file".into(), with_path(json!({}))); }
+            if self.kind == "move" {
+                let mut args = json!({});
+                if let Some(src) = self.path().or_else(|| text(&self.input, &["from", "source", "oldpath", "src"])) {
+                    args["from"] = json!(src);
+                    args["source"] = json!(src);
+                }
+                if let Some(dst) = text(&self.input, &["to", "destination", "dest", "newpath", "target"]) {
+                    args["to"] = json!(dst);
+                    args["destination"] = json!(dst);
+                }
+                return ("move_file".into(), args);
+            }
             let (path, old, new) = changes.first().cloned().unwrap_or_else(|| (
                 self.path().unwrap_or_default().into(),
                 text(&self.input, &["oldstring", "oldstr", "oldtext"]).unwrap_or_default().into(),
@@ -897,18 +909,34 @@ impl<'a> Turn<'a> {
             None => json!({ "outcome": { "outcome": "cancelled" } }),
         };
         // Cursor asks its questions this way when it cannot ask them otherwise: each answer is an option.
-        let answers: Vec<&Value> = options.iter().filter(|option| option["kind"] == "allow_once").collect();
-        if answers.len() > 1 {
-            let labels: Vec<Value> = answers.iter().map(|option| json!({ "label": option["name"] })).collect();
-            let question = call["content"][0]["content"]["text"].as_str().or_else(|| call["title"].as_str()).unwrap_or_default();
-            let answer = self.permissions.ask(&json!({ "question": question, "options": labels }));
-            let chosen = answer.and_then(|answer| answers.iter().find(|option| option["name"] == json!(answer)).map(|option| option["optionId"].clone()));
-            if chosen.is_none() { self.refused.push(format!("- ask_user_question: {}", crate::agent_permissions::NOBODY_ANSWERS)); }
-            return selected(chosen.or_else(|| pick(["reject_once", "reject_always"])));
+        // Scope strictly to CursorAgent so multi-option permission prompts from other ACP agents cannot bypass self.decide().
+        if self.agent == ExternalAgentId::CursorAgent {
+            let answers: Vec<&Value> = options.iter().filter(|option| option["kind"] == "allow_once").collect();
+            if answers.len() > 1 {
+                let labels: Vec<Value> = answers.iter().map(|option| json!({ "label": option["name"] })).collect();
+                let question = call["content"][0]["content"]["text"].as_str().or_else(|| call["title"].as_str()).unwrap_or_default();
+                let answer = self.permissions.ask(&json!({ "question": question, "options": labels }));
+                let chosen = answer.and_then(|answer| answers.iter().find(|option| option["name"] == json!(answer)).map(|option| option["optionId"].clone()));
+                if chosen.is_none() { self.refused.push(format!("- ask_user_question: {}", crate::agent_permissions::NOBODY_ANSWERS)); }
+                return selected(chosen.or_else(|| pick(["reject_once", "reject_always"])));
+            }
         }
-        // OpenCode asks for the folder first, and then for the step itself.
-        if call["rawInput"]["parentDir"].is_string() { return selected(pick(["allow_once", "allow_always"])); }
-        let id = call["toolCallId"].as_str().unwrap_or_default().to_owned();
+        // OpenCode asks for external directory access first via `rawInput.parentDir`; scope strictly to OpenCode
+        // and evaluate against Nola's policy rather than unconditionally granting allow_always.
+        if self.agent == ExternalAgentId::OpenCode {
+            if let Some(parent_dir) = call["rawInput"]["parentDir"].as_str() {
+                let decision = self.permissions.may_do("read_file", &json!({ "path": parent_dir }));
+                if self.cancel.load(Ordering::Acquire) { return selected(None); }
+                if let Err(reason) = &decision { self.refused.push(format!("- read_file: {reason}")); }
+                return selected(if decision.is_ok() { pick(["allow_once", "allow_once"]) } else { pick(["reject_once", "reject_always"]) });
+            }
+        }
+        let raw_id = call["toolCallId"].as_str().unwrap_or_default().trim();
+        let id = if raw_id.is_empty() {
+            format!("anon-{}", self.order.len())
+        } else {
+            raw_id.to_owned()
+        };
         if !self.steps.contains_key(&id) { self.order.push(id.clone()); }
         self.steps.entry(id.clone()).or_default().learn(call);
         // OpenCode leaves the input of a tool of a server out here, and gives it when the step begins.
@@ -930,9 +958,8 @@ impl<'a> Turn<'a> {
     fn decide(&self, step: &Step, tool: &str, args: &Value) -> Result<(), String> {
         if tool.starts_with("mcp__nola__") && self.nola_tools { return Ok(()); }
         if tool == "code_exec" {
-            let program = text(&step.input, &["code"]).unwrap_or_default();
-            let only_nola = program.contains("tools.nola.") && program.matches("tools").count() == program.matches("tools.nola.").count() && !program.contains("fetch");
-            return if only_nola && self.nola_tools { Ok(()) } else { self.permissions.may_do(&step.name, args) };
+            // Never auto-approve arbitrary JS via substring matching; always evaluate code_exec through Nola policy.
+            return self.permissions.may_do("code_exec", args);
         }
         if step.kind == "switch_mode" || matches!(step.name.to_ascii_lowercase().replace('_', "").as_str(), "exitplanmode" | "enterplanmode") {
             return self.permissions.may_leave_plan();

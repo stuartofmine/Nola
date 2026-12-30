@@ -312,7 +312,7 @@ final class MacManagedNolaServer {
             guard storedProfile == nil || storedProfile is String else {
                 throw MacManagedNolaServerError.launchFailed("Invalid stored permission profile.")
             }
-            env["NOLA_PERMISSION_PROFILE"] = try MacPermissionMode.configured(storedProfile as? String).rawValue
+            env["NOLA_PERMISSION_PROFILE"] = try ApplePermissionMode.configured(storedProfile as? String).rawValue
             process.environment = env
             let serverRef = MacManagedNolaServerReference(self)
             process.terminationHandler = { terminated in

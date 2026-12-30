@@ -415,6 +415,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
             let total_matched = sessions.len();
             let locale = TuiLocale::detect();
             sessions.truncate(limit);
+            let live = crate::live_chats::list(store, &crate::shared_conversation_runtime(), locale);
 
             if local_json {
                 let summaries: Vec<Value> = sessions
@@ -427,6 +428,7 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                             "model_id": s.model_id,
                             "workspace_root": s.workspace_root,
                             "archived": crate::web_api::session_is_archived(store, s),
+                            "live": live.get(&s.id),
                             "updated_at": crate::web_api::ms_to_rfc3339(s.updated_at_ms),
                             "created_at": crate::web_api::ms_to_rfc3339(s.created_at_ms),
                             "message_count": messages
@@ -462,7 +464,9 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                     let messages = crate::tui::session_message_count(store, &s.id);
                     let short_id = pad_display(&s.id.chars().take(8).collect::<String>(), 10);
                     let ws = Path::new(&s.workspace_root).file_name().and_then(|n| n.to_str()).unwrap_or(&s.workspace_root);
-                    println!("{}  {}  {}  {}  {}",
+                    let live = live.get(&s.id).filter(|_| tty)
+                        .map(|chat| format!("  \x1b[38;5;{}m● {}\x1b[0m", if chat.waiting { 215 } else { 75 }, chat.text)).unwrap_or_default();
+                    println!("{}  {}  {}  {}  {}{live}",
                         if tty { format!("\x1b[36m{short_id}\x1b[0m") } else { short_id },
                         dim(pad_display(&crate::tui::format_relative_time(s.updated_at_ms, now_ms(), locale), 12)),
                         count(&messages.to_string()),

@@ -314,6 +314,7 @@ private struct IOSHostConversationDirectory: View {
                     Text(verbatim: details.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                 }
+                if let live = row.live { AppleLiveLine(chat: live).font(.subheadline) }
                 if locked {
                     Label(copy("locked"), systemImage: "lock.fill").font(.subheadline.weight(.medium))
                 }
@@ -880,7 +881,6 @@ struct IOSHostHandoffView: View {
 
     private func bubble(_ message: ChatMessage, live: Bool) -> some View {
         ChatBubble(conversationID: nil, message: message, isLatestAssistant: live, isStreaming: live,
-            isRetrieving: false,
             hasPendingUserQuestion: live && session.pending?.kind == "user_question",
             awaitingApproval: live && session.pending?.kind == "approval",
             surfaceInteractionsEnabled: false, readOnlyHistoryOwner: row.id)

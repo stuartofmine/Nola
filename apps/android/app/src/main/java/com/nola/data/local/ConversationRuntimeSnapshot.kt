@@ -87,6 +87,8 @@ data class RuntimePendingInteraction(
     val toolName: String? = null,
     val targetKey: String? = null,
     val reason: String? = null,
+    val title: String? = null,
+    val explanation: String? = null,
     val arguments: JsonElement? = null,
     val riskLevel: String? = null,
     val allowSessionGrant: Boolean? = null,
@@ -175,6 +177,7 @@ data class BackgroundTaskSummary(
     val assignment: TaskAssignment? = null,
     val claimedByNodeId: String? = null,
     val modelSource: String? = null,
+    val view: JsonElement? = null,
 )
 
 data class QueuedMessageItem(
@@ -206,6 +209,7 @@ data class ConversationRuntimeSnapshot(
     val lastErrorDetail: CanonicalError? = null,
     val updatedAtMs: Long,
     val handoff: com.nola.data.remote.api.HandoffStatus? = null,
+    val follow: String? = null,
 ) {
     /** FIFO-ordered pending permission approvals owned by this conversation. */
     fun pendingApprovals(): List<RuntimePendingInteraction> =
@@ -318,6 +322,8 @@ internal object ConversationRuntimeSnapshotDecoder {
                     toolName = p.str("tool_name"),
                     targetKey = p.str("target_key"),
                     reason = p.str("reason"),
+                    title = p.str("title"),
+                    explanation = p.str("explanation"),
                     arguments = p["arguments"]?.takeUnless { it is JsonNull },
                     riskLevel = p.str("risk_level"),
                     allowSessionGrant = p.bool("allow_session_grant"),
@@ -358,6 +364,7 @@ internal object ConversationRuntimeSnapshotDecoder {
                     assignment = TaskAssignment.decode(t["assignment"]),
                     claimedByNodeId = t.nonBlankExactStr("claimed_by_node_id"),
                     modelSource = t.nonBlankExactStr("model_source"),
+                    view = t["view"]?.takeUnless { it is JsonNull },
                 )
             }
         val queuedMessages = decodeQueuedMessages(obj["queued_messages"])
@@ -380,6 +387,7 @@ internal object ConversationRuntimeSnapshotDecoder {
             handoff = (obj["handoff"] as? JsonObject)?.let {
                 com.nola.data.remote.api.HandoffStatus.decode(it, fallbackConversationId)
             },
+            follow = obj.str("follow"),
         )
     }
 

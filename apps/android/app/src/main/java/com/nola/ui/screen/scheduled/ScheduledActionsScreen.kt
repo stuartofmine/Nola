@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -519,15 +520,11 @@ internal fun nextScheduledAt(action: ScheduledActionEntity, now: Long = System.c
 
 @Composable
 private fun scheduleDescription(action: ScheduledActionEntity): String {
-    val base = scheduleFrequencyLabel(action.scheduleFrequency)
-    val detail = when (action.scheduleFrequency) {
-        "custom_cron" -> action.cron?.trim()
-        // A paused task has no next run, so its time is only visible here.
-        "daily", "weekdays", "weekly", "monthly" -> action.scheduledTimeIso?.takeUnless { action.enabled }
-        "once" -> onceTarget(action)?.takeUnless { action.enabled }?.let { formatScheduledShortTimestamp(it.toInstant().toEpochMilli()) }
-        else -> null
-    }
-    return if (detail.isNullOrEmpty()) base else "$base · $detail"
+    val language = LocalConfiguration.current.locales[0].toLanguageTag()
+    val text = remember(action, language) { scheduleText(action, language) } ?: scheduleFrequencyLabel(action.scheduleFrequency)
+    // A paused task has no next run, so its date is only visible here.
+    val date = onceTarget(action)?.takeIf { action.scheduleFrequency == "once" && !action.enabled } ?: return text
+    return "$text · ${formatScheduledShortTimestamp(date.toInstant().toEpochMilli())}"
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

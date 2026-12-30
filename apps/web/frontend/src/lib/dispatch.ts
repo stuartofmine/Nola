@@ -1,4 +1,5 @@
 import { api } from './api';
+import type { ChangedFile } from './changeList';
 
 /** Work handed to other agents. Core writes every text and decides which actions fit. */
 export type DispatchTone = 'muted' | 'active' | 'waiting' | 'attention' | 'success' | 'danger';
@@ -32,7 +33,7 @@ export function dispatchSummary(view: unknown): DispatchSummary | undefined {
     return run?.status ? { status: run.status, tone: run.tone, count: run.count, open: isOpenDispatch(tone) } : undefined;
 }
 export const isOpenDispatch = (tone?: DispatchTone) => tone === 'active' || tone === 'waiting' || tone === 'attention';
-export interface DispatchDiff { patch: string; status: string; checks: string }
+export interface DispatchDiff { files: ChangedFile[]; status: string; checks: string }
 
 type RunEntry = { run: Omit<DispatchRun, 'items'>; work_items: DispatchItem[] };
 
@@ -44,9 +45,9 @@ export async function fetchDispatchRuns(conversationId: string, locale: string, 
 }
 
 export async function fetchDispatchDiff(id: string, signal?: AbortSignal): Promise<DispatchDiff> {
-    const report = await api<{ diff_patch?: string; git_status?: string; verify_output?: string | null }>(
+    const report = await api<{ files?: ChangedFile[]; git_status?: string; verify_output?: string | null }>(
         `/api/orchestration/work/${encodeURIComponent(id)}/diff`, { signal });
-    return { patch: report.diff_patch ?? '', status: report.git_status ?? '', checks: report.verify_output ?? '' };
+    return { files: report.files ?? [], status: report.git_status ?? '', checks: report.verify_output ?? '' };
 }
 
 export async function controlDispatch(action: DispatchActionId, id: string, locale: string, prompt?: string): Promise<void> {

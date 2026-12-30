@@ -618,7 +618,7 @@ struct MacConversationSidebar: View {
                             collapsibleGroupHeader(
                                 title: String(localized: "mac.sidebar.archived", defaultValue: "Archived"),
                                 symbol: "archivebox",
-                                count: archived.count,
+                                conversations: archived,
                                 isCollapsed: !isArchivedExpanded,
                                 tooltip: nil
                             ) {
@@ -830,6 +830,7 @@ struct MacConversationSidebar: View {
                     .foregroundStyle(.tertiary)
                     .opacity((isHovered || isDragging) && orderedIDs.count > 1 ? 1 : 0)
                     .accessibilityHidden(true)
+                if isCollapsed { liveDot(group.conversations) }
                 Text(verbatim: "\(group.conversations.count)")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
@@ -868,10 +869,18 @@ struct MacConversationSidebar: View {
         .accessibilityIdentifier("mac.sidebar.workspace.\(position)")
     }
 
+    /// A closed group must not hide that a chat in it needs the person.
+    @ViewBuilder
+    private func liveDot(_ conversations: [MacConversation]) -> some View {
+        if let live = AppleLiveChats.shared.summary(of: conversations.lazy.map(\.id)) {
+            AppleLiveDot(chat: live).help(live.text)
+        }
+    }
+
     private func collapsibleGroupHeader(
         title: String,
         symbol: String,
-        count: Int,
+        conversations: [MacConversation],
         isCollapsed: Bool,
         tooltip: String?,
         action: @escaping () -> Void
@@ -892,7 +901,8 @@ struct MacConversationSidebar: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                Text(verbatim: "\(count)")
+                if isCollapsed { liveDot(conversations) }
+                Text(verbatim: "\(conversations.count)")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)

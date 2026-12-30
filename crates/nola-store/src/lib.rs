@@ -3,6 +3,7 @@
 //! single-writer service lock/discovery for Nola v2.
 
 pub mod conversation_access;
+pub mod data_tier;
 pub mod db;
 pub mod service_lock;
 pub mod vault;

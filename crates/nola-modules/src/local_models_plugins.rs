@@ -586,7 +586,12 @@ impl LocalModelProcessManager {
         GLOBAL.get_or_init(LocalModelProcessManager::new)
     }
 
-    pub fn verifies_local_route(route: &nola_types::ModelRouteConfig) -> bool {
+    /// Whether sensitive memories and sources that stay on this device may go to this model.
+    pub fn may_receive_private_data(route: &nola_types::ModelRouteConfig) -> bool {
+        route.data_tier.map_or_else(|| Self::verifies_local_route(route), |tier| tier == nola_types::DataTrustTier::LocalTrusted)
+    }
+
+    fn verifies_local_route(route: &nola_types::ModelRouteConfig) -> bool {
         if !matches!(route.protocol, nola_types::ModelProtocol::OpenAiChat | nola_types::ModelProtocol::OpenAiResponses) { return false; }
         let Ok(url) = Url::parse(&route.endpoint) else { return false };
         if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || !matches!(url.path().trim_end_matches('/'), "" | "/v1")

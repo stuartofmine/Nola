@@ -22,7 +22,7 @@ pub const MAX_REVIEW_DIFF_BYTES: usize = 256 * 1024;
 mod messaging;
 pub(crate) use messaging::{list_messaging_channels, messaging_worker_settings, normalize_messaging_channel};
 mod workspace;
-pub use workspace::build_workspace_review;
+pub(crate) use workspace::build_workspace_review;
 pub(crate) use workspace::{change_workspace, list_workspace_checkpoints, restore_workspace_checkpoint, workspace_diff_summary, workspace_is_git_repository};
 
 pub fn ms_to_rfc3339(ms: i64) -> String {
@@ -1826,7 +1826,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "plugin_hooks_enabled": plugin_hooks_enabled,
         "hooks_count": hooks_count,
         "bash_prefixes": saved.arr_any(&["bash_prefixes"]).cloned().unwrap_or_default(),
-        "auto_recall_memory": saved.bool_any(&["auto_recall_memory"]).unwrap_or(true),
+        "auto_recall_memory": nola_modules::memory::brings_memories(store, None),
         "uploaded_skills": capabilities["skills"],
         "uploaded_documents": saved.arr_any(&["uploaded_documents"]).cloned().unwrap_or_default(),
         "computer_use": {"feature_enabled": false, "token_configured": false, "connected": false, "available": false},
@@ -2177,7 +2177,8 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
         .or_else(|| raw.str_non_empty(&["updatedAt", "updated_at"]).map(str::to_owned)).unwrap_or_else(|| Utc::now().to_rfc3339());
     let mut out = json!({
         "id":id, "name":raw.str_non_empty(&["name","title"]).unwrap_or(&id), "kind":kind,"location":source_location(raw),"accessPolicy":policy,
-        "maximumAgeMinutes":age,"updatedAt":updated,"revision":raw["revision"].as_u64().unwrap_or(1)
+        "maximumAgeMinutes":age,"updatedAt":updated,"revision":raw["revision"].as_u64().unwrap_or(1),
+        "privacy":nola_modules::source_access::source_privacy(raw),
     });
     // Only expose the fields used by the editor. Headers, vault references and
     // platform configuration stay in the store.

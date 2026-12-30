@@ -511,6 +511,8 @@ nonisolated enum AppleRemoteHostHTTP {
         mobileCryptoHeader: Bool = true, clearAuthorizationHeader: Bool = false
     ) throws -> URLRequest {
         var req = URLRequest(url: url); req.httpMethod = method; req.timeoutInterval = timeout; req.setValue(accept, forHTTPHeaderField: "Accept")
+        // Core words what it answers for this reader.
+        req.setValue(Bundle.main.preferredLocalizations.first ?? Locale.current.identifier, forHTTPHeaderField: "Accept-Language")
         if let jsonBody {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             let obj: Any = (encryptBody && !token.isEmpty) ? try AppleMobileBridgeCrypto.encryptJSON(jsonBody, token: token) : jsonBody

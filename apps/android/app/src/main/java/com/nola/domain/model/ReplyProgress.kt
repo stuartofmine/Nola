@@ -46,7 +46,7 @@ data class ReplyProgress(
             val obj = raw as? JsonObject ?: return null
             fun offset(field: String): Int? = (obj[field] as? JsonPrimitive)?.takeUnless { it.isString }
                 ?.intOrNull?.takeIf { it >= 0 }
-            val active = if (obj["active_reasoning_start_utf16"] == JsonNull) null
+            val active = if (obj["active_reasoning_start_utf16"] == null || obj["active_reasoning_start_utf16"] == JsonNull) null
                 else offset("active_reasoning_start_utf16") ?: return null
             return ReplyProgress(active, offset("text_before_tools_utf16") ?: return null, offset("last_text_start_utf16") ?: 0)
         }

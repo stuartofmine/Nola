@@ -23,7 +23,12 @@ internal fun CoreActionButton(action: CoreAction, primary: Boolean = false, enab
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
     ) {
         Text(action.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium,
-            color = if (action.style == "destructive") MaterialTheme.colorScheme.error else Color.Unspecified)
+            color = if (!primary && action.style == "destructive") {
+                val base = MaterialTheme.colorScheme.error
+                if (enabled) base else base.copy(alpha = 0.38f)
+            } else {
+                Color.Unspecified
+            })
     }
 }
 

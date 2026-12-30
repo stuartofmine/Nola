@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.nola.data.remote.api
 
+import com.nola.data.local.LiveChat
 import com.nola.llm.provider.WebAgentProvider
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.*
 internal data class ComputerConversation(
     val id: String, val title: String, val updatedAt: Long, val locked: Boolean,
     val bot: String, val project: String, val pinned: Boolean, val archived: Boolean,
+    val live: LiveChat? = null,
 ) {
     fun matches(query: String): Boolean = query.isBlank() || title.contains(query, true) ||
         bot.contains(query, true) || project.contains(query, true) || id.contains(query, true)
@@ -68,6 +70,7 @@ internal fun decodeComputerConversations(raw: JsonObject, hostId: String, offset
                 .substringAfterLast('/').substringAfterLast('\\'),
             pinned = fields["isPinned"] == JsonPrimitive(true),
             archived = fields["isArchived"] == JsonPrimitive(true),
+            live = (fields["live"] as? JsonObject)?.let(LiveChat::decode),
         )
     }.distinctBy { it.id }
     // Advance past the raw page, not the filtered or de-duplicated presentation.

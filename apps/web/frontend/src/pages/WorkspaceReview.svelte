@@ -1,16 +1,7 @@
 <script lang="ts">
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { onMount, untrack } from 'svelte';
-    import { copyTextToClipboard } from '../lib/clipboard';
-    import {
-        classifyGitEntryBadge,
-        parseUnifiedDiffByFile,
-        splitPathForDisplay,
-        type GitBadgeInfo,
-        type GitFileGroup,
-        type ParsedFileDiff,
-    } from '../lib/diffParser';
-    import { pushToast } from '../lib/toast';
+    import { onCoreChange } from '../lib/changes';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     import { workspaceErrorKey, type WorkspaceReview } from '../lib/workspaceReview';
     import {
@@ -19,44 +10,23 @@
         getV2WorkspaceReview,
         type V2WorkspaceCheckpoint,
     } from '../lib/v2Chat';
-    import WorkspaceDiffTable from '../components/WorkspaceDiffTable.svelte';
+    import ChangedFiles from '../components/ChangedFiles.svelte';
+    import FileChanges from '../components/FileChanges.svelte';
     import DispatchPanel from '../components/DispatchPanel.svelte';
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
     import HeterogeneousVerifyPanel from '../components/HeterogeneousVerifyPanel.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
+    import ActionMenu from '../components/ActionMenu.svelte';
     import RefreshButton from '../components/RefreshButton.svelte';
+    import SearchField from '../components/SearchField.svelte';
     import InformationEmpty from '../components/InformationEmpty.svelte';
     import { conceptIcons } from '../lib/conceptIcons';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
 
-    interface ReviewFileRow {
-        key: string;
-        path: string;
-        fileName: string;
-        dirPath: string;
-        group: GitFileGroup;
-        badge: GitBadgeInfo;
-        diff: ParsedFileDiff | null;
-        additions: number;
-        deletions: number;
-    }
-
-    let {
-        conversationId,
-        hostId,
-        onopen,
-    }: {
-        conversationId?: string;
-        hostId?: string;
-        onopen?: () => void;
-    } = $props();
-
     const location = workspacePageLocation();
     const hostedInWorkspace = Boolean(location.key);
-    const selected = $derived(conversationId ?? location.read().searchParams.get('conversation') ?? '');
-
-    const ownerKey = $derived(JSON.stringify([hostId, selected]));
+    const selected = $derived(location.read().searchParams.get('conversation') ?? '');
     let confirmation: ConfirmationHandle;
     let review = $state.raw<WorkspaceReview | null>(null);
     let loading = $state(false);
@@ -73,159 +43,90 @@
     let mounted = $state(false);
     let request: AbortController | null = null;
     let sequence = 0;
-    const editingBlocked = $derived(loading || !!failed || checkpointBusy || loadedOwner !== ownerKey
-        || !!review?.staged.failed || !!review?.unstaged.failed);
+    const editingBlocked = $derived(loading || !!failed || checkpointBusy || loadedOwner !== selected);
 
-    // Workbench UI state
     let searchQuery = $state('');
-    let selectedFileKey = $state<string | null>(null);
-    let wrapLines = $state(false);
-    let copiedDiff = $state(false);
-    let copyTimer: ReturnType<typeof setTimeout> | undefined;
-    let showCheckpoints = $state(false);
-    let showWorktrees = $state(false);
+    let selectedFile = $state('');
+    let width = $state(0);
+    const narrow = $derived(width > 0 && width <= 700);
+
+    /** One of these is open above the changes at a time, so the changes stay close. */
+    type Panel = 'checkpoints' | 'worktrees' | 'verify' | 'dispatch';
+    let choice = $state<Panel | 'none' | null>(untrack(() => location.read().searchParams.get('verify') === '1' ? 'verify' : null));
     let dispatchCount = $state(0);
     let dispatchPending = $state(false);
     // Work that runs or waits for a decision is shown until the user hides it.
-    let dispatchChoice = $state<boolean | null>(null);
-    const showDispatch = $derived(dispatchChoice ?? dispatchPending);
-    let showVerify = $state(untrack(() => location.read().searchParams.get('verify') === '1'));
+    const panel = $derived(choice ?? (dispatchPending ? 'dispatch' : 'none'));
+    const toggle = (name: Panel) => { choice = panel === name ? 'none' : name; };
+    const repository = $derived(!!review?.isGitRepository && !failed);
+    const tools = $derived<{ name: Panel; label: string; count?: number }[]>([
+        { name: 'checkpoints', label: 'chatInspector.checkpoints', count: checkpoints.length },
+        ...(repository ? [{ name: 'worktrees' as const, label: 'chatInspector.worktrees' }] : []),
+        { name: 'verify', label: 'verifyRuntime.title' },
+        ...(dispatchCount ? [{ name: 'dispatch' as const, label: 'chatInspector.orchestrationTitle', count: dispatchCount }] : []),
+    ]);
 
-    const diffMap = (text?: string | null) => new Map(parseUnifiedDiffByFile(text).map(item => [item.path, item]));
-    const stagedDiffMap = $derived(diffMap(review?.staged.text));
-    const unstagedDiffMap = $derived(diffMap(review?.unstaged.text));
-
-    const allFileRows = $derived.by<ReviewFileRow[]>(() => {
-        if (!review?.isGitRepository) return [];
-        const rows: ReviewFileRow[] = [];
-        const seenKeys = new Set<string>();
-        const pushRow = (group: GitFileGroup, path: string, badge: GitBadgeInfo, diff: ParsedFileDiff | null) => {
-            const key = `${group}:${path}`;
-            if (seenKeys.has(key)) return;
-            seenKeys.add(key);
-            const { fileName, dirPath } = splitPathForDisplay(path);
-            rows.push({
-                key, path, fileName, dirPath, group, badge, diff,
-                additions: diff?.additions ?? 0,
-                deletions: diff?.deletions ?? 0,
-            });
-        };
-
-        for (const entry of review.entries) {
-            const idx = entry.index.trim();
-            const wt = entry.worktree.trim();
-            const isUntracked = idx === '?' || wt === '?';
-            const hasStaged = !isUntracked && idx !== '' && idx !== '.';
-            const hasUnstaged = !isUntracked && wt !== '' && wt !== '.';
-            if (isUntracked) {
-                pushRow('untracked', entry.path, classifyGitEntryBadge(entry.index, entry.worktree), unstagedDiffMap.get(entry.path) ?? null);
-                continue;
-            }
-            if (hasStaged) pushRow('staged', entry.path, classifyGitEntryBadge(entry.index, ''), stagedDiffMap.get(entry.path) ?? null);
-            if (hasUnstaged || !hasStaged) {
-                pushRow('unstaged', entry.path, classifyGitEntryBadge('', entry.worktree || entry.index), unstagedDiffMap.get(entry.path) ?? null);
-            }
-        }
-        // Also include any files present only in unified diff text
-        for (const [path, diff] of stagedDiffMap) pushRow('staged', path, classifyGitEntryBadge(diff.status, ''), diff);
-        for (const [path, diff] of unstagedDiffMap) pushRow('unstaged', path, classifyGitEntryBadge('', diff.status), diff);
-        return rows;
+    const changes = $derived(review?.changes);
+    const shownGroups = $derived.by(() => {
+        const query = searchQuery.trim().toLowerCase();
+        const groups = changes?.groups ?? [];
+        return query ? groups.map(group => ({ ...group, files: group.files.filter(file => file.path.toLowerCase().includes(query)) })).filter(group => group.files.length) : groups;
     });
-
-    const filteredRows = $derived.by(() => {
-        const q = searchQuery.trim().toLowerCase();
-        return q ? allFileRows.filter(row => row.path.toLowerCase().includes(q)) : allFileRows;
-    });
-
-    const FILE_GROUPS: Array<[GitFileGroup, string]> = [
-        ['staged', 'chatInspector.reviewGroupStaged'],
-        ['unstaged', 'chatInspector.reviewGroupUnstaged'],
-        ['untracked', 'chatInspector.reviewGroupUntracked'],
-    ];
-    const groupedRows = $derived(
-        FILE_GROUPS.map(([group, labelKey]) => ({ group, labelKey, items: filteredRows.filter(r => r.group === group) }))
-            .filter(g => g.items.length > 0),
-    );
-
-    const totalStats = $derived.by(() => {
-        let additions = 0;
-        let deletions = 0;
-        const uniquePaths = new Set<string>();
-        for (const row of allFileRows) {
-            uniquePaths.add(row.path);
-            additions += row.additions;
-            deletions += row.deletions;
-        }
-        return { files: uniquePaths.size, additions, deletions };
-    });
-
-    const activeFile = $derived.by<ReviewFileRow | null>(() => {
-        if (!filteredRows.length) return null;
-        if (selectedFileKey) {
-            const found = filteredRows.find(r => r.key === selectedFileKey);
-            if (found) return found;
-        }
-        return filteredRows[0];
-    });
-
-    $effect(() => {
-        if (activeFile && activeFile.key !== selectedFileKey) {
-            selectedFileKey = activeFile.key;
-        } else if (!activeFile && selectedFileKey !== null) {
-            selectedFileKey = null;
-        }
-    });
+    const shownFiles = $derived(shownGroups.flatMap(group => group.files));
+    const activeFile = $derived(shownFiles.find(file => file.id === selectedFile) ?? shownFiles[0]);
 
     function deactivate() {
         request?.abort();
         ++sequence;
         ++ownerVersion;
         checkpointBusy = false;
-        clearTimeout(copyTimer);
-        copiedDiff = false;
     }
 
-    async function load(refreshTrees = true) {
+    /** A quiet read follows work on the host. What is on the page stays until the answer is here. */
+    async function load(refreshTrees = true, quiet = false) {
         if (!mounted || !location.active()) return;
         request?.abort();
-        const id = selected, host = hostId, owner = ownerKey;
-        if (loadedOwner !== owner) {
+        const id = selected;
+        if (loadedOwner !== id) {
             deactivate();
             review = null;
             checkpoints = [];
             searchQuery = '';
-            selectedFileKey = null;
-            showWorktrees = showCheckpoints = false;
-            dispatchChoice = null;
-            loadedOwner = owner;
+            selectedFile = '';
+            choice = choice === 'verify' ? choice : null;
+            loadedOwner = id;
         }
-        loading = checkpointsLoading = !!id;
-        failed = '';
-        checkpointsFailed = false;
-        checkpointNotice = checkpointError = '';
+        if (!quiet) {
+            loading = checkpointsLoading = !!id;
+            failed = '';
+            checkpointsFailed = false;
+            checkpointNotice = checkpointError = '';
+        }
         if (!id) return;
         const controller = request = new AbortController();
         const { signal } = controller;
         const epoch = ++sequence;
-        const current = () => mounted && location.active() && !signal.aborted && epoch === sequence && owner === ownerKey;
+        const current = () => mounted && location.active() && !signal.aborted && epoch === sequence && id === selected;
         // A slow task or history list must never hold up the file diff.
         void listV2WorkspaceCheckpoints(id, signal).then(items => {
-            if (current()) checkpoints = items;
-        }).catch(() => {
             if (!current()) return;
+            checkpoints = items;
+            checkpointsFailed = false;
+        }).catch(() => {
+            if (!current() || quiet) return;
             checkpoints = [];
             checkpointsFailed = true;
         }).finally(() => {
             if (current()) checkpointsLoading = false;
         });
         try {
-            const result = await getV2WorkspaceReview(id, signal, host);
+            const result = await getV2WorkspaceReview(id, signal);
             if (!current()) return;
             if (refreshTrees && review?.root === result.root) ++refreshToken;
             review = result;
-            if (result.failed) failed = 'chatInspector.reviewUnavailable';
+            failed = result.failed ? 'chatInspector.reviewUnavailable' : '';
         } catch (cause) {
-            if (current()) {
+            if (current() && !(quiet && review)) {
                 review = null;
                 failed = workspaceErrorKey(cause);
             }
@@ -236,8 +137,8 @@
 
     async function runCheckpointAction(action: 'undo' | 'redo') {
         if (!selected || editingBlocked || !review?.isGitRepository) return;
-        const owner = ownerKey, version = ownerVersion, root = review.root;
-        const valid = () => mounted && owner === ownerKey && ownerVersion === version && location.active();
+        const owner = selected, version = ownerVersion, root = review.root;
+        const valid = () => mounted && owner === selected && ownerVersion === version && location.active();
         const current = () => valid() && review?.root === root && !failed;
         checkpointBusy = true;
         checkpointNotice = checkpointError = '';
@@ -256,23 +157,6 @@
         }
     }
 
-    async function handleCopyActiveDiff() {
-        const raw = activeFile?.diff?.rawText;
-        if (!raw) return;
-        const version = ownerVersion;
-        const ok = await copyTextToClipboard(raw);
-        if (!mounted || version !== ownerVersion || raw !== activeFile?.diff?.rawText) return;
-        if (!ok) {
-            pushToast(t($locale, 'chatPage.copyFailed'), 'error');
-            return;
-        }
-        clearTimeout(copyTimer);
-        copiedDiff = true;
-        copyTimer = setTimeout(() => {
-            copiedDiff = false;
-        }, 1800);
-    }
-
     onMount(() => {
         mounted = true;
         return () => {
@@ -282,17 +166,15 @@
     });
 
     $effect(() => {
-        activeFile?.key;
-        copiedDiff = false;
-        clearTimeout(copyTimer);
-    });
-
-    $effect(() => {
-        ownerKey;
+        selected; $locale;
         if (!mounted) return;
         if (location.active()) untrack(() => void load());
         else untrack(deactivate);
     });
+
+    onCoreChange(['conversation_state'], () => load(true, true), () => loading || checkpointBusy);
+
+    const folderName = (root: string) => root.split(/[\\/]/).filter(Boolean).at(-1) ?? root;
 
     function formatFileSize(bytes: number): string {
         if (bytes < 1024) return `${bytes} B`;
@@ -302,515 +184,190 @@
 </script>
 
 <svelte:head>
-    {#if !onopen && location.active()}
+    {#if location.active()}
         <title>{t($locale, 'chatInspector.review')} — Nola</title>
     {/if}
 </svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 
-{#snippet reviewBody()}
-    {#if !selected}
-        {#if showVerify}
-            <section class="collapsible-drawer verify-drawer">
-                <HeterogeneousVerifyPanel />
-            </section>
-        {:else}
+{#snippet history(action: 'undo' | 'redo')}
+    <button type="button" class:quiet-tool={!narrow} onclick={() => void runCheckpointAction(action)} disabled={editingBlocked || (action === 'undo' && !changes?.count)}>
+        {t($locale, `chatInspector.${action}`)}
+    </button>
+{/snippet}
+
+<section class="workspace-review" aria-label={t($locale, 'chatInspector.review')} bind:clientWidth={width}>
+    {#if !hostedInWorkspace}
+        <header class="page-header review-page-header"><div><h1>{t($locale, 'chatInspector.review')}</h1></div></header>
+    {/if}
+    <div class="content review-page-content" class:hosted-in-workspace={hostedInWorkspace}>
+        {#if !selected}
             <InformationEmpty page icon={conceptIcons.chats} title={t($locale, 'chatPage.choose')}>
                 <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
             </InformationEmpty>
-        {/if}
-    {:else}
-        <!-- Top Summary Bar -->
-        <div class="summary-bar">
-            <div class="summary-left">
-                {#if review}
-                    <span class="workspace-path-pill" title={review.root}>
-                        <span class="workspace-kind-tag">
-                            {review.isGitRepository
-                                ? 'Git'
-                                : t($locale, review.isSessionSandbox ? 'chatInspector.temporaryWorkspace' : 'chatInspector.workspace')}
-                        </span>
-                        <code class="workspace-path-text"><bdi dir="ltr">{review.root}</bdi></code>
-                    </span>
-                {/if}
-                {#if review?.isGitRepository && !failed}
-                    <div class="summary-stats">
-                        <span class="stat-files">
-                            {t($locale, 'chatInspector.reviewChangedFilesCount', { count: totalStats.files })}
-                        </span>
-                        {#if totalStats.additions > 0 || totalStats.deletions > 0}
-                            <span class="stat-add">+{totalStats.additions}</span>
-                            <span class="stat-del">-{totalStats.deletions}</span>
-                        {/if}
+        {:else}
+            <header class="summary-bar">
+                <span class="icon-tile"><PrototypeIcon name={conceptIcons.workspace} size={17} /></span>
+                <div class="summary-facts">
+                    {#if review}
+                        <strong title={review.root}>{folderName(review.root)}<span class="workspace-kind-tag">{review.isGitRepository ? 'Git' : t($locale, review.isSessionSandbox ? 'chatInspector.temporaryWorkspace' : 'chatInspector.workspace')}</span></strong>
+                        <p>
+                            {#if repository && changes}<span class="summary-counts">{changes.summary}<span class="line-counts">{#if changes.added}<span class="added">+{changes.added}</span>{/if}{#if changes.removed}<span class="removed">−{changes.removed}</span>{/if}</span></span>{/if}
+                            {#if !narrow || !repository}<span class="summary-path"><bdi dir="ltr">{review.root}</bdi></span>{/if}
+                        </p>
+                    {/if}
+                </div>
+                {#if !narrow}
+                    <div class="summary-drawer-toggles">
+                        {#each tools as tool (tool.name)}
+                            <button type="button" class="quiet-tool" aria-expanded={panel === tool.name} onclick={() => toggle(tool.name)}>{t($locale, tool.label)}{#if tool.count}<span class="count">{tool.count}</span>{/if}</button>
+                        {/each}
                     </div>
                 {/if}
-            </div>
-
-            <div class="summary-controls">
-                <div class="summary-drawer-toggles">
-                    <button type="button" class="pill-toggle" class:active={showCheckpoints} aria-expanded={showCheckpoints} onclick={() => (showCheckpoints = !showCheckpoints)}>
-                        <span>{t($locale, 'chatInspector.checkpoints')}</span>
-                        {#if checkpoints.length}<span class="pill-count">{checkpoints.length}</span>{/if}
-                    </button>
-                    {#if review?.isGitRepository && !failed}
-                        <button type="button" class="pill-toggle" class:active={showWorktrees} aria-expanded={showWorktrees} onclick={() => (showWorktrees = !showWorktrees)}>
-                            <span>{t($locale, 'chatInspector.worktrees')}</span>
-                        </button>
-                    {/if}
-                    <button type="button" class="pill-toggle" class:active={showVerify} aria-expanded={showVerify} onclick={() => (showVerify = !showVerify)}>
-                        <span>{t($locale, 'verifyRuntime.title')}</span>
-                    </button>
-                    {#if dispatchCount}
-                        <button type="button" class="pill-toggle" class:active={showDispatch} aria-expanded={showDispatch} onclick={() => (dispatchChoice = !showDispatch)}>
-                            <span>{t($locale, 'chatInspector.orchestrationTitle')}</span>
-                            <span class="pill-count">{dispatchCount}</span>
-                        </button>
-                    {/if}
-                </div>
                 <div class="summary-actions">
-                    {#if review?.isGitRepository}
-                        {#each (['undo', 'redo'] as const) as act}
-                            <button type="button" class="compact-control" onclick={() => void runCheckpointAction(act)} disabled={editingBlocked || (act === 'undo' && !allFileRows.length)}>
-                                {t($locale, `chatInspector.${act}`)}
-                            </button>
-                        {/each}
+                    {#if review?.isGitRepository && !narrow}{@render history('undo')}{@render history('redo')}{/if}
+                    <RefreshButton {loading} disabled={checkpointBusy} refresh={() => void load()} />
+                    {#if narrow}
+                        <ActionMenu label={t($locale, 'chatInspector.moreActions')}>
+                            {#each tools as tool (tool.name)}
+                                <button type="button" aria-pressed={panel === tool.name} onclick={() => toggle(tool.name)}>
+                                    <span class="menu-name">{t($locale, tool.label)}</span>{#if panel === tool.name}<PrototypeIcon name="check" size={15} />{:else if tool.count}<span class="count">{tool.count}</span>{/if}
+                                </button>
+                            {/each}
+                            {#if review?.isGitRepository}<div class="menu-divider"></div>{@render history('undo')}{@render history('redo')}{/if}
+                        </ActionMenu>
                     {/if}
-                    <RefreshButton {loading} disabled={!selected || checkpointBusy} refresh={() => void load()} />
                 </div>
-            </div>
-        </div>
+            </header>
 
-        {#if checkpointNotice}
-            <p role="status" class="status-banner">{t($locale, checkpointNotice)}</p>
-        {/if}
-        {#if checkpointError}
-            <p role="alert" class="status-banner error">{t($locale, checkpointError)}</p>
-        {/if}
-        <!-- Collapsible Drawers (never push diff below the fold by default) -->
-        {#if showCheckpoints}
-            <section class="collapsible-drawer" aria-label={t($locale, 'chatInspector.checkpoints')}>
-                <div class="drawer-head">
+            {#if checkpointNotice}<p role="status" class="status-banner">{t($locale, checkpointNotice)}</p>{/if}
+            {#if checkpointError}<p role="alert" class="status-banner error">{t($locale, checkpointError)}</p>{/if}
+
+            {#if panel === 'checkpoints'}
+                <section class="card preferences-card" aria-label={t($locale, 'chatInspector.checkpoints')}>
                     <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
-                    {#if checkpoints.length}<span class="pill-count">{checkpoints.length}</span>{/if}
-                </div>
-                {#if checkpointsFailed}
-                    <p class="error" role="alert">{t($locale, 'chatInspector.checkpointsFailed')}</p>
-                {:else if checkpoints.length}
-                    <ul class="checkpoint-list">
-                        {#each checkpoints as cp (cp.id)}
-                            <li class="checkpoint-item">
-                                <span class="checkpoint-label">{cp.label}</span>
-                                {#if cp.summary}<code class="checkpoint-summary">{cp.summary}</code>{/if}
-                                {#if cp.createdAt}<span class="file-meta">{cp.createdAt}</span>{/if}
-                            </li>
-                        {/each}
-                    </ul>
-                {:else if checkpointsLoading}
-                    <p class="muted" role="status">{t($locale, 'chatPage.loading')}</p>
-                {:else}
-                    <p class="muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
-                {/if}
-            </section>
-        {/if}
-
-        {#if showWorktrees && selected && review?.isGitRepository && !failed && ownerKey === loadedOwner}
-            <section class="collapsible-drawer" aria-label={t($locale, 'chatInspector.worktrees')}>
-                {#key JSON.stringify([ownerKey, review.root])}
-                    <WorkspaceWorktreesPanel conversationId={selected} root={review.root} active={location.active()}
-                        {refreshToken} onchanged={() => void load(false)} />
-                {/key}
-            </section>
-        {/if}
-
-        {#if showVerify}
-            <section class="collapsible-drawer verify-drawer" aria-label={t($locale, 'verifyRuntime.title')}>
-                {#key ownerKey}
-                    <HeterogeneousVerifyPanel conversationId={selected} repoRoot={loadedOwner === ownerKey && !failed && review?.isGitRepository ? review.root : ''} />
-                {/key}
-            </section>
-        {/if}
-
-        <DispatchPanel conversationId={selected} active={mounted && location.active()} open={showDispatch}
-            bind:count={dispatchCount} bind:pending={dispatchPending} onmerged={() => void load()} />
-
-        {#if loading && !review}
-            <p class="muted review-loading" role="status">{t($locale, 'chatPage.loading')}</p>
-        {:else if failed}
-            <InformationEmpty page icon="error" title={t($locale, failed)}>
-                <button type="button" onclick={() => void load()}>{t($locale, 'shell.retry')}</button>
-            </InformationEmpty>
-        {:else if review}
-            {#if review.isGitRepository === false && !review.files.length && !review.truncated}
-                <InformationEmpty page icon={conceptIcons.workspace} title={t($locale, 'chatInspector.emptyWorkspace')} detail={review.root} />
-            {:else if review.isGitRepository === false}
-                <!-- Non-Git Workspace File List -->
-                <div class="non-git-card">
-                    {#if review.files.length}
-                        <ul class="workspace-files">
-                            {#each review.files as file (file.path)}
+                    {#if checkpointsFailed}
+                        <p class="error" role="alert">{t($locale, 'chatInspector.checkpointsFailed')}</p>
+                    {:else if checkpoints.length}
+                        <ul class="row-list">
+                            {#each checkpoints as cp (cp.id)}
                                 <li>
-                                    <span class="file-path">{file.path}</span>
-                                    <span class="file-meta">
-                                        {file.isDir ? t($locale, 'chatInspector.directory') : formatFileSize(file.size)}
-                                    </span>
+                                    <span class="checkpoint-label">{cp.label}{#if cp.summary}<small>{cp.summary}</small>{/if}</span>
+                                    {#if cp.createdAt}<span class="file-meta">{cp.createdAt}</span>{/if}
                                 </li>
                             {/each}
                         </ul>
+                    {:else}
+                        <p role={checkpointsLoading ? 'status' : undefined}>{t($locale, checkpointsLoading ? 'chatPage.loading' : 'chatInspector.noCheckpoints')}</p>
                     {/if}
-                    {#if review.truncated}
-                        <p role="status" class="muted">{t($locale, 'chatInspector.filesTruncated')}</p>
-                    {/if}
-                </div>
-            {:else if !allFileRows.length && (review.staged.failed || review.unstaged.failed || review.truncated)}
-                <InformationEmpty page icon="error" title={t($locale, review.truncated ? 'chatInspector.reviewTruncated' : 'chatInspector.diffUnavailable')} />
-            {:else if allFileRows.length === 0}
-                {#if !showVerify && !(showDispatch && dispatchCount)}
+                </section>
+            {:else if panel === 'worktrees' && review && repository && selected === loadedOwner}
+                <section class="card" aria-label={t($locale, 'chatInspector.worktrees')}>
+                    {#key JSON.stringify([selected, review.root])}
+                        <WorkspaceWorktreesPanel conversationId={selected} root={review.root} active={location.active()}
+                            {refreshToken} onchanged={() => void load(false)} />
+                    {/key}
+                </section>
+            {:else if panel === 'verify'}
+                <section class="card" aria-label={t($locale, 'verifyRuntime.title')}>
+                    {#key selected}
+                        <HeterogeneousVerifyPanel conversationId={selected} repoRoot={loadedOwner === selected && repository ? review?.root : ''} />
+                    {/key}
+                </section>
+            {/if}
+            <DispatchPanel conversationId={selected} active={mounted && location.active()} open={panel === 'dispatch'}
+                bind:count={dispatchCount} bind:pending={dispatchPending} onmerged={() => void load()} />
+
+            {#if loading && !review}
+                <p class="muted review-loading" role="status">{t($locale, 'chatPage.loading')}</p>
+            {:else if failed}
+                <InformationEmpty page icon="error" title={t($locale, failed)}>
+                    <button type="button" onclick={() => void load()}>{t($locale, 'shell.retry')}</button>
+                </InformationEmpty>
+            {:else if review && !review.isGitRepository}
+                {#if review.files.length || review.truncated}
+                    <section class="card preferences-card">
+                        <ul class="row-list">
+                            {#each review.files as file (file.path)}
+                                <li>
+                                    <span class="workspace-file"><PrototypeIcon name={file.isDir ? 'folder' : 'file'} size={16} /><span>{file.path}</span></span>
+                                    <span class="file-meta">{file.isDir ? t($locale, 'chatInspector.directory') : formatFileSize(file.size)}</span>
+                                </li>
+                            {/each}
+                        </ul>
+                        {#if review.truncated}<p role="status">{t($locale, 'chatInspector.filesTruncated')}</p>{/if}
+                    </section>
+                {:else}
+                    <InformationEmpty page icon={conceptIcons.workspace} title={t($locale, 'chatInspector.emptyWorkspace')} detail={review.root} />
+                {/if}
+            {:else if review && !changes?.count}
+                {#if review.truncated}
+                    <InformationEmpty page icon="error" title={t($locale, 'chatInspector.reviewTruncated')} />
+                {:else if panel === 'none'}
                     <InformationEmpty page icon="check" title={t($locale, 'chatInspector.noChanges')} detail={review.root} />
                 {/if}
-            {:else}
-                {#if review.truncated}
-                    <p role="status" class="status-banner">{t($locale, 'chatInspector.reviewTruncated')}</p>
-                {/if}
-                {#if review.staged.failed || review.unstaged.failed}
-                    <p role="alert" class="status-banner error">{t($locale, 'chatInspector.diffUnavailable')}</p>
-                {/if}
-
-                <!-- Master-Detail Split Workbench -->
-                <div class="review-workbench" class:stacked={!!onopen}>
-                    <!-- Left Pane: File Tree / List -->
-                    <aside class="file-list-pane" aria-label={t($locale, 'chatInspector.review')}>
-                        <div class="file-search-bar">
-                            <input
-                                type="search"
-                                class="file-search-input"
-                                placeholder={t($locale, 'chatInspector.reviewSearchFiles')}
-                                aria-label={t($locale, 'chatInspector.reviewSearchFiles')}
-                                bind:value={searchQuery}
-                            />
-                        </div>
-
-                        <div class="file-groups-scroll">
-                            {#if groupedRows.length === 0}
-                                <p class="file-list-empty">{t($locale, 'chatInspector.reviewNoMatchingFiles')}</p>
-                            {:else}
-                                {#each groupedRows as section (section.group)}
-                                    <div class="file-group">
-                                        <div class="file-group-head">
-                                            <span>{t($locale, section.labelKey)}</span>
-                                            <span class="file-group-count">{section.items.length}</span>
-                                        </div>
-                                        <ul class="file-group-list">
-                                            {#each section.items as row (row.key)}
-                                                {@const isSelected = activeFile?.key === row.key}
-                                                <li>
-                                                    <button
-                                                        type="button"
-                                                        class="file-row-btn"
-                                                        class:selected={isSelected}
-                                                        aria-current={isSelected ? 'true' : undefined}
-                                                        onclick={() => (selectedFileKey = row.key)}
-                                                    >
-                                                        <span
-                                                            class="git-status-badge"
-                                                            data-tone={row.badge.tone}
-                                                            title={t($locale, row.badge.statusKey)}
-                                                        >
-                                                            {row.badge.letter}
-                                                        </span>
-                                                        <span class="file-row-names">
-                                                            <span class="file-row-name" title={row.path}>{row.fileName}</span>
-                                                            {#if row.dirPath}
-                                                                <span class="file-row-dir" title={row.dirPath}>{row.dirPath}</span>
-                                                            {/if}
-                                                        </span>
-                                                        {#if row.additions > 0 || row.deletions > 0}
-                                                            <span class="file-row-stats">
-                                                                {#if row.additions > 0}<span class="stat-add">+{row.additions}</span>{/if}
-                                                                {#if row.deletions > 0}<span class="stat-del">-{row.deletions}</span>{/if}
-                                                            </span>
-                                                        {/if}
-                                                    </button>
-                                                </li>
-                                            {/each}
-                                        </ul>
-                                    </div>
-                                {/each}
-                            {/if}
-                        </div>
-                    </aside>
-
-                    <!-- Right Pane: Structured Colored Diff Viewer -->
-                    <div class="diff-viewer-pane">
-                        {#if !activeFile}
-                            <div class="diff-empty-state">
-                                <p class="muted">{t($locale, 'chatInspector.reviewSelectFile')}</p>
-                            </div>
-                        {:else}
-                            <div class="diff-sticky-header">
-                                <div class="diff-header-identity">
-                                    <span
-                                        class="git-status-badge"
-                                        data-tone={activeFile.badge.tone}
-                                        title={t($locale, activeFile.badge.statusKey)}
-                                    >
-                                        {activeFile.badge.letter}
-                                    </span>
-                                    <code class="diff-header-path" title={activeFile.path}>
-                                        {#if activeFile.diff?.oldPath && activeFile.diff.oldPath !== activeFile.path}
-                                            {activeFile.diff.oldPath} → {activeFile.path}
-                                        {:else}
-                                            {activeFile.path}
-                                        {/if}
-                                    </code>
-                                    {#if activeFile.additions > 0 || activeFile.deletions > 0}
-                                        <span class="diff-header-stats">
-                                            <span class="stat-add">+{activeFile.additions}</span>
-                                            <span class="stat-del">-{activeFile.deletions}</span>
-                                        </span>
-                                    {/if}
-                                </div>
-                                <div class="diff-header-actions">
-                                    <button type="button" class="diff-tool-btn" class:active={wrapLines} aria-pressed={wrapLines} aria-label={t($locale, 'chatInspector.reviewWrapLines')} title={t($locale, 'chatInspector.reviewWrapLines')} onclick={() => (wrapLines = !wrapLines)}>
-                                        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M3 18h4" /></svg>
-                                    </button>
-                                    {#if activeFile.diff?.rawText}
-                                        <button type="button" class="diff-tool-btn" class:copied={copiedDiff} aria-label={t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')} title={t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')} onclick={() => void handleCopyActiveDiff()}>
-                                            <PrototypeIcon name={copiedDiff ? 'check' : 'copy'} size={15} />
-                                        </button>
-                                    {/if}
-                                </div>
-                            </div>
-                            {#key activeFile.key}
-                            <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
-                            <div class="diff-scroll-body" tabindex="0" role="region" aria-label={activeFile.path}>
-                                {#if activeFile.group === 'untracked' && !activeFile.diff}
-                                    <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewUntrackedPreview')}</p></div>
-                                {:else if activeFile.diff?.isBinary}
-                                    <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewBinaryFile')}</p></div>
-                                {:else if !activeFile.diff || activeFile.diff.hunks.length === 0}
-                                    <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewNoDiffContent')}</p></div>
-                                {:else}
-                                    <WorkspaceDiffTable hunks={activeFile.diff.hunks} wrap={wrapLines} />
-                                {/if}
-                            </div>
-                            {/key}
-                        {/if}
+            {:else if review}
+                {#if review.truncated}<p role="status" class="status-banner">{t($locale, 'chatInspector.reviewTruncated')}</p>{/if}
+                {#snippet search()}<SearchField bind:value={searchQuery} label={t($locale, 'chatInspector.reviewSearchFiles')} />{/snippet}
+                {#snippet noMatch()}{#if !shownFiles.length}<p class="no-match">{t($locale, 'chatInspector.reviewNoMatchingFiles')}</p>{/if}{/snippet}
+                {#if narrow}
+                    {#if (changes?.count ?? 0) > 6}{@render search()}{/if}
+                    <div class="card review-files"><ChangedFiles groups={shownGroups} />{@render noMatch()}</div>
+                {:else}
+                    <div class="card review-workbench">
+                        <aside aria-label={t($locale, 'chatInspector.review')}>
+                            {@render search()}
+                            <div class="file-scroll"><ChangedFiles groups={shownGroups} selected={activeFile?.id} onselect={id => (selectedFile = id)} />{@render noMatch()}</div>
+                        </aside>
+                        <div class="diff-pane">{#if activeFile}<FileChanges file={activeFile} counts />{/if}</div>
                     </div>
-                </div>
+                {/if}
             {/if}
         {/if}
-    {/if}
-{/snippet}
-
-<section
-    class="workspace-review"
-    class:embedded-review={!!onopen}
-    aria-label={t($locale, 'chatInspector.review')}
->
-    {#if onopen}
-        <header class="review-header">
-            <h2>{t($locale, 'chatInspector.review')}</h2>
-            <button type="button" class="compact-control" onclick={onopen}>
-                {t($locale, 'chatResource.openTab')}
-            </button>
-        </header>
-        {@render reviewBody()}
-    {:else}
-        {#if !hostedInWorkspace}
-            <header class="page-header review-page-header">
-                <div>
-                    <h1>{t($locale, 'chatInspector.review')}</h1>
-                </div>
-            </header>
-        {/if}
-        <div class="content review-page-content" class:hosted-in-workspace={hostedInWorkspace}>{@render reviewBody()}</div>
-    {/if}
+    </div>
 </section>
 
 <style>
-    .workspace-review { min-width: 0; max-width: 100%; overflow-x: clip; container-type: inline-size; }
+    .workspace-review { min-width: 0; max-width: 100%; overflow-x: clip; }
     .review-page-header { padding-bottom: 12px; }
-    .review-page-content { padding-top: 8px; gap: 14px; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; }
+    .review-page-content { grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; max-width: 100%; padding-top: 8px; }
     .review-page-content.hosted-in-workspace { padding-top: 16px; }
-    .embedded-review { display: grid; gap: 12px; }
-    .review-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-    .review-header h2 { margin: 0; font-size: 1rem; }
+    /* The end of a path names the project, so the start is cut. */
+    .summary-path { min-width: 0; overflow: hidden; direction: rtl; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 
-    /* Shared truncation, surfaces & flex rows */
-    .workspace-path-text,
-    .file-row-name,
-    .file-row-dir,
-    .diff-header-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .summary-bar,
-    .collapsible-drawer,
-    .review-workbench {
-        border: 1px solid var(--glass-rim);
-        border-radius: var(--radius-panel);
-        background: color-mix(in srgb, var(--glass-bg) 86%, transparent);
-        backdrop-filter: blur(20px) saturate(170%);
-        -webkit-backdrop-filter: blur(20px) saturate(170%);
-        box-shadow: var(--glass-inset-highlight), var(--surface-shadow);
-        min-width: 0;
-        max-width: 100%;
-        box-sizing: border-box;
+    .summary-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; min-height: 44px; }
+    .summary-facts { display: grid; gap: 1px; flex: 1 1 140px; min-width: 0; }
+    .summary-facts strong { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-section); font-weight: 600; overflow-wrap: anywhere; }
+    .workspace-kind-tag { flex: none; color: var(--muted); font-size: var(--text-caption); font-weight: 500; }
+    .summary-facts p { display: flex; gap: 12px; min-width: 0; margin: 0; color: var(--muted); font-size: var(--text-caption); line-height: 1.5; }
+    .summary-counts { display: inline-flex; flex: none; gap: 7px; font-variant-numeric: tabular-nums; }
+    .summary-drawer-toggles, .summary-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+    .summary-actions { margin-inline-end: -8px; }
+    .summary-drawer-toggles + .summary-actions { padding-inline-start: 10px; border-inline-start: 1px solid var(--hairline); }
+    .quiet-tool {
+        display: inline-flex; align-items: center; gap: 6px; min-height: max(30px, var(--control-hit-size)); padding: 0 11px;
+        border-color: transparent; border-radius: 999px; background: transparent; box-shadow: none; color: var(--muted); font-size: var(--text-detail); font-weight: 500;
     }
-    .summary-controls,
-    .summary-drawer-toggles,
-    .summary-actions { display: flex; flex-wrap: wrap; align-items: center; }
+    .quiet-tool[aria-expanded='true'] { background: var(--row-selected); color: var(--content); }
+    .count { color: var(--muted); font-size: var(--text-caption); font-weight: 500; font-variant-numeric: tabular-nums; }
+    .menu-name { flex: 1; }
 
-    /* Top Summary Bar */
-    .summary-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 16px; overflow: hidden; }
-    .summary-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; max-width: 100%; flex: 1 1 220px; }
-    .workspace-path-pill {
-        display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
-        padding: 4px 10px 4px 6px; border-radius: 999px; border: 1px solid var(--hairline);
-        background: var(--surface-subtle); font-size: var(--text-caption);
-    }
-    .workspace-kind-tag {
-        padding: 1px 7px; border-radius: 999px; background: var(--surface); border: 1px solid var(--hairline);
-        font-size: var(--text-micro); font-weight: 600; color: var(--content); flex: none;
-    }
-    /* Keep the project name visible when its parent path is long. */
-    .workspace-path-text { min-width: 0; font-size: var(--text-caption); color: var(--muted); direction: rtl; text-align: end; }
-    .summary-stats { display: inline-flex; align-items: center; gap: 8px; font-size: var(--text-detail); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .stat-files { font-weight: 600; color: var(--content); }
-    .stat-add,
-    .stat-del { font-weight: 600; font-family: var(--font-code, monospace); font-size: var(--text-caption); }
-    .stat-add { color: var(--success); }
-    .stat-del { color: var(--danger); }
-    .summary-controls { gap: 8px; }
-    .summary-drawer-toggles,
-    .summary-actions { gap: 6px; }
-    .pill-toggle,
-    .compact-control {
-        min-height: 32px; min-width: 0; padding: 4px 11px; border-radius: 999px;
-        font-size: var(--text-caption); font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
-    }
-    .pill-toggle.active,
-    .diff-tool-btn.active { background: var(--row-selected); border-color: var(--outline); color: var(--content); font-weight: 600; }
-    .pill-count {
-        display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
-        padding: 0 5px; border-radius: 999px; background: var(--surface-subtle); border: 1px solid var(--hairline);
-        font-size: var(--text-micro); font-variant-numeric: tabular-nums; color: var(--muted);
-    }
-    .status-banner {
-        margin: 0; padding: 8px 12px; border-radius: var(--radius-control);
-        border: 1px solid var(--hairline); background: var(--surface); font-size: var(--text-detail); color: var(--muted);
-    }
-    .status-banner.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
-
-    /* Collapsible Drawers */
-    .collapsible-drawer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 14px 16px; overflow: hidden; }
-    .drawer-head { display: flex; align-items: center; gap: 8px; }
-    .drawer-head h3 { margin: 0; font-size: 0.875rem; font-weight: 600; }
-    .checkpoint-list,
-    .workspace-files,
-    .file-group-list { list-style: none; margin: 0; padding: 0; }
-    .checkpoint-item,
-    .workspace-files li {
-        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-        gap: 8px; padding-block: 8px; border-bottom: 1px solid var(--hairline); font-size: var(--text-detail);
-    }
-    .checkpoint-item:last-child,
-    .workspace-files li:last-child { border-bottom: none; }
-    .checkpoint-summary { font-size: var(--text-caption); color: var(--muted); }
-    .file-meta { color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
-
-    /* Empty & Non-Git Cards */
+    .status-banner { margin: 0; padding: 9px 14px; border-radius: var(--radius-control); background: var(--surface); color: var(--muted); font-size: var(--text-detail); }
+    .status-banner.error { background: var(--danger-bg); color: var(--danger); }
     .review-loading { margin: 0; padding: 28px 20px; text-align: center; }
-    .non-git-card {
-        min-width: 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere;
-        display: grid; gap: 8px; padding: 14px 18px; border: 1px solid var(--glass-rim);
-        border-radius: var(--radius-panel); background: var(--surface);
-    }
+    .checkpoint-label { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .checkpoint-label small { color: var(--muted); font-size: var(--text-caption); }
+    .file-meta { flex: none; color: var(--muted); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+    .workspace-file { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .workspace-file :global(.prototype-icon) { color: var(--muted); }
 
-    /* Master-Detail Split Workbench */
-    .review-workbench { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); overflow: hidden; min-height: 460px; max-height: calc(100dvh - 210px); }
-
-    /* Left Pane */
-    .file-list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--hairline); background: var(--surface-subtle); }
-    .file-search-bar { padding: 10px; border-bottom: 1px solid var(--hairline); flex: none; }
-    .file-search-input { min-height: 32px; padding: 5px 10px; font-size: var(--text-detail); border-radius: 10px; background: var(--surface-elevated); }
-    .file-groups-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 6px 12px; display: flex; flex-direction: column; gap: 10px; }
-    .file-list-empty { margin: 16px 10px; font-size: var(--text-detail); color: var(--muted); text-align: center; }
-    .file-group,
-    .file-group-list { display: flex; flex-direction: column; gap: 2px; }
-    .file-group-head {
-        display: flex; align-items: center; justify-content: space-between; padding: 4px 10px;
-        font-size: var(--text-micro); font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted);
-    }
-    .file-group-count { font-variant-numeric: tabular-nums; opacity: 0.8; }
-    .file-row-btn {
-        width: 100%; min-height: 36px; min-width: 0; padding: 6px 9px; border: 1px solid transparent;
-        border-radius: 10px; background: transparent; display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer;
-    }
-    .file-row-btn:hover { background: var(--composer-pill-hover-bg); border-color: transparent; }
-    .file-row-btn.selected { background: var(--surface-elevated); border-color: var(--hairline); box-shadow: var(--surface-shadow); }
-    .file-row-names { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-    .file-row-name { font-size: var(--text-detail); font-weight: 550; color: var(--content); }
-    .file-row-dir { font-size: var(--text-micro); color: var(--muted); }
-    .file-row-stats { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); }
-
-    /* Semantic Git Status Badges */
-    .git-status-badge {
-        --badge-tone: var(--muted);
-        flex: none; display: inline-flex; align-items: center; justify-content: center;
-        width: 20px; height: 20px; border-radius: 6px; font-family: var(--font-code, monospace);
-        font-size: var(--text-micro); font-weight: 700; line-height: 1;
-        color: var(--badge-tone);
-        background: color-mix(in srgb, var(--badge-tone) 14%, transparent);
-        border: 1px solid color-mix(in srgb, var(--badge-tone) 34%, transparent);
-    }
-    .git-status-badge[data-tone='modified'] { --badge-tone: var(--warning); }
-    .git-status-badge[data-tone='added'],
-    .git-status-badge[data-tone='untracked'] { --badge-tone: var(--success); }
-    .git-status-badge[data-tone='deleted'],
-    .git-status-badge[data-tone='conflicted'] { --badge-tone: var(--danger); }
-    .git-status-badge[data-tone='renamed'] { --badge-tone: var(--info); }
-
-    /* Right Pane: Diff Viewer */
-    .diff-viewer-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); }
-    .diff-sticky-header {
-        position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center;
-        justify-content: space-between; gap: 8px 12px; padding: 10px 14px;
-        border-bottom: 1px solid var(--hairline); background: var(--panel); flex: none;
-    }
-    .diff-header-identity { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 200px; }
-    .diff-header-path { font-size: var(--text-detail); font-weight: 550; color: var(--content); min-width: 0; }
-    .diff-header-stats { display: inline-flex; align-items: center; gap: 5px; flex: none; }
-    .diff-header-actions { display: flex; align-items: center; gap: 4px; flex: none; }
-    .diff-tool-btn { display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: max(30px, var(--control-hit-size, 30px)); padding: 0; border-radius: 7px; border: 1px solid transparent; background: transparent; box-shadow: none; color: var(--muted); cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-    .diff-tool-btn:hover, .diff-tool-btn:focus-visible, .diff-tool-btn[aria-pressed='true'] { color: var(--content); background: var(--composer-pill-hover-bg); }
-    .diff-tool-btn.copied { color: var(--success); }
-    @media (pointer: coarse) { .diff-tool-btn { width: 44px; min-width: 44px; min-height: 44px; } }
-    .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas); }
-    .diff-empty-state { padding: 40px 20px; text-align: center; font-size: var(--text-detail); }
-    .review-workbench.stacked { grid-template-columns: minmax(0, 1fr); max-height: none; }
-    .review-workbench.stacked .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
-    .review-workbench.stacked .diff-scroll-body { max-height: 60dvh; }
-    @container (max-width: 760px) {
-        .review-workbench { grid-template-columns: minmax(0, 1fr); max-height: none; }
-        .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
-        .diff-scroll-body { max-height: 60dvh; }
-    }
-    @container (max-width: 550px) {
-        .summary-bar { padding: 10px 12px; }
-        .summary-left, .summary-controls { gap: 6px; flex-basis: 100%; }
-        .summary-actions, .summary-drawer-toggles { width: 100%; gap: 4px; }
-        .summary-actions .compact-control, .pill-toggle {
-            flex: 1 1 auto; padding-inline: 8px; justify-content: center; line-height: 1.25; white-space: nowrap;
-        }
-        .file-row-dir { direction: rtl; text-align: end; unicode-bidi: plaintext; }
-        .collapsible-drawer { padding: 10px 12px; }
-        .review-workbench { min-height: 0; }
-        .file-list-pane { max-height: clamp(172px, 31dvh, 260px); }
-        .diff-header-actions { flex-wrap: wrap; }
-        .diff-sticky-header { padding: 8px 10px; }
-    }
-    @media (pointer: coarse), (max-width: 760px) {
-        .pill-toggle,
-        .compact-control,
-        .diff-tool-btn,
-        .file-row-btn { min-height: 44px; }
-    }
+    /* The files at the start, and the changes of the chosen one beside them. */
+    .review-workbench { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); gap: 0; height: max(420px, calc(100dvh - 158px)); padding: 0; overflow: hidden; }
+    aside { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; padding: 10px 0 0; border-inline-end: 1px solid var(--row-divider); }
+    aside > :global(.search-field) { flex: none; width: auto; min-height: 32px; margin-inline: 10px; }
+    .file-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 10px; }
+    .diff-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .no-match { margin: 0; padding: 28px 16px; color: var(--muted); font-size: var(--text-detail); text-align: center; }
+    @media (hover: hover) { .quiet-tool:not(:disabled, [aria-expanded='true']):hover { background: var(--row-hover); border-color: transparent; } }
+    .review-files { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0; overflow: hidden; }
 </style>

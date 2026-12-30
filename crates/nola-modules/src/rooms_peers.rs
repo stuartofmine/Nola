@@ -720,7 +720,7 @@ fn execute_single_expert_turn(
         stream: false,
         json_schema: None,
         cancel: Arc::clone(turn_ctx.cancel),
-        auto_recall_memory: true,
+        auto_recall_memory: crate::memory::brings_memories(&turn_ctx.suite.store, Some(&turn_ctx.room.session_id)),
         inbox: None,
     };
     let backend_str = if nola_types::is_supported_external_agent(Some(&cfg.route.connection_id)) {

@@ -81,7 +81,7 @@ python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype
 - [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：对话身份、参与者、配置快照及逐目标执行的架构/行为契约；原型所示导航是演示，不能证明领域实现已完成。
 - [会话右侧检查面板](shared/CONVERSATION_INSPECTOR.md)：检查器数据所有权和状态语义；桌面入口和展示分区以当前原型交互规范为准。
 
-- [权限与数据访问控制中心设计](shared/PERMISSIONS_AND_DATA_ACCESS_CONTROL.md)：统一模型数据边界（3 档信任级别 + PII 脱敏 + 数据源云端放行）、6 大工具能力域权限矩阵、已授权规则审计撤销与会话级临时覆盖。
+- [权限与数据访问控制中心设计](shared/PERMISSIONS_AND_DATA_ACCESS_CONTROL.md)：统一模型数据边界（3 档信任级别 + PII 脱敏 + 数据源云端放行）、默认权限模式、六类工具的单独限制、已保存授权的撤销与会话级临时覆盖。
 - [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md)：7 大数据源连接器、Vault 凭证隔离、Muse 风格邮件安全过滤、10 种自动化频率与入站 Webhook 触发。
 - [权限配置与恢复交互](shared/权限配置与恢复交互_20261016.md)：仅谨慎/全部允许，配置提交和当前生效分开，恢复入口按真实确定性显示。
 

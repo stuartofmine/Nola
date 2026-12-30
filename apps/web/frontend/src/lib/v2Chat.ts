@@ -93,7 +93,7 @@ function parsePermissionPrompt(o: Obj): V2PermissionPrompt | null {
     if (!requestId) return null;
     return {
         requestId, tool: String(o.tool ?? o.tool_name ?? o.name ?? 'tool'),
-        reason: pickStr(o, 'reason', 'message') ?? '', arguments: o.arguments ?? o.args,
+        title: pickNonBlank(o, 'title') ?? '', explanation: pickNonBlank(o, 'explanation'), arguments: o.arguments ?? o.args,
         riskLevel: parseRiskLevel(o.risk_level), allowSessionGrant: pickBool(o, 'allow_session_grant', 'allowSessionGrant'),
         targetPreview: pickNonBlank(o, 'target_preview'), suggestedPrefix: parseSuggestedPrefix(o.suggested_prefix ?? o.suggestedPrefix),
     };
@@ -238,7 +238,8 @@ export function parseV2Attachments(raw: unknown): V2Attachment[] {
     });
 }
 
-export interface V2PermissionPrompt { requestId: string; tool: string; reason?: string; arguments: unknown; riskLevel?: 'normal' | 'high'; allowSessionGrant?: boolean; targetPreview?: string; suggestedPrefix?: string | null; }
+/** Core writes `title` and `explanation` for the person who decides. */
+export interface V2PermissionPrompt { requestId: string; tool: string; title: string; explanation?: string; arguments: unknown; riskLevel?: 'normal' | 'high'; allowSessionGrant?: boolean; targetPreview?: string; suggestedPrefix?: string | null; }
 const parseSuggestedPrefix = (raw: unknown): string | null | undefined => typeof raw === 'string' ? (raw.trim() || null) : raw === null ? null : undefined;
 export interface V2UserQuestion { requestId: string; question: string; options: string[]; }
 export interface V2TokenUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cache_hit_rate: number; usage_reported?: boolean; }
@@ -394,7 +395,7 @@ export interface V2WorkspaceCheckpoint { id: string; label: string; summary?: st
 export interface V2DataSourceItem { id: string; name: string; kind: string; location: string; enabled: boolean; blocked: boolean; }
 export interface V2ConversationConfiguration {
     permissionProfile: V2PermissionProfile; reasoningEffort: V2ReasoningEffort; knowledge: string; keyPointsMarkdown: string;
-    wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null; useRetrieval?: boolean;
+    wikiMarkdown: string; executionBackend?: string; selectedModelId?: string; configurationRevision?: number; memoryEnabledOverride?: boolean | null;
 }
 interface V2TurnOutcome { status: 'failed' | 'cancelled' | 'incomplete'; stopReason?: string; error?: string; }
 
@@ -572,17 +573,10 @@ export interface V2StreamCallbacks {
     onError?: (message: string, canonical?: CanonicalError) => void;
 }
 
-export function formatPermissionSummary(prompt: V2PermissionPrompt): {
-    headline: string;
-    target?: string;
-} {
+/** What the tool works on, for a request that names no target of its own. */
+export function permissionTarget(prompt: V2PermissionPrompt): string | undefined {
     const args = asObj(prompt.arguments);
-    if (!args) {
-        return {
-            headline: prompt.tool,
-            target: typeof prompt.arguments === 'string' && prompt.arguments.trim() ? prompt.arguments.trim() : undefined,
-        };
-    }
+    if (!args) return typeof prompt.arguments === 'string' ? prompt.arguments.trim() || undefined : undefined;
     const target = pickTrim(
         args,
         'command', 'cmd', 'script',
@@ -590,14 +584,14 @@ export function formatPermissionSummary(prompt: V2PermissionPrompt): {
         'url', 'uri', 'endpoint', 'href',
         'query', 'pattern', 'search', 'prompt',
     );
-    if (target) return { headline: prompt.tool, target };
-    const previewPairs = Object.entries(args)
+    if (target) return target;
+    const pairs = Object.entries(args)
         .slice(0, 3)
         .map(([k, v]) => {
             const rendered = typeof v === 'string' ? v : (JSON.stringify(v) ?? 'undefined');
             return `${k}: ${rendered.length > 80 ? `${rendered.slice(0, 77)}…` : rendered}`;
         });
-    return { headline: prompt.tool, target: previewPairs.length ? previewPairs.join(' · ') : undefined };
+    return pairs.length ? pairs.join(' · ') : undefined;
 }
 
 function conversationHeaders(signal?: AbortSignal) {
@@ -770,7 +764,6 @@ export async function getV2ConversationConfiguration(
         selectedModelId: rawModelId || undefined,
         configurationRevision: pickNum(res, 'configurationRevision'),
         memoryEnabledOverride: pickBool(res, 'memoryEnabledOverride', 'memory_enabled_override') ?? null,
-        useRetrieval: pickBool(res, 'useRetrieval', 'use_retrieval') ?? true,
     };
 }
 
@@ -784,7 +777,6 @@ export async function patchV2ConversationConfiguration(
         selectedModelId?: string;
         selectedModelSource?: string;
         memoryEnabledOverride?: boolean | null;
-        useRetrieval?: boolean;
     },
     signal?: AbortSignal,
 ): Promise<{ status: string; snapshot?: Obj }> {
@@ -1702,7 +1694,7 @@ export type V2ConversationControlPatch = Partial<Omit<V2ConversationControlState
 export interface V2RuntimePendingInteraction {
     kind: 'approval' | 'user_question' | 'device_tool'; request_id: string; conversation_id: string;
     run_id?: string | null; target_key?: string | null; capability?: string | null; client_id?: string | null;
-    tool_name?: string; reason?: string; risk_level?: 'normal' | 'high'; allow_session_grant?: boolean;
+    tool_name?: string; title?: string; explanation?: string; risk_level?: 'normal' | 'high'; allow_session_grant?: boolean;
     target_preview?: string; suggested_prefix?: string | null; arguments?: unknown; question?: string; options?: string[];
     created_at_ms?: number; expires_at_ms?: number;
 }
@@ -1803,7 +1795,7 @@ function parseRuntimeInteractions(raw: Obj, fallbackConversationId: string): V2R
             kind: o.kind, request_id, conversation_id: String(o.conversation_id ?? fallbackConversationId),
             run_id: pickStr(o, 'run_id') ?? null, target_key: pickStr(o, 'target_key') ?? null,
             capability: pickStr(o, 'capability') ?? null, client_id: pickStr(o, 'client_id') ?? null,
-            tool_name: pickStr(o, 'tool_name'), reason: pickStr(o, 'reason'), risk_level: parseRiskLevel(o.risk_level),
+            tool_name: pickStr(o, 'tool_name'), title: pickStr(o, 'title'), explanation: pickStr(o, 'explanation'), risk_level: parseRiskLevel(o.risk_level),
             allow_session_grant: pickBool(o, 'allow_session_grant'), target_preview: pickNonBlank(o, 'target_preview'),
             suggested_prefix: parseSuggestedPrefix(o.suggested_prefix ?? o.suggestedPrefix), arguments: o.arguments,
             question: pickStr(o, 'question'), options: Array.isArray(o.options) ? o.options.map(String) : undefined,

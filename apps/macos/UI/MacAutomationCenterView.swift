@@ -316,7 +316,6 @@ struct MacAutomationCenterView: View {
 
     @ViewBuilder
     private func metadataItems(_ automation: MacAutomation) -> some View {
-        if automation.oneShot == true { metadataLabel(MacAutomation.localizedOneTimeLabel, symbol: "1.circle") }
         if let format = automation.format, format != .agent { metadataLabel(format.title, symbol: format.symbol) }
         if let skillID = automation.skillID { metadataLabel(skillID.localizedTitle, symbol: "sparkles") }
         if let dependencies = automation.dataDependencyDescription { metadataLabel(dependencies, symbol: "square.stack.3d.up") }

@@ -39,7 +39,6 @@ const ORDERED_LOCALE_FILES = [
     'chatOverview.ts',
     'chatTextAttachments.ts',
     'chatActivity.ts',
-    'chatPermissionMode.ts',
     'chatDataSources.ts',
     'chatBrowser.ts',
     'modelTest.ts',
@@ -68,6 +67,7 @@ const relayCatalogPath = resolve(dirname(toolNamesPath), 'relay-pairing.json');
 const sharedCatalogPaths = [
     resolve(dirname(toolNamesPath), 'bot-editor.json'),
     resolve(dirname(toolNamesPath), 'worker-pairing.json'),
+    resolve(dirname(toolNamesPath), 'permissions.json'),
     relayCatalogPath,
 ];
 

@@ -78,6 +78,8 @@ fn host_route(store: &Store, job: &VerifyJobRecord) -> Result<ModelRouteConfig, 
         }
     }
     let mut route = route(&cfg)?;
+    // The job holds files of the repository.
+    if route.receives_only_chat_text() { return Err(nola_types::data_tier::CHAT_TEXT_ONLY.into()); }
     apply_effort(&mut route, job);
     Ok(route)
 }

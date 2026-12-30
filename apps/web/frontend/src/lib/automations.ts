@@ -52,6 +52,8 @@ export function automationFormatKnown(format: string): boolean {
 export interface Automation {
     executionSpec?: unknown;
     id: string; name: string; url: string; format: string; userPrompt: string; revision?: number;
+    /** When it runs, written by Core. */
+    scheduleText: string;
     frequency: string; weekday: number | null; time: string; timezone: string;
     cron?: string; notifyChannelId?: string;
     runAtMs?: number | null;
@@ -100,7 +102,7 @@ export function parseAutomations(value: unknown): Automation[] {
     if (!Array.isArray(items)) throw new Error('automation.invalidResponse');
     const ids = new Set<string>();
     return items.map(item => {
-        if (!item || ['id', 'name', 'url', 'format', 'userPrompt', 'frequency', 'time', 'timezone', 'updatedAt'].some(key => typeof item[key] !== 'string') || !item.id || typeof item.enabled !== 'boolean' || ids.has(item.id)) throw new Error('automation.invalidResponse');
+        if (!item || ['id', 'name', 'url', 'format', 'userPrompt', 'frequency', 'time', 'timezone', 'updatedAt', 'scheduleText'].some(key => typeof item[key] !== 'string') || !item.id || typeof item.enabled !== 'boolean' || ids.has(item.id)) throw new Error('automation.invalidResponse');
         ids.add(item.id);
         const approvedCapabilities = normalizeApprovedCapabilities(item.approvedCapabilities);
         const authorizationApproved = item.authorizationApproved === true;

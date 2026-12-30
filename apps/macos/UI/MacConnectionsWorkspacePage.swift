@@ -705,7 +705,7 @@ struct MacConnectionsWorkspacePage: View {
     @Environment(\.webAuthenticationSession) private var accountSession
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(MacManagedNolaServer.enabledKey) private var managedServerEnabled = false
-    @AppStorage(MacManagedNolaServer.permissionProfileKey) private var managedServerPermissionProfile = MacPermissionMode.workspaceAuto.permissionProfile
+    @AppStorage(MacManagedNolaServer.permissionProfileKey) private var managedServerPermissionProfile = ApplePermissionMode.workspaceAuto.rawValue
     @AppStorage(MacManagedNolaServer.tailcatEnabledKey) private var managedServerTailcatEnabled = MacManagedTailcatConfiguration.defaultEnabled()
 
     @State private var activeSection: MacConnectionsSection = .sharing
@@ -1147,8 +1147,8 @@ struct MacConnectionsWorkspacePage: View {
                             .font(labelFont)
                         Spacer()
                         Picker(String(localized: "mac.settings.server.permission_mode", table: "ServerCenter"), selection: $managedServerPermissionProfile) {
-                            ForEach(MacPermissionMode.allCases) { mode in
-                                Text(mode.title).tag(mode.permissionProfile)
+                            ForEach(ApplePermissionMode.allCases) { mode in
+                                Text(mode.title).tag(mode.rawValue)
                             }
                         }
                         .labelsHidden()
