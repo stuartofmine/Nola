@@ -434,7 +434,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
     }
     .page-header:not(.mobile-root-heading):has(> .page-actions) > div:first-child { display: contents; }
     .page-header:not(.mobile-root-heading) > .page-actions { grid-area: 1 / 2; margin-block: -5px; }
-    .page-header:not(.mobile-root-heading):has(> .page-actions) p { grid-column: 1 / -1; }
+    .page-header:not(.mobile-root-heading):has(> .page-actions) p { grid-column: 1 / -1; margin-top: 8px; }
 }
 /* Goes back to the parent page on a phone. */
 .mobile-back { padding: calc(4px + env(safe-area-inset-top, 0px)) var(--mobile-gutter, 16px) 0; }

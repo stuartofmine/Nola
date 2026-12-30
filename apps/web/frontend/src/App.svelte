@@ -567,8 +567,10 @@
                 <a href="/chat">{t($locale, 'chatInspector.list.conversations')}</a>
             {/if}
             {#if $unreadNotificationCount > 0}
-                <a href="/activity" class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
-                    {$unreadNotificationCount}
+                <a href="/activity" class="notif-unread" data-testid="notification-unread-badge"
+                    aria-label={`${t($locale, 'settings.notifications.inboxTitle')} · ${t($locale, 'settings.notifications.filterUnread')} ${$unreadNotificationCount}`}>
+                    <PrototypeIcon name={conceptIcons.notifications} size={19} />
+                    <span>{$unreadNotificationCount > 99 ? '99+' : $unreadNotificationCount}</span>
                 </a>
             {/if}
             <VerifyNodesStatusIndicator />
@@ -705,21 +707,10 @@
     .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
     .workspace-content.chat-route > .page-transition-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .workspace-content.chat-route :global(.chat-shell) { flex: 1; height: auto; min-height: 0; }
-    .notif-unread-badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 20px;
-        height: 20px;
-        min-height: 20px !important;
-        padding: 0 6px;
-        border-radius: 999px;
-        background: var(--accent);
-        color: var(--on-accent) !important;
-        font-size: var(--text-caption) !important;
-        font-weight: 700;
-        line-height: 1;
-        text-decoration: none;
+    .management-navigation .notif-unread { position: relative; justify-content: center; min-width: 40px; color: var(--content); }
+    .notif-unread span {
+        position: absolute; inset: 5px auto auto 52%; display: grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
+        background: var(--accent); color: var(--on-accent); font-size: var(--text-micro); font-weight: 700; line-height: 1;
     }
     .management-shell { display: flex; flex-direction: column; min-height: 100dvh; }
     .management-shell > main { flex: 1; display: flex; flex-direction: column; min-height: 0; }
