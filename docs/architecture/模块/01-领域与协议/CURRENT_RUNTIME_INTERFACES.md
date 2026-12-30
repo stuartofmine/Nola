@@ -69,11 +69,6 @@ Apple 复用 Shared 协议与 SwiftUI 渲染；Android 使用现有 JNI，Web �
 
 | tag | 输入 | 输出与约束 |
 | --- | --- | --- |
-| load_mobile_task_wake_plan | now_ms | observed_at_ms、next_wake_at_ms、candidates；候选含task、父/子conversation、parent_invocation/config。远程复制投影不能授予本地执行权 |
-| admit_mobile_task_child | input: task_id、parent_conversation_id、worker、now_ms、lease_until_ms、candidate_config、current_tools | task/parent、attempt、cancellation_only、invocation、current。Core核对原冻结绑定；不是客户端自行创建child Run |
-| inspect_mobile_permission_request | 原HostRequestEnvelope、now_ms | 原已启动审批的展示事实；只接受同attempt/token/worker的已提交续租，不产生许可 |
-| recover_expired_run_deliveries | conversation_id、expected_run_id、host_invocation、interrupted_at、interrupted_at_ms | 核验原Run与Host调用后恢复到期delivery；不能抢有效lease |
-| prepare_run_effect_recovery | input: conversation_id、run_id、invocation_config_digest、now_ms | rebound_count、Core traces；重复准备不重复授权/执行 |
 
 current_tools是当前Host工具观测，Core按冻结child集合收窄，只允许合法receipt刷新；schema、权限和执行绑定不能扩大。原生foreground与embedded执行器应复用同一工具plan重验证。
 

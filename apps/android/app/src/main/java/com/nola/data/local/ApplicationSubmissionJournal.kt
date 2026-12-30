@@ -20,7 +20,6 @@ import kotlin.concurrent.withLock
 internal class ApplicationSubmissionJournal(
     private val file: File,
     private val privateCommandScope: ((JsonObject) -> ApplicationCommandScope)? = null,
-    private val resolveRun: (String) -> String? = { null },
 ) {
     private val json = Json
     private val path = file.toPath().toAbsolutePath().normalize()
@@ -81,7 +80,7 @@ internal class ApplicationSubmissionJournal(
             }
             return@transaction existing
         }
-        val scope = privateCommandScope?.invoke(command) ?: ApplicationCommandScope.command(command, resolveRun)
+        val scope = privateCommandScope?.invoke(command) ?: ApplicationCommandScope.command(command)
         pending().firstOrNull { envelopeScope(it).conflicts(scope) }?.let {
             throw PendingSubmission(it.getValue("request_id").jsonPrimitive.content, "An earlier command must finish before another is admitted")
         }
@@ -100,7 +99,7 @@ internal class ApplicationSubmissionJournal(
     }
 
     private fun envelopeScope(envelope: JsonObject): ApplicationCommandScope {
-        val classifier = privateCommandScope ?: return ApplicationCommandScope.envelope(envelope, resolveRun)
+        val classifier = privateCommandScope ?: return ApplicationCommandScope.envelope(envelope)
         val command = envelope.getValue("command").jsonObject
         return classifier(JsonObject(command.getValue("arguments").jsonObject + ("type" to command.getValue("type"))))
     }

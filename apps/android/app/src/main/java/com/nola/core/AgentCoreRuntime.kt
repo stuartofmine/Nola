@@ -76,11 +76,6 @@ internal object AgentCoreNative {
     external fun nativeApplicationAttestEditedResendHostPolicy(handle: Long, target: ByteArray, config: ByteArray): ByteArray?
     external fun nativeApplicationProtocolVersion(): Int
     external fun nativeApplicationSubmit(handle: Long, envelope: ByteArray): ByteArray?
-    external fun nativeChildPumpStart(application: Long, input: ByteArray): Long
-    external fun nativeChildPumpPoll(handle: Long, waitMs: Int): ByteArray?
-    external fun nativeChildPumpRespond(handle: Long, input: ByteArray): ByteArray?
-    external fun nativeChildPumpClose(handle: Long)
-    external fun nativeChildPumpFree(handle: Long)
     external fun nativeApplicationFree(handle: Long)
     external fun nativeLlmStreamAbiVersion(): Int
     external fun nativeApplicationLlmStreamStart(application: Long, input: ByteArray): Long

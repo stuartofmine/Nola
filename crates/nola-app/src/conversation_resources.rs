@@ -72,19 +72,6 @@ pub(crate) fn raw_bytes(res: &Value) -> Option<Vec<u8>> {
         })
 }
 
-/// Absence retains v2's global query. Explicitly invalid input must not
-/// silently widen a scoped query to every conversation on the host.
-pub(crate) fn optional_owner(raw: Option<&Value>) -> Result<Option<&str>, (&'static str, String)> {
-    raw.map(|value| {
-        value
-            .as_str()
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| ("invalid_argument", "invalid 'conversation_id'".to_owned()))
-    })
-    .transpose()
-}
-
 pub(crate) fn upload(
     store: &Store,
     owner: &str,

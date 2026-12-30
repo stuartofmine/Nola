@@ -160,11 +160,6 @@ class AndroidApplicationRuntime(
         }
     }
 
-    fun startChildPump(input: JsonObject): Long = rwLock.read {
-        check(handle != 0L) { "Application is closed" }
-        AgentCoreNative.nativeChildPumpStart(handle, input.toString().encodeToByteArray()).also { check(it != 0L) { "Core child pump did not start" } }
-    }
-
     fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         withPlanErrors { CoreAgentTurnClient.start(handle, input) }
@@ -188,13 +183,7 @@ class AndroidApplicationRuntime(
         throw IllegalStateException(applicationContext.getString(resource), error)
     }
 
-    private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json")) { runId ->
-        val identity = query("load_run_identity") { put("run_id", runId) }.jsonObject
-        require(identity.keys == setOf("run_id", "conversation_id") && identity["run_id"] == JsonPrimitive(runId)) {
-            "Run identity does not match the pending command"
-        }
-        requireNotNull(identity.nonBlankExactStr("conversation_id")) { "Run has no canonical conversation owner" }
-    }
+    private val submissionJournal = ApplicationSubmissionJournal(File(databaseFile.path + ".pending-commands.json"))
 
     // Distinct private namespace: ordinary queued renderer JSON is never recovered through the trusted Host transport.
     private val expertHostJournal = ApplicationSubmissionJournal(
@@ -228,12 +217,7 @@ class AndroidApplicationRuntime(
 
     fun execute(command: JsonObject): JsonElement {
         if (ApplicationCommandEffect.isObservation(command)) return executeQuery(command)
-        val requestId = when (command.str("type")) {
-            "reduce_and_commit_active_submission" -> command.obj("input")?.str("transition_id")?.let { "active-submission:$it" }
-            "begin_queued_user_turn" -> command.getValue("input").jsonObject.let { "queued-admission:${it.reqStr("command_id")}:${it.reqStr("delivery_attempt")}" }
-            else -> null
-        }
-        return submitMutation(command, requestId)
+        return submitMutation(command)
     }
 
     internal fun mobileMcpHost(command: JsonObject): JsonObject {

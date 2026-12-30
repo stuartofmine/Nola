@@ -246,12 +246,9 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     private let expertHostAcknowledgementObserver: (@Sendable (Data, Data) throws -> Void)?
-    private let childPumpObserver: (@Sendable (AppleChildPump) -> Void)?
 
-    init(databaseURL: URL, expertHostAcknowledgementObserver: (@Sendable (Data, Data) throws -> Void)? = nil,
-         childPumpObserver: (@Sendable (AppleChildPump) -> Void)? = nil) throws {
+    init(databaseURL: URL, expertHostAcknowledgementObserver: (@Sendable (Data, Data) throws -> Void)? = nil) throws {
         self.expertHostAcknowledgementObserver = expertHostAcknowledgementObserver
-        self.childPumpObserver = childPumpObserver
         self.databaseURL = databaseURL.standardizedFileURL
         pendingCommandJournal = ApplePendingCommandJournal(databaseURL: databaseURL, namespace: .application, validateOwners: IOSPendingCommandOwner.validateJournalOwners)
         expertHostJournal = ApplePendingCommandJournal(databaseURL: databaseURL, namespace: .expertHost, validateOwners: AppleExpertHostIntentScope.validateJournalOwners)
@@ -623,8 +620,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             envelopeInput = existing.value
             recoveringOriginal = true
         } else {
-            while let unresolved = try IOSPendingCommandOwner.blockingRequest(
-                for: envelopeInput, pending: pending, resolve: resolvePendingOwner) {
+            while let unresolved = try IOSPendingCommandOwner.blockingRequest(for: envelopeInput, pending: pending) {
                 guard let prior = pending[unresolved],
                       (prior["command"] as? [String: Any])?["type"] as? String == "conversation_control_patch",
                       let receipt = try? Self.lookupApplicationReceipt(prior, transmit: transmitEnvelope),
@@ -676,17 +672,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     private func commandFingerprint(_ envelope: [String: Any]) throws -> Data {
         var identity = envelope; identity.removeValue(forKey: "request_id")
         return try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
-    }
-
-    private func resolvePendingOwner(_ owner: IOSPendingCommandOwner) throws -> IOSPendingCommandOwner {
-        guard case .run(let runID) = owner else { return owner }
-        let receipt = try transmitEnvelope(["protocol_version": Self.expectedServiceProtocol,
-            "client_id": "ios-application", "request_id": UUID().uuidString.lowercased(),
-            "command": ["type": "load_run_identity", "arguments": ["run_id": runID]]])
-        guard receipt["status"] as? String == "committed", let result = receipt["result"] as? [String: Any],
-              result["run_id"] as? String == runID, let context = result["conversation_id"] as? String,
-              !context.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
-        return .conversation(context)
     }
 
     @discardableResult
@@ -1191,26 +1176,7 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
             requestID: "ui-interaction:\(input.interaction.identity.owner.conversation_id):\(input.submission_id)")
     }
 
-    // MARK: - Child Pump, Mobile MCP & Agent Commands
-
-    func startChildPump(_ input: AgentCoreJSONValue) throws -> AppleChildPump {
-        #if canImport(NolaCore)
-        let data = try AppleJSONCodec.encoder.encode(input)
-        let transport: AppleChildPump = try {
-            lock.lock(); defer { lock.unlock() }
-            guard let handle else { throw IOSApplicationRuntimeError.applicationUnavailable }
-            var error: UnsafeMutablePointer<CChar>?
-            let pump = data.withUnsafeBytes { nola_core_child_pump_start(handle, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &error) }
-            defer { if let error { nola_core_free_c_string(error) } }
-            guard let pump else { throw IOSApplicationRuntimeError.rejected(error.map { String(cString: $0) } ?? "Child admission is unconfirmed") }
-            return AppleChildPump(admittedHandle: pump)
-        }()
-        childPumpObserver?(transport)
-        return transport
-        #else
-        throw IOSApplicationRuntimeError.applicationUnavailable
-        #endif
-    }
+    // MARK: - Mobile MCP & Agent Commands
 
     func mobileMcpHost(_ command: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
         #if canImport(NolaCore)
@@ -1248,14 +1214,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         switch fields["type"]?.stringScalar {
         case "prepare_in_place_resend":
             return input["operation_id"]?.stringScalar.map { "in-place-resend:\($0)" }
-        case "admit_conversation_user_message":
-            guard let owner = input["conversation_id"]?.stringScalar, let message = input["message_id"]?.stringScalar else { return nil }
-            return "expert-admission:\(owner):\(message)"
-        case "begin_queued_user_turn":
-            guard let id = input["command_id"]?.stringScalar, let attempt = input.iosInt64("delivery_attempt") else { return nil }
-            return "queued-admission:\(id):\(attempt)"
-        case "reduce_and_commit_active_submission":
-            return input["transition_id"]?.stringScalar.map { "active-submission:\($0)" }
         case "step_goal":
             guard let operation = fields["control"]?.objectFields?["operation_id"]?.stringScalar,
                   let owner = fields["conversation_id"]?.stringScalar else { return nil }

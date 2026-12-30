@@ -127,10 +127,6 @@ JNI_METHOD(jboolean, ApplicationIntelligenceClear)(JNIEnv*, jobject, jlong handl
     return nola_core_application_intelligence_clear(application) ? JNI_TRUE : JNI_FALSE;
 }
 
-JNI_METHOD(jlong, ChildPumpStart)(JNIEnv* env, jobject, jlong handle, jbyteArray input) {
-    return handle ? start(env, input, nola_core_child_pump_start, from_handle<NolaCoreApplication>(handle)) : 0;
-}
-
 JNI_METHOD(jlong, MobileMcpRetain)(JNIEnv*, jobject, jlong handle) {
     if (!handle) return 0;
     auto* host = nola_core_mobile_mcp_retain(from_handle<NolaCoreApplication>(handle));
@@ -214,13 +210,10 @@ HANDLE_REQUEST(ApplicationExecute, NolaCoreApplication, nola_core_application_ex
 HANDLE_REQUEST(ApplicationExpertHostOperation, NolaCoreApplication, nola_core_application_expert_host_operation)
 HANDLE_REQUEST(ApplicationIntelligenceIngest, NolaCoreApplication, nola_core_application_intelligence_ingest)
 HANDLE_REQUEST(ApplicationIntelligenceRecall, NolaCoreApplication, nola_core_application_intelligence_recall)
-HANDLE_REQUEST(ChildPumpRespond, NolaCoreChildPump, nola_core_child_pump_respond)
 HANDLE_REQUEST(MobileMcpHost, NolaCoreApplication, nola_core_mobile_mcp_host)
 HANDLE_REQUEST(AgentTurnRespond, NolaCoreAgentTurn, nola_core_agent_turn_respond)
 
 ACTION(ApplicationFree, NolaCoreApplication, nola_core_application_free)
-ACTION(ChildPumpClose, NolaCoreChildPump, nola_core_child_pump_close)
-ACTION(ChildPumpFree, NolaCoreChildPump, nola_core_child_pump_free)
 ACTION(LlmStreamCancel, NolaCoreLlmStream, nola_core_llm_stream_cancel)
 ACTION(LlmStreamFree, NolaCoreLlmStream, nola_core_llm_stream_free)
 ACTION(AgentTurnCancel, NolaCoreAgentTurn, nola_core_agent_turn_cancel)
@@ -249,7 +242,6 @@ REQUEST(LanDiscover, nola_core_lan_discover_json)
 REQUEST(AutomationPlan, nola_core_automation_plan_json)
 REQUEST(ApprovalWords, nola_core_approval_words_json)
 
-POLL(ChildPumpPoll, NolaCoreChildPump, nola_core_child_pump_poll)
 POLL(LlmStreamPoll, NolaCoreLlmStream, nola_core_llm_stream_poll)
 POLL(AgentTurnPoll, NolaCoreAgentTurn, nola_core_agent_turn_poll)
 POLL(RemoteHostStreamPoll, NolaCoreRemoteHostStream, nola_core_remote_host_stream_poll)

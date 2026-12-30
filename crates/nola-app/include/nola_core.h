@@ -14,7 +14,6 @@ extern "C" {
 #endif
 
 typedef struct NolaCoreApplication NolaCoreApplication;
-typedef struct NolaCoreChildPump NolaCoreChildPump;
 typedef struct NolaCoreLlmStream NolaCoreLlmStream;
 typedef struct NolaCoreAgentTurn NolaCoreAgentTurn;
 typedef struct NolaCoreRemoteHostStream NolaCoreRemoteHostStream;
@@ -87,22 +86,7 @@ char *nola_core_compose_agent_prompt_json(const uint8_t *json_ptr, size_t json_l
 char *nola_core_parse_agent_model_output(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_stitch_agent_model_continuation(const uint8_t *json_ptr, size_t json_len);
 
-/* Embedded child pump & mobile MCP / skill host */
-NolaCoreChildPump *nola_core_child_pump_start(
-    NolaCoreApplication *app,
-    const uint8_t *json_ptr,
-    size_t json_len,
-    char **error_out
-);
-char *nola_core_child_pump_poll(NolaCoreChildPump *pump, uint32_t wait_ms);
-char *nola_core_child_pump_respond(
-    NolaCoreChildPump *pump,
-    const uint8_t *json_ptr,
-    size_t json_len
-);
-void nola_core_child_pump_close(NolaCoreChildPump *pump);
-void nola_core_child_pump_free(NolaCoreChildPump *pump);
-
+/* Mobile MCP / skill host */
 NolaCoreApplication *nola_core_mobile_mcp_retain(NolaCoreApplication *app);
 char *nola_core_mobile_mcp_host(
     NolaCoreApplication *app,

@@ -338,9 +338,8 @@ def emit(contract, swift):
             args = ", ".join(json.dumps(v) for v in paths)
             lines.append(f'        "{key}": [{args}],' if swift else f'        "{key}" to listOf({args}),')
         lines.append("    ]" if swift else "    )")
-    for field in ["runOwners", "snapshotOwners"]:
-        values = ", ".join(json.dumps(v) for v in contract[field])
-        lines.append(f"    static let {field}: Set<String> = [{values}]" if swift else f"    val {field} = setOf({values})")
+    values = ", ".join(json.dumps(v) for v in contract["snapshotOwners"])
+    lines.append(f"    static let snapshotOwners: Set<String> = [{values}]" if swift else f"    val snapshotOwners = setOf({values})")
     return "\n".join(lines + ["}", ""])
 
 
@@ -369,7 +368,7 @@ def main():
     scoped = {name for names in contract["owners"].values() for name in names}
     if scoped - dispatched != set(contract["retained_journal_only"]):
         raise SystemExit("Review owner mappings for commands outside the dispatcher")
-    if (set(contract["runOwners"]) | set(contract["snapshotOwners"])) - scoped:
+    if set(contract["snapshotOwners"]) - scoped:
         raise SystemExit("Missing owner paths for indirect commands")
     bindings = [(APPLE, emit(contract, True)), (ANDROID, emit(contract, False)), *presentation_bindings(), *composer_bindings()]
     for path, expected in bindings:

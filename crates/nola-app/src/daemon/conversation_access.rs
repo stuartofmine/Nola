@@ -7,21 +7,11 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 type Failure = (&'static str, String);
-pub(super) use nola_types::conversation_access::tool_blocked;
+
 use nola_types::conversation_access::GROUPS;
 
 fn storage_error(error: impl ToString) -> Failure {
     ("storage_error", error.to_string())
-}
-
-pub(super) fn bind_child(store: &Store, child: &str, parent: &str) -> Result<(), Failure> {
-    if child == parent || parent.is_empty() || child.is_empty() {
-        return Err((
-            "invalid_argument",
-            "A delegated task needs a separate child session".into(),
-        ));
-    }
-    nola_store::conversation_access::bind_child(store, child, parent).map_err(storage_error)
 }
 
 pub(super) fn blocked(store: &Store, id: &str) -> Result<BTreeSet<String>, Failure> {
@@ -287,16 +277,6 @@ impl SystemSources {
     }
 }
 
-pub(crate) fn conversation_system_source_allowed(
-    store: &Store,
-    owner: &str,
-    source: &str,
-) -> Result<bool, Failure> {
-    store
-        .with_read_snapshot(|view| Ok(SystemSources::load(&|k| view.get_kv(k), owner, view.conversation_scope(owner)?)?.allowed.contains(&source)))
-        .map_err(storage_error)
-}
-
 pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
     let input = args.get("input").unwrap_or(args);
     let owner = input["conversation_id"]
@@ -359,115 +339,4 @@ pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result
         );
     }
     Ok(projection)
-}
-
-pub(super) fn prepare_delivery(
-    request: &mut Value,
-    groups: &BTreeSet<String>,
-    store: &Store,
-    conversation: &str,
-    cloud: bool,
-) -> Result<(), Failure> {
-    match request["payload"]["type"].as_str() {
-        Some("execute_tool") => {
-            // The grant profile may have changed since this request was queued.
-            let profile = store
-                .with_kv_snapshot(|get| crate::runtime_state::stored_permission(get, conversation))
-                .map_err(storage_error)?
-                .unwrap_or_else(|| crate::web_api::global_default_permission_profile(store));
-            {
-                let queued = request["payload"]["permission_profile"]
-                    .as_str()
-                    .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
-                    .unwrap_or(nola_types::PermissionProfile::WorkspaceAuto);
-                let rank = |p: nola_types::PermissionProfile| match p {
-                    nola_types::PermissionProfile::Cautious => 0u8,
-                    nola_types::PermissionProfile::WorkspaceAuto => 1u8,
-                    nola_types::PermissionProfile::AllowAll => 2u8,
-                };
-                if rank(profile) < rank(queued) {
-                    request["payload"]["permission_profile"] = json!(profile.as_canonical_str());
-                }
-            }
-            return Ok(());
-        }
-        Some("model_stream") => {}
-        _ => return Ok(()),
-    }
-    // A result can be queued after device execution but before model delivery.
-    // Keep the call/result pair valid without forwarding newly restricted data.
-    if let Some(messages) = request
-        .pointer_mut("/payload/messages")
-        .and_then(Value::as_array_mut)
-    {
-        let mut selected_sources = std::collections::BTreeMap::new();
-        let mut accepted = Vec::with_capacity(messages.len());
-        for mut message in messages.drain(..) {
-            if message["context_kind"].as_str().is_some_and(|kind| {
-                GROUPS
-                    .iter()
-                    .any(|g| groups.contains(g.id) && g.context_kinds.contains(&kind))
-            }) {
-                continue;
-            }
-            if let Some(source) = message.get("context_system_source") {
-                if !super::conversation_system_source_allowed(
-                    store,
-                    conversation,
-                    source.as_str().unwrap_or_default(),
-                )? {
-                    continue;
-                }
-            }
-            if let Some(source) = message.get("context_source_id") {
-                let Some(id) = source.as_str().filter(|id| !id.is_empty()) else {
-                    continue;
-                };
-                let allowed = match selected_sources.get(id) {
-                    Some(&allowed) => allowed,
-                    None => {
-                        let allowed =
-                            super::conversation_source_allowed(store, conversation, id, cloud)?;
-                        selected_sources.insert(id.to_owned(), allowed);
-                        allowed
-                    }
-                };
-                if !allowed {
-                    continue;
-                }
-            }
-
-            if message["type"] == "tool_result"
-                && tool_blocked(groups, message["name"].as_str().unwrap_or(""))
-            {
-                message["output"] = json!({"error": "conversation_access_denied"});
-                message["is_error"] = json!(true);
-            }
-            accepted.push(message);
-        }
-        if groups.contains("web") {
-            let guidance = nola_types::conversation_access::WEB_DISABLED_GUIDANCE;
-            let index = accepted.iter().take_while(|m| m["role"] == "system").count();
-            if !accepted[..index].iter().any(|m| m["content"] == guidance) {
-                accepted.insert(index, json!({
-                    "type": "message", "role": "system", "content": guidance
-                }));
-            }
-        }
-        *messages = accepted;
-    }
-    if let Some(tools) = request
-        .pointer_mut("/payload/tools")
-        .and_then(Value::as_array_mut)
-    {
-        tools.retain(|schema| {
-            let name = schema
-                .pointer("/function/name")
-                .or_else(|| schema.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            !tool_blocked(groups, name)
-        });
-    }
-    Ok(())
 }

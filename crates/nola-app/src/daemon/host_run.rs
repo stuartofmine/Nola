@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Inspect and stop an exact foreground run when the client and its worker have separate lifetimes.
-use super::{build_and_store_terminal_seal, run_journal};
+use super::build_and_store_terminal_seal;
 use nola_store::Store;
 use nola_types::now_ms;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 /// The process birth time distinguishes a surviving Mac model worker from a reused PID.
 #[cfg(target_os = "macos")]
@@ -333,21 +332,13 @@ pub(super) fn inspect(
         return Ok(json!({"state": "identity_mismatch"}));
     }
     let invocation = read(format!("exact_run_invocation:{conv_id}:{run_id}"))?;
-    let effects =
-        run_journal::dispatch_load_run_delivery_ownership(store, &json!({"run_id": run_id}))?;
-    let owners = effects["owners"].as_array();
-    let mut deliveries = BTreeMap::<&str, usize>::new();
-    for effect in owners.into_iter().flatten() {
-        let state = effect["delivery"]["state"].as_str().unwrap_or("pending");
-        *deliveries.entry(state).or_default() += 1;
-    }
     Ok(json!({
         "state": "active",
         "run_status": owner["status"].as_str().unwrap_or("running"),
         "source_host_id": owner["source_host_id"],
         "has_session_lease": false,
         "checkpoint_present": invocation.as_ref().is_some_and(|v| v["checkpoint_json"].is_string()),
-        "pending_effect_count": owners.map_or(0, Vec::len),
-        "deliveries": deliveries.into_iter().map(|(state, count)| json!({"state":state,"count":count})).collect::<Vec<_>>()
+        "pending_effect_count": 0,
+        "deliveries": []
     }))
 }

@@ -60,7 +60,7 @@ impl ChangeTopic {
                 "goal" => &[Goals, Activity],
                 "sop" | "sop_run" => &[Goals],
                 "notification_item" => &[Notifications],
-                "runtime_task" | "durable_task" | "mobile_delegated_task" | "orchestration_run"
+                "runtime_task" | "durable_task" | "orchestration_run"
                 | "orchestration_work_item" | "ui_surface" => &[Activity],
                 "verify_node" | "verify_worker_token" => &[Devices],
                 "verify_run" | "verify_job" | "verify_approval" | "verify_job_dialogue_v1" => &[Devices, Activity],
