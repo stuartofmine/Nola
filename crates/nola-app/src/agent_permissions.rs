@@ -1,4 +1,4 @@
-//! What Claude Code and Codex may do is decided here, by the rules for Nola's own tools. If a person
+//! What the coding agents may do is decided here, by the rules for Nola's own tools. If a person
 //! has to decide, the question goes to the same place as a question from Nola itself.
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::execution_backends::ExternalTurnPolicy;
 
-const NOBODY_ANSWERS: &str = "Nobody answered. Decide yourself, go on, and say in your reply what you assumed.";
+pub(crate) const NOBODY_ANSWERS: &str = "Nobody answered. Decide yourself, go on, and say in your reply what you assumed.";
 const PLAN_IS_READ: &str = "The person reads the plan in your reply and decides there. Give the plan as your reply and end your turn.";
 
 pub(crate) struct AgentPermissions {
@@ -56,7 +56,27 @@ impl AgentPermissions {
         self.rules.permit(&spec_of(tool), args, &self.context)
     }
 
-    fn ask(&self, question: &Value) -> Option<String> {
+    /// Whether somebody is there to answer a question.
+    pub(crate) fn can_ask(&self) -> bool { self.question.is_some() }
+
+    /// For an agent that names its steps in the way of Nola and has no sandbox of its own.
+    pub(crate) fn may_do(&self, tool: &str, args: &Value) -> Result<(), String> {
+        let mut args = args.clone();
+        if tool == "bash" {
+            let folder = &self.context.workspace_root;
+            let cwd = args["cwd"].as_str().map_or_else(|| folder.clone(), |cwd| folder.join(cwd));
+            let leaves = nola_engine::policy::shell_command_leaves_folder(args["command"].as_str().unwrap_or_default(), &cwd, folder);
+            if leaves { args["require_escalated"] = json!(true); }
+        }
+        self.permit(tool, &args)
+    }
+
+    /// The end of a plan is the reply. The person decides there, and says so.
+    pub(crate) fn may_leave_plan(&self) -> Result<(), String> {
+        if self.plan_mode { Err(PLAN_IS_READ.into()) } else { Ok(()) }
+    }
+
+    pub(crate) fn ask(&self, question: &Value) -> Option<String> {
         let labels: Vec<String> = question["options"].as_array().into_iter().flatten()
             .filter_map(|option| option["label"].as_str().map(str::to_owned)).collect();
         // The answer is a label. What a label means belongs to the question.

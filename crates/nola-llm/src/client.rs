@@ -112,6 +112,7 @@ pub struct RetryNotice {
     /// 0 when it is not known, as with some agents.
     pub delay_ms: u64,
     pub attempt: usize,
+    /// 0 when it is not known as well.
     pub max_retries: usize,
     pub model: String,
     pub fallback_from: Option<String>,
@@ -165,7 +166,8 @@ impl RetryNotice {
             _ => format!("Retrying in {delay}"),
         };
         // What matters comes first: a narrow header may cut the rest.
-        format!("{label} ({}/{}) · {model}{status}", self.attempt, self.max_retries)
+        let of = if self.max_retries == 0 { String::new() } else { format!("/{}", self.max_retries) };
+        format!("{label} ({}{of}) · {model}{status}", self.attempt)
     }
 }
 

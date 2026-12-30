@@ -540,9 +540,7 @@ where
     const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the tools exposed by the `nola` MCP server (prefixed by your CLI's MCP namespace) for Nola-managed capabilities: `automation_manage` for recurring or one-shot scheduled tasks/reminders, `memory_save`/`memory_search` for long-term memory, `data_source_manage`/`document_search` for data sources, `goal_manage`/`sop_manage` for goals/SOPs, `messaging_manage` for messaging channels, `bot_memory_write` for Bot memory, `browser` for Nola's Chrome Native Browser Bridge (`target=\"attached\"`) or managed browser, `dispatch_external_work`/`verify_work`/`list_execution_targets` for multi-agent/node orchestration, `generate_image` for image generation, macOS Calendar/Reminders/Notes (`search_calendar_events`/`create_calendar_event`, `search_reminders`/`create_reminder`/`update_reminder`, `search_notes`/`create_note`/`append_note`), and any user-configured third-party/plugin MCP tools forwarded through `nola` — instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
     let mut reported_model = model.map(ToString::to_string);
     let enable_mcp_bridge = crate::execution_backends::conversation_mcp_bridge_enabled(store, conv_id);
-    let attach_mcp_guidance =
-        enable_mcp_bridge && crate::execution_backends::backend_supports_mcp_bridge(backend);
-    if attach_mcp_guidance {
+    if enable_mcp_bridge {
         effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");
     }
     let db_path = store.database_path().ok().flatten();
@@ -691,7 +689,7 @@ where
             {
                 run_prompt = format!("{}\n\n{run_prompt}", bot_block.text);
             }
-            if attach_mcp_guidance {
+            if enable_mcp_bridge {
                 run_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{run_prompt}");
             }
             attempt_turn(None, &run_prompt).map_err(|retry_msg| {
@@ -1111,7 +1109,7 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
         || lower.contains("please login")
         || lower.contains("run `claude login`")
         || lower.contains("authentication")
-        || lower.contains("invalid api key")
+        || ["invalid api key", "incorrect api key", "api key not valid"].iter().any(|words| lower.contains(words))
         || lower.contains("token expired")
         || lower.contains("401")
     {
@@ -1124,8 +1122,8 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     {
         return nola_llm::LlmError::Status { status: 404, body: msg };
     }
-    if lower.contains("request timed out") || lower.contains("connection timed out") || lower.contains("connection refused") {
-        return nola_llm::LlmError::Http(msg);
+    if ["request timed out", "connection timed out", "connection refused", "connection reset", "connection lost", "econnreset", "network error"].iter().any(|words| lower.contains(words)) {
+        return nola_llm::LlmError::Http(msg.strip_prefix("Network error: ").map(str::to_owned).unwrap_or(msg));
     }
     // An agent can pass on the error envelope of its provider.
     if msg.trim_start().starts_with('{') { nola_llm::LlmError::Wire(msg) } else { nola_llm::LlmError::Agent(msg) }

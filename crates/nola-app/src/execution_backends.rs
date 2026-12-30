@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod acp;
+
 /// External-agent binary/version/model catalog TTL (10 minutes).
 const CATALOG_CACHE_TTL: Duration = Duration::from_secs(600);
 /// Per-backend usage quota TTL (3 minutes).
@@ -252,40 +254,13 @@ fn parse_agy_usage_json(v: &Value) -> Value {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct OpenCodeCliCaps {
-    pub standalone: bool,
-    pub auto_approve: bool,
-}
-
-pub(crate) fn opencode_cli_caps(bin: &Path) -> OpenCodeCliCaps {
-    static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, OpenCodeCliCaps>>> = OnceLock::new();
-    remembered_answer(CACHE.get_or_init(Default::default), bin, || {
-        let help = run_command_with_timeout(bin, &["run", "--help"], Duration::from_secs(3))
-            .or_else(|| run_command_with_timeout(bin, &["--help"], Duration::from_secs(2)))?;
-        Some(OpenCodeCliCaps {
-            standalone: help.split_whitespace().any(|flag| flag == "--standalone"),
-            auto_approve: help.split_whitespace().any(|flag| flag == "--auto"),
-        })
-    })
-    .unwrap_or_default()
-}
-
+/// Whether this OpenCode can work without its background service, which has its own settings.
 pub(crate) fn opencode_supports_standalone(bin: &Path) -> bool {
-    opencode_cli_caps(bin).standalone
-}
-
-pub(crate) fn agy_supports_no_server(bin: &Path) -> bool {
     static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, bool>>> = OnceLock::new();
     remembered_answer(CACHE.get_or_init(Default::default), bin, || {
-        run_command_with_timeout(bin, &["--help"], Duration::from_secs(3))
-            .map(|help| help.split_whitespace().any(|flag| flag == "--no-server"))
+        run_command_with_timeout(bin, &["--help"], Duration::from_secs(3)).map(|help| help.split_whitespace().any(|flag| flag == "--standalone"))
     })
     .unwrap_or(false)
-}
-
-pub fn backend_supports_mcp_bridge(backend: &str) -> bool {
-    ExternalAgentId::parse(backend).is_some()
 }
 
 pub(crate) fn resolve_backend_binary(backend: &str) -> Option<PathBuf> {
@@ -1701,35 +1676,20 @@ fn dsh_catalog_info(bin: Option<&Path>, force_refresh: bool) -> ExternalCatalogI
     }
 }
 
-fn curated_external_catalog(
-    configured_default: Option<String>,
-    curated: &[(&str, &str, Option<u64>)],
-) -> ExternalCatalogInfo {
-    let default_id = configured_default
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| curated.first().map(|(id, _, _)| (*id).to_string()));
-    let mut models = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    if let Some(ref d) = default_id {
-        if !curated.iter().any(|(id, _, _)| id == d) {
-            seen.insert(d.clone());
-            models.push(make_external_model_entry(d, d, true, &[], None, None));
-        }
-    }
-    for (id, label, ctx) in curated {
-        if seen.insert((*id).to_string()) {
-            let is_def = default_id.as_deref() == Some(*id);
-            models.push(make_external_model_entry(id, label, is_def, &[], None, *ctx));
-        }
-    }
-    ExternalCatalogInfo {
-        models: json!(models),
-        default_model_id: default_id,
-        default_reasoning_effort: None,
-    }
+/// The models that the agent itself offers. Without an answer, as when nobody is signed in, only the one in its settings.
+fn offered_catalog(agent: ExternalAgentId, bin: Option<&Path>, configured: Option<String>, force_refresh: bool) -> ExternalCatalogInfo {
+    let configured = configured.map(|id| id.trim().to_owned()).filter(|id| !id.is_empty());
+    let offer = bin.and_then(|bin| acp::offer(agent, bin, force_refresh));
+    let default_id = offer.as_ref().and_then(|offer| offer.model.clone()).or(configured);
+    let models = match &offer {
+        Some(offer) => offer.models.iter().map(|(id, name, window)| {
+            let is_default = default_id.as_deref() == Some(id);
+            let efforts: Vec<&str> = offer.efforts.iter().filter(|_| is_default).map(String::as_str).collect();
+            make_external_model_entry(id, name, is_default, &efforts, offer.effort.as_deref().filter(|_| is_default), *window)
+        }).collect(),
+        None => default_id.iter().map(|id| make_external_model_entry(id, id, true, &[], None, None)).collect::<Vec<_>>(),
+    };
+    ExternalCatalogInfo { models: json!(models), default_model_id: default_id, default_reasoning_effort: None }
 }
 
 fn read_json_string_field(rel_path: &str, keys: &[&str]) -> Option<String> {
@@ -1763,63 +1723,16 @@ fn read_kv_line_field(rel_path: &str, prefixes: &[&str]) -> Option<String> {
     None
 }
 
-fn cursor_agent_catalog_info() -> ExternalCatalogInfo {
-    let def = read_json_string_field(".cursor/cli-config.json", &["/model/modelId", "/model"]);
-    curated_external_catalog(
-        def,
-        &[
-            ("auto", "Auto", None),
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6", Some(200_000)),
-            ("gpt-5.4", "GPT-5.4", Some(400_000)),
-            ("gemini-2.5-pro", "Gemini 2.5 Pro", Some(1_000_000)),
-        ],
-    )
-}
-
-fn kimi_code_catalog_info() -> ExternalCatalogInfo {
-    let def = read_kv_line_field(".kimi/config.toml", &["default_model", "model"])
-        .or_else(|| read_kv_line_field(".kimi-code/config.toml", &["default_model", "model"]));
-    curated_external_catalog(
-        def,
-        &[
-            ("kimi-for-coding", "Kimi for Coding", Some(262_144)),
-            ("kimi-k2.5", "Kimi K2.5", Some(262_144)),
-        ],
-    )
-}
-
-fn qwen_code_catalog_info() -> ExternalCatalogInfo {
-    let def = read_json_string_field(".qwen/settings.json", &["/model/name", "/model"]);
-    curated_external_catalog(
-        def,
-        &[
-            ("qwen3-coder-plus", "Qwen3 Coder Plus", Some(262_144)),
-            ("qwen-max", "Qwen Max", Some(131_072)),
-        ],
-    )
-}
-
-fn copilot_cli_catalog_info() -> ExternalCatalogInfo {
-    let def = read_json_string_field(".copilot/config.json", &["/model"]);
-    curated_external_catalog(
-        def,
-        &[
-            ("claude-sonnet-4.5", "Claude Sonnet 4.5", Some(200_000)),
-            ("gpt-5.4", "GPT-5.4", Some(400_000)),
-            ("gemini-2.5-pro", "Gemini 2.5 Pro", Some(1_000_000)),
-        ],
-    )
-}
-
-fn goose_catalog_info() -> ExternalCatalogInfo {
-    let def = read_kv_line_field(".config/goose/config.yaml", &["GOOSE_MODEL"]);
-    curated_external_catalog(
-        def,
-        &[
-            ("claude-sonnet-4-6", "Claude Sonnet 4.6", Some(200_000)),
-            ("gpt-5.4", "GPT-5.4", Some(400_000)),
-        ],
-    )
+/// The model in the settings of an agent.
+fn configured_model(agent: ExternalAgentId) -> Option<String> {
+    match agent {
+        ExternalAgentId::CursorAgent => read_json_string_field(".cursor/cli-config.json", &["/model/modelId", "/model"]),
+        ExternalAgentId::KimiCode => [".kimi-code/config.toml", ".kimi/config.toml"].iter().find_map(|file| read_kv_line_field(file, &["default_model", "model"])),
+        ExternalAgentId::QwenCode => read_json_string_field(".qwen/settings.json", &["/model/name", "/model"]),
+        ExternalAgentId::CopilotCli => read_json_string_field(".copilot/config.json", &["/model"]),
+        ExternalAgentId::Goose => read_kv_line_field(".config/goose/config.yaml", &["GOOSE_MODEL"]),
+        _ => None,
+    }
 }
 
 fn catalog_info_for(
@@ -1840,11 +1753,9 @@ fn catalog_info_for(
         ExternalAgentId::Antigravity => antigravity_catalog_info(bin, force_refresh),
         ExternalAgentId::OpenCode => opencode_catalog_info(bin, force_refresh),
         ExternalAgentId::Dsh => dsh_catalog_info(bin, force_refresh),
-        ExternalAgentId::CursorAgent => cursor_agent_catalog_info(),
-        ExternalAgentId::KimiCode => kimi_code_catalog_info(),
-        ExternalAgentId::QwenCode => qwen_code_catalog_info(),
-        ExternalAgentId::CopilotCli => copilot_cli_catalog_info(),
-        ExternalAgentId::Goose => goose_catalog_info(),
+        ExternalAgentId::CursorAgent | ExternalAgentId::KimiCode | ExternalAgentId::QwenCode | ExternalAgentId::CopilotCli | ExternalAgentId::Goose => {
+            offered_catalog(agent, bin, configured_model(agent), force_refresh)
+        }
     }
 }
 
@@ -2711,13 +2622,8 @@ struct ExternalStreamState {
     codex_streamed_reasoning_item_ids: std::collections::HashSet<String>,
     codex_completed_text_items: usize,
     open_codex_tools: Vec<(String, String)>,
-    opencode_streamed_part_ids: std::collections::HashSet<String>,
-    opencode_streamed_text_by_part: std::collections::HashMap<String, String>,
-    opencode_reported_tool_part_ids: std::collections::HashSet<String>,
-    open_opencode_tools: Vec<(String, String)>,
     open_dsh_tools: Vec<(String, String)>,
     next_synth_tool_seq: usize,
-    open_agy_tools: Vec<(String, String)>,
 }
 
 fn parse_tool_args_value(raw: Option<&Value>) -> Value {
@@ -3077,155 +2983,7 @@ fn parse_external_stream_line_with_state(
         return events;
     };
     match agent {
-        ExternalAgentId::Antigravity => {
-            match v["event"].as_str().unwrap_or("") {
-                "init" => {
-                    if let Some(cid) = v["conversation_id"].as_str().filter(|s| !s.is_empty()) {
-                        events.push(ExternalAgentStreamEvent::SessionStarted(cid.to_string()));
-                    }
-                    if let Some(model) = v.pointer("/init/model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                        events.push(ExternalAgentStreamEvent::ModelReported(model.to_string()));
-                    }
-                }
-                "step_update" => {
-                    let su = &v["step_update"];
-                    let next_tool_name = su
-                        .pointer("/tool_call/name")
-                        .and_then(Value::as_str)
-                        .or_else(|| su["tool_name"].as_str())
-                        .filter(|s| !s.is_empty());
-                    if let Some(td) = su["thinking_delta"].as_str().filter(|s| !s.is_empty()) {
-                        events.push(ExternalAgentStreamEvent::ReasoningDelta(td.to_string()));
-                    }
-                    if let Some(tool_name) = next_tool_name {
-                        let call_id = su
-                            .pointer("/tool_call/id")
-                            .and_then(Value::as_str)
-                            .or_else(|| su["call_id"].as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| {
-                                state.next_synth_tool_seq = state.next_synth_tool_seq.saturating_add(1);
-                                format!("agy_tool_{}", state.next_synth_tool_seq)
-                            });
-                        let raw_args = su
-                            .pointer("/tool_call/arguments")
-                            .or_else(|| su.pointer("/tool_call/args"))
-                            .or_else(|| su.pointer("/tool_call/arguments_json"))
-                            .or_else(|| su.pointer("/tool_call/args_json"));
-                        let arguments = match raw_args {
-                            Some(Value::String(s)) => {
-                                serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({"raw": s}))
-                            }
-                            Some(other) => other.clone(),
-                            None => json!({}),
-                        };
-                        state.open_agy_tools.push((call_id.clone(), tool_name.to_string()));
-                        events.push(ExternalAgentStreamEvent::ToolStarted {
-                            call_id,
-                            name: tool_name.to_string(),
-                            arguments,
-                        });
-                    }
-                    if let Some(tr) = su.get("tool_result").filter(|v| v.is_object()) {
-                        let explicit_id = tr["id"]
-                            .as_str()
-                            .or_else(|| tr["call_id"].as_str())
-                            .filter(|s| !s.is_empty());
-                        let explicit_name = tr["name"]
-                            .as_str()
-                            .or_else(|| tr["tool_name"].as_str())
-                            .filter(|s| !s.is_empty());
-                        let matched = if let Some(eid) = explicit_id {
-                            state
-                                .open_agy_tools
-                                .iter()
-                                .position(|(id, _)| id == eid)
-                                .map(|idx| state.open_agy_tools.remove(idx))
-                        } else {
-                            state.open_agy_tools.pop()
-                        };
-                        let call_id = explicit_id
-                            .map(ToString::to_string)
-                            .or_else(|| matched.as_ref().map(|(id, _)| id.clone()))
-                            .unwrap_or_else(|| "agy_tool".to_string());
-                        let name = explicit_name
-                            .map(ToString::to_string)
-                            .or_else(|| matched.map(|(_, n)| n))
-                            .unwrap_or_else(|| "tool".to_string());
-                        let output = tr["output"]
-                            .as_str()
-                            .or_else(|| tr["content"].as_str())
-                            .or_else(|| tr["result"].as_str())
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| {
-                                tr.get("output")
-                                    .or_else(|| tr.get("content"))
-                                    .or_else(|| tr.get("result"))
-                                    .map(Value::to_string)
-                                    .unwrap_or_default()
-                            });
-                        let is_error = tr["is_error"].as_bool().unwrap_or(false)
-                            || tr["status"].as_str().is_some_and(|s| {
-                                s.eq_ignore_ascii_case("error") || s.eq_ignore_ascii_case("failed")
-                            });
-                        events.push(ExternalAgentStreamEvent::ToolFinished {
-                            cancelled: tr["status"].as_str().is_some_and(external_interrupted),
-                            call_id,
-                            name,
-                            output,
-                            is_error,
-                        });
-                    }
-                    if let Some(td) = su["text_delta"].as_str().filter(|s| !s.is_empty()) {
-                        events.push(ExternalAgentStreamEvent::TextDelta(td.to_string()));
-                    }
-                    if let Some(u_val) = su.get("usage").or_else(|| v.get("usage")) {
-                        if let Some(usage) = parse_usage_object(
-                            u_val,
-                            &["inputTokens", "input_tokens"],
-                            &["outputTokens", "output_tokens"],
-                            &["cachedReadTokens", "cache_read_tokens"],
-                            &["cachedWriteTokens", "cache_write_tokens"],
-                            &["thoughtTokens", "reasoning_tokens"],
-                        ) {
-                            events.push(ExternalAgentStreamEvent::Usage(usage));
-                        }
-                    }
-                }
-                "result" => {
-                    let r = &v["result"];
-                    if let Some(cid) = r["conversation_id"].as_str().filter(|s| !s.is_empty()) {
-                        events.push(ExternalAgentStreamEvent::SessionStarted(cid.to_string()));
-                    }
-                    if let Some(resp) = r["response"].as_str().filter(|s| !s.is_empty()) {
-                        events.push(ExternalAgentStreamEvent::FinalFallback(resp.to_string()));
-                    }
-                    if let Some(u_val) = r.get("usage").or_else(|| v.get("usage")) {
-                        if let Some(usage) = parse_usage_object(
-                            u_val,
-                            &["inputTokens", "input_tokens"],
-                            &["outputTokens", "output_tokens"],
-                            &["cachedReadTokens", "cache_read_tokens"],
-                            &["cachedWriteTokens", "cache_write_tokens"],
-                            &["thoughtTokens", "reasoning_tokens"],
-                        ) {
-                            events.push(ExternalAgentStreamEvent::Usage(usage));
-                        }
-                    }
-                    if let Some(st) = r["status"].as_str() {
-                        if !st.eq_ignore_ascii_case("SUCCESS") && !st.is_empty() {
-                            let msg = r["error"]
-                                .as_str()
-                                .unwrap_or("Antigravity execution failed");
-                            events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        ExternalAgentId::ClaudeCode => parse_claude_compatible_stream_json(&v, state, &mut events, "Claude Code"),
+        ExternalAgentId::ClaudeCode => parse_claude_stream_json(&v, state, &mut events),
         ExternalAgentId::Codex => {
             fn item_id_from(val: &Value) -> Option<String> {
                 val.pointer("/item/id")
@@ -3357,230 +3115,6 @@ fn parse_external_stream_line_with_state(
                         .filter(|s| !s.is_empty())
                     {
                         emit_codex_delta(state, item_id_from(&v), t, false, &mut events);
-                    }
-                }
-            }
-        }
-        ExternalAgentId::OpenCode => {
-            if let Some(sid) = v["sessionID"]
-                .as_str()
-                .or_else(|| v["session_id"].as_str())
-                .filter(|s| !s.is_empty())
-            {
-                events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
-            }
-            let ev_type = v["type"].as_str().unwrap_or("");
-            let part_type = v.pointer("/part/type").and_then(Value::as_str).unwrap_or("");
-            let part_id = v
-                .pointer("/part/id")
-                .and_then(Value::as_str)
-                .or_else(|| v["partID"].as_str())
-                .or_else(|| v["part_id"].as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            if ev_type == "error" || part_type == "error" {
-                for (open_id, open_name) in state.open_opencode_tools.drain(..) {
-                    events.push(ExternalAgentStreamEvent::ToolFinished {
-                        cancelled: false,
-                        call_id: open_id,
-                        name: open_name,
-                        output: String::new(),
-                        is_error: true,
-                    });
-                }
-                let msg = v
-                    .pointer("/error/data/message")
-                    .and_then(Value::as_str)
-                    .or_else(|| v.pointer("/error/message").and_then(Value::as_str))
-                    .or_else(|| v["message"].as_str())
-                    .or_else(|| v.pointer("/part/error").and_then(Value::as_str))
-                    .or_else(|| v.pointer("/part/text").and_then(Value::as_str))
-                    .or_else(|| v["text"].as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("OpenCode execution failed");
-                events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
-            } else if matches!(ev_type, "tool_use" | "tool_call" | "tool_result")
-                || matches!(part_type, "tool_use" | "tool_call" | "tool")
-            {
-                let raw_tool_name = v
-                    .pointer("/part/tool")
-                    .and_then(Value::as_str)
-                    .or_else(|| v.pointer("/part/name").and_then(Value::as_str))
-                    .or_else(|| v["tool"].as_str())
-                    .or_else(|| v["name"].as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("tool");
-                let inner_code_tool = if raw_tool_name == "execute" {
-                    v.pointer("/part/state/metadata/metadata/toolCalls/0/tool")
-                        .or_else(|| v.pointer("/part/metadata/metadata/toolCalls/0/tool"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                } else {
-                    None
-                };
-                let tool_name = inner_code_tool.unwrap_or(raw_tool_name);
-                let call_id = v
-                    .pointer("/part/callID")
-                    .and_then(Value::as_str)
-                    .or_else(|| v.pointer("/part/callId").and_then(Value::as_str))
-                    .or_else(|| v["callID"].as_str())
-                    .or_else(|| v["call_id"].as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .or_else(|| part_id.clone())
-                    .unwrap_or_else(|| {
-                        state.next_synth_tool_seq = state.next_synth_tool_seq.saturating_add(1);
-                        format!("opencode_tool_{}", state.next_synth_tool_seq)
-                    });
-                let status = v
-                    .pointer("/part/state/status")
-                    .and_then(Value::as_str)
-                    .or_else(|| v["status"].as_str())
-                    .unwrap_or("");
-                if state.opencode_reported_tool_part_ids.insert(call_id.clone()) {
-                    let arguments = parse_tool_args_value(
-                        v.pointer("/part/state/input")
-                            .or_else(|| v.pointer("/part/input"))
-                            .or_else(|| v.get("input")),
-                    );
-                    state
-                        .open_opencode_tools
-                        .push((call_id.clone(), tool_name.to_string()));
-                    events.push(ExternalAgentStreamEvent::ToolStarted {
-                        call_id: call_id.clone(),
-                        name: tool_name.to_string(),
-                        arguments,
-                    });
-                }
-                if ev_type == "tool_result"
-                    || external_interrupted(status)
-                    || matches!(
-                        status.to_ascii_lowercase().as_str(),
-                        "completed" | "error" | "failed"
-                    )
-                {
-                    let removed = state
-                        .open_opencode_tools
-                        .iter()
-                        .position(|(id, _)| id == &call_id)
-                        .map(|idx| state.open_opencode_tools.remove(idx));
-                    if removed.is_some() || ev_type == "tool_result" {
-                        let name = removed
-                            .map(|(_, n)| n)
-                            .unwrap_or_else(|| tool_name.to_string());
-                        let is_error = matches!(
-                            status.to_ascii_lowercase().as_str(),
-                            "error" | "failed"
-                        ) || v
-                            .pointer("/part/state/error")
-                            .is_some_and(|e| !e.is_null());
-                        let output = extract_tool_output_text(
-                            v.pointer("/part/state/output")
-                                .or_else(|| v.pointer("/part/state/error"))
-                                .or_else(|| v.pointer("/part/output"))
-                                .or_else(|| v.get("output"))
-                                .or_else(|| v.get("result")),
-                        );
-                        events.push(ExternalAgentStreamEvent::ToolFinished {
-                            cancelled: external_interrupted(status),
-                            call_id,
-                            name,
-                            output,
-                            is_error,
-                        });
-                    }
-                }
-            } else if let Some(delta) = v
-                .pointer("/part/delta")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .or_else(|| v["delta"].as_str().filter(|s| !s.is_empty()))
-            {
-                if let Some(pid) = part_id {
-                    state.opencode_streamed_part_ids.insert(pid.clone());
-                    state
-                        .opencode_streamed_text_by_part
-                        .entry(pid)
-                        .or_default()
-                        .push_str(delta);
-                }
-                if ev_type == "reasoning" || part_type == "reasoning" {
-                    events.push(ExternalAgentStreamEvent::ReasoningDelta(delta.to_string()));
-                } else {
-                    events.push(ExternalAgentStreamEvent::TextDelta(delta.to_string()));
-                }
-            } else if let Some(full) = v
-                .pointer("/part/text")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .or_else(|| v["text"].as_str().filter(|s| !s.is_empty()))
-            {
-                let is_reasoning = ev_type == "reasoning" || part_type == "reasoning";
-                let to_emit: Option<String> = if let Some(pid) = part_id {
-                    if state.opencode_streamed_part_ids.contains(&pid) {
-                        let prev = state
-                            .opencode_streamed_text_by_part
-                            .entry(pid)
-                            .or_default();
-                        if full.starts_with(prev.as_str()) && full.len() > prev.len() {
-                            let suffix = full[prev.len()..].to_string();
-                            prev.push_str(&suffix);
-                            Some(suffix)
-                        } else {
-                            None
-                        }
-                    } else {
-                        state.opencode_streamed_part_ids.insert(pid.clone());
-                        state
-                            .opencode_streamed_text_by_part
-                            .insert(pid, full.to_string());
-                        Some(full.to_string())
-                    }
-                } else {
-                    Some(full.to_string())
-                };
-                if let Some(t) = to_emit {
-                    if is_reasoning {
-                        events.push(ExternalAgentStreamEvent::ReasoningDelta(t));
-                    } else {
-                        events.push(ExternalAgentStreamEvent::TextDelta(t));
-                    }
-                }
-            }
-            if matches!(ev_type, "step_finish" | "result")
-                || v.pointer("/part/tokens").is_some()
-                || v.get("tokens").is_some()
-            {
-                if let Some(tok) = v.pointer("/part/tokens").or_else(|| v.get("tokens")) {
-                    if tok.is_object() {
-                        let input_tokens = json_u64_any(tok, &["input", "input_tokens"]);
-                        let output_tokens = json_u64_any(tok, &["output", "output_tokens"]);
-                        let reasoning_tokens = json_u64_any(tok, &["reasoning", "reasoning_tokens"]);
-                        let cache_read_tokens = tok
-                            .pointer("/cache/read")
-                            .and_then(Value::as_u64)
-                            .unwrap_or_else(|| json_u64_any(tok, &["cache_read_tokens"]));
-                        let cache_write_tokens = tok
-                            .pointer("/cache/write")
-                            .and_then(Value::as_u64)
-                            .unwrap_or_else(|| json_u64_any(tok, &["cache_write_tokens"]));
-                        if input_tokens > 0
-                            || output_tokens > 0
-                            || reasoning_tokens > 0
-                            || cache_read_tokens > 0
-                            || cache_write_tokens > 0
-                        {
-                            events.push(ExternalAgentStreamEvent::Usage(nola_types::TokenUsage {
-                                input_tokens,
-                                output_tokens,
-                                cache_read_tokens,
-                                cache_write_tokens,
-                                reasoning_tokens,
-                                usage_reported: true,
-                            }));
-                        }
                     }
                 }
             }
@@ -3731,475 +3265,16 @@ fn parse_external_stream_line_with_state(
                 _ => {}
             }
         }
-        ExternalAgentId::QwenCode => {
-            parse_claude_compatible_stream_json(&v, state, &mut events, "Qwen Code");
-        }
-        ExternalAgentId::CursorAgent => {
-            if let Some(sid) = v["session_id"]
-                .as_str()
-                .or_else(|| v["sessionId"].as_str())
-                .filter(|s| !s.is_empty())
-            {
-                events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
-            }
-            match v["type"].as_str().unwrap_or("") {
-                "thinking" => {
-                    if let Some(t) = v["text"]
-                        .as_str()
-                        .or_else(|| v["thinking"].as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        events.push(ExternalAgentStreamEvent::ReasoningDelta(t.to_string()));
-                    }
-                }
-                "tool_call" => {
-                    let subtype = v["subtype"].as_str().unwrap_or("");
-                    let tc_obj = v.get("tool_call").and_then(Value::as_object);
-                    let (tool_key, tc_body) = tc_obj
-                        .and_then(|map| map.iter().next().map(|(k, val)| (k.as_str(), val)))
-                        .unwrap_or(("tool", &Value::Null));
-                    let name = tc_body["name"]
-                        .as_str()
-                        .or_else(|| tc_body["tool"].as_str())
-                        .or_else(|| v["name"].as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(tool_key);
-                    let explicit_id = v["call_id"]
-                        .as_str()
-                        .or_else(|| v["callId"].as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    if subtype.eq_ignore_ascii_case("completed")
-                        || subtype.eq_ignore_ascii_case("error")
-                        || subtype.eq_ignore_ascii_case("failed")
-                    {
-                        let matched = if let Some(eid) = explicit_id {
-                            state
-                                .open_claude_tools
-                                .iter()
-                                .position(|(id, _)| id == eid)
-                                .map(|idx| state.open_claude_tools.remove(idx))
-                        } else {
-                            state.open_claude_tools.pop()
-                        };
-                        let call_id = explicit_id
-                            .map(ToString::to_string)
-                            .or_else(|| matched.as_ref().map(|(id, _)| id.clone()))
-                            .unwrap_or_else(|| "cursor_tool".to_string());
-                        let final_name = matched
-                            .map(|(_, n)| n)
-                            .unwrap_or_else(|| name.to_string());
-                        let is_error = subtype.eq_ignore_ascii_case("error")
-                            || subtype.eq_ignore_ascii_case("failed")
-                            || tc_body.get("result").and_then(|r| r.get("error")).is_some_and(|e| !e.is_null())
-                            || v["is_error"].as_bool() == Some(true);
-                        let output = extract_tool_output_text(
-                            tc_body
-                                .get("result")
-                                .or_else(|| v.get("result"))
-                                .or_else(|| v.get("output")),
-                        );
-                        events.push(ExternalAgentStreamEvent::ToolFinished {
-                            cancelled: false,
-                            call_id,
-                            name: final_name,
-                            output,
-                            is_error,
-                        });
-                    } else {
-                        let call_id = explicit_id
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| {
-                                state.next_synth_tool_seq =
-                                    state.next_synth_tool_seq.saturating_add(1);
-                                format!("cursor_tool_{}", state.next_synth_tool_seq)
-                            });
-                        if state.claude_emitted_tool_ids.insert(call_id.clone()) {
-                            let arguments = parse_tool_args_value(
-                                tc_body
-                                    .get("args")
-                                    .or_else(|| tc_body.get("arguments"))
-                                    .or_else(|| v.get("args")),
-                            );
-                            state
-                                .open_claude_tools
-                                .push((call_id.clone(), name.to_string()));
-                            events.push(ExternalAgentStreamEvent::ToolStarted {
-                                call_id,
-                                name: name.to_string(),
-                                arguments,
-                            });
-                        }
-                    }
-                }
-                _ => {
-                    parse_claude_compatible_stream_json(&v, state, &mut events, "Cursor Agent");
-                }
-            }
-        }
-        ExternalAgentId::KimiCode => {
-            if let Some(sid) = v["session_id"]
-                .as_str()
-                .or_else(|| v["sessionId"].as_str())
-                .filter(|s| !s.is_empty())
-            {
-                events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
-            }
-            if let Some(m) = v["model"].as_str().filter(|s| !s.is_empty()) {
-                events.push(ExternalAgentStreamEvent::ModelReported(m.to_string()));
-            }
-            if v.get("role").and_then(Value::as_str).is_some() {
-                match v["role"].as_str().unwrap_or("") {
-                    "assistant" => {
-                        if let Some(r) = v["reasoning_content"]
-                            .as_str()
-                            .or_else(|| v["thinking"].as_str())
-                            .filter(|s| !s.is_empty())
-                        {
-                            events.push(ExternalAgentStreamEvent::ReasoningDelta(r.to_string()));
-                        }
-                        match v.get("content") {
-                            Some(Value::String(t)) if !t.is_empty() => {
-                                events.push(ExternalAgentStreamEvent::TextDelta(t.clone()));
-                            }
-                            Some(Value::Array(parts)) => {
-                                for p in parts {
-                                    match p["type"].as_str().unwrap_or("") {
-                                        "think" | "thinking" | "reasoning" => {
-                                            if let Some(t) = p["think"]
-                                                .as_str()
-                                                .or_else(|| p["thinking"].as_str())
-                                                .or_else(|| p["text"].as_str())
-                                                .filter(|s| !s.is_empty())
-                                            {
-                                                events.push(ExternalAgentStreamEvent::ReasoningDelta(
-                                                    t.to_string(),
-                                                ));
-                                            }
-                                        }
-                                        "text" => {
-                                            if let Some(t) = p["text"].as_str().filter(|s| !s.is_empty()) {
-                                                events.push(ExternalAgentStreamEvent::TextDelta(
-                                                    t.to_string(),
-                                                ));
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                        if let Some(tcs) = v.get("tool_calls").and_then(Value::as_array) {
-                            for tc in tcs {
-                                let name = tc
-                                    .pointer("/function/name")
-                                    .and_then(Value::as_str)
-                                    .or_else(|| tc["name"].as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or("tool");
-                                let call_id = tc["id"]
-                                    .as_str()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(ToString::to_string)
-                                    .unwrap_or_else(|| {
-                                        state.next_synth_tool_seq =
-                                            state.next_synth_tool_seq.saturating_add(1);
-                                        format!("kimi_tool_{}", state.next_synth_tool_seq)
-                                    });
-                                let arguments = parse_tool_args_value(
-                                    tc.pointer("/function/arguments")
-                                        .or_else(|| tc.get("arguments")),
-                                );
-                                state
-                                    .open_claude_tools
-                                    .push((call_id.clone(), name.to_string()));
-                                events.push(ExternalAgentStreamEvent::ToolStarted {
-                                    call_id,
-                                    name: name.to_string(),
-                                    arguments,
-                                });
-                            }
-                        }
-                    }
-                    "tool" => {
-                        let explicit_id = v["tool_call_id"]
-                            .as_str()
-                            .or_else(|| v["call_id"].as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        let matched = if let Some(eid) = explicit_id {
-                            state
-                                .open_claude_tools
-                                .iter()
-                                .position(|(id, _)| id == eid)
-                                .map(|idx| state.open_claude_tools.remove(idx))
-                        } else {
-                            state.open_claude_tools.pop()
-                        };
-                        let call_id = explicit_id
-                            .map(ToString::to_string)
-                            .or_else(|| matched.as_ref().map(|(id, _)| id.clone()))
-                            .unwrap_or_else(|| "kimi_tool".to_string());
-                        let name = v["name"]
-                            .as_str()
-                            .map(ToString::to_string)
-                            .or_else(|| matched.map(|(_, n)| n))
-                            .unwrap_or_else(|| "tool".to_string());
-                        let output = extract_tool_output_text(v.get("content"));
-                        let is_error = v["is_error"].as_bool().unwrap_or(false);
-                        events.push(ExternalAgentStreamEvent::ToolFinished {
-                            cancelled: false,
-                            call_id,
-                            name,
-                            output,
-                            is_error,
-                        });
-                    }
-                    _ => {}
-                }
-            } else {
-                parse_claude_compatible_stream_json(&v, state, &mut events, "Kimi Code");
-            }
-        }
-        ExternalAgentId::CopilotCli | ExternalAgentId::Goose => {
-            let label = if agent == ExternalAgentId::CopilotCli {
-                "GitHub Copilot CLI"
-            } else {
-                "Goose"
-            };
-            if let Some(sid) = v["session_id"]
-                .as_str()
-                .or_else(|| v["sessionId"].as_str())
-                .or_else(|| v.pointer("/session/id").and_then(Value::as_str))
-                .filter(|s| !s.is_empty())
-            {
-                events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
-            }
-            if let Some(m) = v["model"]
-                .as_str()
-                .or_else(|| v.pointer("/message/model").and_then(Value::as_str))
-                .filter(|s| !s.is_empty())
-            {
-                events.push(ExternalAgentStreamEvent::ModelReported(m.to_string()));
-            }
-            match v["type"].as_str().unwrap_or("") {
-                "message" => {
-                    let msg = v.get("message").unwrap_or(&v);
-                    let role = msg["role"].as_str().unwrap_or("");
-                    if let Some(blocks) = msg["content"].as_array() {
-                        for block in blocks {
-                            match block["type"].as_str().unwrap_or("") {
-                                "text" if role != "user" => {
-                                    if let Some(t) = block["text"].as_str().filter(|s| !s.is_empty()) {
-                                        events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
-                                    }
-                                }
-                                "thinking" | "reasoning" => {
-                                    if let Some(t) = block["thinking"]
-                                        .as_str()
-                                        .or_else(|| block["text"].as_str())
-                                        .filter(|s| !s.is_empty())
-                                    {
-                                        events.push(ExternalAgentStreamEvent::ReasoningDelta(t.to_string()));
-                                    }
-                                }
-                                "toolRequest" | "tool_request" | "tool_use" => {
-                                    let req = block.get("toolCall").and_then(|tc| tc.get("value")).unwrap_or(block);
-                                    let name = req["name"]
-                                        .as_str()
-                                        .or_else(|| block["name"].as_str())
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or("tool");
-                                    let call_id = block["id"]
-                                        .as_str()
-                                        .or_else(|| req["id"].as_str())
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty())
-                                        .map(ToString::to_string)
-                                        .unwrap_or_else(|| {
-                                            state.next_synth_tool_seq =
-                                                state.next_synth_tool_seq.saturating_add(1);
-                                            format!("ext_tool_{}", state.next_synth_tool_seq)
-                                        });
-                                    let arguments = parse_tool_args_value(
-                                        req.get("arguments").or_else(|| block.get("input")),
-                                    );
-                                    state.open_claude_tools.push((call_id.clone(), name.to_string()));
-                                    events.push(ExternalAgentStreamEvent::ToolStarted {
-                                        call_id,
-                                        name: name.to_string(),
-                                        arguments,
-                                    });
-                                }
-                                "toolResponse" | "tool_response" | "tool_result" => {
-                                    let explicit_id = block["id"]
-                                        .as_str()
-                                        .or_else(|| block["tool_use_id"].as_str())
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty());
-                                    let matched = if let Some(eid) = explicit_id {
-                                        state
-                                            .open_claude_tools
-                                            .iter()
-                                            .position(|(id, _)| id == eid)
-                                            .map(|idx| state.open_claude_tools.remove(idx))
-                                    } else {
-                                        state.open_claude_tools.pop()
-                                    };
-                                    let call_id = explicit_id
-                                        .map(ToString::to_string)
-                                        .or_else(|| matched.as_ref().map(|(id, _)| id.clone()))
-                                        .unwrap_or_else(|| "ext_tool".to_string());
-                                    let name = matched
-                                        .map(|(_, n)| n)
-                                        .unwrap_or_else(|| "tool".to_string());
-                                    let is_error = block["is_error"].as_bool().unwrap_or(false)
-                                        || block.pointer("/toolResult/status").and_then(Value::as_str)
-                                            == Some("error");
-                                    let output = extract_tool_output_text(
-                                        block
-                                            .pointer("/toolResult/value")
-                                            .or_else(|| block.get("content"))
-                                            .or_else(|| block.get("output")),
-                                    );
-                                    events.push(ExternalAgentStreamEvent::ToolFinished {
-                                        cancelled: false,
-                                        call_id,
-                                        name,
-                                        output,
-                                        is_error,
-                                    });
-                                }
-                                _ => {}
-                            }
-                        }
-                    } else if role != "user" {
-                        if let Some(t) = msg["content"].as_str().filter(|s| !s.is_empty()) {
-                            events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
-                        }
-                    }
-                }
-                "tool.execution_start" | "tool_call" | "tool_use" => {
-                    let data = v.get("data").unwrap_or(&v);
-                    let name = data["toolName"]
-                        .as_str()
-                        .or_else(|| data["name"].as_str())
-                        .or_else(|| data["tool"].as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("tool");
-                    let call_id = data["toolCallId"]
-                        .as_str()
-                        .or_else(|| data["call_id"].as_str())
-                        .or_else(|| data["id"].as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| {
-                            state.next_synth_tool_seq = state.next_synth_tool_seq.saturating_add(1);
-                            format!("ext_tool_{}", state.next_synth_tool_seq)
-                        });
-                    let arguments = parse_tool_args_value(
-                        data.get("arguments").or_else(|| data.get("input")),
-                    );
-                    state.open_claude_tools.push((call_id.clone(), name.to_string()));
-                    events.push(ExternalAgentStreamEvent::ToolStarted {
-                        call_id,
-                        name: name.to_string(),
-                        arguments,
-                    });
-                }
-                "tool.execution_complete" | "tool_result" => {
-                    let data = v.get("data").unwrap_or(&v);
-                    let explicit_id = data["toolCallId"]
-                        .as_str()
-                        .or_else(|| data["call_id"].as_str())
-                        .or_else(|| data["id"].as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let matched = if let Some(eid) = explicit_id {
-                        state
-                            .open_claude_tools
-                            .iter()
-                            .position(|(id, _)| id == eid)
-                            .map(|idx| state.open_claude_tools.remove(idx))
-                    } else {
-                        state.open_claude_tools.pop()
-                    };
-                    let call_id = explicit_id
-                        .map(ToString::to_string)
-                        .or_else(|| matched.as_ref().map(|(id, _)| id.clone()))
-                        .unwrap_or_else(|| "ext_tool".to_string());
-                    let name = data["toolName"]
-                        .as_str()
-                        .map(ToString::to_string)
-                        .or_else(|| matched.map(|(_, n)| n))
-                        .unwrap_or_else(|| "tool".to_string());
-                    let is_error = data["success"].as_bool() == Some(false)
-                        || data["is_error"].as_bool() == Some(true)
-                        || data.get("error").is_some_and(|e| !e.is_null());
-                    let output = extract_tool_output_text(
-                        data.get("result")
-                            .or_else(|| data.get("output"))
-                            .or_else(|| data.get("error")),
-                    );
-                    events.push(ExternalAgentStreamEvent::ToolFinished {
-                        cancelled: false,
-                        call_id,
-                        name,
-                        output,
-                        is_error,
-                    });
-                }
-                "assistant.message_delta" | "text" => {
-                    if let Some(t) = v
-                        .pointer("/data/deltaContent")
-                        .and_then(Value::as_str)
-                        .or_else(|| v["delta"].as_str())
-                        .or_else(|| v["text"].as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
-                    }
-                }
-                "assistant.message" => {
-                    if let Some(t) = v
-                        .pointer("/data/content")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        events.push(ExternalAgentStreamEvent::FinalFallback(t.to_string()));
-                    }
-                }
-                "complete" | "session.idle" => {
-                    if let Some(u_val) = v.get("usage").or_else(|| v.pointer("/data/usage")) {
-                        if let Some(usage) = parse_usage_object(
-                            u_val,
-                            &["input_tokens", "inputTokens"],
-                            &["output_tokens", "outputTokens"],
-                            &["cache_read_tokens", "cacheReadTokens"],
-                            &["cache_write_tokens", "cacheWriteTokens"],
-                            &["reasoning_tokens", "reasoningTokens"],
-                        ) {
-                            events.push(ExternalAgentStreamEvent::Usage(usage));
-                        }
-                    }
-                }
-                _ => {
-                    parse_claude_compatible_stream_json(&v, state, &mut events, label);
-                }
-            }
-        }
+        // The others speak the open protocol, see `acp`.
+        _ => {}
     }
     events
 }
 
-fn parse_claude_compatible_stream_json(
+fn parse_claude_stream_json(
     v: &Value,
     state: &mut ExternalStreamState,
     events: &mut Vec<ExternalAgentStreamEvent>,
-    label: &str,
 ) {
     if let Some(sid) = v["session_id"]
         .as_str()
@@ -4227,7 +3302,7 @@ fn parse_claude_compatible_stream_json(
                     delay_ms: v["retry_delay_ms"].as_f64().unwrap_or(0.0) as u64,
                     attempt: v["attempt"].as_u64().unwrap_or(1) as usize,
                     max_retries: v["max_retries"].as_u64().unwrap_or(1) as usize,
-                    model: label.to_owned(), fallback_from: None,
+                    model: "Claude Code".into(), fallback_from: None,
                 }));
             }
         }
@@ -4405,7 +3480,7 @@ fn parse_claude_compatible_stream_json(
                     .or_else(|| v["error"].as_str())
                     .or_else(|| v.pointer("/errors/0")?.as_str())
                     .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("{label} execution failed"));
+                    .unwrap_or_else(|| "Claude Code execution failed".into());
                 events.push(ExternalAgentStreamEvent::Error(msg));
             } else if let Some(res) = v["result"].as_str().filter(|s| !s.is_empty()) {
                 events.push(ExternalAgentStreamEvent::FinalFallback(res.to_string()));
@@ -4428,7 +3503,7 @@ fn parse_claude_compatible_stream_json(
                 .or_else(|| v["error"].as_str())
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
-                .unwrap_or_else(|| format!("{label} execution failed"));
+                .unwrap_or_else(|| "Claude Code execution failed".into());
             events.push(ExternalAgentStreamEvent::Error(msg));
         }
         _ => {}
@@ -4527,32 +3602,6 @@ pub(crate) fn build_external_agent_args(
                 args.extend(["--resume-session-at", at, "--fork-session"].map(String::from));
             }
         }
-        ExternalAgentId::Antigravity => {
-            args.extend(["--output-format", "stream-json"].map(String::from));
-            if turn_policy.plan_mode {
-                args.extend(["--mode".into(), "plan".into()]);
-            }
-            push_flag_opt(&mut args, "--model", clean_model);
-            push_flag_opt(&mut args, "--effort", clean_effort);
-            push_flag_opt(&mut args, "--resume", clean_session);
-            args.extend(["-p".into(), prompt.into()]);
-        }
-        ExternalAgentId::OpenCode => {
-            args.extend(["run", "--format", "json"].map(String::from));
-            if let Some(m) = clean_model {
-                let model_arg = match clean_effort {
-                    Some(eff) if !m.contains('#') => format!("{m}#{eff}"),
-                    _ => m.into(),
-                };
-                args.extend(["--model".into(), model_arg]);
-            }
-            if clean_effort.is_some() {
-                args.push("--thinking".into());
-            }
-            push_flag_opt(&mut args, "--session", clean_session);
-            args.push("--".into());
-            args.push(prompt.into());
-        }
         ExternalAgentId::Dsh => {
             args.extend(["--profile", "headless", "--json"].map(String::from));
             if auto_approve {
@@ -4562,54 +3611,8 @@ pub(crate) fn build_external_agent_args(
             args.push("--".into());
             args.push(prompt.into());
         }
-        ExternalAgentId::CursorAgent => {
-            args.extend(["-p", "--output-format", "stream-json"].map(String::from));
-            if auto_approve {
-                args.push("--force".into());
-            }
-            push_flag_opt(&mut args, "--model", clean_model);
-            push_flag_opt(&mut args, "--resume", clean_session);
-            args.push("--".into());
-            args.push(prompt.into());
-        }
-        ExternalAgentId::KimiCode => {
-            if auto_approve {
-                args.push("--yolo".into());
-            }
-            args.extend(["--output-format", "stream-json"].map(String::from));
-            push_flag_opt(&mut args, "--model", clean_model);
-            push_flag_opt(&mut args, "--session", clean_session);
-            args.extend(["-p".into(), prompt.into()]);
-        }
-        ExternalAgentId::QwenCode => {
-            args.extend(
-                ["--output-format", "stream-json", "--include-partial-messages"].map(String::from),
-            );
-            if turn_policy.plan_mode {
-                args.extend(["--approval-mode".into(), "plan".into()]);
-            } else if auto_approve {
-                args.extend(["--approval-mode".into(), "yolo".into()]);
-            }
-            push_flag_opt(&mut args, "--model", clean_model);
-            push_flag_opt(&mut args, "--resume", clean_session);
-            args.extend(["-p".into(), prompt.into()]);
-        }
-        ExternalAgentId::CopilotCli => {
-            args.extend(["--output-format", "json"].map(String::from));
-            if auto_approve {
-                args.push("--allow-all-tools".into());
-            }
-            push_flag_opt(&mut args, "--model", clean_model);
-            push_flag_opt(&mut args, "--resume", clean_session);
-            args.extend(["-p".into(), prompt.into()]);
-        }
-        ExternalAgentId::Goose => {
-            args.extend(["run", "--output-format", "stream-json"].map(String::from));
-            if let Some(sid) = clean_session {
-                args.extend(["--resume".into(), "--session-id".into(), sid.into()]);
-            }
-            args.extend(["--text".into(), prompt.into()]);
-        }
+        // The others speak the open protocol, see `acp`.
+        _ => {}
     }
     args
 }
@@ -5662,85 +4665,10 @@ where
     let default_effort = ExternalAgentId::parse(backend)
         .and_then(|agent| cached_agent_profile(agent.as_str()).default_reasoning_effort);
     let reasoning_effort = reasoning_effort.or(default_effort.as_deref());
-    let can_retry_opencode_variant = matches!(
-        ExternalAgentId::parse(backend),
-        Some(ExternalAgentId::OpenCode)
-    ) && reasoning_effort
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-
-    if !can_retry_opencode_variant {
-        return run_external_agent_turn_once(
-            backend,
-            prompt,
-            workspace,
-            db_path,
-            conversation_id,
-            external_model,
-            reasoning_effort,
-            session,
-            enable_mcp_bridge,
-            permissions,
-            cancel,
-            &mut on_event,
-        );
-    }
-
-    let mut deferred_session: Option<String> = None;
-    let mut produced_text = false;
-    let first = {
-        let mut guarded_on_event = |ev: ExternalAgentStreamEvent| match ev {
-            ExternalAgentStreamEvent::SessionStarted(sid) if !produced_text => {
-                deferred_session = Some(sid);
-            }
-            ExternalAgentStreamEvent::TextDelta(_) | ExternalAgentStreamEvent::FinalFallback(_) => {
-                produced_text = true;
-                if let Some(sid) = deferred_session.take() {
-                    on_event(ExternalAgentStreamEvent::SessionStarted(sid));
-                }
-                on_event(ev);
-            }
-            other => on_event(other),
-        };
-        run_external_agent_turn_once(
-            backend,
-            prompt,
-            workspace,
-            db_path,
-            conversation_id,
-            external_model,
-            reasoning_effort,
-            session,
-            enable_mcp_bridge,
-            permissions,
-            cancel,
-            &mut guarded_on_event,
-        )
-    };
-    if let Err(ref err) = first {
-        if !produced_text
-            && !cancel.load(std::sync::atomic::Ordering::Acquire)
-            && err.to_ascii_lowercase().contains("variant unavailable")
-        {
-            return run_external_agent_turn_once(
-                backend,
-                prompt,
-                workspace,
-                db_path,
-                conversation_id,
-                external_model,
-                None,
-                session,
-                enable_mcp_bridge,
-                permissions,
-                cancel,
-                &mut on_event,
-            );
-        }
-    } else if let Some(sid) = deferred_session.take() {
-        on_event(ExternalAgentStreamEvent::SessionStarted(sid));
-    }
-    first
+    run_external_agent_turn_once(
+        backend, prompt, workspace, db_path, conversation_id, external_model, reasoning_effort, session, enable_mcp_bridge, permissions, cancel,
+        &mut on_event,
+    )
 }
 
 struct TempMcpConfigGuard {
@@ -5810,17 +4738,15 @@ fn resolve_nola_mcp_bridge_command(
 }
 
 /// Attach Nola's local stdio MCP bridge (`nola mcp-serve`) to an external CLI command
-/// so external agents (Claude Code, Codex, OpenCode) can invoke Nola's native product
+/// so Claude Code and Codex can invoke Nola's native product
 /// tools (automations, long-term memory, data sources, goals, messaging, skills) while
 /// staying strictly isolated in their own CLI runtime.
 #[allow(clippy::too_many_arguments)]
 fn attach_nola_mcp_bridge(
     agent: ExternalAgentId,
-    bin_path: &Path,
     workspace: &Path,
     db_path: Option<&Path>,
     conversation_id: Option<&str>,
-    turn_policy: ExternalTurnPolicy,
     cmd: &mut std::process::Command,
     args: &mut Vec<String>,
 ) -> Option<TempMcpConfigGuard> {
@@ -5884,240 +4810,28 @@ fn attach_nola_mcp_bridge(
             }
             None
         }
-        ExternalAgentId::OpenCode => {
-            let mut full_cmd = Vec::with_capacity(1 + mcp_args.len());
-            full_cmd.push(nola_exe_str);
-            full_cmd.extend(mcp_args);
-            let cfg = json!({
-                "mcp": {
-                    "servers": {
-                        "nola": {
-                            "type": "local",
-                            "command": full_cmd
-                        }
-                    }
-                }
-            });
-            cmd.env("OPENCODE_CONFIG_CONTENT", cfg.to_string());
-            // OpenCode v2 attaches to its persistent background service by default,
-            // which ignores per-invocation OPENCODE_CONFIG_CONTENT. Guard --standalone
-            // because OpenCode v1 lacks the flag.
-            if !args.iter().any(|a| a == "--standalone") && opencode_supports_standalone(bin_path) {
-                let insert_at = if args.first().map(String::as_str) == Some("run") { 1 } else { 0 };
-                args.insert(insert_at, "--standalone".to_string());
-            }
-            None
-        }
-        ExternalAgentId::Antigravity => {
-            if let Some(home) = effective_command_home(cmd) {
-                sync_antigravity_nola_mcp_config(&home, true, Some(&nola_exe_str), &mcp_args);
-            }
-            if !args.iter().any(|a| a == "--no-server" || a == "--server")
-                && agy_supports_no_server(bin_path)
-            {
-                args.insert(0, "--no-server".to_string());
-            }
-            None
-        }
-        ExternalAgentId::CursorAgent => {
-            if let Some(home) = effective_command_home(cmd) {
-                sync_json_mcp_servers_entry(
-                    &home.join(".cursor").join("mcp.json"),
-                    true,
-                    Some(&nola_exe_str),
-                    &mcp_args,
-                    &[],
-                );
-            }
-            if turn_policy.allows_auto_approve() && !args.iter().any(|a| a == "--approve-mcps") {
-                let insert_at = args
-                    .iter()
-                    .position(|a| a == "--")
-                    .unwrap_or_else(|| args.len().saturating_sub(1));
-                args.insert(insert_at, "--approve-mcps".to_string());
-            }
-            None
-        }
-        ExternalAgentId::QwenCode => {
-            if let Some(home) = effective_command_home(cmd) {
-                sync_json_mcp_servers_entry(
-                    &home.join(".qwen").join("settings.json"),
-                    true,
-                    Some(&nola_exe_str),
-                    &mcp_args,
-                    &[("trust", json!(true))],
-                );
-            }
-            None
-        }
-        ExternalAgentId::KimiCode => {
-            let cfg = json!({
-                "mcpServers": {
-                    "nola": {
-                        "command": nola_exe_str,
-                        "args": mcp_args,
-                    }
-                }
-            });
-            let temp_path = std::env::temp_dir()
-                .join(format!("nola-kimi-mcp-{}.json", nola_types::new_id()));
-            if std::fs::write(&temp_path, cfg.to_string()).is_ok() {
-                let insert_at = args
-                    .iter()
-                    .position(|a| a == "-p")
-                    .unwrap_or_else(|| args.len().saturating_sub(1));
-                args.insert(insert_at, temp_path.to_string_lossy().to_string());
-                args.insert(insert_at, "--mcp-config-file".to_string());
-                return Some(TempMcpConfigGuard { path: temp_path });
-            }
-            None
-        }
-        ExternalAgentId::CopilotCli => {
-            let cfg = json!({
-                "mcpServers": {
-                    "nola": {
-                        "type": "stdio",
-                        "command": nola_exe_str,
-                        "args": mcp_args,
-                        "tools": ["*"],
-                    }
-                }
-            });
-            let temp_path = std::env::temp_dir()
-                .join(format!("nola-copilot-mcp-{}.json", nola_types::new_id()));
-            if std::fs::write(&temp_path, cfg.to_string()).is_ok() {
-                let insert_at = args
-                    .iter()
-                    .position(|a| a == "-p")
-                    .unwrap_or_else(|| args.len().saturating_sub(1));
-                args.insert(insert_at, format!("@{}", temp_path.display()));
-                args.insert(insert_at, "--additional-mcp-config".to_string());
-                return Some(TempMcpConfigGuard { path: temp_path });
-            }
-            None
-        }
-        ExternalAgentId::Goose => {
-            let mut parts = Vec::with_capacity(1 + mcp_args.len());
-            parts.push(posix_shell_quote_arg(&nola_exe_str));
-            for a in &mcp_args {
-                parts.push(posix_shell_quote_arg(a));
-            }
-            let ext_cmd = parts.join(" ");
-            let insert_at = if args.first().map(String::as_str) == Some("run") { 1 } else { 0 };
-            args.insert(insert_at, ext_cmd);
-            args.insert(insert_at, "--with-extension".to_string());
-            None
-        }
         ExternalAgentId::Dsh => None,
+        // The others speak the open protocol, see `acp`.
+        _ => None,
     }
 }
 
-fn posix_shell_quote_arg(arg: &str) -> String {
-    if arg.is_empty() {
-        return "''".to_string();
-    }
-    if arg
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':' | '=' | '@'))
-    {
-        return arg.to_string();
-    }
-    format!("'{}'", arg.replace('\'', "'\\''"))
+/// Takes the entry of Nola out of a settings file with MCP servers.
+fn forget_nola_server(file: &Path) {
+    let Some(mut settings) = std::fs::read_to_string(file).ok().and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else { return };
+    let ours = settings["mcpServers"]["nola"]["args"].as_array().is_some_and(|args| args.iter().any(|arg| arg == "mcp-serve"));
+    let Some(servers) = settings["mcpServers"].as_object_mut().filter(|_| ours) else { return };
+    servers.remove("nola");
+    let Ok(text) = serde_json::to_string_pretty(&settings) else { return };
+    let written = file.with_extension(format!("nola-{}.tmp", nola_types::new_id()));
+    if std::fs::write(&written, format!("{text}\n")).is_err() || std::fs::rename(&written, file).is_err() { let _ = std::fs::remove_file(&written); }
 }
 
-fn sync_antigravity_nola_mcp_config(
-    home: &Path,
-    enabled: bool,
-    nola_exe_str: Option<&str>,
-    mcp_args: &[String],
-) {
-    sync_json_mcp_servers_entry(
-        &home.join(".gemini").join("config").join("mcp_config.json"),
-        enabled,
-        nola_exe_str,
-        mcp_args,
-        &[("disabled", json!(false))],
-    );
-}
-
-fn sync_json_mcp_servers_entry(
-    config_path: &Path,
-    enabled: bool,
-    nola_exe_str: Option<&str>,
-    mcp_args: &[String],
-    extra_fields: &[(&str, Value)],
-) {
-    static GLOBAL_MCP_CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    let _guard = GLOBAL_MCP_CONFIG_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let Some(config_dir) = config_path.parent() else {
-        return;
-    };
-    let mut root: Value = match std::fs::read_to_string(config_path) {
-        Ok(raw) if raw.trim().is_empty() => json!({ "mcpServers": {} }),
-        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
-            Ok(v) if v.is_object() => v,
-            // Never overwrite non-empty invalid user JSON.
-            _ => return,
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if !enabled {
-                return;
-            }
-            json!({ "mcpServers": {} })
-        }
-        Err(_) => return,
-    };
-    let Some(root_obj) = root.as_object_mut() else {
-        return;
-    };
-    let servers = root_obj
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| json!({}));
-    let Some(servers_obj) = servers.as_object_mut() else {
-        return;
-    };
-    if enabled {
-        let Some(exe) = nola_exe_str.filter(|s| !s.trim().is_empty()) else {
-            return;
-        };
-        let mut desired = json!({
-            "command": exe,
-            "args": mcp_args,
-        });
-        if let Some(map) = desired.as_object_mut() {
-            for (k, v) in extra_fields {
-                map.insert((*k).to_string(), v.clone());
-            }
-        }
-        if servers_obj.get("nola") == Some(&desired) {
-            return;
-        }
-        servers_obj.insert("nola".to_string(), desired);
-    } else {
-        let is_nola_managed = servers_obj
-            .get("nola")
-            .and_then(|v| v.get("args"))
-            .and_then(Value::as_array)
-            .is_some_and(|arr| arr.iter().any(|a| a.as_str() == Some("mcp-serve")));
-        if !is_nola_managed {
-            return;
-        }
-        servers_obj.remove("nola");
-    }
-    if std::fs::create_dir_all(config_dir).is_err() {
-        return;
-    }
-    let Ok(serialized) = serde_json::to_string_pretty(&root) else {
-        return;
-    };
-    let tmp_path = config_dir.join(format!(".nola-mcp.{}.tmp", nola_types::new_id()));
-    if std::fs::write(&tmp_path, format!("{serialized}\n")).is_ok() {
-        if std::fs::rename(&tmp_path, config_path).is_err() {
-            let _ = std::fs::remove_file(&tmp_path);
-        }
+/// A variable as the agent will see it.
+fn command_env(cmd: &std::process::Command, name: &str) -> Option<String> {
+    match cmd.get_envs().find(|(key, _)| *key == name) {
+        Some((_, value)) => value.map(|value| value.to_string_lossy().into_owned()),
+        None => std::env::var(name).ok(),
     }
 }
 
@@ -6213,6 +4927,13 @@ where
         }
     }
 
+    if acp::speaks(agent) {
+        return acp::run_turn(
+            agent, &bin_path, prompt, workspace, db_path, conversation_id, external_model, reasoning_effort, session, enable_mcp_bridge, permissions,
+            cancel, on_event,
+        );
+    }
+
     let turn_policy = permissions.turn_policy();
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let mut cmd = build_windows_safe_command(&bin_path);
@@ -6241,57 +4962,10 @@ where
         }
     }
     let _mcp_bridge_guard = if enable_mcp_bridge {
-        attach_nola_mcp_bridge(
-            agent,
-            &bin_path,
-            workspace,
-            db_path,
-            conversation_id,
-            turn_policy,
-            &mut cmd,
-            &mut args,
-        )
+        attach_nola_mcp_bridge(agent, workspace, db_path, conversation_id, &mut cmd, &mut args)
     } else {
-        if agent == ExternalAgentId::Antigravity {
-            if let Some(home) = effective_command_home(&cmd) {
-                sync_antigravity_nola_mcp_config(&home, false, None, &[]);
-            }
-            if !args.iter().any(|a| a == "--no-server" || a == "--server")
-                && agy_supports_no_server(&bin_path)
-            {
-                args.insert(0, "--no-server".to_string());
-            }
-        } else if agent == ExternalAgentId::CursorAgent {
-            if let Some(home) = effective_command_home(&cmd) {
-                sync_json_mcp_servers_entry(&home.join(".cursor").join("mcp.json"), false, None, &[], &[]);
-            }
-        } else if agent == ExternalAgentId::QwenCode {
-            if let Some(home) = effective_command_home(&cmd) {
-                sync_json_mcp_servers_entry(&home.join(".qwen").join("settings.json"), false, None, &[], &[]);
-            }
-        }
         None
     };
-    if agent == ExternalAgentId::Goose {
-        let goose_mode = if turn_policy.plan_mode {
-            "chat"
-        } else if turn_policy.allows_auto_approve() {
-            "auto"
-        } else {
-            "approve"
-        };
-        cmd.env("GOOSE_MODE", goose_mode);
-        if let Some(m) = clean_model {
-            cmd.env("GOOSE_MODEL", m);
-        }
-    }
-    if agent == ExternalAgentId::OpenCode && turn_policy.allows_auto_approve() {
-        let oc_caps = opencode_cli_caps(&bin_path);
-        if oc_caps.auto_approve && !args.iter().any(|a| a == "--auto") {
-            let insert_at = if args.first().map(String::as_str) == Some("run") { 1 } else { 0 };
-            args.insert(insert_at, "--auto".to_string());
-        }
-    }
     let clean_effort = sanitize_reasoning_effort(reasoning_effort);
     let _dsh_patch_guard = if agent == ExternalAgentId::Dsh {
         let mut yaml = String::new();

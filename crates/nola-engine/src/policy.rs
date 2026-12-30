@@ -370,6 +370,58 @@ fn inspect_shell_script<T>(
     None
 }
 
+/// Whether `cmd`, run without a sandbox, may change something outside `folder`: it works there, writes
+/// there, or hands a path there to a program that does more than read. Temporary folders are open, as in
+/// the sandbox. This reads the text of the command. It is a reason to ask and no wall.
+pub fn shell_command_leaves_folder(cmd: &str, cwd: &Path, folder: &Path) -> bool {
+    let outside = |raw: &str| path_outside_folder(raw, cwd, folder);
+    let mut scripts = vec![(cmd.to_owned(), 0usize)];
+    while let Some((script, depth)) = scripts.pop() {
+        if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH { return true; }
+        scripts.extend(ShellLexer::extract_command_substitutions(&script).into_iter().map(|inner| (inner, depth + 1)));
+        for statement in ShellLexer::split_statements(&script) {
+            let words = ShellLexer::tokenize(&statement, ShellTokenMode::WordsSkipRedirects).unwrap_or_default();
+            let mut paths = ShellLexer::tokenize(&statement, ShellTokenMode::ResourcePaths).unwrap_or_default();
+            // What remains are the files that the shell itself opens.
+            paths.retain(|path| !words.iter().any(|word| word == path || word.ends_with(&format!("={path}"))));
+            if paths.iter().any(|path| outside(path)) { return true; }
+            let mut words = &words[skip_leading_shell_keywords(&words).min(words.len())..];
+            while let Some((wrapper, rest)) = words.split_first().filter(|(word, _)| matches!(word.as_str(), "sudo" | "env" | "nohup" | "time" | "command")) {
+                words = match wrapper.as_str() { "sudo" => skip_sudo_flags(rest), "env" => skip_env_flags(rest), _ => rest };
+            }
+            let Some((program, args)) = words.split_first() else { continue };
+            let program = program.rsplit('/').next().unwrap_or(program);
+            if matches!(program, "bash" | "sh" | "zsh") {
+                if let Some(inner) = extract_shell_c_script(args) { scripts.push((inner.to_owned(), depth + 1)); continue; }
+            }
+            if ALWAYS_READONLY_CMDS.contains(&program) { continue; }
+            let changes_its_paths = matches!(program, "rm" | "rmdir" | "mv" | "cp" | "ln" | "tee" | "touch" | "mkdir" | "install" | "chmod" | "chown" | "dd" | "rsync" | "truncate");
+            let leaves = args.iter().flat_map(|arg| [Some(arg.as_str()), arg.split_once('=').map(|(_, value)| value)]).flatten().any(|arg| {
+                outside(arg) && (changes_its_paths || !["/usr/", "/bin/", "/lib", "/opt/", "/nix/", "/System/", "/Library/"].iter().any(|system| arg.starts_with(system)))
+            });
+            if leaves { return true; }
+        }
+    }
+    false
+}
+
+/// `raw` names an existing place, or a file in one, that is neither in `folder` nor temporary.
+fn path_outside_folder(raw: &str, cwd: &Path, folder: &Path) -> bool {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let in_home = ["~", "$HOME", "${HOME}"].iter().find_map(|name| raw.strip_prefix(name)).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    let path = match in_home {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None if raw.starts_with('/') || raw == ".." || raw.starts_with("../") || raw.contains("/../") => cwd.join(raw),
+        None => return false,
+    };
+    let path = nola_tools::canonicalize_nearest_ancestor(&path);
+    // `/regex/` and the like are no paths.
+    if path.components().nth(1).is_some_and(|first| !Path::new("/").join(first).exists()) { return false; }
+    let open = [Path::new("/tmp"), Path::new("/private/tmp"), Path::new("/var/tmp"), Path::new("/private/var/tmp"), Path::new("/dev"), &std::env::temp_dir()]
+        .iter().any(|place| path.starts_with(place));
+    !open && !path_within_workspace(folder, &path)
+}
+
 /// Returns a concise reason if `cmd` invokes a dangerous destructive command (such as forced `rm`,
 /// even when wrapped in `sudo`, `env`, `trap`, `bash -c`/`-lc`, pipelines, conditionals, loops, or
 /// command substitutions). Fail-closed when wrapper nesting exceeds 8 levels.
