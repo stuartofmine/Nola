@@ -25,10 +25,10 @@
     type PendingCredential = { baseURL: string; wireProtocol: string; secret: string };
     const api = workspacePageApi(unscopedApi), ownDialog = workspaceDialog();
     const hostedInToolbar = getContext<boolean>('nola.modelCenterToolbar') === true;
-    const capabilities = ['chat', 'retrieval', 'issue_repair', 'sensitive_data'];
     const protocolEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const primaryFields: { key: string; label: string; min: number; max: number; step: number; optional?: boolean; placeholder?: string }[] = [
-        { key: 'maxOutputTokens', label: 'remote.output', min: 64, max: 1000000, step: 1 },
+        // Models added in the terminal or on the Mac may leave the limit to the provider.
+        { key: 'maxOutputTokens', label: 'remote.output', min: 64, max: 1000000, step: 1, optional: true, placeholder: 'remote.execution.output_auto' },
         { key: 'maxContextLength', label: 'models.context', min: 512, max: 4000000, step: 1, optional: true, placeholder: 'models.contextAutoPlaceholder' },
         { key: 'compactThresholdTokens', label: 'models.compactThreshold', min: 1024, max: 4000000, step: 1, optional: true, placeholder: 'models.compactThresholdPlaceholder' },
     ];
@@ -84,13 +84,14 @@
     const invalidThinkingDefault = $derived(!legacyThinkingDefault && thinking.defaultPreference != null && thinking.defaultPreference !== 'automatic' && !thinkingOptions.includes(thinking.defaultPreference));
     const dirty = $derived(!!editing && (Object.keys(metadataChanges(editing, metadata)).length > 0 || Object.keys(parameterChanges(editing.parameters, draft)).length > 0 || Object.keys(reasoningChanges(editing.reasoning, thinking)).length > 0));
 
-    const capabilityTitle = (v: string) => v === 'image_generation' ? t($locale, 'remote.execution.image_generation') : capabilities.includes(v) ? t($locale, `remote.capability.${v}`) : v;
     const thinkingTitle = (v: string) => ['concise', 'balanced', 'detailed', 'automatic'].includes(v) ? t($locale, `remote.thinking.${v}`) : localizedReasoningEffort($locale, v);
     function modelCapabilitySummary(model: RemoteProfile): string[] {
         const exec = model.executionCapabilities as (RemoteProfile['executionCapabilities'] & { image_generation?: boolean }) | null | undefined;
-        const labels = (model.capabilities || []).map(capabilityTitle);
-        if (Boolean(exec?.imageGeneration || exec?.image_generation || model.capabilities?.includes('image_generation')) && !(model.capabilities || []).includes('image_generation')) labels.push(t($locale, 'remote.execution.image_generation'));
-        return labels;
+        const draws = exec?.imageGeneration || exec?.image_generation || model.capabilities?.includes('image_generation');
+        return [
+            ...(model.capabilities?.includes('chat') ? [t($locale, 'remote.capability.chat')] : []),
+            ...(draws ? [t($locale, 'remote.execution.image_generation')] : []),
+        ];
     }
     async function edit(model: RemoteProfile) {
         editing = model; metadata = metadataDraft(model); draft = { ...model.parameters }; thinking = reasoningDraft(model.reasoning); error = '';
@@ -409,25 +410,29 @@
 {/if}
 <dialog data-testid="model-preferences" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
     {#if editing}<form onsubmit={save} aria-busy={busy}>
-        <h2>{editing.displayName || editing.modelName}</h2>
+        <!-- The title takes the first focus. Otherwise the scrolling form gets it, with a ring around it. -->
+        <h2 tabindex="-1">{editing.displayName || editing.modelName}</h2>
         <div class="preference-body">
             <p class="muted">{t($locale, 'remote.defaults_hint')}</p>
             {#if error}<div role="alert" class="error"><p>{error}</p><button type="button" disabled={busy} onclick={() => close(undefined, true)}>{t($locale, 'remote.discard_refresh')}</button></div>{/if}
             <fieldset disabled={busy}>
                 <legend>{t($locale, 'remote.model')}</legend>
                 <div class="fields"><label>{t($locale, 'remote.display_name')}<input bind:value={metadata.displayName} maxlength="512" required /></label></div>
-                <div class="efforts"><label><input type="checkbox" role="switch" bind:checked={metadata.enabled} />{t($locale, 'remote.enable_model')}</label></div>
-                <p class="muted">{t($locale, 'remote.capabilities_hint')}</p>
-                <div class="efforts">{#each capabilities as capability}<label><input type="checkbox" value={capability} bind:group={metadata.capabilities} />{capabilityTitle(capability)}</label>{/each}</div>
-                <p class="muted">{t($locale, 'remote.execution_capabilities_hint')}</p>
-                <div class="efforts execution-capabilities">
-                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.toolCalls} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.tool_calls')}</label>
-                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageInput} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_input')}</label>
-                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_generation')}</label>
-                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.videoGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.video_generation')}</label>
-                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
-                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; draft.temperature = draft.topP = draft.topK = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
-                    <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
+                <div class="switch-rows">
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.enabled} />{t($locale, 'remote.enable_model')}</label>
+                    <label><input type="checkbox" role="switch" value="chat" bind:group={metadata.capabilities} />{t($locale, 'remote.use_for_chat')}</label>
+                </div>
+            </fieldset>
+            <fieldset disabled={busy}>
+                <legend>{t($locale, 'remote.execution_capabilities_hint')}</legend>
+                <div class="switch-rows execution-capabilities">
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.toolCalls} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.tool_calls')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.imageInput} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_input')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.imageGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_generation')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.videoGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.video_generation')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; draft.temperature = draft.topP = draft.topK = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
                 </div>
                 {#if declarationError}
                     <p class="capability-notice" role="status">{modelValidationText($locale, declarationError)}</p>
@@ -524,6 +529,7 @@
     textarea { font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 10px 12px; resize: vertical; }
     dialog { max-width: 760px; overflow: hidden; padding: 24px 28px 18px; }
     dialog form { display: flex; flex-direction: column; gap: 12px; max-height: calc(100dvh - 80px); }
+    dialog form > h2:focus { outline: none; box-shadow: none; }
     dialog form > h2 { flex: none; overflow-wrap: anywhere; margin: 0; max-height: 16dvh; overflow: auto; }
     .preference-body {
         flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;
@@ -537,7 +543,10 @@
     fieldset { border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 20px 0 0; display: grid; gap: 16px; min-width: 0; }
     legend { padding: 0 12px 0 0; font-weight: 600; font-size: 1rem; }
     .efforts { display: flex; flex-wrap: wrap; gap: 12px; } .efforts label { display: flex; align-items: center; gap: 6px; } .efforts input { width: auto; }
-    .execution-capabilities { display: grid; gap: 0; } .execution-capabilities label { justify-content: space-between; flex-direction: row-reverse; min-height: 48px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    /* A name at the start and its switch at the end, like the settings pages. */
+    .switch-rows { display: grid; }
+    .switch-rows label { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 6px 0; border-radius: 0; font-size: var(--text-body); }
+    .switch-rows label + label { border-top: 1px solid var(--row-divider); }
     .catalog-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; }
     .catalog-layout.split { grid-template-columns: clamp(196px, 22%, 248px) minmax(0, 1fr); gap: 24px; }
     .endpoint-rail { display: grid; gap: 6px; min-width: 0; grid-template-columns: minmax(0, 1fr); } .split .endpoint-rail { padding-right: 14px; border-right: 1px solid var(--hairline); }

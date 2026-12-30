@@ -16,7 +16,6 @@
 
     const ownDialog = workspaceDialog();
     const acceptsWorkspaceUnload = workspaceUnloadScope();
-    const uses = ['chat', 'retrieval', 'issue_repair', 'sensitive_data'];
     const executionFlags = [
         ['toolCalls', 'remote.execution.tool_calls'],
         ['imageInput', 'remote.execution.image_input'],
@@ -51,7 +50,6 @@
     let endpointId = $state(''), endpointName = $state(''), baseURL = $state(''), apiKey = $state('');
     let showApiKey = $state(false), wireProtocol = $state('chat_completions'), modelName = $state(''), displayName = $state('');
     let priority = $state(50), temperature = $state<number | null>(null), topP = $state<number | null>(null), topK = $state<number | null>(null);
-    let capabilities = $state<string[]>(['chat']);
     let executionCapabilities = $state(importExecutionCapabilities());
     let reasoningTouched = $state(false);
     let modelFromList = false;
@@ -143,7 +141,7 @@
     });
 
     const suggestedEndpointName = $derived(validEndpointURL(baseURL) ? new URL(baseURL.trim()).host : '');
-    const draftSnapshot = () => JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, capabilities, executionCapabilities]);
+    const draftSnapshot = () => JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, executionCapabilities]);
     const dirty = $derived(opened && draftSnapshot() !== baseline);
     const activePreset = $derived(providerPresets.find(p => p.id !== 'custom' && p.endpoint === baseURL.trim() && p.wire === wireProtocol));
     const needsKey = $derived(!endpointId && !!activePreset?.requires_api_key && !apiKey.trim());
@@ -192,7 +190,6 @@
         if (apiKeyInvalid) return 'credential.invalidToken';
         if (!modelName.trim()) return 'remote.validation_model_id';
         if (duplicateModel) return 'remote.validation_duplicate_model';
-        if (!capabilities.some(v => v !== 'sensitive_data')) return 'remote.validation_capabilities';
         if (priorityInvalid) return 'remote.validation_priority';
         return null;
     });
@@ -207,7 +204,7 @@
         baseURL = endpoint?.baseURL ?? ''; apiKey = ''; showApiKey = false;
         wireProtocol = endpoint?.wireProtocol ?? 'chat_completions';
         modelName = initialModelName; modelFromList = false; displayName = ''; priority = 50;
-        temperature = null; topP = null; topK = null; capabilities = ['chat'];
+        temperature = null; topP = null; topK = null;
         executionCapabilities = importExecutionCapabilities();
         reasoningTouched = false;
         cancelRequests();
@@ -245,7 +242,7 @@
             id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
             modelName: modelName.trim(), revision: 0, enabled: true, selected: false, priority, endpoint,
             order: profiles.filter(p => p.endpoint.id === endpoint.id).length,
-            capabilities: [...capabilities], executionCapabilities: { ...executionCapabilities }, reasoning: null,
+            capabilities: ['chat'], executionCapabilities: { ...executionCapabilities }, reasoning: null,
             parameters: { temperature, topP, topK, maxOutputTokens: 16384, presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' },
         };
         saving = true;
@@ -359,7 +356,6 @@
                 <summary>{t($locale, 'remote.advanced')}</summary>
                 <div class="advanced-fields">
                     <label>{t($locale, 'remote.display_name')}<input bind:value={displayName} maxlength="512" placeholder={modelName} /></label>
-                    <div class="uses"><span>{t($locale, 'remote.capabilities_hint')}</span>{#each uses as use}<label><input type="checkbox" value={use} bind:group={capabilities} />{t($locale, `remote.capability.${use}`)}</label>{/each}</div>
                     <div class="uses"><span>{t($locale, 'remote.execution_capabilities_hint')}</span>
                         {#each executionFlags as [key, labelKey]}
                             <label><input type="checkbox" bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
