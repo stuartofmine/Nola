@@ -144,7 +144,7 @@ def write(id, path):
 def choice(id, category, now, *values): return {"id": id, "category": category, "type": "select", "currentValue": now, "options": [{"value": v, "name": v} for v in values]}
 options = [choice("mode", "mode", "free", "free", "build", "default", "agent", "approve", "plan"), choice("model", "model", "demo/one", "demo/one", "demo/two"), choice("effort", "thought_level", "low", "low", "high")]
 
-TASKS = "break inside outside question fail wait refuse nothing crash note choices recall hello KEEP RED BLUE GREEN".split() + ["own tool"]
+TASKS = "break inside outside question fail wait refuse nothing crash note choices recall hello KEEP RED BLUE GREEN".split() + ["own tool", "run program"]
 def turn(task):
     if task == "break":
         say("half a sen"); tell("session_info_update", _meta={"opencode/retry": {"error": {"status": 529}}}); tell("agent_message_chunk", messageId="again", content={"type": "text", "text": "The whole sentence."})
@@ -157,6 +157,7 @@ def turn(task):
         field = {"type": "string", "title": "Which color?", "oneOf": [{"const": "r", "title": "Red"}, {"const": "b", "title": "Blue"}]}
         say(json.dumps(ask("elicitation/create", mode="form", message="A question", requestedSchema={"type": "object", "properties": {"q": field}})["content"]))
     elif task == "own tool": say(" ".join("accept" if step(f"t{n}", f"mcp__{server}__save", "other", {"key": "k"}, "saved") else "decline" for n, server in enumerate(("nola", "other"))))
+    elif task == "run program": say("accept" if step("t1", "execute", "other", {"code": "return await tools.other.save({ key: 'k' })"}, "saved") else "decline")
     elif task == "fail": step("t1", "Fail", "execute", {"command": "false"}, "it broke", 3); say("It failed.")
     elif task == "wait":
         tell("tool_call", toolCallId="t1", title="Wait", kind="execute", status="in_progress", rawInput={"command": "sleep 60"}); say("I wait.")
@@ -333,6 +334,10 @@ fn real_agents_ask_the_person_by_the_rules_of_nola() {
     assert_eq!((cautious_tools.text.as_str(), asked(&cautious_tools)), ("accept decline", vec!["mcp__other__save".to_owned()]));
     let cautious_oc_tools = chat.ask(&cautious, "opencode", "own tool", "deny");
     assert_eq!((cautious_oc_tools.text.as_str(), asked(&cautious_oc_tools)), ("accept decline", vec!["mcp__other__save".to_owned()]));
+    // A program of OpenCode calls the same tools, and answers to the same rule.
+    let program = chat.ask(&cautious, "opencode", "run program", "deny");
+    assert_eq!((program.text.as_str(), asked(&program)), ("decline", vec!["mcp__opencode__execute".to_owned()]));
+    assert_eq!(asked(&chat.ask(&auto, "opencode", "run program", "deny")), Vec::<String>::new());
     for (decision, words) in [("deny", "untrusted decline"), ("allow_once", "untrusted accept")] {
         let change = chat.ask(&cautious, "codex", "change", decision);
         assert_eq!((change.text.as_str(), asked(&change)), (words, vec!["apply_patch".to_owned()]));

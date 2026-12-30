@@ -957,10 +957,9 @@ impl<'a> Turn<'a> {
 
     fn decide(&self, step: &Step, tool: &str, args: &Value) -> Result<(), String> {
         if tool.starts_with("mcp__nola__") && self.nola_tools { return Ok(()); }
-        if tool == "code_exec" {
-            // Never auto-approve arbitrary JS via substring matching; always evaluate code_exec through Nola policy.
-            return self.permissions.may_do("code_exec", args);
-        }
+        // Such a program reaches the tools of every connected server, so it is held to the rule for their
+        // calls. The `code_exec` of Nola is a closed sandbox that never has to ask.
+        if tool == "code_exec" { return self.permissions.may_do(&format!("mcp__{}__{}", self.agent.as_str(), step.name), args); }
         if step.kind == "switch_mode" || matches!(step.name.to_ascii_lowercase().replace('_', "").as_str(), "exitplanmode" | "enterplanmode") {
             return self.permissions.may_leave_plan();
         }
