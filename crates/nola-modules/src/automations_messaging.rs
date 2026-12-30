@@ -247,6 +247,18 @@ pub fn parse_inbound_webhook_payload(kind: &str, payload: &Value) -> Result<Valu
     }))
 }
 
+/// Why a channel did not take a message. Most of them say so in the answer to a request that went well.
+fn refusal(kind: &str, answer: &Value) -> Option<String> {
+    let (code, reason) = match kind {
+        "wecom" | "we_com" | "wechat" | "wechat_official" | "dingtalk" => (&answer["errcode"], &answer["errmsg"]),
+        "feishu" | "lark" => (&answer["code"], &answer["msg"]),
+        "telegram" if answer["ok"] == false => (&answer["error_code"], &answer["description"]),
+        _ => return None,
+    };
+    let code = code.as_i64().filter(|code| *code != 0)?;
+    Some(format!("{} ({code})", reason.as_str().unwrap_or("no reason given").chars().take(300).collect::<String>()))
+}
+
 /// Send an outbound message through any configured `MessagingChannel` protocol
 /// with SSRF validation, DNS pinning, DingTalk HMAC-SHA256 signing, and WhatsApp/Email Bearer auth.
 pub fn send_channel_message(
@@ -270,16 +282,16 @@ pub fn send_channel_message(
     };
 
     let (parsed, host, addrs) = nola_tools::web::resolve_and_validate_public_url(&target_url)?;
-    let max_chunk_chars = match kind_norm.as_str() {
-        "discord" => 1950,
-        "telegram" => 3800,
-        "whatsapp" => 4000,
-        "wecom" | "we_com" | "wechat" | "wechat_official" => 3800,
-        "dingtalk" => 4000,
-        "slack" => 3800,
-        _ => 16_000,
+    use crate::messaging_format::{split_markdown_bytes, split_markdown_chunks};
+    let chunks = match kind_norm.as_str() {
+        "discord" => split_markdown_chunks(text, 1950),
+        "telegram" | "slack" => split_markdown_chunks(text, 3800),
+        "whatsapp" | "dingtalk" => split_markdown_chunks(text, 4000),
+        // These count bytes: 4096 for the text of WeCom, 20 KB for the whole request of Feishu.
+        "wecom" | "we_com" | "wechat" | "wechat_official" => split_markdown_bytes(text, 4000),
+        "feishu" | "lark" => split_markdown_bytes(text, 15_000),
+        _ => split_markdown_chunks(text, 16_000),
     };
-    let chunks = crate::messaging_format::split_markdown_chunks(text, max_chunk_chars);
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -287,21 +299,32 @@ pub fn send_channel_message(
         .user_agent("Nola/2.0")
         .build()
         .map_err(|e| e.to_string())?;
-    let mut last_status = 200u16;
-    for chunk in &chunks {
-        let body = build_outbound_webhook_payload(&channel.kind, chunk, chat_id);
-        let mut req = client.post(parsed.clone()).json(&body);
+    let send = |body: &Value| -> Result<u16, String> {
+        let mut req = client.post(parsed.clone()).json(body);
         if matches!(kind_norm.as_str(), "whatsapp" | "email" | "feishu" | "lark") {
             if let Some(token) = secret_or_token.map(str::trim).filter(|s| !s.is_empty()) {
                 req = req.bearer_auth(token);
             }
         }
-        let resp = req.send().map_err(|e| e.to_string())?;
+        let resp = req.send().map_err(|e| e.without_url().to_string())?;
         let status = resp.status();
-        if !status.is_success() {
-            return Err(format!("channel '{}' returned HTTP {}", channel.name, status));
+        let mut answer = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::Read::take(resp, 64 * 1024), &mut answer);
+        let answer: Value = serde_json::from_slice(&answer).unwrap_or_default();
+        match refusal(&kind_norm, &answer) {
+            Some(reason) => Err(format!("channel '{}' refused the message: {reason}", channel.name)),
+            None if !status.is_success() => Err(format!("channel '{}' returned HTTP {status}", channel.name)),
+            None => Ok(status.as_u16()),
         }
-        last_status = status.as_u16();
+    };
+    let mut last_status = 200u16;
+    for chunk in &chunks {
+        let sent = send(&build_outbound_webhook_payload(&channel.kind, chunk, chat_id));
+        last_status = match sent {
+            // Better without a format than not at all.
+            Err(reason) if kind_norm == "telegram" && reason.contains("can't parse") => send(&json!({ "chat_id": chat_id.unwrap_or(""), "text": chunk }))?,
+            sent => sent?,
+        };
     }
     Ok(json!({
         "delivered": true,
