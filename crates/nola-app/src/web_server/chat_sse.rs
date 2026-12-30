@@ -193,10 +193,10 @@ fn sanitize_staged_attachment_name(raw: &str, idx: usize) -> String {
     }
 }
 
-/// Strips client-supplied `path` fields and stages non-native binary `dataBase64`
-/// attachments whose text extraction yields `None` into `.nola-staged-attachments`.
+/// Strips client-supplied `path` fields, and puts a file that the model cannot be given and that has
+/// no text into `.nola-staged-attachments`, where its tools can work with it.
 pub(crate) fn stage_binary_attachments_for_turn(
-    workspace_root: &Path, attachments: &[Value], stage_media_for_external: bool,
+    workspace_root: &Path, attachments: &[Value], stage_media_for_external: bool, takes: &dyn Fn(&str) -> bool,
 ) -> (Vec<Value>, Vec<Value>) {
     let mut prepared = Vec::with_capacity(attachments.len());
     let mut persisted = Vec::with_capacity(attachments.len());
@@ -232,9 +232,7 @@ pub(crate) fn stage_binary_attachments_for_turn(
             let explicit_mime = sanitized_att.str_non_empty(&["mime_type", "mimeType", "media_type", "mediaType"]).unwrap_or("");
             let resolved_mime = nola_tools::binary_docs::attachment_mime(&name, explicit_mime, &bytes);
             let mime_lower = resolved_mime.to_ascii_lowercase();
-            let native_media = mime_lower == "application/pdf"
-                || ["image/", "audio/", "video/"].iter().any(|p| mime_lower.starts_with(p));
-            if !stage_media_for_external && (native_media || nola_tools::extract_document_text_from_bytes(&name, &mime_lower, &bytes).is_some()) {
+            if !stage_media_for_external && (mime_lower == "application/pdf" || takes(&mime_lower) || nola_tools::extract_document_text_from_bytes(&name, &mime_lower, &bytes).is_some()) {
                 return None;
             }
             let dir = match &stage_dir {
@@ -547,8 +545,9 @@ pub(super) fn handle_sse_chat_turn(
     }
     let turn_reasoning_effort = route.reasoning_effort.clone();
 
-    let (prepared_attachments, persisted_attachments) = stage_binary_attachments_for_turn(&effective_workspace_root, &attachments, is_external_turn);
-    let turn_attachments = TurnAttachments::prepare(Vec::new(), &prepared_attachments, route.capabilities.native_pdf_input, true);
+    let takes = |mime: &str| nola_llm::takes_media(&route, mime);
+    let (prepared_attachments, persisted_attachments) = stage_binary_attachments_for_turn(&effective_workspace_root, &attachments, is_external_turn, &takes);
+    let turn_attachments = TurnAttachments::prepare(Vec::new(), &prepared_attachments, &takes, true);
     let fallback_routes = (!using_plan && !is_external_turn).then(|| crate::config::fallback_resolver(&cfg)).flatten();
 
     let main_agent_dispatch = body["expert_dispatch"].as_str() == Some("main_agent");

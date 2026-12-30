@@ -318,6 +318,16 @@ impl ProtocolMediaLimits {
     }
 }
 
+/// Whether the model of a route can be given a file of this type as it is. A picture counts also for
+/// a model that cannot see: that is answered with its own explanation.
+pub fn takes_media(route: &ModelRouteConfig, mime: &str) -> bool {
+    let (limits, mime) = (adapter_for(route.protocol).media_limits(), mime.trim().to_ascii_lowercase());
+    matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp")
+        || mime == "application/pdf" && route.capabilities.native_pdf_input
+        || limits.supports_audio && is_supported_audio_mime(&mime)
+        || limits.supports_video && is_supported_video_mime(&mime)
+}
+
 pub fn is_image_input_unsupported_error(err: &LlmError) -> bool {
     let body = match err {
         LlmError::Status { status: 400 | 415 | 422, body } => body.as_str(),

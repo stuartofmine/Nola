@@ -643,7 +643,7 @@ pub(super) fn execute_agent_turn(
     }
     let mut input = crate::turn_attachments::TurnAttachments::prepare(
         Vec::new(), overrides.as_ref().map_or(&[][..], |ov| ov.attachments.as_slice()),
-        !is_external_backend_override && route.capabilities.native_pdf_input, true,
+        &|mime| if is_external_backend_override { mime != "application/pdf" } else { nola_llm::takes_media(&route, mime) }, true,
     );
     append_expert_and_host_context_blocks(store, prompt, overrides.as_ref(), &mut frozen_blocks, &mut input)?;
     if !opts.allowed_dirs.is_empty() || !opts.skill_dirs.is_empty() || opts.no_skills || !opts.github_skills.is_empty() {

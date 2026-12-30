@@ -2570,8 +2570,8 @@ impl TuiApp {
                 AttachmentKind::Image(m) => Some(json!({"name": m.filename, "mime_type": m.mime_type, "data_base64": m.bytes_base64})),
                 AttachmentKind::Document { .. } => None,
             }).collect();
-            let (files, _) = crate::web_server::stage_binary_attachments_for_turn(&self.workspace, &pictures, true);
-            input = crate::turn_attachments::TurnAttachments::prepare(Vec::new(), &files, false, true);
+            let (files, _) = crate::web_server::stage_binary_attachments_for_turn(&self.workspace, &pictures, true, &|_| false);
+            input = crate::turn_attachments::TurnAttachments::prepare(Vec::new(), &files, &|_| false, true);
         }
         for att in all_attachments {
             attached_labels.push(att.display_name.clone());

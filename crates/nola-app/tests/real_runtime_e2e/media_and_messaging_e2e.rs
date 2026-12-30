@@ -360,3 +360,55 @@ fn real_e2e_messaging_channel_markdown_chunking_and_media_formatting() {
         "audio/mp4"
     );
 }
+
+/// A video goes to a model that can watch it. Any other model gets the file's place and answers all the same.
+#[test]
+fn real_e2e_a_video_reaches_the_model_in_a_form_it_can_take() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let repo = home.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let asked: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.server_addr());
+    let log = asked.clone();
+    std::thread::spawn(move || for mut request in server.incoming_requests() {
+        let mut body = String::new();
+        let _ = request.as_reader().read_to_string(&mut body);
+        let answer = if request.url().starts_with("/v1beta") {
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"I saw it\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+        } else { "data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"here it is\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n" };
+        log.lock().unwrap().push((request.url().to_owned(), body));
+        let _ = request.respond(tiny_http::Response::from_string(answer).with_header("Content-Type: text/event-stream".parse::<tiny_http::Header>().unwrap()));
+    });
+    let (_web, http, base) = super::isolated_conversation_web(&home, &home.join("nola.db"), &repo);
+    let post = |path: &str, body: Value| {
+        let res = http.post(format!("{base}{path}")).header("Origin", &base).timeout(Duration::from_secs(60)).json(&body).send().unwrap();
+        assert!(res.status().is_success(), "{path}: {}", res.status());
+        res.text().unwrap()
+    };
+    let video = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"\0\0\0\x18ftypisom\0\0\x02\0isommp41\0\0\0\x08mdat");
+    let ask = |connection: Value, answer: &str| {
+        post("/api/models/config", connection);
+        let made: Value = serde_json::from_str(&post("/api/chat/conversations", json!({ "title": "Video", "workspace_root": repo }))).unwrap();
+        let id = made["id"].as_str().or_else(|| made["conversation"]["id"].as_str()).unwrap().to_owned();
+        asked.lock().unwrap().clear();
+        for content in ["What happens in this video?", "And then?"] {
+            let first = content.starts_with("What");
+            let attachments = if first { json!([{ "name": "clip.mp4", "mimeType": "video/mp4", "dataBase64": video }]) } else { json!([]) };
+            let events = post(&format!("/api/chat/conversations/{id}/messages"), json!({ "content": content, "expert_dispatch": "main_agent", "attachments": attachments }));
+            assert!(events.contains(answer) && !events.contains("\"type\":\"error\""), "{events}");
+        }
+        let bodies = asked.lock().unwrap().iter().filter(|(_, body)| body.contains("in this video?")).map(|(_, body)| body.clone()).collect::<Vec<_>>();
+        assert!(bodies.len() >= 2);
+        bodies
+    };
+    for body in ask(json!({ "connection_id": "m", "endpoint": format!("{origin}/v1"), "protocol": "chat_completions", "model": "scripted", "api_key": "x" }), "here it is") {
+        assert!(!body.contains(&video));
+        let at = body.find(".nola-staged-attachments/").expect("the place of the file");
+        let place: String = body[at..].chars().take_while(|c| !matches!(c, '\\' | '"' | '\n')).collect();
+        assert!(repo.join(&place).is_file(), "{place}");
+    }
+    let bodies = ask(json!({ "connection_id": "g", "endpoint": format!("{origin}/v1beta"), "protocol": "gemini", "model": "gemini-scripted", "api_key": "x" }), "I saw it");
+    assert!(bodies[0].contains(&video) && bodies[0].contains("video/mp4"), "{}", bodies[0]);
+}

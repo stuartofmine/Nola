@@ -480,7 +480,7 @@ fn parse_stream_request(req: &Value, store: &nola_store::Store) -> Result<Parsed
     // Direct streams have no tool executor. Inline documents rather than
     // handing the provider a read_file reference it cannot resolve.
     if let Some(atts) = obj.arr_any(&["attachments"]).filter(|items| !items.is_empty()) {
-        let input = TurnAttachments::prepare(Vec::new(), atts, route.capabilities.native_pdf_input, false);
+        let input = TurnAttachments::prepare(Vec::new(), atts, &|mime| nola_llm::takes_media(&route, mime), false);
         if let Some(HistoryMessage::User { content, media }) = history
             .iter_mut()
             .rev()

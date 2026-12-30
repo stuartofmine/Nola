@@ -974,7 +974,7 @@ fn run_agent_turn_worker(
         "core_embedded".into(), 1, Some(effective_workspace_root.clone()),
     ));
 
-    let input = TurnAttachments::prepare(req.media, &req.attachments, req.route.capabilities.native_pdf_input, true);
+    let input = TurnAttachments::prepare(req.media, &req.attachments, &|mime| nola_llm::takes_media(&req.route, mime), true);
     let effective_prompt = input.render(&req.prompt, reg.get("read_file").map(|_| &mut ctx));
     let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();

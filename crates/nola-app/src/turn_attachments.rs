@@ -124,15 +124,17 @@ pub(crate) struct TurnAttachments {
 }
 
 impl TurnAttachments {
+    /// `takes` tells whether the model can be given a file of a type as it is. Of any other file it
+    /// gets the text, or the place, or at least the name.
     pub fn prepare(
         base: Vec<MediaAttachment>,
         attachments: &[Value],
-        native_pdf: bool,
+        takes: &dyn Fn(&str) -> bool,
         local_paths: bool,
     ) -> Self {
         let mut input = Self::default();
         for media in base {
-            input.add_media(media, None, native_pdf);
+            input.add_media(media, None, takes);
         }
         for (idx, att) in attachments.iter().enumerate() {
             let fallback = format!("attachment_{idx}");
@@ -144,7 +146,7 @@ impl TurnAttachments {
                 .filter(|s| !s.trim().is_empty());
             let mime = att.str_non_empty(&["mime_type", "mimeType", "media_type", "mediaType"]);
             if let Some(media) = decode_embedded_attachment_media(att, name, mime) {
-                input.add_media(media, text, native_pdf);
+                input.add_media(media, text, takes);
             } else if let Some(text) = text {
                 input.add_document(name, text.to_owned());
             } else if let Some(path) = att.str_non_empty(&["path"]).filter(|_| local_paths) {
@@ -164,16 +166,11 @@ impl TurnAttachments {
             .push((format!("[Attached file: {name}]"), text));
     }
 
-    fn add_media(&mut self, media: MediaAttachment, text: Option<&str>, native_pdf: bool) {
+    fn add_media(&mut self, media: MediaAttachment, text: Option<&str>, takes: &dyn Fn(&str) -> bool) {
         let mime = media.mime_type.to_ascii_lowercase();
         let pdf = mime == "application/pdf";
         let name = &media.filename;
-        if (pdf && native_pdf)
-            || (!pdf
-                && (mime.starts_with("image/")
-                    || mime.starts_with("audio/")
-                    || mime.starts_with("video/")))
-        {
+        if takes(&mime) {
             if !pdf {
                 if let Some(text) = text {
                     self.documents
@@ -192,8 +189,11 @@ impl TurnAttachments {
             self.documents
                 .push((format!("[Attached {kind}: {name}]"), text));
         } else {
+            let reason = if ["image/", "audio/", "video/"].iter().any(|kind| mime.starts_with(kind)) {
+                format!("{mime}, a type this model cannot take. Its content is unknown: say so")
+            } else { "no readable text extracted".into() };
             self.documents.push((
-                format!("[Attached {kind}: {name} (no readable text extracted)]"),
+                format!("[Attached {kind}: {name} ({reason})]"),
                 String::new(),
             ));
         }
