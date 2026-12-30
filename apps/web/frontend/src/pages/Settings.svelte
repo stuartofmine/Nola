@@ -462,7 +462,7 @@
         <p id="settings-archive-hint">{t($locale, 'settings.conversations.autoArchiveDays', { days: webPrefs.conversationAutoArchiveDays })}</p>
     {/if}
     {#if generalPrefError}<p role="alert" class="error">{generalPrefError}</p>{/if}</section>
-    <div id="settings-notifications" class="settings-notifications"><NotificationSettings /></div>
+    <div id="settings-notifications" class="settings-stack"><NotificationSettings /></div>
     <div id="settings-updates"><SoftwareUpdateSettings /></div>
     <DesktopSettings active={selected === 'general' && !showMobileOverview && pageLocation.active()} />
 
@@ -589,8 +589,8 @@
         {#if selected === 'diagnostics' && !showMobileOverview && pageLocation.active()}<HostDiagnostics />{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" class="about-panel" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
-        <section class="card preferences-card about-card">
-            <dl class="about-dl">
+        <section class="card preferences-card">
+            <dl class="fact-list">
                 <dt>{t($locale, 'settings.about.github')}</dt>
                 <dd><a href="https://github.com/stuartofmine/Nola" target="_blank" rel="noopener noreferrer">stuartofmine/Nola</a></dd>
                 <dt>{t($locale, 'settings.about.platform')}</dt>
@@ -599,9 +599,9 @@
                 <dd><code>{appVersion}</code></dd>
             </dl>
         </section>
-        <section class="card preferences-card about-me-card">
+        <section class="card preferences-card">
             <h2>{t($locale, 'settings.about.me')}</h2>
-            <p class="about-creator">{t($locale, 'settings.about.createdBy')}</p>
+            <p>{t($locale, 'settings.about.createdBy')}</p>
         </section>
         <footer class="about-poem" lang="zh-Hans" aria-hidden="true">
             <p>多年之前的一个黄昏</p>
@@ -639,13 +639,6 @@
             max-height: calc(100dvh - 100px); overflow-y: auto;
         }
     }
-    .settings-notifications :global(.card) { gap: 10px; }
-    .settings-notifications :global(label:not(.num-field)) { min-height: 44px; padding: 4px 0; border-radius: 0; border-top: 1px solid var(--row-divider); }
-    .settings-notifications :global(.actions) { justify-content: flex-start; gap: 10px; padding-top: 4px; }
-    .settings-notifications :global(.core-policy) { gap: 4px; padding-top: 14px; border-top: 1px solid var(--hairline); }
-    .settings-notifications :global(.core-policy .rate-grid) { margin-top: 8px; gap: 12px; }
-    .settings-notifications :global(select),
-    .settings-notifications :global(input[type='number']) { border-radius: var(--field-radius); min-height: max(36px, var(--control-hit-size)); }
     .hooks-toolbar{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0}
     .hooks-list{list-style:none;margin:4px 0 8px;padding:0;display:grid;gap:6px}
     .hook-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;background:color-mix(in srgb,var(--content) 4%,transparent)}
@@ -658,13 +651,6 @@
     .hook-add-form label:not(:has(> [role=switch])){display:grid;gap:6px}
     .hook-add-form label:has(> [role=switch]){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding:4px 0}
     .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
-    .about-card,.about-me-card{padding:16px 18px !important}
-    .about-dl{margin:0;display:grid;grid-template-columns:minmax(min-content,auto) minmax(0,1fr);gap:12px 16px;align-items:center}
-    .about-dl dt{color:var(--muted);font-size:var(--text-panel)}
-    .about-dl dd{margin:0;font-size:var(--text-panel);overflow-wrap:anywhere}
-    .about-dl a{color:var(--accent);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:3px}
-    .about-dl a:hover{text-decoration-color:var(--accent)}
-    .about-creator{margin:8px 0 2px;font-size:var(--text-section);color:var(--content)}
     .about-poem{margin-top:auto;padding:32px 4px 8px;background:transparent;text-align:center;color:var(--muted);opacity:0.88;font-size:var(--text-detail);line-height:1.9;letter-spacing:0.02em}
     .about-poem p{margin:0}
     @media (pointer: coarse), (max-width: 760px) {
@@ -697,7 +683,7 @@
     .settings-sidebar button[aria-selected=true] { background: var(--row-selected); font-weight: 600; }
     .settings-sidebar button:focus-visible { outline-offset: -2px; }
     .settings-panels [role=tabpanel] { outline-offset: 4px; }
-    .settings-panels > div:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+    .settings-panels > div:not([hidden]), .settings-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
     .settings-panels > div.about-panel:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 auto; }
     .settings-panels[hidden], .settings-panels > div[hidden] { display: none; }
     .settings-overview-groups { display: grid; gap: 16px; }

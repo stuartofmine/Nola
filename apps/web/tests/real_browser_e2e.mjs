@@ -2688,7 +2688,8 @@ if (useOpenAI || scripted) test('Real Chrome E2E for the first reply frame on a 
                             trace.first = { line: height(body), row: height(row), leading: parseFloat(getComputedStyle(prose).lineHeight) };
                         }
                         trace.opacity = Number(getComputedStyle(body).opacity);
-                        trace.fading ||= trace.opacity > 0 && trace.opacity < 1;
+                        // The new words fade in, not the paragraph around them.
+                        trace.fading ||= [...body.querySelectorAll('.fresh')].some(piece => Number(piece.style.opacity) < 1);
                     }
                 }
                 window.replyRaf = requestAnimationFrame(measure);

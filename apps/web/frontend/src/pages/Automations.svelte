@@ -349,8 +349,8 @@
 {/snippet}
 
 {#snippet filterTabs()}
-    <div class="mac-filter-tabs" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
-        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} class:active={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
+    <div class="tabs fill-phone" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
+        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
     </div>
 {/snippet}
 {#snippet pageActions()}
@@ -582,10 +582,6 @@
     .buttons > a { display: inline-flex; align-items: center; min-height: var(--control-hit-size); padding: 8px; text-decoration: underline; text-underline-offset: 3px; }
     .filters { padding-block: 4px 12px; } .mac-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .mac-search { flex: 1 1 260px; max-width: 360px; } .mac-search.wide { max-width: none; }
-    .mac-filter-tabs { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); }
-    .mac-filter-tabs button { min-height: var(--control-hit-size); padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: var(--text-detail); font-weight: 500; box-shadow: none; }
-    .mac-filter-tabs button:not(.active):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-    .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .skill-option { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; } .skill-option input { width: auto; flex: none; margin: 0; } .skill-option span { min-width: 0; }
     .heading, .buttons, .filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; } .heading { flex-wrap: nowrap; }
     aside { color: var(--muted); line-height: 1.5; } fieldset { border: 0; padding: 0; display: grid; gap: 14px; min-width: 0; }
@@ -594,15 +590,13 @@
     textarea { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: inherit; resize: vertical; }
     a { color: var(--accent); } .source { overflow-wrap: anywhere; font-size: var(--text-detail); }
     .grid { display: flex; gap: 12px; flex-wrap: wrap; } pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-caption); padding: 14px; background: var(--panel); border: 1px solid var(--glass-rim); border-radius: 14px; max-height: 360px; overflow: auto; } summary { cursor: pointer; font-size: var(--text-detail); }
-    .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 18px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
+    .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--group-bg); border-radius: var(--panel-radius); padding: 16px 16px 12px; overflow-wrap: anywhere; transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease; }
     .automation-row > .buttons { padding-top: 4px; justify-content: flex-end; gap: 6px; }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a) { background: var(--control-bg); border-radius: var(--button-radius); color: var(--content); padding: 6px 10px; text-decoration: none; font-size: var(--text-button); }
     .automation-row .buttons > :is(button:not(.primary):not(.danger), a):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     @media (max-width: 760px) {
-        .mac-filter-tabs { width: 100%; box-sizing: border-box; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-        .mac-filter-tabs button { flex: 1 0 auto; }
         .mac-search { max-width: none; }
     }
     /* The status moves under the title, so the schedule keeps the full line. */
-    @media (max-width: 520px) { .automation-row { padding: 12px 14px; } .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex: 0 0 calc(100% - 46px); margin-inline-start: 46px; } }
+    @media (max-width: 520px) { .heading { flex-wrap: wrap; row-gap: 6px; } .action-identity { flex-basis: calc(100% - 120px); } .badge { order: 1; flex: 0 0 calc(100% - 46px); margin-inline-start: 46px; } }
 </style>

@@ -77,16 +77,9 @@
     .page-tab :global(.page-header .muted) { font-size: var(--text-detail); line-height: 1.5; margin: 3px 0 0; }
     .page-tab :global(.page-header + .content) { padding-top: 6px; }
     .page-tab :global(.content) { min-width: 0; }
-    @media (pointer: fine) {
-        .page-tab :global(.tabs[role=tablist] > button) { min-height: 28px; padding-block: 4px; }
-    }
     .page-tab :global(.management-content) {
         padding-block: 20px 36px;
         gap: 18px;
-    }
-    .page-tab :global(.management-content .card) {
-        border-radius: var(--panel-radius);
-        border-color: var(--group-edge);
     }
     @media (min-width: 761px) and (pointer: fine) {
         .page-tab :global(.management-content button:not([role=tab])),

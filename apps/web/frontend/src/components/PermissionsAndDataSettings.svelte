@@ -292,7 +292,7 @@
     <header class="security-header">
         <p class="muted">{t($locale, 'securityPolicy.subtitle')}</p>
         <div class="security-tabs">
-        <div class="tabs subtab-bar" use:slideTabs={activeSubTab} role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
+        <div class="tabs fill-phone subtab-bar" use:slideTabs={activeSubTab} role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
             {#each (['data_boundary', 'tool_permissions', 'saved_rules'] as const) as tab}
                 <button type="button" role="tab" id={`security-subtab-${tab}`} aria-selected={activeSubTab === tab}
                     tabindex={activeSubTab === tab ? 0 : -1} onkeydown={navigateTabs} aria-controls="security-subpanel"
@@ -397,11 +397,11 @@
                                     <strong>{ds.name}</strong>
                                     {#if ds.kind}<span class="muted small">{sourceKindLabel(ds.kind, $locale)}</span>{/if}
                                 </div>
-                                <div class="segmented" role="group" aria-label={ds.name}>
-                                    <button type="button" class:selected={!ds.allow_cloud_context} disabled={busy} onclick={() => policy && void applyPatch({ data_source_privacy: { [ds.id]: 'local-only' } })}>
+                                <div class="tabs" use:slideTabs={ds.allow_cloud_context} role="group" aria-label={ds.name}>
+                                    <button type="button" aria-pressed={!ds.allow_cloud_context} disabled={busy} onclick={() => policy && void applyPatch({ data_source_privacy: { [ds.id]: 'local-only' } })}>
                                         {t($locale, 'securityPolicy.dataSources.localOnly')}
                                     </button>
-                                    <button type="button" class:selected={ds.allow_cloud_context} disabled={busy} onclick={() => policy && void applyPatch({ data_source_privacy: { [ds.id]: 'allow-cloud-context' } })}>
+                                    <button type="button" aria-pressed={!!ds.allow_cloud_context} disabled={busy} onclick={() => policy && void applyPatch({ data_source_privacy: { [ds.id]: 'allow-cloud-context' } })}>
                                         {t($locale, 'securityPolicy.dataSources.allowCloud')}
                                     </button>
                                 </div>
@@ -436,9 +436,9 @@
                                 <strong>{t($locale, `securityPolicy.domain.${domain}`)}</strong>
                                 <span class="muted small">{t($locale, `securityPolicy.domainDesc.${domain}`)}</span>
                             </div>
-                            <div class="segmented" role="group" aria-label={t($locale, `securityPolicy.domain.${domain}`)}>
+                            <div class="tabs" use:slideTabs={policy.tool_domains[domain]} role="group" aria-label={t($locale, `securityPolicy.domain.${domain}`)}>
                                 {#each TOOL_DOMAIN_DECISIONS as decision}
-                                    <button type="button" class:selected={policy.tool_domains[domain] === decision} data-decision={decision} disabled={busy} onclick={() => policy && policy.tool_domains[domain] !== decision && void applyPatch({ domain_policies: { [domain]: decision } })}>
+                                    <button type="button" aria-pressed={policy.tool_domains[domain] === decision} data-decision={decision} disabled={busy} onclick={() => policy && policy.tool_domains[domain] !== decision && void applyPatch({ domain_policies: { [domain]: decision } })}>
                                         {t($locale, `securityPolicy.decision.${decision}`)}
                                     </button>
                                 {/each}
@@ -588,17 +588,6 @@
     .security-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
     .dir-picker-header h3 { margin: 0; }
     .small { font-size: var(--text-detail); line-height: 1.45; }
-    .segmented {
-        display: inline-flex; align-items: center; gap: 2px; padding: 3px;
-        border-radius: 999px; border: 1px solid var(--hairline);
-        background: var(--glass-track-bg, rgba(128, 128, 128, 0.08));
-    }
-    .subtab-bar { --tab-radius: 9px; border-radius: 12px; }
-    .segmented { flex-shrink: 0; flex-wrap: wrap; max-width: 100%; }
-    .subtab-bar button {
-        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-        padding: 5px 12px; border-radius: var(--tab-radius); font-size: var(--text-detail); font-weight: 600; text-wrap: balance;
-    }
     .subtab-count { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
     .status-line { margin: 0; font-size: var(--text-detail); color: var(--muted); }
     .notice-banner { margin: 0; padding: 8px 12px; border-radius: 8px; font-size: var(--text-detail); }
@@ -635,10 +624,8 @@
     @media (prefers-color-scheme: dark) { :global(:root:not([data-appearance='light'])) .trust-badge { --tint: 20%; } }
     .policy-row-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; }
     .policy-row-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .segmented button { padding: 5px 11px; border-radius: 999px; border: 0; background: transparent; box-shadow: none; font-size: var(--text-detail); color: var(--muted); min-height: 30px; }
-    .segmented button.selected { background: var(--glass-pill-bg, var(--surface)); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow, 0 1px 2px rgba(0, 0, 0, 0.08)); }
-    .segmented button.selected[data-decision='allow'] { color: var(--success); }
-    .segmented button.selected[data-decision='deny'] { color: var(--danger); }
+    .tabs button[aria-pressed='true'][data-decision='allow'] { color: var(--success); }
+    .tabs button[aria-pressed='true'][data-decision='deny'] { color: var(--danger); }
     .field-group { display: grid; gap: 8px; padding-block: 12px; border-top: 1px solid var(--row-divider); }
     .field-group p { margin: 0; }
     .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -671,11 +658,6 @@
     .dir-picker-row { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; text-align: start; padding: 6px 10px; border-radius: 10px; }
     .dir-picker-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     @media (pointer: coarse), (max-width: 760px) {
-        .subtab-bar { flex: 1; min-width: 0; }
-        .subtab-bar button { flex: 1 1 0; min-width: 0; padding-inline: 4px; overflow-wrap: anywhere; hyphens: auto; }
-        .subtab-bar button,
-        .segmented button,
-        .dir-chip-remove { min-height: 44px; }
-        .dir-chip-remove { min-width: 44px; padding: 0 8px; }
+        .dir-chip-remove { min-width: 44px; min-height: 44px; padding: 0 8px; }
     }
 </style>

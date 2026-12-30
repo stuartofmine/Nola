@@ -236,10 +236,11 @@ p { margin: 6px 0; } .muted, small { color: var(--muted); }
 .tabs {
     display: flex; flex-wrap: wrap; max-width: 100%; gap: 2px; justify-self: start;
     background: var(--glass-track-bg); box-shadow: inset 0 0 0 1px var(--glass-track-border);
-    padding: 4px; border-radius: 20px;
+    padding: 3px; border-radius: calc(var(--tab-size) / 2 + 3px); --tab-size: 28px;
 }
 .tabs button {
-    min-width: 30px; min-height: 28px; padding: 4px 14px; font-size: .8125rem;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-width: 30px; min-height: var(--tab-size); padding: 4px 14px; font-size: .8125rem;
     border-radius: 999px; border-color: transparent; background: transparent;
     color: var(--muted); font-weight: 550; box-shadow: none;
 }
@@ -249,6 +250,9 @@ p { margin: 6px 0; } .muted, small { color: var(--muted); }
     background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow);
     color: var(--content); font-weight: 600;
 }
+/* Every tab gets its share of the line: always, or on a phone only. */
+.tabs.fill { display: flex; flex-wrap: nowrap; width: 100%; }
+.tabs.fill > button { flex: 1 1 max-content; min-width: 0; padding-inline: 6px; text-wrap: balance; white-space: normal; overflow-wrap: anywhere; hyphens: auto; line-height: 1.25; }
 .tabs { position: relative; isolation: isolate; }
 .tabs[data-indicator]::before {
     content: ''; position: absolute; pointer-events: none; z-index: -1; top: 0; left: 0;
@@ -409,7 +413,10 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
     .sidebar nav { display: flex; overflow: auto; }
     .sidebar nav a { white-space: nowrap; }
     .fields { grid-template-columns: 1fr; } .content, .page-header { padding: 16px; }
-    button, .button, .tabs button { min-height: 44px; } input, select, textarea { font-size: max(16px, 1rem); } dialog { padding: 16px; }
+    button, .button { min-height: 44px; } .tabs { --tab-size: 44px; }
+    .tabs.fill-phone { display: flex; flex-wrap: nowrap; width: 100%; }
+    .tabs.fill-phone > button { flex: 1 1 max-content; min-width: 0; padding-inline: 6px; text-wrap: balance; white-space: normal; overflow-wrap: anywhere; hyphens: auto; line-height: 1.25; }
+    input, select, textarea { font-size: max(16px, 1rem); } dialog { padding: 16px; }
     .management-content { padding-top: 4px; } .page-header { padding-top: 8px; padding-bottom: 20px; }
 }
 @media (max-width: 760px) {
@@ -481,6 +488,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .preferences-card > :is(h2, h3) { margin: 0 0 4px; }
 .preferences-card > .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-bottom: 4px; }
 .preferences-card > .card-head > :is(h2, h3) { margin: 0; }
+.preferences-card > .card-head > p { flex: 1 1 8rem; margin: 0; line-height: 1.5; font-size: var(--text-panel); }
 .preferences-card > p { margin: 0 0 12px; line-height: 1.5; font-size: var(--text-panel); text-wrap: pretty; overflow-wrap: anywhere; }
 .preferences-card > p:not(.error) { color: var(--muted); }
 .preferences-card > :is(label, .row-list) + p { margin-top: -2px; }
@@ -494,6 +502,13 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .preferences-card > label:has(> input[role='switch']:first-child) { flex-direction: row-reverse; }
 .preferences-card > label > span { flex: 1; min-width: 0; }
 .preferences-card > details > summary { min-height: 44px; font-size: var(--text-body); font-weight: 500; }
+/* Facts: a name at the start and its value at the end. */
+.fact-list { display: grid; grid-template-columns: minmax(min-content, auto) minmax(0, 1fr); margin: 0; font-size: var(--text-body); }
+.fact-list > :is(dt, dd) { display: flex; align-items: center; min-height: 44px; margin: 0; padding: 6px 0; overflow-wrap: anywhere; }
+.fact-list > dt { padding-inline-end: 16px; }
+.fact-list code { font-size: var(--text-panel); }
+.fact-list > dd { justify-content: flex-end; min-width: 0; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; user-select: text; }
+.fact-list > :is(dt, dd):nth-of-type(n+2), .preferences-card > :is(.card-head, p) + .fact-list > :is(dt, dd) { border-top: 1px solid var(--row-divider); }
 /* The value opens its choices. The arrow ends where a switch ends. */
 .preferences-card > label select, .row-list > li > select {
     field-sizing: content; width: auto; max-width: min(100%, 20rem); min-height: 32px; margin-inline: auto -10px; padding: 5px 28px 5px 9px;
@@ -502,7 +517,9 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 }
 :is(.preferences-card > label, .row-list > li) select:not(:disabled):hover { background-color: var(--row-hover); }
 :is(.preferences-card > label, .row-list > li) select:focus-visible { background-color: var(--input-bg); border-color: var(--input-focus-border); }
-@media (pointer: coarse), (max-width: 760px) { .preferences-card > label select, .row-list > li > select { min-height: 44px; } }
+.preferences-card > label > input[type='number'] { flex: none; width: 5.5rem; min-height: 32px; padding: 4px 10px; text-align: end; }
+.preferences-card > .actions { justify-content: flex-start; padding: 10px 0; border-top: 1px solid var(--row-divider); }
+@media (pointer: coarse), (max-width: 760px) { .preferences-card > label :is(select, input[type='number']), .row-list > li > select { min-height: 44px; } }
 .nola-empty-icon { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 14px; background: color-mix(in srgb, var(--content) 5%, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); box-shadow: var(--dark-card-rim-lg); }
 /* Every control in a page's top bar. The same glass capsule as `macToolbarIcon` on the Mac. */
 .toolbar-control {

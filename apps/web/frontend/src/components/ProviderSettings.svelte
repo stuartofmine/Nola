@@ -29,21 +29,16 @@
     }
     onMount(() => { void refresh(); return () => { disposed = true; controller.abort(); }; });
 </script>
-<section class="card" aria-busy={loading}>
-    <header><h2>{t($locale, 'settings.category.providers')}</h2><RefreshButton {loading} {refresh} /></header>
-    <p class="muted">{t($locale, 'settings.providers.detail')}</p>
+<section class="card preferences-card" aria-busy={loading}>
+    <div class="card-head"><p class="muted">{t($locale, 'settings.providers.detail')}</p><RefreshButton {loading} {refresh} /></div>
     {#if loading && !summary}<p role="status">{t($locale, 'settings.providers.loading')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, 'settings.providers.failed')}</p>{/if}
     {#if summary}
-        <dl>
+        <dl class="fact-list">
             <dt>{t($locale, 'settings.providers.endpoints')}</dt><dd>{summary.endpoints}</dd>
             <dt>{t($locale, 'settings.providers.models')}</dt><dd>{summary.models}</dd>
             <dt>{t($locale, 'settings.providers.selected')}</dt><dd>{#if summary.selected}<a href={`/models?tab=api&configure=${encodeURIComponent(summary.selected.id)}`}>{summary.selected.name}</a>{:else}{t($locale, 'settings.providers.none')}{/if}</dd>
         </dl>
     {/if}
-    <a class="button" href="/models?tab=api">{t($locale, 'settings.providers.manage')}</a>
+    <div class="actions"><a class="button" href="/models?tab=api">{t($locale, 'settings.providers.manage')}</a></div>
 </section>
-<style>
-    dd a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
-    header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h2{margin:0}dl{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}@media(max-width:480px){dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:8px}}
-</style>

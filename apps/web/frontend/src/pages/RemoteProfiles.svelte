@@ -572,5 +572,5 @@
     .endpoint-summary-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .endpoint-pill { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: var(--text-caption); font-weight: 500; white-space: nowrap; }
     .endpoint-pill.active { border-color: transparent; background: var(--row-selected); color: var(--content); font-weight: 600; }
-    @media (max-width: 760px) { dialog { padding: 20px 16px; } .endpoint-summary { align-items: start; } .mac-endpoint-card { padding-inline: 12px; } .mac-endpoint-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; } .endpoint-summary-meta { grid-area: 2 / 2; flex-wrap: wrap; } .mac-endpoint-summary::after { grid-area: 1 / 3; } .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
+    @media (max-width: 760px) { dialog { padding: 20px 16px; } .endpoint-summary { align-items: start; } .mac-endpoint-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; } .endpoint-summary-meta { grid-area: 2 / 2; flex-wrap: wrap; } .mac-endpoint-summary::after { grid-area: 1 / 3; } .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
 </style>

@@ -1123,7 +1123,7 @@
     .computer-chats strong { display: block; margin-bottom: 3px; font-size: 1rem; }
     .computer-chats:active { background: color-mix(in srgb, var(--content) 7%, var(--group-bg)); }
     .body .flow, .body :global(:focus-visible) { scroll-margin-block-start: calc(var(--nav-height) + 16px); }
-    .card { padding: 18px; margin: 0; border-radius: var(--panel-radius); background: var(--group-bg); border: 0; box-shadow: none; }
+    .card { margin: 0; border-radius: var(--panel-radius); background: var(--group-bg); border: 0; box-shadow: none; }
     .row, .device, .health { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
     .row, .device { justify-content: space-between; }
     .row > :first-child { flex: 1 1 12rem; min-width: 0; }
@@ -1149,7 +1149,6 @@
     .segments button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 0; min-width: 0; }
     .segments svg { width: 16px; height: 16px; }
     nav .segments button { flex: 1 1 auto; }
-    @media (min-width: 761px) and (pointer: fine) { .segments button { min-height: 28px; padding: 4px 14px; font-size: .8125rem; } }
     .segments .compact { display: none; }
     .segments svg, .flow svg { flex: none; }
     .segments.roles { align-self: flex-start; }
@@ -1220,8 +1219,8 @@
     .room { padding-top: 14px; }
     .room > :first-child { flex: none; }
     .room code { flex: 1 1 10rem; }
-    .advanced { padding: 0 18px; }
-    .advanced > .stack, .options[open] > .stack { padding-bottom: 18px; }
+    .card.advanced { padding-block: 0; }
+    .advanced > .stack, .options[open] > .stack { padding-bottom: 16px; }
     summary {
         display: flex;
         width: 100%;
@@ -1305,8 +1304,6 @@
         nav { padding: 9px 12px; }
         nav .segments { width: 100%; }
         .body { padding: 16px 12px; gap: 16px; }
-        .card { padding: 16px; }
-        .advanced { padding-block: 0; }
         nav .segments { border-radius: var(--panel-radius); }
         nav .segments button {
             min-height: 58px;

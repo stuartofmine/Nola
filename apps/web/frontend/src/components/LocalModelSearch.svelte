@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+    import { slideTabs } from '../lib/slideTabs';
     import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
     import { api as unscopedApi, errorMessage } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
@@ -320,7 +321,7 @@
             {/if}
         </div>
         <div class="source-controls">
-            <div class="source-toggle" role="group" aria-label={t($locale, 'local.source')}>
+            <div class="tabs" use:slideTabs={source} role="group" aria-label={t($locale, 'local.source')}>
                 <button type="button" aria-pressed={source === 'modelscope'} onclick={() => { source = 'modelscope'; }}>ModelScope</button>
                 <button type="button" aria-pressed={source === 'huggingface'} onclick={() => { source = 'huggingface'; }}>Hugging Face</button>
             </div>
@@ -459,10 +460,6 @@
     .host-summary { min-width: 0; overflow-wrap: anywhere; }
     .inline-retry { min-height: 28px; padding: 2px 10px; border-radius: 999px; font-size: .75rem; margin-inline-start: 6px; }
     .source-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .source-toggle { display: inline-flex; padding: 3px; border: 1px solid var(--glass-track-border); border-radius: 999px; background: var(--glass-track-bg); gap: 2px; }
-    .source-toggle button { min-height: 30px; min-width: 0; padding: 4px 12px; font-size: .8125rem; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); box-shadow: none; }
-    .source-toggle button:not([aria-pressed='true']):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
-    .source-toggle button[aria-pressed='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); color: var(--content); font-weight: 600; }
     .engine-select { display: inline-flex; margin: 0; }
     .engine-select select { min-height: 34px; padding: 4px 28px 4px 10px; font-size: .8125rem; width: auto; }
     .candidate-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
@@ -500,7 +497,7 @@
     .attribution { margin: 4px 0 0; font-size: .75rem; color: var(--muted); }
     .attribution a { color: inherit; text-decoration: underline; }
     @media (pointer: coarse), (max-width: 760px) {
-        .search-btn, .source-toggle button, .engine-select select { min-height: 44px; }
+        .search-btn, .engine-select select { min-height: 44px; }
     }
     @media (max-width: 760px) {
         .candidate-card { flex-direction: column; }

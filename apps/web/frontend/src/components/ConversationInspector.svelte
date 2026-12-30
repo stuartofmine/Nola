@@ -1665,13 +1665,13 @@
                 <div class="section-row">
                     <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
                 </div>
-                <div class="knowledge-segmented-bar" role="tablist" aria-label={t($locale, 'chatInspector.tabKnowledge')}>
+                <div class="tabs fill" use:slideTabs={knowledgeSubTab} role="tablist" aria-label={t($locale, 'chatInspector.tabKnowledge')}>
                     {#each ([
                         ['points', 'chatInspector.knowledgeSegmentPoints'],
                         ['wiki', 'chatInspector.knowledgeSegmentWiki'],
                         ['recall', 'chatInspector.knowledgeSegmentRecall'],
                     ] as const) as [id, labelKey]}
-                        <button type="button" role="tab" class="knowledge-seg-btn" class:active={knowledgeSubTab === id}
+                        <button type="button" role="tab"
                             aria-selected={knowledgeSubTab === id} tabindex={knowledgeSubTab === id ? 0 : -1}
                             onkeydown={handleTabKeydown} onclick={() => (knowledgeSubTab = id)}>
                             {t($locale, labelKey)}{#if id === 'points' && knowledgePointCount} · {knowledgePointCount}{/if}
@@ -1710,9 +1710,9 @@
                 <div class="working-context-controls">
                     <div class="wc-row">
                         <span class="wc-label">{t($locale, 'chatInspector.longTermMemory')}</span>
-                        <div class="wc-segmented" role="group" aria-label={t($locale, 'chatInspector.longTermMemory')}>
+                        <div class="tabs fill" use:slideTabs={String(memoryEnabledOverride)} role="group" aria-label={t($locale, 'chatInspector.longTermMemory')}>
                             {#each ([[null, 'chatInspector.memoryDefault'], [true, 'chatInspector.memoryEnabled'], [false, 'chatInspector.memoryDisabled']] as const) as [val, labelKey]}
-                                <button type="button" class="wc-seg-btn" class:active={memoryEnabledOverride === val} aria-pressed={memoryEnabledOverride === val} disabled={workingContextSaving} onclick={() => { const prev = memoryEnabledOverride; void patchWorkingContext({ memoryEnabledOverride: val }, () => (memoryEnabledOverride = val), () => (memoryEnabledOverride = prev)); }}>{t($locale, labelKey)}</button>
+                                <button type="button" aria-pressed={memoryEnabledOverride === val} disabled={workingContextSaving} onclick={() => { const prev = memoryEnabledOverride; void patchWorkingContext({ memoryEnabledOverride: val }, () => (memoryEnabledOverride = val), () => (memoryEnabledOverride = prev)); }}>{t($locale, labelKey)}</button>
                             {/each}
                         </div>
                     </div>
@@ -2094,20 +2094,6 @@
     .access-option { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 4px 0; font-size: var(--text-detail); overflow-wrap: anywhere; }
     .context-engine-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); font-size: var(--text-caption); }
     .context-engine-val { font-weight: 600; color: var(--content); }
-    .knowledge-segmented-bar,
-    .wc-segmented { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--glass-track-border); background: var(--glass-track-bg); }
-    .wc-segmented { display: flex; }
-    .wc-seg-btn { flex: 1 1 auto; }
-    .knowledge-seg-btn,
-    .wc-seg-btn {
-        min-height: var(--control-hit-size); min-width: 0; padding: 3px 6px; border: 0; border-radius: 8px; background: transparent;
-        color: var(--muted); font-size: var(--text-caption); font-weight: 500; white-space: normal; overflow-wrap: anywhere;
-        transition: background-color 120ms ease, color 120ms ease;
-    }
-    .knowledge-seg-btn:hover,
-    .wc-seg-btn:hover { color: var(--content); }
-    .knowledge-seg-btn.active,
-    .wc-seg-btn.active { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
     .working-context-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
     .wc-row { gap: 6px; }
     .wc-label { font-size: var(--text-caption); font-weight: 500; color: var(--content); }

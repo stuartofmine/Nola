@@ -5,7 +5,6 @@
 </script>
 
 <script lang="ts">
-    import PrototypeIcon from './PrototypeIcon.svelte';
     import RefreshButton from './RefreshButton.svelte';
     import { onMount } from 'svelte';
     import { locale, t } from '../lib/i18n';
@@ -110,148 +109,76 @@
 </script>
 <svelte:window onfocus={refresh} onstorage={event => { if (event.key === notificationPreferenceKey || event.key === null) refresh(); }} />
 <svelte:document onvisibilitychange={refresh} />
-<section class="card" aria-busy={busy || prefsSaving || (prefsLoading && !prefs)}>
-    <h2>{t($locale, 'settings.category.notifications')}</h2>
-    <p class="muted">{t($locale, 'settings.notifications.summary')}</p>
-    <div class="notification-status-callout" data-permission={status.permission}>
-        <span class="notification-status-icon" aria-hidden="true">
-            <PrototypeIcon name="bell" size={20} />
-        </span>
-        <div class="notification-status-copy">
-            <p role="status">{t($locale, `settings.notifications.${status.permission}`)}</p>
-            {#if status.permission === 'denied'}<p class="muted">{t($locale, 'settings.notifications.deniedHint')}</p>{/if}
-        </div>
+<section class="card preferences-card" aria-busy={busy}>
+    <div class="card-head">
+        <h2>{t($locale, 'settings.category.notifications')}</h2>
+        <RefreshButton loading={prefsLoading} disabled={busy || prefsSaving} refresh={() => { refresh(); void loadPrefs(); }} />
     </div>
+    <p>{t($locale, 'settings.notifications.summary')}</p>
+    <label>
+        <span>{t($locale, 'settings.notifications.enable')}</span>
+        <input type="checkbox" role="switch" checked={status.enabled} onchange={change} disabled={busy || (!status.enabled && (!status.supported || status.permission === 'denied'))} />
+    </label>
+    <p role="status" data-permission={status.permission}>{t($locale, `settings.notifications.${status.permission}`)}{#if status.permission === 'denied'}<br />{t($locale, 'settings.notifications.deniedHint')}{/if}</p>
     {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
-    <label><input type="checkbox" role="switch" checked={status.enabled} onchange={change} disabled={busy || (!status.enabled && (!status.supported || status.permission === 'denied'))} />{t($locale, 'settings.notifications.enable')}</label>
-    <div class="actions"><button type="button" disabled={busy || status.permission !== 'granted'} onclick={test}>{t($locale, 'settings.notifications.test')}</button><RefreshButton loading={prefsLoading} disabled={busy || prefsSaving} refresh={() => { refresh(); void loadPrefs(); }} /></div>
-    {#if tested}<p role="status">{t($locale, 'settings.notifications.testSent')}</p>{/if}
-
-    {#if prefs}
-        <div class="core-policy">
-            <h3>{t($locale, 'settings.notifications.corePolicyTitle')}</h3>
-            <p class="muted">{t($locale, 'settings.notifications.corePolicyHint')}</p>
-            <label>
-                <input
-                    type="checkbox"
-                    role="switch"
-                    checked={prefs.enabled}
-                    disabled={prefsSaving}
-                    onchange={e => void updatePrefs({ enabled: e.currentTarget.checked })}
-                />
-                {t($locale, 'settings.notifications.masterEnabled')}
-            </label>
-            <label>
-                <input
-                    type="checkbox"
-                    role="switch"
-                    checked={prefs.tiers.critical}
-                    disabled={prefsSaving || !prefs.enabled}
-                    onchange={e => void updatePrefs({ tiers: { critical: e.currentTarget.checked } })}
-                />
-                {t($locale, 'settings.notifications.prefCritical')}
-            </label>
-            <label>
-                <input
-                    type="checkbox"
-                    role="switch"
-                    checked={prefs.tiers.actionable}
-                    disabled={prefsSaving || !prefs.enabled}
-                    onchange={e => void updatePrefs({ tiers: { actionable: e.currentTarget.checked } })}
-                />
-                {t($locale, 'settings.notifications.prefActionable')}
-            </label>
-            <label>
-                <input
-                    type="checkbox"
-                    role="switch"
-                    checked={prefs.tiers.digest}
-                    disabled={prefsSaving || !prefs.enabled}
-                    onchange={e => void updatePrefs({ tiers: { digest: e.currentTarget.checked } })}
-                />
-                {t($locale, 'settings.notifications.prefDigest')}
-            </label>
-            <label>
-                <input
-                    type="checkbox"
-                    role="switch"
-                    checked={prefs.quiet_hours.enabled}
-                    disabled={prefsSaving || !prefs.enabled}
-                    onchange={e => void updatePrefs({ quiet_hours: { enabled: e.currentTarget.checked } })}
-                />
-                {t($locale, 'settings.notifications.quietHours')} ({String(prefs.quiet_hours.start_hour).padStart(2, '0')}:00–{String(prefs.quiet_hours.end_hour).padStart(2, '0')}:00)
-            </label>
-            {#if prefs.quiet_hours.enabled}
-            <div class="rate-grid">
-                    <label class="num-field">
-                        <span>{t($locale, 'settings.notifications.quietStart')}</span>
-                        <select
-                            value={String(prefs.quiet_hours.start_hour)}
-                            disabled={prefsSaving || !prefs.enabled}
-                            onchange={e => void updatePrefs({ quiet_hours: { start_hour: Number(e.currentTarget.value) } })}
-                        >
-                            {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
-                                <option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>
-                            {/each}
-                        </select>
-                    </label>
-                    <label class="num-field">
-                        <span>{t($locale, 'settings.notifications.quietEnd')}</span>
-                        <select
-                            value={String(prefs.quiet_hours.end_hour)}
-                            disabled={prefsSaving || !prefs.enabled}
-                            onchange={e => void updatePrefs({ quiet_hours: { end_hour: Number(e.currentTarget.value) } })}
-                        >
-                            {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
-                                <option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>
-                            {/each}
-                        </select>
-                    </label>
-                </div>
-            {/if}
-            {#if invalidRate}<p role="alert" class="error">{t($locale, 'settings.notifications.invalidRate')}</p>{/if}
-            <div class="rate-grid">
-                <label class="num-field">
-                    <span>{t($locale, 'settings.notifications.cooldownSecs')}</span>
-                    <input
-                        type="number"
-                        min="10"
-                        max="3600"
-                        value={prefs.cooldown_secs}
-                        disabled={prefsSaving || !prefs.enabled}
-                        required
-                        step="1"
-                        onchange={e => void saveRate(e.currentTarget, 'cooldown_secs')}
-                    />
-                </label>
-                <label class="num-field">
-                    <span>{t($locale, 'settings.notifications.maxPerMinute')}</span>
-                    <input
-                        type="number"
-                        min="1"
-                        max="20"
-                        value={prefs.max_alerts_per_minute}
-                        disabled={prefsSaving || !prefs.enabled}
-                        required
-                        step="1"
-                        onchange={e => void saveRate(e.currentTarget, 'max_alerts_per_minute')}
-                    />
-                </label>
-            </div>
-        </div>
-    {/if}
-
+    {#if status.permission === 'granted'}<div class="actions"><button type="button" disabled={busy} onclick={test}>{t($locale, 'settings.notifications.test')}</button>{#if tested}<span role="status">{t($locale, 'settings.notifications.testSent')}</span>{/if}</div>{/if}
     <details><summary class="disclosure-toggle">{t($locale, 'settings.notifications.details')}</summary><p class="muted">{t($locale, 'settings.notifications.scope')}</p></details>
 </section>
-<style>
-    section{display:grid;gap:14px}h2,h3,p{margin:0}h3{font-size:.9375rem}label:not(.num-field){display:flex;flex-direction:row-reverse;justify-content:space-between;gap:12px;align-items:center;min-height:38px;cursor:pointer}input[type="checkbox"]{width:auto;flex-shrink:0}.actions{display:flex;flex-wrap:wrap;gap:8px}
-    .notification-status-callout{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;background:color-mix(in srgb, var(--content) 3.5%, transparent);border:1px solid var(--hairline)}
-    .notification-status-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:9px;background:color-mix(in srgb, var(--content) 6%, transparent);color:var(--content)}
-    .notification-status-copy{display:grid;gap:2px;min-width:0}
-    .notification-status-copy [role="status"]{font-size:0.84rem;font-weight:500;color:var(--content)}
-    .actions button:disabled{opacity:0.58;color:var(--content-muted, var(--muted));background:var(--control-bg);border-color:var(--border)}
-    .core-policy{display:grid;gap:10px;padding-top:12px;border-top:1px solid var(--border)}
-    .rate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
-    label.num-field{display:grid;gap:4px;align-items:stretch;font-size:.8125rem;color:var(--muted)}
-    label.num-field input,label.num-field select{width:100%}
-</style>
+{#if prefs}
+    <section class="card preferences-card" aria-busy={prefsSaving}>
+        <h2>{t($locale, 'settings.notifications.corePolicyTitle')}</h2>
+        <p>{t($locale, 'settings.notifications.corePolicyHint')}</p>
+        <label>
+            <span>{t($locale, 'settings.notifications.masterEnabled')}</span>
+            <input type="checkbox" role="switch" checked={prefs.enabled} disabled={prefsSaving} onchange={e => void updatePrefs({ enabled: e.currentTarget.checked })} />
+        </label>
+        <label>
+            <span>{t($locale, 'settings.notifications.prefCritical')}</span>
+            <input type="checkbox" role="switch" checked={prefs.tiers.critical} disabled={prefsSaving || !prefs.enabled}
+                onchange={e => void updatePrefs({ tiers: { critical: e.currentTarget.checked } })} />
+        </label>
+        <label>
+            <span>{t($locale, 'settings.notifications.prefActionable')}</span>
+            <input type="checkbox" role="switch" checked={prefs.tiers.actionable} disabled={prefsSaving || !prefs.enabled}
+                onchange={e => void updatePrefs({ tiers: { actionable: e.currentTarget.checked } })} />
+        </label>
+        <label>
+            <span>{t($locale, 'settings.notifications.prefDigest')}</span>
+            <input type="checkbox" role="switch" checked={prefs.tiers.digest} disabled={prefsSaving || !prefs.enabled}
+                onchange={e => void updatePrefs({ tiers: { digest: e.currentTarget.checked } })} />
+        </label>
+        <label>
+            <span>{t($locale, 'settings.notifications.quietHours')}</span>
+            <input type="checkbox" role="switch" checked={prefs.quiet_hours.enabled} disabled={prefsSaving || !prefs.enabled}
+                onchange={e => void updatePrefs({ quiet_hours: { enabled: e.currentTarget.checked } })} />
+        </label>
+        <p>{t($locale, 'settings.notifications.quietHint')}</p>
+        {#if prefs.quiet_hours.enabled}
+            <label>
+                <span>{t($locale, 'settings.notifications.quietStart')}</span>
+                <select value={String(prefs.quiet_hours.start_hour)} disabled={prefsSaving || !prefs.enabled}
+                    onchange={e => void updatePrefs({ quiet_hours: { start_hour: Number(e.currentTarget.value) } })}>
+                    {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}<option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>{/each}
+                </select>
+            </label>
+            <label>
+                <span>{t($locale, 'settings.notifications.quietEnd')}</span>
+                <select value={String(prefs.quiet_hours.end_hour)} disabled={prefsSaving || !prefs.enabled}
+                    onchange={e => void updatePrefs({ quiet_hours: { end_hour: Number(e.currentTarget.value) } })}>
+                    {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}<option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>{/each}
+                </select>
+            </label>
+        {/if}
+        <label>
+            <span>{t($locale, 'settings.notifications.cooldownSecs')}</span>
+            <input type="number" min="10" max="3600" step="1" required value={prefs.cooldown_secs} disabled={prefsSaving || !prefs.enabled}
+                onchange={e => void saveRate(e.currentTarget, 'cooldown_secs')} />
+        </label>
+        <label>
+            <span>{t($locale, 'settings.notifications.maxPerMinute')}</span>
+            <input type="number" min="1" max="20" step="1" required value={prefs.max_alerts_per_minute} disabled={prefsSaving || !prefs.enabled}
+                onchange={e => void saveRate(e.currentTarget, 'max_alerts_per_minute')} />
+        </label>
+        {#if invalidRate}<p role="alert" class="error">{t($locale, 'settings.notifications.invalidRate')}</p>{/if}
+    </section>
+{/if}

@@ -689,7 +689,7 @@
        controls on either side of it are interactive. */
     .page-header h1[tabindex="-1"]:focus { outline: none; box-shadow: none; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
-    .data-panel.card { border-radius: var(--panel-radius); border: 0; padding: clamp(14px, 2vw, 22px); background: var(--surface); box-shadow: none; }
+    .data-panel.card { border-radius: var(--panel-radius); border: 0; background: var(--group-bg); box-shadow: none; }
     .source { border-top: 1px solid var(--row-divider); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .source:first-of-type { border-top: 0; padding-top: 6px; }
     .source .muted { font-variant-numeric: tabular-nums; }

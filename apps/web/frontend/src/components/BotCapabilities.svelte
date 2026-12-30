@@ -14,6 +14,7 @@
 </script>
 
 <script lang="ts">
+    import { slideTabs } from '../lib/slideTabs';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import { onCoreChange } from '../lib/changes';
     import { api } from '../lib/api';
@@ -84,7 +85,7 @@
         </button>
         {#if open === kind}
             <div in:slide={{ duration: 160 }}>
-                <div class="modes">
+                <div class="tabs fill modes" use:slideTabs={current}>
                     {#each modes as m}
                         <button type="button" data-mode={m} aria-pressed={current === m} onclick={() => choose(kind, m)}>{labels[m]}</button>
                     {/each}
@@ -128,13 +129,12 @@
     fieldset {
         min-width: 0;
         margin: 0;
-        padding: 0 14px 12px;
-        background: var(--glass-track-bg);
+        padding: 0;
         border: 0;
-        border-radius: var(--field-radius);
+        border-top: 1px solid var(--row-divider);
     }
     legend { float: inline-start; width: 100%; padding: 12px 0 4px; font-weight: 600; font-size: var(--text-panel); }
-    button { background: transparent; color: var(--content); border: 0; box-shadow: none; padding: 0; font-size: var(--text-panel); }
+    .category { background: transparent; color: var(--content); border: 0; box-shadow: none; padding: 0; font-size: var(--text-panel); }
     .category, label { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; overflow-wrap: anywhere; text-align: start; }
     .category { clear: both; border-radius: 0; }
     .category:not(:first-of-type) { border-top: 1px solid var(--row-divider); }
@@ -143,20 +143,7 @@
     [aria-expanded=true] .caret { transform: rotate(90deg); }
     span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: var(--text-detail); }
     p { color: var(--content); font-size: var(--text-detail); line-height: 1.5; margin: 8px 0 0; }
-    .modes {
-        display: flex;
-        padding: 3px;
-        gap: 2px;
-        border-radius: var(--field-radius);
-        background: var(--canvas);
-        margin: 2px 0 10px;
-    }
-    .modes button { flex: 1; min-width: 0; min-height: 32px; padding: 4px; border-radius: var(--button-radius); font-size: var(--text-button); overflow-wrap: anywhere; }
-    .modes button[aria-pressed=true], .modes button[aria-pressed=true]:hover:not(:disabled) {
-        background: var(--glass-pill-bg);
-        font-weight: 600;
-        box-shadow: inset 0 0 0 1px var(--glass-pill-border), var(--glass-pill-shadow);
-    }
+    .modes { margin: 2px 0 10px; }
     input[type=search] { width: 100%; padding: 8px 10px; margin-bottom: 6px; }
     .choices { max-height: min(35dvh, 280px); overflow-y: auto; margin-bottom: 8px; }
     label { min-height: 36px; padding: 6px; border-radius: 8px; cursor: pointer; }
@@ -164,9 +151,10 @@
     label:has(input:disabled) { color: var(--muted); cursor: default; }
     input[type=checkbox] { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--accent); }
     @media (hover: hover) {
-        label:has(input:enabled):hover, .category:hover:not(:disabled) { background: var(--row-hover); }
+        label:has(input:enabled):hover { background: var(--row-hover); }
+        .category:hover:not(:disabled) { background: transparent; }
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .modes button, label { min-height: 44px; }
+        label { min-height: 44px; }
     }
 </style>
