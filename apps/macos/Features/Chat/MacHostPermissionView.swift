@@ -273,8 +273,9 @@ struct MacHostPermissionCard: View {
         return String(localized: "Always Allow", table: "Permissions")
     }
 
+    /// Commands of this kind for good, and this request for the conversation.
     @ViewBuilder
-    private var unifiedSessionAllowButton: some View {
+    private var longerApprovalButtons: some View {
         if hasSuggestedPrefix, let allowAlways {
             permissionActionPill(
                 title: alwaysAllowTitle,
@@ -284,17 +285,16 @@ struct MacHostPermissionCard: View {
                 action: allowAlways
             )
             .accessibilityIdentifier("chat.permission.allow-always")
-        } else {
-            permissionActionPill(
-                title: String(localized: "Allow in Conversation"),
-                symbol: "checkmark.shield",
-                isPrimary: false,
-                isDestructive: false,
-                action: allowConversation
-            )
-            .accessibilityIdentifier("chat.permission.allow-conversation")
-            .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
         }
+        permissionActionPill(
+            title: String(localized: "Allow in Conversation"),
+            symbol: "checkmark.shield",
+            isPrimary: false,
+            isDestructive: false,
+            action: allowConversation
+        )
+        .accessibilityIdentifier("chat.permission.allow-conversation")
+        .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
     }
 
     @ViewBuilder
@@ -321,7 +321,7 @@ struct MacHostPermissionCard: View {
                 }
                 if requestedFolder == nil, request.allowConversation {
                     HStack(spacing: 8) {
-                        unifiedSessionAllowButton
+                        longerApprovalButtons
                     }
                 }
             }
@@ -364,7 +364,7 @@ struct MacHostPermissionCard: View {
     @ViewBuilder
     private var approvalButtons: some View {
         if requestedFolder == nil, request.allowConversation {
-            unifiedSessionAllowButton
+            longerApprovalButtons
         }
         primaryApproveButton
     }
