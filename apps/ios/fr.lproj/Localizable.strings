@@ -1838,7 +1838,7 @@
 "chat.history.search.clear" = "Effacer la recherche";
 "chat.history.no_messages" = "Aucun message pour le moment";
 "chat.history.running" = "En cours";
-"chat.history.awaiting_permission" = "En attente d’approbation";
+"chat.history.awaiting_permission" = "En attente de votre accord";
 "chat.history.no_results" = "Aucune conversation correspondante";
 "chat.history.create_failed" = "Impossible de créer la conversation. Veuillez réessayer.";
 "chat.history.stop_before_delete" = "Arrêtez la tâche avant de la supprimer";
@@ -2055,7 +2055,7 @@
 "activity.status.incomplete" = "Incomplet";
 "activity.status.queued" = "En attente";
 "activity.status.running" = "En cours d’exécution";
-"activity.status.waiting_input" = "En attente de saisie";
+"activity.status.waiting_input" = "En attente de votre réponse";
 "appearance.dark" = "Sombre";
 "appearance.light" = "Clair";
 "appearance.title" = "Apparence";

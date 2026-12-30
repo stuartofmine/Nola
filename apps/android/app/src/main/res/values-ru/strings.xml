@@ -739,7 +739,7 @@
     <string name="chat_ui_action_remove">Удалить невыполненное действие</string>
     <string name="conversations_no_results">Подходящие беседы не найдены</string>
     <string name="conversations_running">Выполняется</string>
-    <string name="conversations_waiting">Ожидает подтверждения</string>
+    <string name="conversations_waiting">Ждёт вашего разрешения</string>
     <string name="inspector_completed_count">Выполнено элементов: %1$d из %2$d</string>
     <string name="inspector_no_plan">В этой беседе нет плана или списка задач.</string>
     <string name="inspector_no_resources">В этой беседе нет файлов или ссылок.</string>

@@ -1673,8 +1673,8 @@
 "chat.history.search" = "搜索會話";
 "chat.history.search.clear" = "清除搜尋";
 "chat.history.no_messages" = "暫無消息";
-"chat.history.running" = "正在運行";
-"chat.history.awaiting_permission" = "等待審批";
+"chat.history.running" = "執行中";
+"chat.history.awaiting_permission" = "等待你的確認";
 "chat.history.no_results" = "沒有匹配的會話";
 "chat.history.create_failed" = "無法創建會話，請重試。";
 "chat.history.stop_before_delete" = "請先停止任務再刪除";
@@ -1894,7 +1894,7 @@
 "activity.status.failed" = "失敗";
 "activity.status.queued" = "排隊中";
 "activity.status.running" = "執行中";
-"activity.status.waiting_input" = "等待輸入";
+"activity.status.waiting_input" = "等待你的回答";
 "activity.emptyResponse" = "當前沒有待回應的項目";
 "activity.search" = "搜索標題、來源或結果狀態";
 "activity.result" = "結果";

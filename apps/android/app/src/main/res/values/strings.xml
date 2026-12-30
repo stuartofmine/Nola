@@ -779,7 +779,7 @@
     <string name="models_loading">Loading models</string>
     <string name="conversations_no_results">No matching conversations</string>
     <string name="conversations_running">Running</string>
-    <string name="conversations_waiting">Awaiting approval</string>
+    <string name="conversations_waiting">Waiting for your approval</string>
     <string name="chat_ui_action_not_executed">This form action was not executed. Remove it from the queue before submitting a new action.</string>
     <string name="chat_ui_action_remove">Remove unexecuted action</string>
     <string name="chat_response_failed">Response failed. The text above may be incomplete.</string>

@@ -31,7 +31,7 @@
 </script>
 
 <script lang="ts">
-    import { onCoreChange } from '../lib/changes';
+    import { liveChats, onCoreChange } from '../lib/changes';
     import { onMount, tick, untrack } from 'svelte';
     import { fade, fly, slide } from 'svelte/transition';
     import { SvelteMap } from 'svelte/reactivity';
@@ -2116,6 +2116,9 @@
         if (!sidebarOpen) frozenSidebarPreview = '';
         else if (!streaming) frozenSidebarPreview = formatSidebarPreview(findLastNonEmptyMessageContent(messages));
     });
+    /** Another chat needs the person while the list is out of sight. */
+    const waitingElsewhere = $derived(Object.entries($liveChats).find(([id, chat]) => chat.waiting && id !== active?.conversationId)?.[1].text ?? '');
+    const withWaiting = (label: string) => waitingElsewhere ? `${label} · ${waitingElsewhere}` : label;
     const activeSidebarPreview = $derived(sidebarOpen ? frozenSidebarPreview : '');
 
     function interruptedReply(msg: V2Message): V2Message {
@@ -4248,7 +4251,6 @@
     const conversationHeld = () => streaming || sending || loading || hydratingControls || modelSaving
         || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
 
-    onCoreChange(['conversations', 'agents'], () => conversationManager?.refresh());
     onCoreChange(['models', 'settings'], () => Promise.all([refreshModelChoices(), refreshHostIdentity()]));
     onCoreChange(['agents'], () => { if (expertsLoaded) return ensureExpertsLoaded(true); });
     onCoreChange(['capabilities'], () => { if (toolsetsLoaded) return ensureToolsetsLoaded(true); });
@@ -4680,7 +4682,7 @@
                     oncommands={() => palette?.toggle()}
                     onhandoff={canPickHandoff ? () => { pickingHandoff = true; } : undefined}
                     hostName={hostDisplayName}
-                    activePreview={shielded ? '' : streaming ? t($locale, 'chatPage.working') : activeSidebarPreview}
+                    activePreview={shielded ? '' : activeSidebarPreview}
                     activeLocked={shielded ? true : handoff.available ? false : undefined}
                     activeId={active?.conversationId ?? null}
                     highlightSelection={!managementContentSelected}
@@ -4743,8 +4745,9 @@
     <main id="page-main" tabindex="-1" class="chat-main">
         <header class="workspace-topbar">
             {#if viewportWidth <= 760 && isConversationTabActive}
-                <button type="button" class="icon-btn" aria-label={t($locale, 'chatPage.openConversations')} onclick={() => navigateWorkspace('/conversations')}>
+                <button type="button" class="icon-btn" aria-label={withWaiting(t($locale, 'chatPage.openConversations'))} onclick={() => navigateWorkspace('/conversations')}>
                     <PrototypeIcon name="back" size={18} />
+                    {#if waitingElsewhere}<span class="live-dot waiting" aria-hidden="true"></span>{/if}
                 </button>
                 {#if !newChatInMenu}
                     <button type="button" class="icon-btn" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={startNewChat}>
@@ -4753,8 +4756,9 @@
                 {/if}
             {:else if viewportWidth > 760 && !sidebarOpen}
                 <div class="topbar-leading-tools">
-                    <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = true)}>
+                    <button type="button" class="icon-btn sidebar-toggle" title={withWaiting(t($locale, 'shell.toggleSidebar'))} aria-label={withWaiting(t($locale, 'shell.toggleSidebar'))} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = true)}>
                         <PrototypeIcon name="sidebar" size={16} />
+                        {#if waitingElsewhere}<span class="live-dot waiting" aria-hidden="true"></span>{/if}
                     </button>
                     <button type="button" class="icon-btn new-conversation" data-conversation-nav title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={conversationWriting} aria-busy={conversationWriting} onclick={createFromSidebar}>
                         <PrototypeIcon name="edit" size={16} />

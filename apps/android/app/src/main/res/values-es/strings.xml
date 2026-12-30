@@ -765,8 +765,8 @@
     <string name="room_submission_unconfirmed">No se pudo confirmar el envío. Actualiza antes de volver a intentarlo.</string>
     <string name="models_loading">Cargando modelos</string>
     <string name="conversations_no_results">No hay conversaciones coincidentes</string>
-    <string name="conversations_running">En curso</string>
-    <string name="conversations_waiting">Esperando aprobación</string>
+    <string name="conversations_running">En ejecución</string>
+    <string name="conversations_waiting">Esperando tu aprobación</string>
     <string name="chat_ui_action_not_executed">Esta acción del formulario no se ejecutó. Quítala de la cola antes de enviar otra acción.</string>
     <string name="chat_ui_action_remove">Quitar acción sin ejecutar</string>
     <string name="chat_experts">Expertos</string>

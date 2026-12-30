@@ -1323,8 +1323,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/changes") => {
             let cursor = parse_query_str(query, "cursor").map(|raw| percent_decode_path(&raw));
             let wait_ms = parse_query_i64(query, "wait_ms").unwrap_or(0).clamp(0, crate::change_feed::MAX_HTTP_WAIT_MS as i64) as u64;
-            match crate::change_feed::wait(&store, &conversation_runtime, cursor.as_deref(), wait_ms) {
-                Ok(set) => reply(req, 200, &json!(set)),
+            match crate::change_feed::wait(&store, &conversation_runtime, cursor.as_deref(), wait_ms, reader_locale(&req)) {
+                Ok(answer) => reply(req, 200, &json!(answer)),
                 Err(error) => reply(req, 500, &json!({"error": "change_feed_unavailable", "message": error.to_string()})),
             }
         }
@@ -1619,7 +1619,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let is_sessions = path == "/api/sessions";
             if !is_sessions && query_flag(query, "handoff_only") {
                 let args = json!({
-                    "handoff_only": true, "limit": parse_query_i64(query, "limit").map(|n| n.clamp(1, 500)),
+                    "handoff_only": true, "locale": reader_locale(&req).code(), "limit": parse_query_i64(query, "limit").map(|n| n.clamp(1, 500)),
                     "offset": parse_query_i64(query, "offset").map(|n| n.max(0)),
                     "expected_host_id": parse_query_str(query, "expected_host_id"),
                     "expected_source_store_epoch": parse_query_str(query, "expected_source_store_epoch")

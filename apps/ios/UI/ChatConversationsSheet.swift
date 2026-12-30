@@ -650,6 +650,8 @@ struct ChatConversationsList: View {
                             .font(.subheadline)
                             .foregroundStyle(DesignTokens.warningColor)
                             .lineLimit(1)
+                    } else if let live = row.live {
+                        AppleLiveLine(chat: live).font(.subheadline)
                     } else if !row.summary.isEmpty {
                         Text(verbatim: row.summary)
                             .font(.subheadline)
@@ -784,6 +786,8 @@ struct ChatConversationsList: View {
                             .accessibilityIdentifier("chat.conversation.previewError.\(conversation.id.uuidString.lowercased())")
                     } else if let execution = container.chatManager.conversationExecutions[conversation.id] {
                         ChatConversationLivePreview(execution: execution, fallback: preview?.message ?? "")
+                    } else if let live = AppleLiveChats.shared[conversation.canonicalID] {
+                        AppleLiveLine(chat: live)
                     } else if let preview {
                         Text(verbatim: preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message).lineLimit(1)
                     } else {

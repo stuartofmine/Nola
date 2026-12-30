@@ -2,6 +2,7 @@
 //! One change feed for every transport. Durable changes come from the Store
 //! triggers, process-only activity from the shared runtime.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use nola_engine::ConversationRuntime;
@@ -9,6 +10,16 @@ use nola_store::{db::ChangeSet, Store, StoreError};
 use nola_types::ChangeTopic;
 
 use crate::json_args::JsonValueExt;
+use crate::live_chats::LiveChat;
+use crate::tui::i18n::TuiLocale;
+
+/// What changed, and what every conversation list marks on its rows meanwhile.
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct Answer {
+    #[serde(flatten)]
+    set: ChangeSet,
+    live: HashMap<String, LiveChat>,
+}
 
 /// Below common proxy and mobile idle limits.
 pub(crate) const MAX_HTTP_WAIT_MS: u64 = 25_000;
@@ -33,14 +44,14 @@ fn read(store: &Store, runtime: &ConversationRuntime, cursor: Option<&str>) -> R
 
 /// Return as soon as something changed after `cursor`, or an empty set at the deadline.
 pub(crate) fn wait(
-    store: &Store, runtime: &ConversationRuntime, cursor: Option<&str>, wait_ms: u64,
-) -> Result<ChangeSet, StoreError> {
+    store: &Store, runtime: &ConversationRuntime, cursor: Option<&str>, wait_ms: u64, locale: TuiLocale,
+) -> Result<Answer, StoreError> {
     let deadline = Instant::now() + Duration::from_millis(wait_ms);
     loop {
         let set = read(store, runtime, cursor)?;
         let left = deadline.saturating_duration_since(Instant::now());
         if set.reset || !set.topics.is_empty() || left.is_zero() {
-            return Ok(set);
+            return Ok(Answer { set, live: crate::live_chats::list(store, runtime, locale) });
         }
         std::thread::sleep(TICK.min(left));
     }
@@ -75,7 +86,8 @@ pub(crate) fn follow(runtime: &ConversationRuntime, conversation: &str, seen: Op
 /// `changes_since` for the daemon socket and the embedded C ABI / JNI Core.
 pub(crate) fn command(store: &Store, args: &serde_json::Value) -> Result<serde_json::Value, (&'static str, String)> {
     let wait_ms = args.u64_any(&["wait_ms"]).unwrap_or(0).min(MAX_COMMAND_WAIT_MS);
-    let set = wait(store, &crate::shared_conversation_runtime(), args.str_any(&["cursor"]), wait_ms)
+    let locale = crate::continuity::locale(args.str_any(&["locale"]));
+    let answer = wait(store, &crate::shared_conversation_runtime(), args.str_any(&["cursor"]), wait_ms, locale)
         .map_err(|error| ("storage_error", error.to_string()))?;
-    serde_json::to_value(set).map_err(|error| ("internal", error.to_string()))
+    serde_json::to_value(answer).map_err(|error| ("internal", error.to_string()))
 }

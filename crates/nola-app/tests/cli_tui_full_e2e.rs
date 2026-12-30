@@ -2282,9 +2282,14 @@ fn tui_pty_real_multiturn_chat_user_tint_codeblock_tools_approvals_and_errors_e2
         .find(|&r| pty.vt.row_text(r).contains("╭─ 允许「运行命令」吗？"))
         .unwrap();
     pty.vt.assert_boxes_from_row(modal_top);
+    // Every other process that lists the chats sees that this one waits for the person.
+    let live = || env.run_json(&["sessions", "--json"])["sessions"][0]["live"].clone();
+    let until = Instant::now() + t;
+    while live()["waiting"] != true { assert!(Instant::now() < until, "another process must see the wait: {}", live()); }
     let _ = pty.send_raw(b"3");
     pty.wait_screen_contains("前暂停并回到输入框", t);
     pty.wait_screen_contains("◼ 已停止 ·", t);
+    while !live().is_null() { assert!(Instant::now() < until, "a stopped chat must not look busy: {}", live()); }
     assert!(
         !env.workspace.join("should_not_be_created.txt").exists(),
         "paused command must not have executed"

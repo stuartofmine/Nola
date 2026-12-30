@@ -10,6 +10,7 @@ use std::collections::HashMap;
 pub(crate) fn handoff_directory(store: &Store, query: &Value) -> Result<Value, Error> {
     let limit = query.u64_any(&["limit"]).unwrap_or(200).clamp(1, 500) as usize;
     let offset = query.u64_any(&["offset"]).unwrap_or(0).min(i64::MAX as u64) as usize;
+    let live = crate::live_chats::list(store, &crate::shared_conversation_runtime(), locale(query.str_any(&["locale"])));
     let page = store
         .with_read_snapshot(|view| {
             // A directory read must never create an identity. Running hosts already
@@ -64,6 +65,8 @@ pub(crate) fn handoff_directory(store: &Store, query: &Value) -> Result<Value, E
                 });
                 if end > 0 {
                     entry["handoff"] = json!({"active": true, "expires_at_ms": end});
+                } else if let Some(live) = live.get(&s.id) {
+                    entry["live"] = json!(live);
                 }
                 conversations.push(entry);
             }

@@ -187,7 +187,7 @@ fn is_automation_due(cron: &str, last: Option<i64>, now: i64, zone: ScheduleZone
 pub(crate) fn schedule_text(task: &Value, locale: TuiLocale) -> String {
     let frequency = task.str_or(&["frequency"], "").trim().to_ascii_lowercase();
     if task.bool_any(&["one_shot", "oneShot"]).unwrap_or(false) || matches!(frequency.as_str(), "once" | "one_shot") {
-        return locale.pick(["Once", "仅一次", "僅一次", "1 回のみ", "한 번만", "Einmalig", "Una sola vez", "Une seule fois", "Один раз"]).into();
+        return locale.pick(["One-time", "一次性", "一次性", "1 回のみ", "한 번만", "Einmalig", "Una sola vez", "Une seule fois", "Однократно"]).into();
     }
     let own = matches!(frequency.as_str(), "" | "custom_cron" | "cron").then(|| task.str_non_empty(&["cron", "schedule"])).flatten();
     let cron = own.map_or_else(|| nola_modules::scheduler::derive_cron_from_frequency(&frequency, task.str_any(&["time"]), task.get("weekday")), str::to_owned);

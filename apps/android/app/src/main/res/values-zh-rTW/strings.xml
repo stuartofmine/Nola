@@ -764,7 +764,7 @@
     <string name="models_loading">正在載入模型</string>
     <string name="conversations_no_results">沒有符合的對話</string>
     <string name="conversations_running">執行中</string>
-    <string name="conversations_waiting">等待核准</string>
+    <string name="conversations_waiting">等待你的確認</string>
     <string name="chat_ui_action_not_executed">此表單操作尚未執行。請先將它移出佇列，再提交新的操作。</string>
     <string name="chat_ui_action_remove">移除未執行的操作</string>
     <string name="chat_response_failed">回覆失敗，上方內容可能不完整。</string>

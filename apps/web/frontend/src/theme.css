@@ -329,6 +329,12 @@ dialog:not([open]):not(:has(> *)), dialog:not([open]):not(:has(> *))::backdrop {
     from { visibility: hidden; opacity: 0; }
     to { visibility: visible; opacity: 1; }
 }
+/* Something works by itself, or waits for the person. */
+.live-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--info); animation: liveDotBreathe 1.8s ease-in-out infinite; }
+.live-dot.waiting { background: var(--warning); animation: none; }
+@keyframes liveDotBreathe { 50% { opacity: .35; } }
+.icon-btn:has(> .live-dot) { position: relative; }
+.icon-btn > .live-dot { position: absolute; inset-block-start: 5px; inset-inline-end: 5px; box-shadow: 0 0 0 2px var(--background); }
 .page-transition-shell { min-width: 0; animation: pageShellArrive 140ms ease-out; }
 @keyframes pageShellArrive { from { opacity: 0.78; } to { opacity: 1; } }
 @media (max-width: 760px) {

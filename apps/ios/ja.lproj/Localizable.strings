@@ -2024,7 +2024,7 @@
 "activity.status.incomplete" = "未完了";
 "activity.status.queued" = "キュー済み";
 "activity.status.running" = "実行中";
-"activity.status.waiting_input" = "入力待ち";
+"activity.status.waiting_input" = "回答待ち";
 "appearance.dark" = "ダーク";
 "appearance.light" = "ライト";
 "appearance.title" = "外観";

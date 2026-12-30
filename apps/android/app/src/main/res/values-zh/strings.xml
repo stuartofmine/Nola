@@ -767,8 +767,8 @@
     <string name="room_submission_unconfirmed">发送尚未确认，请先刷新核对。</string>
     <string name="models_loading">正在加载模型</string>
     <string name="conversations_no_results">没有匹配的会话</string>
-    <string name="conversations_running">正在运行</string>
-    <string name="conversations_waiting">等待审批</string>
+    <string name="conversations_running">运行中</string>
+    <string name="conversations_waiting">等待你的确认</string>
     <string name="chat_ui_action_not_executed">此表单操作未执行。请先移出队列，再提交新的操作。</string>
     <string name="chat_ui_action_remove">移除未执行操作</string>
     <string name="chat_response_failed">回复失败，上方内容可能不完整。</string>

@@ -112,7 +112,10 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                         let about = target_preview.as_deref().filter(|text| !text.trim().is_empty()).map(str::to_owned)
                             .or_else(|| crate::approval_words::explanation(reason, locale))
                             .or_else(|| (target_key != tool_name).then(|| target_key.clone()));
-                        let detail = about.map_or_else(|| conv_title.clone(), |about| format!("{} · {conv_title}", clean_summary(&about, 120)));
+                        // A list names what it is about in its first line. That is often the title of the chat.
+                        let about = about.as_deref().and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+                            .map(|line| clean_summary(line, 120)).filter(|line| *line != conv_title);
+                        let detail = about.map_or_else(|| conv_title.clone(), |about| format!("{about} · {conv_title}"));
                         (
                             title,
                             detail,

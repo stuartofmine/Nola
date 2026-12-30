@@ -396,6 +396,23 @@ pub(crate) fn still_working(store: &Store, conversation: &str, locale: TuiLocale
     ]).replace("{}", &open.to_string()))
 }
 
+/// Finished and all items of the runs that a living process looks after, by conversation.
+pub(crate) fn work_in_progress(store: &Store) -> HashMap<String, (usize, usize)> {
+    let mut work = HashMap::<String, (usize, usize)>::new();
+    let runs = store.list_kv_prefix(OWNER_PREFIX).unwrap_or_default().into_iter().filter_map(|(key, owner)| {
+        if crate::daemon::host_worker_alive(&owner) == Some(false) { return None; }
+        let run = store.get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &key[OWNER_PREFIX.len()..]).ok()??;
+        let items = store.with_read_snapshot(|view| load_run_items(view, &run)).ok()?;
+        let done = items.iter().filter(|item| item.status.is_terminal_for_run()).count();
+        Some((run.conversation_id.filter(|_| run.status == OrchestrationRunStatus::Running)?, done, items.len()))
+    });
+    for (conversation, done, total) in runs {
+        let counts = work.entry(conversation).or_default();
+        *counts = (counts.0 + done, counts.1 + total);
+    }
+    work
+}
+
 /// The process that looks after this run was killed. It must not look like it is still working.
 fn is_abandoned(store: &Store, run: &OrchestrationRun) -> bool {
     run.status == OrchestrationRunStatus::Running

@@ -1894,7 +1894,7 @@
 "activity.status.failed" = "실패";
 "activity.status.queued" = "대기열에 있음";
 "activity.status.running" = "실행 중";
-"activity.status.waiting_input" = "입력 대기 중";
+"activity.status.waiting_input" = "답변 대기 중";
 "activity.emptyResponse" = "지금 응답할 항목이 없습니다";
 "activity.search" = "제목, 출처 또는 결과 상태 검색";
 "activity.result" = "결과";

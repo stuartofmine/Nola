@@ -71,7 +71,7 @@ pub use runtime::{
     ConversationPhase, ConversationRuntime, ConversationSnapshot, InteractionHub, LivePosition, LiveTurnSnapshot,
     QueuedMessageItem,
     StageSummary, TurnActivityStage,
-    PendingInteractionView, ToolCallRecord, ToolCallStatus, RUNTIME_SNAPSHOT_SCHEMA_VERSION,
+    PendingInteractionView, PersonNeeded, ToolCallRecord, ToolCallStatus, RUNTIME_SNAPSHOT_SCHEMA_VERSION,
 };
 pub use subagents::{
     register_subagent_tools, ListExecutionTargetsTool, ParentSessionConfig, SubagentManager,

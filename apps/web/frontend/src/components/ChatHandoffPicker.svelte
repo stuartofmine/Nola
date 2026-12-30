@@ -200,7 +200,8 @@
                     onclick={event => choose(row, event.currentTarget)}>
                     <span class="summary">
                         <strong><bdi>{title(row)}</bdi></strong>
-                        {#if row.bot || row.project}<span>{[row.bot, row.project].filter(Boolean).join(' · ')}</span>{/if}
+                        {#if row.live}<span class="live" class:waiting={row.live.waiting}><span class="live-dot" class:waiting={row.live.waiting} aria-hidden="true"></span>{row.live.text}</span>
+                        {:else if row.bot || row.project}<span>{[row.bot, row.project].filter(Boolean).join(' · ')}</span>{/if}
                     </span>
                     <span class="time">{#if duplicates.has(title(row))}<bdi>#{row.id.slice(-8)}</bdi>{' · '}{/if}{when(row)}</span>
                     {#if locked}
@@ -262,6 +263,8 @@
     }
     .choice:disabled { opacity: 1; }
     .choice:focus-visible { outline-offset: -2px; }
+    .summary > .live { display: flex; align-items: center; gap: 6px; }
+    .summary > .live.waiting { color: var(--warning); }
     .summary { min-width: 0; display: grid; gap: 3px; }
     .summary strong { font-size: 1rem; font-weight: 600; }
     .summary > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -16,6 +16,7 @@
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationArchived, conversationShelfRequest, conversationShelfConfirmed, type ConversationOperationOwner, type ConversationShelfChange } from '../lib/chatConversations';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { conceptIcons } from '../lib/conceptIcons';
+    import { liveChats, onCoreChange } from '../lib/changes';
     import type { IconName } from '../lib/workspaceDestinations';
     import { committedConversationConfiguration } from '../lib/conversationConfigurationCommit';
     import { conversationErrorKey } from '../lib/conversationErrors';
@@ -308,6 +309,12 @@
         } catch (cause) { if (current(captured)) error = conversationErrorKey(cause, 'write'); }
         finally { if (!disposed) writing = false; await tick(); if (current(captured) && focusTarget.isConnected) focusTarget.focus(); }
     }
+    /** What a closed group would show on its rows. A chat that needs the person comes first. */
+    function liveIn(items: ChatConversation[]) {
+        const states = items.filter(item => !handoffLocked(item)).flatMap(item => $liveChats[item.conversationId] ?? []);
+        return states.find(state => state.waiting) ?? states[0];
+    }
+
     export async function refresh() {
         const captured = owner(), version = ++loadVersion;
         loadController?.abort(); const request = new AbortController(); loadController = request; loading = true;
@@ -321,6 +328,7 @@
         } catch (cause) { if (current(captured) && version === loadVersion && !request.signal.aborted) loadError = conversationErrorKey(cause, 'load'); }
         finally { if (!disposed && version === loadVersion) loading = false; }
     }
+    onCoreChange(['conversations', 'agents'], refresh);
     $effect(() => { generation; if (mounted) untrack(() => { editingTarget = null; }); });
     $effect(() => {
         const currentActiveId = activeId; generation;
@@ -542,7 +550,13 @@
                         {/if}
                         <small title={conversationFullTime(conversation.updatedAt)}>{conversationTime(conversation.updatedAt)}</small>
                     </span>
-                    {#if !protectedRow}{@const own = activeId === conversation.conversationId ? activePreview : ''}{@const rowPreview = (busy && own) || conversation.preview || own}{#if rowPreview && rowPreview !== labelFor(conversation)}<span class="row-preview">{rowPreview}</span>{/if}{/if}
+                    {#if !protectedRow}
+                        {@const live = $liveChats[conversation.conversationId]}
+                        {@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}
+                        {#if live}
+                            <span class="row-preview live" class:waiting={live.waiting}><span class="live-dot" class:waiting={live.waiting} aria-hidden="true"></span>{live.text}</span>
+                        {:else if rowPreview && rowPreview !== labelFor(conversation)}<span class="row-preview">{rowPreview}</span>{/if}
+                    {/if}
                 </button>
             {/if}
             <details class="row-actions" hidden={protectedRow || editing === conversation.conversationId} use:dismissibleDisclosure>
@@ -569,6 +583,7 @@
         </div>
     {/snippet}
     {#snippet collapsibleSection(icon: IconName, label: string, count: number, expanded: boolean, extraClass: string, titleText: string | undefined, onclick: () => void, items: ChatConversation[], dragKey?: string, position = 0)}
+        {@const live = expanded ? undefined : liveIn(items)}
         <div
             class="workspace-group-container"
             class:dragging={dragKey !== undefined && draggingWorkspaceKey === dragKey}
@@ -616,7 +631,9 @@
                 >
                     <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
                     <span class="group-icon" aria-hidden="true"><PrototypeIcon name={icon} size={13} /></span>
-                    <span class="group-name">{label}</span><span class="group-count">{count}</span>
+                    <span class="group-name">{label}</span>
+                    {#if live}<span class="live-dot" class:waiting={live.waiting} role="img" aria-label={live.text} title={live.text}></span>{/if}
+                    <span class="group-count">{count}</span>
                 </button>
                 {#if dragKey !== undefined && partitioned.workspaceGroups.length > 1}
                     <div class="workspace-moves">
@@ -766,6 +783,8 @@
 
     .sidebar-list .conversation { min-height: 44px; padding: 8px 12px; gap: 3px; border-radius: 10px; }
     .sidebar-list .conversation-heading > span { font-size: var(--text-panel); line-height: 1.1875rem; } .sidebar-list .conversation-heading small { font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+    .row-preview.live { display: flex; align-items: center; gap: 6px; }
+    .row-preview.waiting { color: var(--warning); }
     .row-preview { font-size: var(--text-caption); line-height: 1rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
     .sidebar-list .conversation-search { height: 36px; padding-left: 11px; gap: 7px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: var(--text-detail); }

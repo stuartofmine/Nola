@@ -1790,7 +1790,7 @@
 "chat.context.host.compacted" = "Контекст сжат.";
 "chat.context.host.no_history" = "Место не сэкономлено. Диалог не изменён.";
 "chat.context.host.unconfirmed" = "Не удалось подтвердить обслуживание контекста Host. Перезагрузите состояние Host и повторите попытку.";
-"chat.history.awaiting_permission" = "Ожидает подтверждения";
+"chat.history.awaiting_permission" = "Ждёт вашего разрешения";
 "chat.history.create_failed" = "Не удалось создать беседу. Попробуйте ещё раз.";
 "chat.history.load_failed" = "Не удалось обновить эту беседу";
 "chat.history.no_messages" = "Пока нет сообщений";
@@ -2038,7 +2038,7 @@
 "activity.status.incomplete" = "Не завершено";
 "activity.status.queued" = "В очереди";
 "activity.status.running" = "Выполняется";
-"activity.status.waiting_input" = "Ожидание ввода";
+"activity.status.waiting_input" = "Ждёт вашего ответа";
 "appearance.dark" = "Тёмное";
 "appearance.light" = "Светлое";
 "appearance.title" = "Оформление";

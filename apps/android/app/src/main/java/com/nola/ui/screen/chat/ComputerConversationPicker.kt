@@ -394,6 +394,7 @@ private fun ComputerChatRow(
             if (!row.locked) com.nola.ui.components.NolaPageChevron(contentDescription = stringResource(R.string.handoff_available))
         }
         ComputerChatMetadata(row, format, abbreviatedID = duplicate || row.title.isBlank())
+        row.live?.let { LiveChatLine(it) }
         if (row.locked) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(NolaIcons.Lock, null, Modifier.size(16.dp))

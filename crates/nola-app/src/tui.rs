@@ -2297,6 +2297,7 @@ impl TuiApp {
                         let msgs_unit = self.locale.pick(["msgs", "条", "則", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
                         let here_tag = self.locale.t("here", "本目录");
                         let empty_preview = self.locale.t("(no messages yet)", "（暂无消息）");
+                        let live = crate::live_chats::list(&self.store, &crate::shared_conversation_runtime(), self.locale);
                         let mut items = vec![PickerItem::new(
                             "__new__",
                             self.locale.t("+ New Session", "+ 新建会话"),
@@ -2328,7 +2329,7 @@ impl TuiApp {
                                 PickerItem::new(
                                     s.id.clone(),
                                     format!("{short_id}  {title}"),
-                                    format!("{rel} · {count}{msgs_unit} · {ws_tag}"),
+                                    live.get(&s.id).map_or_else(|| format!("{rel} · {count}{msgs_unit} · {ws_tag}"), |chat| format!("● {} · {ws_tag}", chat.text)),
                                     s.id == self.session_id,
                                 ).with_preview(preview_meta, preview_body)
                             }));

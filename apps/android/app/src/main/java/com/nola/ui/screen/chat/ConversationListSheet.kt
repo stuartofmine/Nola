@@ -1,5 +1,7 @@
 package com.nola.ui.screen.chat
 
+import androidx.compose.foundation.shape.CircleShape
+import com.nola.data.local.LiveChat
 import android.content.*
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
@@ -112,7 +114,9 @@ internal fun ConversationListScreen(
     var needsResponseOnly by rememberSaveable { mutableStateOf(false) }
     var filterExpanded by remember { mutableStateOf(false) }
     val showControls = conversations.isNotEmpty() || hostDirectory?.conversations?.isNotEmpty() == true || search.isNotEmpty() || needsResponseOnly
-    val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
+    val coreLive by com.nola.data.local.coreChanges().live.collectAsState()
+    fun waiting(id: String) = activity[id]?.isWaitingForUser == true || coreLive[id]?.waiting == true
+    val waitingCount = conversations.count { waiting(it.id) }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val directory = rememberConversationDirectoryPreferences(context)
@@ -254,7 +258,7 @@ internal fun ConversationListScreen(
             val showHostSection = !needsResponseOnly && (hostDirectory != null || hostComputers.isNotEmpty()) &&
                 (query.isEmpty() || visibleHostRows.isNotEmpty())
             val visible = if (!needsResponseOnly && query.isEmpty()) conversations else conversations.filter {
-                (!needsResponseOnly || activity[it.id]?.isWaitingForUser == true) &&
+                (!needsResponseOnly || waiting(it.id)) &&
                     (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id]?.text.orEmpty().contains(query, true) ||
                         draftFor(it.id).contains(query, true) || previews[it.id]?.bookmarkHostId?.let(computerNames::get)?.contains(query, true) == true)
             }
@@ -277,7 +281,7 @@ internal fun ConversationListScreen(
                         onTogglePin = { onShelve(conv.id, ConversationShelf.Change.pinned(!isPinned)) },
                         onToggleArchive = { onShelve(conv.id, ConversationShelf.Change.archived(!isArchived)) },
                         onRename = { renameTargetId = conv.id; renameDraft = it }, onDelete = { deleteTargetId = conv.id },
-                        live = activity[conv.id], draft = draftFor(conv.id), previewText = preview?.text.orEmpty(), computer = computer,
+                        live = activity[conv.id], coreLive = coreLive[conv.id], draft = draftFor(conv.id), previewText = preview?.text.orEmpty(), computer = computer,
                         listTime = listTime,
                     )
                 }
@@ -500,7 +504,7 @@ private fun ConversationListRow(
     conv: Conversation, isCurrent: Boolean, loading: Boolean, isPinned: Boolean, isArchived: Boolean, showDivider: Boolean,
     menuExpanded: Boolean, onOpenMenu: () -> Unit, onDismissMenu: () -> Unit, onSelect: () -> Unit,
     onLoadPreview: suspend (Conversation) -> Unit, onTogglePin: () -> Unit, onToggleArchive: () -> Unit,
-    onRename: (String) -> Unit, onDelete: () -> Unit, live: ChatUiState?, draft: String,
+    onRename: (String) -> Unit, onDelete: () -> Unit, live: ChatUiState?, coreLive: LiveChat?, draft: String,
     previewText: String, computer: String?, listTime: (Long) -> String,
 ) {
     LaunchedEffect(conv.id, conv.lastActiveAt, conv.executionHostBinding) { onLoadPreview(conv) }
@@ -577,7 +581,9 @@ private fun ConversationListRow(
                     draft.isNotBlank() -> draft.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
                     else -> remember(message, formulaLabel) { conversationExcerpt(message, formulaLabel) }
                 }
-                if (status != null || computer == null) Text(
+                // This app follows the chat itself. Core knows the ones that go on elsewhere.
+                if (status == null && coreLive != null) LiveChatLine(coreLive)
+                else if (status != null || computer == null) Text(
                     buildAnnotatedString {
                         if (status != null) {
                             val tint = if (draft.isNotBlank() || live?.isWaitingForUser == true) NolaColors.warning else marker
@@ -623,6 +629,17 @@ private fun ConversationListRow(
             }
         }
         if (showDivider) HorizontalDivider(Modifier.padding(horizontal = gutter), thickness = 0.5.dp, color = NolaColors.hairlineBorder)
+    }
+}
+
+/** Takes the place of a preview line while a conversation works or waits. */
+@Composable
+internal fun LiveChatLine(chat: LiveChat) {
+    val tint = if (chat.waiting) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(7.dp).background(dispatchTone(if (chat.waiting) "waiting" else "active"), CircleShape))
+        Text(chat.text, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+            color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -675,7 +692,8 @@ private fun HostConversationListRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
+                if (row.live != null) LiveChatLine(row.live)
+                else Text(
                     subtitle,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
                     color = if (row.locked) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -689,6 +707,7 @@ private fun HostConversationListRow(
             } else if (row.updatedAt > 0L) {
                 Text(
                     listTime(row.updatedAt),
+                    Modifier.align(Alignment.Top),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
                     color = NolaColors.inkMuted,
                     maxLines = 1,

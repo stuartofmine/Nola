@@ -765,8 +765,8 @@
     <string name="room_submission_unconfirmed">Der Versand ist unbestätigt. Aktualisiere den Status, bevor du es erneut versuchst.</string>
     <string name="models_loading">Modelle werden geladen</string>
     <string name="conversations_no_results">Keine passenden Unterhaltungen</string>
-    <string name="conversations_running">Wird ausgeführt</string>
-    <string name="conversations_waiting">Wartet auf Bestätigung</string>
+    <string name="conversations_running">Läuft</string>
+    <string name="conversations_waiting">Wartet auf deine Freigabe</string>
     <string name="chat_ui_action_not_executed">Diese Formularaktion wurde nicht ausgeführt. Entferne sie aus der Warteschlange, bevor du eine neue Aktion sendest.</string>
     <string name="chat_ui_action_remove">Nicht ausgeführte Aktion entfernen</string>
     <string name="chat_experts">Experten</string>

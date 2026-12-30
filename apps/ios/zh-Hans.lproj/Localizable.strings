@@ -1883,9 +1883,9 @@
 
 "chat.history.no_messages" = "暂无消息";
 
-"chat.history.running" = "正在运行";
+"chat.history.running" = "运行中";
 
-"chat.history.awaiting_permission" = "等待审批";
+"chat.history.awaiting_permission" = "等待你的确认";
 
 "chat.history.no_results" = "没有匹配的会话";
 
@@ -2191,7 +2191,7 @@
 "activity.status.failed" = "失败";
 "activity.status.queued" = "排队中";
 "activity.status.running" = "运行中";
-"activity.status.waiting_input" = "等待输入";
+"activity.status.waiting_input" = "等待你的回答";
 
 "activity.emptyResponse" = "当前没有待回应的项目";
 

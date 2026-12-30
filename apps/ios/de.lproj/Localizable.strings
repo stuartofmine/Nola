@@ -1793,13 +1793,13 @@
 "chat.context.host.compacted" = "Kontext komprimiert.";
 "chat.context.host.no_history" = "Kein Platz gespart. Gespräch unverändert.";
 "chat.context.host.unconfirmed" = "Die Kontextpflege auf dem Host konnte nicht bestätigt werden. Lade den Host-Status neu, bevor du es erneut versuchst.";
-"chat.history.awaiting_permission" = "Wartet auf Bestätigung";
+"chat.history.awaiting_permission" = "Wartet auf deine Freigabe";
 "chat.history.create_failed" = "Unterhaltung konnte nicht erstellt werden. Bitte erneut versuchen.";
 "chat.history.load_failed" = "Diese Unterhaltung konnte nicht aktualisiert werden";
 "chat.history.no_messages" = "Noch keine Nachrichten";
 "chat.history.no_results" = "Keine passenden Unterhaltungen";
 "chat.history.retry" = "Erneut versuchen";
-"chat.history.running" = "Wird ausgeführt";
+"chat.history.running" = "Läuft";
 "chat.history.search" = "Unterhaltungen suchen";
 "chat.history.search.clear" = "Suche löschen";
 "chat.history.stop_before_delete" = "Beende die Aufgabe, bevor du sie löschst";
@@ -2037,7 +2037,7 @@
 "activity.status.incomplete" = "Unvollständig";
 "activity.status.queued" = "In Warteschlange";
 "activity.status.running" = "Wird ausgeführt";
-"activity.status.waiting_input" = "Eingabe erforderlich";
+"activity.status.waiting_input" = "Wartet auf deine Antwort";
 "appearance.dark" = "Dunkel";
 "appearance.light" = "Hell";
 "appearance.title" = "Darstellung";

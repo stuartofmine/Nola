@@ -1669,7 +1669,7 @@ struct MacChatWorkspaceView: View {
         return HStack(spacing: 0) {
             if sidebarOpen {
                 HStack(spacing: 6) {
-                    sidebarToggleButton
+                    sidebarToggleButton(listIsVisible: true)
                         .accessibilityIdentifier("workspace.toggleSidebar")
                     Spacer(minLength: 4)
                     newConversationButton
@@ -1681,7 +1681,7 @@ struct MacChatWorkspaceView: View {
                 .overlay(alignment: .trailing) { Rectangle().fill(MacDesignColor.hairline).frame(width: 1) }
             } else {
                 HStack(spacing: 6) {
-                    sidebarToggleButton
+                    sidebarToggleButton(listIsVisible: activeOverlay == .sidebar)
                         .accessibilityIdentifier("workspace.toggleSidebar")
                     newConversationButton
                 }
@@ -2021,16 +2021,22 @@ struct MacChatWorkspaceView: View {
         }
     }
 
-    private var sidebarToggleButton: some View {
-        Button(action: toggleSidebar) {
+    private func sidebarToggleButton(listIsVisible: Bool) -> some View {
+        // The list is out of sight, so the button says that another chat needs the person.
+        let waiting = listIsVisible ? nil : AppleLiveChats.shared.waiting(except: model.selectedConversationID)
+        let label = [String(localized: "Toggle Sidebar"), waiting?.text].compactMap { $0 }.joined(separator: " · ")
+        return Button(action: toggleSidebar) {
             Image(systemName: "sidebar.left")
                 .font(.system(size: 14, weight: .medium))
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if let waiting { AppleLiveDot(chat: waiting) }
+                }
         }
         .macPlainTitlebarIcon(isActive: layoutMode == .compactOverlay && activeOverlay == .sidebar)
-        .help(String(localized: "Toggle Sidebar"))
-        .accessibilityLabel(String(localized: "Toggle Sidebar"))
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     private func conversationActionsMenu(_ conversation: MacConversation) -> some View {

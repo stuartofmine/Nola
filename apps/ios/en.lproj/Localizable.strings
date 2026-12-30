@@ -1891,7 +1891,7 @@
 
 "chat.history.running" = "Running";
 
-"chat.history.awaiting_permission" = "Awaiting approval";
+"chat.history.awaiting_permission" = "Waiting for your approval";
 
 "chat.history.no_results" = "No matching conversations";
 
@@ -2194,7 +2194,7 @@
 "activity.status.failed" = "Failed";
 "activity.status.queued" = "Queued";
 "activity.status.running" = "Running";
-"activity.status.waiting_input" = "Waiting for input";
+"activity.status.waiting_input" = "Waiting for your answer";
 
 "activity.emptyResponse" = "Nothing needs a response right now";
 

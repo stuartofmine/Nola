@@ -1324,9 +1324,15 @@ struct ChatView: View {
 
     private var compactConversationHeader: some View {
         HStack(spacing: 10) {
-            Button(action: leaveConversation) { headerCircleIcon("chevron.backward") }
+            // The list is out of sight, so the button says that another chat needs the person.
+            let waiting = AppleLiveChats.shared.waiting(except: container.chatManager.currentConversationId?.uuidString)
+            Button(action: leaveConversation) {
+                headerCircleIcon("chevron.backward")
+                    .overlay(alignment: .topTrailing) { if let waiting { AppleLiveDot(chat: waiting).padding(6) } }
+            }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text("common.back"))
+                .accessibilityValue(Text(verbatim: waiting?.text ?? ""))
                 .accessibilityIdentifier("chat.navigation.back")
 
             ChatRenderSection { chatTopBar(showsHistoryToggle: false, presentation: .model) }

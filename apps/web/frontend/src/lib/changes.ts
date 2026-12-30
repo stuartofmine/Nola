@@ -1,4 +1,5 @@
 import { onDestroy } from 'svelte';
+import { writable, type Readable } from 'svelte/store';
 import { ApiError, apiErrorFromPayload, apiResponse, clearApiCache } from './api';
 import { relayTransportRevision } from './relayTransport';
 import { workspacePageLocation } from './workspacePageLocation';
@@ -9,7 +10,11 @@ export type ChangeTopic =
     | 'automations' | 'agents' | 'capabilities' | 'goals' | 'notifications' | 'devices' | 'channels'
     | 'permissions' | 'settings' | 'updates';
 
-interface ChangeSet { cursor: string; reset: boolean; topics: ChangeTopic[] }
+/** A conversation that works by itself, or waits for the person. */
+export interface LiveChat { waiting: boolean; text: string }
+type LiveChats = Readonly<Record<string, LiveChat>>;
+
+interface ChangeSet { cursor: string; reset: boolean; topics: ChangeTopic[]; live: LiveChats }
 interface Subscriber { topics: ReadonlySet<ChangeTopic>; notify: () => void }
 
 const WAIT_MS = 20_000;
@@ -23,6 +28,10 @@ const subscribers = new Set<Subscriber>();
 let running: AbortController | undefined;
 let cursor: string | undefined;
 let transport: number | undefined;
+
+const live = writable<LiveChats>({}, () => subscribeChanges([], () => {}));
+/** What conversation lists mark on their rows, by conversation. Core finds and words it. */
+export const liveChats: Readable<LiveChats> = { subscribe: live.subscribe };
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
     const timer = setTimeout(done, ms);
@@ -53,7 +62,8 @@ async function request(signal: AbortSignal): Promise<ChangeSet> {
     if (!response.ok) throw apiErrorFromPayload(response.status, body);
     const set = body as Partial<ChangeSet> | null;
     if (typeof set?.cursor !== 'string' || !Array.isArray(set.topics)) throw new Error('Invalid change feed');
-    return { cursor: set.cursor, reset: set.reset === true, topics: set.topics };
+    // An older Host does not report it.
+    return { cursor: set.cursor, reset: set.reset === true, topics: set.topics, live: set.live ?? {} };
 }
 
 function deliver(change: ChangeSet) {
@@ -73,6 +83,7 @@ async function follow(signal: AbortSignal) {
             const change = await read(signal);
             if (signal.aborted) return;
             cursor = change.cursor;
+            live.set(change.live);
             // The first answer always reports a reset. It only marks where later
             // reads resume, because pages are loading the same data right now.
             // After an outage those loads may have failed, so it does count.
@@ -82,6 +93,7 @@ async function follow(signal: AbortSignal) {
         } catch (cause) {
             if (signal.aborted) return;
             failures += 1;
+            live.set({});
             const signedOut = cause instanceof ApiError && (cause.status === 401 || cause.status === 403);
             // An older Host has no feed. Pages keep their own refresh there.
             const unsupported = cause instanceof ApiError && cause.status === 404;

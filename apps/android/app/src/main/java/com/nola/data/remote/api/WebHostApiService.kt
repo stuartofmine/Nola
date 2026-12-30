@@ -243,6 +243,7 @@ class WebHostApiService @Inject constructor(
             put("operation", "list")
             put("expected_host_id", host.expectedHostId)
             put("handoff_only", true)
+            put("locale", Locale.getDefault().toLanguageTag())
             expectedEpoch?.let { put("expected_source_store_epoch", it) }
             put("offset", offset)
             put("limit", limit)

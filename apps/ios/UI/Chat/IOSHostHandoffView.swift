@@ -314,6 +314,7 @@ private struct IOSHostConversationDirectory: View {
                     Text(verbatim: details.joined(separator: " · "))
                         .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor).lineLimit(2)
                 }
+                if let live = row.live { AppleLiveLine(chat: live).font(.subheadline) }
                 if locked {
                     Label(copy("locked"), systemImage: "lock.fill").font(.subheadline.weight(.medium))
                 }

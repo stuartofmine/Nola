@@ -766,7 +766,7 @@
     <string name="models_loading">Chargement des modèles</string>
     <string name="conversations_no_results">Aucune conversation correspondante</string>
     <string name="conversations_running">En cours</string>
-    <string name="conversations_waiting">En attente d’approbation</string>
+    <string name="conversations_waiting">En attente de votre accord</string>
     <string name="chat_ui_action_not_executed">Cette action de formulaire n’a pas été exécutée. Retirez-la de la file avant d’envoyer une nouvelle action.</string>
     <string name="chat_ui_action_remove">Supprimer l’action non exécutée</string>
     <string name="chat_experts">Experts</string>

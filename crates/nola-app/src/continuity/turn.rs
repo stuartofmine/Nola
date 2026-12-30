@@ -6,6 +6,8 @@ use super::*;
 use std::{fs, io};
 
 pub(crate) struct TurnPermit {
+    // Dropped first: what every list shows ends before the lock is free.
+    _shown: Option<crate::live_chats::Turn>,
     _file: Option<fs::File>,
 }
 
@@ -90,6 +92,7 @@ pub(crate) fn finish_interrupted_turns(store: &Store) {
             let _ = TurnPermit::reserve(store, &session.id);
         }
     }
+    crate::live_chats::forget_stopped_processes(store);
 }
 
 impl TurnPermit {
@@ -102,15 +105,16 @@ impl TurnPermit {
                 failure("storage_error")
             }
         })?;
-        Ok(Self { _file: file })
+        Ok(Self { _shown: None, _file: file })
     }
 
     pub(crate) fn reserve(store: &Store, id: &str) -> Result<Self, Error> {
-        let guard = Self::lock(store, id)?;
+        let mut guard = Self::lock(store, id)?;
         authorize(store, id)?;
         if let Err(error) = finish_interrupted_turn(store, id) {
             eprintln!("Recovery of an interrupted turn deferred: {error}");
         }
+        guard._shown = Some(crate::live_chats::Turn::begin(store, id));
         Ok(guard)
     }
 

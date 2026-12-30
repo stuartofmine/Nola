@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { api } from './api';
 import { workspaceDisplayName } from './chatConversations';
+import type { LiveChat } from './changes';
 import { isLoopbackHostname } from './login';
 import { isRelayTransportActive } from './relayTransport';
 
@@ -20,6 +21,7 @@ export type HandoffRow = {
     project: string;
     updated: number;
     locked: boolean;
+    live?: LiveChat;
 };
 
 export type HandoffSource = { hostId?: string; epoch?: string };
@@ -44,7 +46,7 @@ export async function handoffDirectory(offset: number, signal: AbortSignal) {
             project: text(value.workspace_display_name) ||
                 workspaceDisplayName(text(value.workspace_root) || text(value.workspaceRoot), ''),
             updated: Number.isSafeInteger(value.updated_at_ms) ? value.updated_at_ms : Date.parse(value.updatedAt),
-            locked: value.handoff?.active === true,
+            locked: value.handoff?.active === true, live: value.live,
         };
     });
     return {

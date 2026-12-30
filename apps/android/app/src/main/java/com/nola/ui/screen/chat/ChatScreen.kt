@@ -49,6 +49,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -1586,13 +1587,20 @@ internal fun ChatScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // The list is out of sight, so the button says that another chat needs the person.
+            val coreLive by com.nola.data.local.coreChanges().live.collectAsStateWithLifecycle()
+            val waitsElsewhere = conversationActivity.any { (id, other) -> id != state.conversationId && other.isWaitingForUser } ||
+                coreLive.any { (id, other) -> id != state.conversationId && other.waiting }
+            val back = listOfNotNull(stringResource(R.string.common_back),
+                if (waitsElsewhere) stringResource(R.string.conversations_waiting) else null).joinToString(" · ")
             TopBarActionIconButton(
-                label = stringResource(R.string.common_back),
+                label = back,
                 testTag = "chat.conversation.back",
                 onClick = { dismissNavigationKeyboard(); viewModel.loadConversations(); setShowConversations(true) },
             ) {
-                Icon(painterResource(R.drawable.nola_back), contentDescription = stringResource(R.string.common_back),
+                Icon(painterResource(R.drawable.nola_back), contentDescription = back,
                     modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                if (waitsElsewhere) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(7.dp).background(NolaColors.warning, CircleShape))
             }
 
             Box(
@@ -5347,7 +5355,7 @@ private fun MessageActionIconButton(
 }
 
 @Composable
-private fun TopBarActionIconButton(label: String, testTag: String, onClick: () -> Unit, content: @Composable () -> Unit) {
+private fun TopBarActionIconButton(label: String, testTag: String, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     NolaIconButton(label = label, onClick = onClick, interactionSource = interaction,
         modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(testTag)) {

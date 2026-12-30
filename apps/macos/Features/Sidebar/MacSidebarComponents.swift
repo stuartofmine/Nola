@@ -124,7 +124,9 @@ struct MacConversationRow: View {
                     .fixedSize()
                     .layoutPriority(1)
             }
-            if !conversation.preview.isEmpty && conversation.preview != conversation.title {
+            if let live = AppleLiveChats.shared[conversation.id] {
+                AppleLiveLine(chat: live).font(.system(size: 12))
+            } else if !conversation.preview.isEmpty && conversation.preview != conversation.title {
                 Text(conversation.preview)
                     .font(.system(size: 12))
                     .foregroundStyle(Color("NolaTextSecondary"))
@@ -149,7 +151,7 @@ struct MacConversationRow: View {
             conversation.title,
             conversationID: conversation.id
         ))
-        .accessibilityValue([conversation.preview, participantNames.joined(separator: ", "),
+        .accessibilityValue([AppleLiveChats.shared[conversation.id]?.text ?? conversation.preview, participantNames.joined(separator: ", "),
                              conversation.updatedAt.formatted(date: .abbreviated, time: .shortened)]
             .filter { !$0.isEmpty }.joined(separator: ", "))
         .task(id: conversation.id) {

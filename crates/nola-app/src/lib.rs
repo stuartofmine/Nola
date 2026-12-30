@@ -22,6 +22,7 @@ pub mod ffi;
 pub mod image_gen_tool;
 pub(crate) mod json_args;
 pub mod lan_discovery;
+mod live_chats;
 mod macos_productivity;
 pub mod model_catalog;
 pub mod model_control;
@@ -72,7 +73,11 @@ pub fn shared_conversation_runtime() -> std::sync::Arc<nola_engine::Conversation
     static RUNTIME: std::sync::OnceLock<std::sync::Arc<nola_engine::ConversationRuntime>> =
         std::sync::OnceLock::new();
     std::sync::Arc::clone(
-        RUNTIME.get_or_init(|| std::sync::Arc::new(nola_engine::ConversationRuntime::new())),
+        RUNTIME.get_or_init(|| {
+            let runtime = nola_engine::ConversationRuntime::new();
+            live_chats::follow(&runtime.interactions());
+            std::sync::Arc::new(runtime)
+        }),
     )
 }
 
