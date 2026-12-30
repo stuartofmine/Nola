@@ -544,13 +544,30 @@ impl InteractionHub {
     }
 
     /// Resolve a device-tool request strictly matching `request_id` (and optional `conversation_id`).
+    /// Parallel read-only device tools may complete out of order, so locate the matching
+    /// DeviceTool anywhere in the conversation queue without relaxing FIFO for Approvals/Questions.
     pub fn resolve_device_tool(
         &self, conversation_id: Option<&str>, request_id: &str, payload: Value,
     ) -> bool {
+        let responder = self.with_pruned(|st, _| {
+            let is_match = |r: &PendingInteractionRecord| {
+                r.view.request_id() == request_id
+                    && matches!(r.responder, InteractionResponder::DeviceTool { .. })
+            };
+            let cid = match conversation_id {
+                Some(cid) => cid.to_string(),
+                None => st.queues.iter()
+                    .find(|(_, q)| q.iter().any(is_match))
+                    .map(|(cid, _)| cid.clone())?,
+            };
+            let queue = st.queues.get_mut(&cid)?;
+            let pos = queue.iter().position(is_match)?;
+            let rec = queue.remove(pos)?;
+            if queue.is_empty() { st.queues.remove(&cid); }
+            Some(rec.responder)
+        });
         matches!(
-            self.take_matching_responder(conversation_id, request_id, |r| {
-                matches!(r, InteractionResponder::DeviceTool { .. })
-            }),
+            responder,
             Some(InteractionResponder::DeviceTool { tx }) if tx.send(payload).is_ok()
         )
     }

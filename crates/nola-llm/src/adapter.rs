@@ -269,13 +269,21 @@ pub struct ProtocolMediaLimits {
     pub max_bytes_per_item: usize,
     pub max_items_per_request: usize,
     pub supports_audio: bool,
+    pub supports_video: bool,
+}
+
+pub fn is_supported_video_mime(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "video/mp4" | "video/webm" | "video/quicktime"
+    )
 }
 
 impl ProtocolMediaLimits {
-    pub const ANTHROPIC: Self = Self { max_bytes_per_item: 5 * 1024 * 1024, max_items_per_request: 80, supports_audio: false };
-    pub const OPENAI: Self = Self { max_bytes_per_item: 20 * 1024 * 1024, max_items_per_request: 80, supports_audio: false };
-    pub const OPENAI_CHAT: Self = Self { max_bytes_per_item: 20 * 1024 * 1024, max_items_per_request: 80, supports_audio: true };
-    pub const GEMINI: Self = Self { max_bytes_per_item: 20 * 1024 * 1024, max_items_per_request: 80, supports_audio: true };
+    pub const ANTHROPIC: Self = Self { max_bytes_per_item: 5 * 1024 * 1024, max_items_per_request: 80, supports_audio: false, supports_video: false };
+    pub const OPENAI: Self = Self { max_bytes_per_item: 20 * 1024 * 1024, max_items_per_request: 80, supports_audio: false, supports_video: false };
+    pub const OPENAI_CHAT: Self = Self { max_bytes_per_item: 20 * 1024 * 1024, max_items_per_request: 80, supports_audio: true, supports_video: false };
+    pub const GEMINI: Self = Self { max_bytes_per_item: 20 * 1024 * 1024, max_items_per_request: 80, supports_audio: true, supports_video: true };
 
     pub fn validate_all(&self, attachments: &[&MediaAttachment], caps: &ModelCapabilities) -> Result<(), LlmError> {
         if attachments.len() > self.max_items_per_request {
@@ -286,11 +294,15 @@ impl ProtocolMediaLimits {
             let is_image = matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp");
             let is_pdf = mime == "application/pdf";
             let is_audio = is_supported_audio_mime(&mime);
-            if !is_image && !is_pdf && !is_audio {
+            let is_video = is_supported_video_mime(&mime);
+            if !is_image && !is_pdf && !is_audio && !is_video {
                 return Err(LlmError::Media(format!("unsupported media mime type '{}'", att.mime_type)));
             }
             if is_audio && !self.supports_audio {
                 return Err(LlmError::Media(format!("audio media '{}' is not supported by this wire protocol", att.mime_type)));
+            }
+            if is_video && !self.supports_video {
+                return Err(LlmError::Media(format!("video media '{}' is not supported by this wire protocol", att.mime_type)));
             }
             if is_image && !caps.image_input {
                 return Err(LlmError::Media("model route does not declare image_input capability".into()));

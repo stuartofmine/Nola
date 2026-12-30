@@ -124,6 +124,130 @@ struct ChatModelChoices: View {
     }
 }
 
+struct ChatTopBarIconCircle<Content: View>: View {
+    let icon: Content
+
+    init(@ViewBuilder icon: () -> Content) {
+        self.icon = icon()
+    }
+
+    var body: some View {
+        ZStack {
+            icon
+                .foregroundStyle(DesignTokens.contentColor)
+        }
+        .frame(width: 40, height: 40)
+        .hubGlass(in: Circle(), showShadow: false)
+        .frame(width: 44, height: 44)
+        .contentShape(Circle())
+    }
+}
+
+struct ChatTopBarScrim: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let canvas = colorScheme == .dark ? Color.black : DesignTokens.backgroundColor
+        LinearGradient(
+            stops: [
+                .init(color: canvas.opacity(0.95), location: 0),
+                .init(color: canvas.opacity(0.72), location: 0.62),
+                .init(color: canvas.opacity(0), location: 1)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Shared floating glass top bar chrome for a handed-off computer conversation,
+/// reusing the exact scrim, circular glass buttons, and center capsule grammar of `ChatTopBar`.
+struct ChatTopBarHandoffHeader<CenterMenu: View, TrailingMenu: View>: View {
+    let hostName: String
+    let statusDotColor: Color
+    let backLabel: String
+    let backIdentifier: String
+    let backDisabled: Bool
+    let showsTrailingMenu: Bool
+    let onBack: () -> Void
+    @ViewBuilder let centerMenu: () -> CenterMenu
+    @ViewBuilder let trailingMenu: () -> TrailingMenu
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onBack) {
+                ChatTopBarIconCircle {
+                    Image("nola-back").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 17, height: 17)
+                }
+            }
+            .buttonStyle(.nolaTactileControl)
+            .disabled(backDisabled)
+            .accessibilityLabel(Text(backLabel))
+            .accessibilityIdentifier(backIdentifier)
+
+            Spacer(minLength: 4)
+
+            Menu {
+                centerMenu()
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(statusDotColor)
+                        .accessibilityHidden(true)
+                    Text(verbatim: hostName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DesignTokens.contentColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 220, alignment: .leading)
+                    Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 9, height: 9).rotationEffect(.degrees(90))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 38, alignment: .leading)
+                .glassSurface(in: Capsule(style: .continuous))
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Capsule(style: .continuous))
+            }
+            .menuStyle(.button)
+            .buttonStyle(.nolaTactileControl)
+            .accessibilityIdentifier("chat.handoff.active")
+
+            Spacer(minLength: 4)
+
+            if showsTrailingMenu {
+                Menu {
+                    trailingMenu()
+                } label: {
+                    ChatTopBarIconCircle {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .medium))
+                    }
+                }
+                .buttonStyle(.nolaTactileControl)
+                .accessibilityLabel(Text(String(localized: "common.more", defaultValue: "More")))
+                .accessibilityIdentifier("chat.handoff.more")
+            } else {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background(ChatTopBarScrim())
+    }
+}
+
 struct ChatTopBar: View {
     enum Presentation: Equatable { case full, model, actions }
     var presentation: Presentation = .full
@@ -267,29 +391,11 @@ struct ChatTopBar: View {
 
     @ViewBuilder
     private func topBarIconCircle<Content: View>(@ViewBuilder _ icon: () -> Content) -> some View {
-        ZStack {
-            icon()
-                .foregroundStyle(DesignTokens.contentColor)
-        }
-        .frame(width: 40, height: 40)
-        .hubGlass(in: Circle(), showShadow: false)
-        .frame(width: 44, height: 44)
-        .contentShape(Circle())
+        ChatTopBarIconCircle(icon: icon)
     }
 
     private var topBarScrim: some View {
-        let canvas = colorScheme == .dark ? Color.black : DesignTokens.backgroundColor
-        return LinearGradient(
-            stops: [
-                .init(color: canvas.opacity(0.95), location: 0),
-                .init(color: canvas.opacity(0.72), location: 0.62),
-                .init(color: canvas.opacity(0), location: 1)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .ignoresSafeArea(edges: .top)
-        .allowsHitTesting(false)
+        ChatTopBarScrim()
     }
 
     private var fullBar: some View {

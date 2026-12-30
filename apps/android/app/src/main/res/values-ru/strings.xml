@@ -1579,4 +1579,10 @@
     <string name="notifications_policy_quiet_hours_sub">Только беззвучные критические</string>
     <string name="notifications_policy_cooldown_label">Пауза на диалог</string>
     <string name="notifications_policy_rate_limit_label">Общий лимит</string>
+    <string name="models_execution_image_generation">Генерация изображений</string>
+    <string name="models_execution_video_generation">Генерация видео</string>
+    <string name="models_subagent_routing_image_label">Модель изображений по умолчанию</string>
+    <string name="models_subagent_routing_image_hint">Используется generate_image (напр., gpt-image-1, imagen-3, gemini-2.5-flash-image).</string>
+    <string name="models_subagent_routing_video_label">Видеомодель по умолчанию</string>
+    <string name="models_subagent_routing_video_hint">Используется generate_video (напр., sora-2, veo-3, seedance, wan2.1).</string>
 </resources>

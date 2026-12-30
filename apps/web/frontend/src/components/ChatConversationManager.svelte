@@ -328,7 +328,7 @@
         } catch (cause) { if (current(captured) && version === loadVersion && !request.signal.aborted) loadError = conversationErrorKey(cause, 'load'); }
         finally { if (!disposed && version === loadVersion) loading = false; }
     }
-    onCoreChange(['conversations', 'agents'], refresh);
+    onCoreChange(['conversations', 'agents'], refresh, () => editing !== null || writing);
     $effect(() => { generation; if (mounted) untrack(() => { editingTarget = null; }); });
     $effect(() => {
         const currentActiveId = activeId; generation;

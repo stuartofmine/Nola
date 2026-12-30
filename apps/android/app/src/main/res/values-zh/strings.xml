@@ -1579,4 +1579,10 @@
     <string name="notifications_policy_quiet_hours_sub">仅保留紧急静音横幅</string>
     <string name="notifications_policy_cooldown_label">同会话冷却</string>
     <string name="notifications_policy_rate_limit_label">全局速率上限</string>
+    <string name="models_execution_image_generation">图像生成</string>
+    <string name="models_execution_video_generation">视频生成</string>
+    <string name="models_subagent_routing_image_label">默认绘图模型</string>
+    <string name="models_subagent_routing_image_hint">供 generate_image 调用（如 gpt-image-1、imagen-3、gemini-2.5-flash-image）。</string>
+    <string name="models_subagent_routing_video_label">默认视频模型</string>
+    <string name="models_subagent_routing_video_hint">供 generate_video 调用（如 sora-2、veo-3、seedance、wan2.1）。</string>
 </resources>

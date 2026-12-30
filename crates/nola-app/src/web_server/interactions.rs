@@ -189,10 +189,11 @@ pub(super) fn pending_permissions_list(
     run: &str,
     host: &str,
     client: &str,
+    locale: crate::tui::i18n::TuiLocale,
 ) -> Vec<Value> {
-    runtime
-        .interactions()
-        .pending_for_conversation(conv_id)
+    let mut items = runtime.interactions().pending_for_conversation(conv_id);
+    crate::approval_words::describe_waiting(&mut items, locale);
+    items
         .into_iter()
         .filter_map(|item| match item {
             PendingInteractionView::Approval {
@@ -200,6 +201,8 @@ pub(super) fn pending_permissions_list(
                 tool_name,
                 target_key,
                 reason,
+                title,
+                explanation,
                 risk_level,
                 target_preview,
                 suggested_prefix,
@@ -217,6 +220,7 @@ pub(super) fn pending_permissions_list(
                 "allow_session_grant": allow_session_grant,
                 "supports_intervention": false, "safe_review_text": nola_engine::approval_review_text(&tool_name, &arguments),
                 "tool": tool_name, "tool_name": tool_name,
+                "title": title, "explanation": explanation,
                 "reason": reason, "match": target_key,
                 "arguments": arguments, "args": arguments
             })),

@@ -105,6 +105,7 @@ enum class ChatOutputTokenField {
 data class ModelExecutionCapabilities(
     val toolCalls: Boolean = true, val imageInput: Boolean = true,
     @JsonNames("image_generation") val imageGeneration: Boolean = false,
+    @JsonNames("video_generation") val videoGeneration: Boolean = false,
     val reasoning: Boolean = false, val samplingParameters: Boolean = false,
     val samplingRequiresNoReasoning: Boolean = false, val chatOutputTokenField: ChatOutputTokenField = ChatOutputTokenField.Auto,
 )

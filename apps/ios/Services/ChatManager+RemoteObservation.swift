@@ -31,7 +31,9 @@ extension ChatManager {
             } catch { logger.recovery("task_notice", error: error, owner: conversationIDString) }
             do {
                 let read = try runtime.executeAgentCommand(.object([
-                    "type": .string("load_conversation_task_projection_v1"), "conversation_id": .string(conversationIDString),
+                    "type": .string("load_conversation_task_projection_v1"),
+                    "conversation_id": .string(conversationIDString),
+                    "locale": .string(Locale.preferredLanguages.first ?? "en"),
                 ]))
                 guard let fields = read.objectFields, fields["conversation_id"]?.stringScalar == conversationIDString,
                       let core = fields["core_session_id"]?.stringScalar, !core.isEmpty,

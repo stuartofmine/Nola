@@ -1828,6 +1828,17 @@
       "ko": "이미지 생성 또는 편집",
       "ru": "Создать или изменить изображения"
     },
+    "generate_video": {
+      "en": "Generate video",
+      "zh-Hans": "生成视频",
+      "zh-Hant": "產生影片",
+      "de": "Video erstellen",
+      "es": "Generar video",
+      "fr": "Générer une vidéo",
+      "ja": "動画を生成",
+      "ko": "동영상 생성",
+      "ru": "Создать видео"
+    },
     "git": {
       "en": "Run Git operation",
       "zh-Hans": "执行 Git 操作",

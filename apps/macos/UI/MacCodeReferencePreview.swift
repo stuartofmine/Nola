@@ -3,6 +3,7 @@
 // - Purpose: Routes Markdown file references into a native, line-focused code inspector.
 
 import AppKit
+import AVKit
 import SwiftUI
 import Quartz
 import UniformTypeIdentifiers
@@ -24,6 +25,11 @@ enum MacFilePreviewPolicy {
     }
     nonisolated static func isImage(_ url: URL) -> Bool {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
+    }
+    nonisolated static func isVideo(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        if ["mp4", "m4v", "mov", "webm"].contains(ext) { return true }
+        return UTType(filenameExtension: ext)?.conforms(to: .movie) == true
     }
 }
 
@@ -542,7 +548,9 @@ struct MacCodeReferenceInspector: View {
         if isLoading && document == nil && previewImage == nil {
             MacLoadingState(String(localized: "Loading"))
         } else if errorMessage == nil, let previewImage {
-            MacImageReferencePreviewView(image: previewImage, byteCount: previewImageByteCount)
+            MacImageReferencePreviewView(image: previewImage, sourceURL: reference.url, byteCount: previewImageByteCount)
+        } else if errorMessage == nil, MacFilePreviewPolicy.isVideo(reference.url) {
+            MacVideoReferencePreviewView(url: reference.url).id(reference.url).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if errorMessage == nil, MacFilePreviewPolicy.usesDocumentPreview(reference.url) {
             MacNativeDocumentPreview(url: reference.url).id(reference.url).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let document, showMarkdown {
@@ -601,6 +609,7 @@ struct MacCodeReferenceInspector: View {
         case _ where MacFilePreviewPolicy.isMarkdown(reference.url): return "text.document"
         case "pdf": return "doc.richtext"
         case "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "svg": return "photo"
+        case "mp4", "m4v", "mov", "webm": return "film"
         default: return "doc.text"
         }
     }
@@ -623,7 +632,10 @@ struct MacCodeReferenceInspector: View {
 
 private struct MacImageReferencePreviewView: View {
     let image: NSImage
+    let sourceURL: URL
     let byteCount: Int?
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var copied = false
 
     private var pixelDimensionsText: String? {
         if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 { return "\(rep.pixelsWide) × \(rep.pixelsHigh) px" }
@@ -631,21 +643,115 @@ private struct MacImageReferencePreviewView: View {
         return (w > 0 && h > 0) ? "\(w) × \(h) px" : nil
     }
 
+    private func saveImageCopy() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = sourceURL.lastPathComponent
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let dest = panel.url {
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: sourceURL, to: dest)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            ZStack { MacDesignColor.panel; Image(nsImage: image).resizable().scaledToFit().padding(20) }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if pixelDimensionsText != nil || byteCount != nil {
-                Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1)
-                HStack(spacing: 7) {
-                    if let dims = pixelDimensionsText { Text(dims) }
-                    if pixelDimensionsText != nil && byteCount != nil { Text("•") }
-                    if let byteCount { Text(ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)) }
-                    Spacer()
+            ZStack {
+                MacDesignColor.panel
+                ScrollView([.horizontal, .vertical]) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .scaleEffect(zoomScale)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
-                .padding(.horizontal, 13).frame(height: 30).background(MacDesignColor.inspector)
+                .onTapGesture(count: 2) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        zoomScale = zoomScale > 1.01 ? 1.0 : 2.0
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1)
+            HStack(spacing: 8) {
+                if let dims = pixelDimensionsText { Text(dims) }
+                if pixelDimensionsText != nil && byteCount != nil { Text("•") }
+                if let byteCount { Text(ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)) }
+                Spacer()
+                Button { zoomScale = max(0.5, zoomScale - 0.5) } label: { Image(systemName: "minus.magnifyingglass") }
+                    .buttonStyle(.borderless).disabled(zoomScale <= 0.5)
+                Text("\(Int((zoomScale * 100).rounded()))%").monospacedDigit()
+                Button { zoomScale = min(4.0, zoomScale + 0.5) } label: { Image(systemName: "plus.magnifyingglass") }
+                    .buttonStyle(.borderless).disabled(zoomScale >= 4.0)
+                if abs(zoomScale - 1.0) > 0.01 {
+                    Button { zoomScale = 1.0 } label: { Text(verbatim: "100%") }.buttonStyle(.borderless)
+                }
+                Divider().frame(height: 12)
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.writeObjects([image])
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .help(String(localized: "Copy"))
+                Button { saveImageCopy() } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                .buttonStyle(.borderless)
+                .help(String(localized: "Save"))
+            }
+            .font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
+            .padding(.horizontal, 13).frame(height: 32).background(MacDesignColor.inspector)
+        }
+    }
+}
+
+private struct MacVideoReferencePreviewView: View {
+    let url: URL
+    @State private var player: AVPlayer?
+
+    private func saveVideoCopy() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = url.lastPathComponent
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let dest = panel.url {
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: url, to: dest)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                if let player {
+                    VideoPlayer(player: player)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1)
+            HStack(spacing: 8) {
+                Image(systemName: "film").foregroundStyle(.secondary)
+                Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                Button { saveVideoCopy() } label: {
+                    Label(String(localized: "Save"), systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.borderless)
+            }
+            .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            .padding(.horizontal, 13).frame(height: 32).background(MacDesignColor.inspector)
+        }
+        .onAppear {
+            player = AVPlayer(url: url)
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
         }
     }
 }

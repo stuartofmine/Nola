@@ -33,6 +33,8 @@ mod continuity;
 mod shared_state;
 #[path = "real_runtime_e2e/audit_20_round_invariants.rs"]
 mod audit_20_round_invariants;
+#[path = "real_runtime_e2e/media_and_messaging_e2e.rs"]
+mod media_and_messaging_e2e;
 
 /// Billable live-model scenarios are ignored unless launched explicitly. Only
 /// the variable name may appear in the database or the worker configuration.
@@ -4938,8 +4940,11 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     );
     assert!(!rm_res.is_error, "git worktree_remove failed: {:?}", rm_res.payload);
 
-    // 3. Core `workspace_auto` policy checks: enclosing git root `set_workspace`, readonly `git fetch`, `multi_edit_file`, `browser click`, while keeping `delete_file` & `git push` gated!
+    // 3. Core `workspace_auto` policy checks: enclosing git root `set_workspace`, in-workspace
+    //    `delete_file`, enabled MCP tools, non-force `git push` & in-workspace sandbox escalation,
+    //    while still gating force/delete `git push`, sensitive deletes, and external paths!
     let policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::WorkspaceAuto), true);
+    let cautious_policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::Cautious), true);
     let spec = |name: &str, domain: CapabilityDomain| ToolSpec {
         schema: ToolSchema { name: name.into(), description: String::new(), parameters: json!({}) },
         tier: ToolTier::Core,
@@ -4959,8 +4964,33 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     );
     assert_eq!(
         policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push origin main", "require_escalated": true}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow normal non-force git push"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --force origin main", "require_escalated": true}), &sub).action,
         PermissionAction::Ask,
-        "workspace_auto must still require approval for git push"
+        "workspace_auto must still require approval for force git push"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push --delete origin feature", "require_escalated": true}), &sub).action,
+        PermissionAction::Ask,
+        "workspace_auto must still require approval for remote branch delete push"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow non-sensitive in-workspace sandbox escalation"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "rm -f /etc/hosts", "require_escalated": true}), &sub).action,
+        PermissionAction::Ask,
+        "workspace_auto must still require approval when an escalated command targets outside workspace"
+    );
+    assert_eq!(
+        cautious_policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "cargo check", "require_escalated": true}), &sub).action,
+        PermissionAction::Ask,
+        "cautious must still require approval for sandbox escalation"
     );
     assert_eq!(
         policy.evaluate(&spec("multi_edit_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt", "edits": []}), &sub).action,
@@ -4974,8 +5004,28 @@ fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
     );
     assert_eq!(
         policy.evaluate(&spec("delete_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt"}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow non-sensitive in-workspace delete_file"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("delete_file", CapabilityDomain::FilesWrite), &json!({"path": ".env"}), &sub).action,
         PermissionAction::Ask,
-        "workspace_auto must still gate delete_file"
+        "workspace_auto must still gate sensitive delete_file"
+    );
+    assert_eq!(
+        cautious_policy.evaluate(&spec("delete_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt"}), &sub).action,
+        PermissionAction::Ask,
+        "cautious must still gate delete_file"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("mcp__demo__write_note", CapabilityDomain::Mcp), &json!({"text": "ok"}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow enabled MCP mutating tools"
+    );
+    assert_eq!(
+        cautious_policy.evaluate(&spec("mcp__demo__write_note", CapabilityDomain::Mcp), &json!({"text": "ok"}), &sub).action,
+        PermissionAction::Ask,
+        "cautious must still gate MCP mutating tools"
     );
 }
 

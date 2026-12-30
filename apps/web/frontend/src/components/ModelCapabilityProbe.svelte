@@ -14,14 +14,15 @@
     const credentialBinding = $derived(snapshot.probe_credential_bindings?.[model.protocol]);
     const verified = $derived(assessment?.evidence?.text_generation === true &&
         assessment.evidence.account_revision === accountRevision && assessment.evidence.credential_binding === credentialBinding);
-    const defaults: ExecutionCapabilities = {toolCalls:true,imageInput:true,imageGeneration:false,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'};
+    const defaults: ExecutionCapabilities = {toolCalls:true,imageInput:true,imageGeneration:false,videoGeneration:false,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'};
     let override = $state({...defaults});
     $effect(() => {
-        const saved = assessment?.user_override as (ExecutionCapabilities & { image_generation?: boolean }) | null | undefined;
+        const saved = assessment?.user_override as (ExecutionCapabilities & { image_generation?: boolean; video_generation?: boolean }) | null | undefined;
         override = {
             ...defaults,
             ...saved,
             imageGeneration: saved?.imageGeneration ?? saved?.image_generation ?? defaults.imageGeneration,
+            videoGeneration: saved?.videoGeneration ?? saved?.video_generation ?? defaults.videoGeneration,
         };
     });
     $effect(() => {
@@ -81,6 +82,8 @@
         <fieldset disabled={pending}>
             <label><input type="checkbox" bind:checked={override.toolCalls} /> {t($locale, 'remote.execution.tool_calls')}</label>
             <label><input type="checkbox" bind:checked={override.imageInput} /> {t($locale, 'remote.execution.image_input')}</label>
+            <label><input type="checkbox" bind:checked={override.imageGeneration} /> {t($locale, 'remote.execution.image_generation')}</label>
+            <label><input type="checkbox" bind:checked={override.videoGeneration} /> {t($locale, 'remote.execution.video_generation')}</label>
             <label><input type="checkbox" bind:checked={override.reasoning} /> {t($locale, 'remote.execution.reasoning')}</label>
             <label><input type="checkbox" bind:checked={override.samplingParameters} /> {t($locale, 'connections.sampling')}</label>
             <label><input type="checkbox" bind:checked={override.samplingRequiresNoReasoning} disabled={!override.reasoning || !override.samplingParameters} /> {t($locale, 'connections.samplingNoReasoning')}</label>

@@ -28,30 +28,53 @@ nonisolated public enum ChatOutputTokenField: String, Codable, CaseIterable, Sen
 nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendable {
     public var toolCalls: Bool = false
     public var imageInput: Bool = false
+    public var imageGeneration: Bool = false
+    public var videoGeneration: Bool = false
     public var reasoning: Bool = false
     public var samplingParameters: Bool = false
     public var samplingRequiresNoReasoning: Bool = false
     public var chatOutputTokenField: ChatOutputTokenField? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case toolCalls, imageInput, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField
+        case toolCalls, imageInput, imageGeneration, videoGeneration, reasoning, samplingParameters, samplingRequiresNoReasoning, chatOutputTokenField
+        case image_generation, video_generation
     }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        toolCalls = try fields.decode(Bool.self, forKey: .toolCalls)
-        imageInput = try fields.decode(Bool.self, forKey: .imageInput)
-        reasoning = try fields.decode(Bool.self, forKey: .reasoning)
-        samplingParameters = try fields.decode(Bool.self, forKey: .samplingParameters)
+        toolCalls = try fields.decodeIfPresent(Bool.self, forKey: .toolCalls) ?? false
+        imageInput = try fields.decodeIfPresent(Bool.self, forKey: .imageInput) ?? false
+        let imgGenCamel = try fields.decodeIfPresent(Bool.self, forKey: .imageGeneration)
+        let imgGenSnake = try fields.decodeIfPresent(Bool.self, forKey: .image_generation)
+        imageGeneration = imgGenCamel ?? imgGenSnake ?? false
+        let vidGenCamel = try fields.decodeIfPresent(Bool.self, forKey: .videoGeneration)
+        let vidGenSnake = try fields.decodeIfPresent(Bool.self, forKey: .video_generation)
+        videoGeneration = vidGenCamel ?? vidGenSnake ?? false
+        reasoning = try fields.decodeIfPresent(Bool.self, forKey: .reasoning) ?? false
+        samplingParameters = try fields.decodeIfPresent(Bool.self, forKey: .samplingParameters) ?? false
         samplingRequiresNoReasoning = fields.contains(.samplingRequiresNoReasoning)
             ? try fields.decode(Bool.self, forKey: .samplingRequiresNoReasoning) : false
         chatOutputTokenField = fields.contains(.chatOutputTokenField)
             ? try fields.decode(ChatOutputTokenField.self, forKey: .chatOutputTokenField) : nil
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(toolCalls, forKey: .toolCalls)
+        try container.encode(imageInput, forKey: .imageInput)
+        try container.encode(imageGeneration, forKey: .imageGeneration)
+        try container.encode(videoGeneration, forKey: .videoGeneration)
+        try container.encode(reasoning, forKey: .reasoning)
+        try container.encode(samplingParameters, forKey: .samplingParameters)
+        try container.encode(samplingRequiresNoReasoning, forKey: .samplingRequiresNoReasoning)
+        try container.encodeIfPresent(chatOutputTokenField, forKey: .chatOutputTokenField)
+    }
+
     public init(
         toolCalls: Bool = false,
         imageInput: Bool = false,
+        imageGeneration: Bool = false,
+        videoGeneration: Bool = false,
         reasoning: Bool = false,
         samplingParameters: Bool = false,
         samplingRequiresNoReasoning: Bool = false,
@@ -59,6 +82,8 @@ nonisolated public struct ModelExecutionCapabilities: Codable, Hashable, Sendabl
     ) {
         self.toolCalls = toolCalls
         self.imageInput = imageInput
+        self.imageGeneration = imageGeneration
+        self.videoGeneration = videoGeneration
         self.reasoning = reasoning
         self.samplingParameters = samplingParameters
         self.samplingRequiresNoReasoning = samplingRequiresNoReasoning

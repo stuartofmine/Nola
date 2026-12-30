@@ -103,7 +103,7 @@ Web 的字号写成 `var(--text-*)` 或 `rem`。写成 px 的字不会跟随“�
 | 组件 | 当前约束 | 实现入口 |
 | --- | --- | --- |
 | Web 列表搜索框 | 胶囊外形，左侧搜索图标，聚焦时整体描边。各列表页共用同一组件，不再单独定义样式。 | `components/SearchField.svelte` |
-| Web 列表行操作 | 行内只留主操作和开关，其余收进 `•••` 菜单。自动化卡片右上角为状态和开关，待审批时开关打开授权窗口。 | `components/ActionDisclosure.svelte` |
+| Web 列表行操作 | 行内只留主操作和开关，其余收进 `•••` 菜单。自动化卡片右上角为状态和开关，待审批时开关打开授权窗口。 | `components/ActionMenu.svelte` |
 | 边框与焦点 | 使用主题语义色，不硬编码蓝色；焦点与选中态分开 | Apple `DesignTokens`/`MacDesignColor`，Android `NolaSurface`，Web `theme.css` |
 | 桌面按钮 | 浅/深色均有悬停和按压反馈，尺寸不变；图标动作有可访问名称 | `MacPageChrome.swift` 与 `NolaControlHover/Pressed` 资源 |
 | 回答复制 | 无常驻边框/背景；移动端不依赖悬停才发现 | `MacMessageView`、`MessageCopyAction`、`ChatMessageActions.svelte` |

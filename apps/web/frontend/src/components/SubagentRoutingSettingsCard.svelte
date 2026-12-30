@@ -12,6 +12,8 @@
         default_subagent_model: string;
         fast_model: string;
         strong_model: string;
+        default_image_model: string;
+        default_video_model: string;
     }
     interface RoutingModelOption {
         value: string;
@@ -24,10 +26,19 @@
         { field: 'default_subagent_model' as const, labelKey: 'models.defaultSubagentModel', hintKey: 'models.defaultSubagentModelHint' },
         { field: 'fast_model' as const, labelKey: 'models.fastModel', hintKey: 'models.fastModelHint' },
         { field: 'strong_model' as const, labelKey: 'models.strongModel', hintKey: 'models.strongModelHint' },
+        { field: 'default_image_model' as const, labelKey: 'models.defaultImageModel', hintKey: 'models.defaultImageModelHint' },
+        { field: 'default_video_model' as const, labelKey: 'models.defaultVideoModel', hintKey: 'models.defaultVideoModelHint' },
     ];
 
-    let routingConfig = $state<SubagentRoutingConfig>({ default_subagent_model: '', fast_model: '', strong_model: '' });
+    let routingConfig = $state<SubagentRoutingConfig>({
+        default_subagent_model: '',
+        fast_model: '',
+        strong_model: '',
+        default_image_model: '',
+        default_video_model: '',
+    });
     let routingOptions = $state<RoutingModelOption[]>([]);
+    let mediaRoutingOptions = $state<RoutingModelOption[]>([]);
     let missingSlots = $state<string[]>([]);
     let routingReady = $state(false);
     let routingLoading = $state(false);
@@ -40,7 +51,9 @@
     const configuredRoutingCount = $derived(
         Number(Boolean(routingConfig.default_subagent_model))
         + Number(Boolean(routingConfig.fast_model))
-        + Number(Boolean(routingConfig.strong_model)),
+        + Number(Boolean(routingConfig.strong_model))
+        + Number(Boolean(routingConfig.default_image_model))
+        + Number(Boolean(routingConfig.default_video_model)),
     );
 
     function extractRoutingConfig(llm: LlmModelConfig | null | undefined): SubagentRoutingConfig {
@@ -48,12 +61,15 @@
             default_subagent_model: String(llm?.default_subagent_model ?? llm?.defaultSubagentModel ?? '').trim(),
             fast_model: String(llm?.fast_model ?? llm?.fastModel ?? '').trim(),
             strong_model: String(llm?.strong_model ?? llm?.strongModel ?? '').trim(),
+            default_image_model: String(llm?.default_image_model ?? llm?.defaultImageModel ?? '').trim(),
+            default_video_model: String(llm?.default_video_model ?? llm?.defaultVideoModel ?? '').trim(),
         };
     }
 
     function buildRoutingModelOptions(
         profiles: unknown[] | undefined,
         localModels: LocalChoice[] | undefined,
+        includeMediaOnly = false,
     ): RoutingModelOption[] {
         const options: RoutingModelOption[] = [];
         const seen = new Set<string>();
@@ -70,7 +86,7 @@
                 endpoint?: { id?: string; name?: string; enabled?: boolean };
             };
             if (p.enabled === false || p.endpoint?.enabled === false) continue;
-            if (Array.isArray(p.capabilities) && p.capabilities.length > 0 && !p.capabilities.includes('chat')) continue;
+            if (!includeMediaOnly && Array.isArray(p.capabilities) && p.capabilities.length > 0 && !p.capabilities.includes('chat')) continue;
             const epId = String(p.endpoint?.id || p.connectionId || '').trim();
             const modelName = String(p.modelName || p.model_name || '').trim();
             const rawId = String(p.id || '').trim();
@@ -81,17 +97,22 @@
             const label = epLabel && !displayName.includes(epLabel) ? `${displayName} · ${epLabel}` : displayName;
             pushOption(value, label);
         }
-        for (const m of localModels ?? []) {
-            if (!m.id || m.running !== true) continue;
-            const value = m.id.startsWith('local:') ? m.id : `local:${m.id}`;
-            pushOption(value, m.displayName || m.name || m.id, true);
+        if (!includeMediaOnly) {
+            for (const m of localModels ?? []) {
+                if (!m.id || m.running !== true) continue;
+                const value = m.id.startsWith('local:') ? m.id : `local:${m.id}`;
+                pushOption(value, m.displayName || m.name || m.id, true);
+            }
         }
         return options;
     }
 
-    function routingOptionsWithFallback(currentValue: string): RoutingModelOption[] {
-        if (!currentValue || routingOptions.some(opt => opt.value === currentValue)) return routingOptions;
-        return [{ value: currentValue, label: currentValue }, ...routingOptions];
+    function routingOptionsWithFallback(currentValue: string, field?: keyof SubagentRoutingConfig): RoutingModelOption[] {
+        const pool = field === 'default_image_model' || field === 'default_video_model'
+            ? (mediaRoutingOptions.length > 0 ? mediaRoutingOptions : routingOptions)
+            : routingOptions;
+        if (!currentValue || pool.some(opt => opt.value === currentValue)) return pool;
+        return [{ value: currentValue, label: currentValue }, ...pool];
     }
 
     // A refresh nobody asked for keeps the message about the user's last action.
@@ -111,6 +132,7 @@
             routingConfig = extractRoutingConfig(catalog.llm);
             missingSlots = catalog.llm.missing_routing_slots ?? [];
             routingOptions = buildRoutingModelOptions(catalog.profiles, undefined);
+            mediaRoutingOptions = buildRoutingModelOptions(catalog.profiles, undefined, true);
             routingReady = true;
             const models = (await local)?.models;
             if (!disposed && models?.length) routingOptions = buildRoutingModelOptions(catalog.profiles, models);
@@ -184,7 +206,7 @@
             <label>{t($locale, slot.labelKey)}
                 <select value={routingConfig[slot.field]} data-route={slot.field} aria-describedby={`route-hint-${slot.field}`} disabled={routingSaving} onchange={e => void updateSlot(slot.field, e.currentTarget.value)}>
                     <option value="">{t($locale, 'models.routingInheritAuto')}</option>
-                    {#each routingOptionsWithFallback(routingConfig[slot.field]) as opt (opt.value)}
+                    {#each routingOptionsWithFallback(routingConfig[slot.field], slot.field) as opt (opt.value)}
                         <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
                     {/each}
                 </select>

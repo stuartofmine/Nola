@@ -1,13 +1,15 @@
 export type Connection = {id: string; display_name: string; base_url: string; protocols: string[]; source: string; source_id: string | null; account_id: string | null; enabled: boolean};
 export type CatalogModel = {model_id: string; display_name: string; protocol: string; context_window: number | null; modalities: string[]; reasoning_levels: string[]; summary_supported?: boolean | null};
-export type ExecutionCapabilities = {toolCalls: boolean; imageInput: boolean; imageGeneration?: boolean; reasoning: boolean; samplingParameters: boolean; samplingRequiresNoReasoning: boolean; chatOutputTokenField: string};
-export function normalizeExecutionCapabilities(raw: Partial<ExecutionCapabilities> & { image_generation?: boolean } | null | undefined): ExecutionCapabilities | null {
+export type ExecutionCapabilities = {toolCalls: boolean; imageInput: boolean; imageGeneration?: boolean; videoGeneration?: boolean; reasoning: boolean; samplingParameters: boolean; samplingRequiresNoReasoning: boolean; chatOutputTokenField: string};
+export function normalizeExecutionCapabilities(raw: Partial<ExecutionCapabilities> & { image_generation?: boolean; video_generation?: boolean } | null | undefined): ExecutionCapabilities | null {
     if (!raw) return null;
     const imageGeneration = raw.imageGeneration ?? raw.image_generation ?? false;
+    const videoGeneration = raw.videoGeneration ?? raw.video_generation ?? false;
     return {
         toolCalls: raw.toolCalls ?? true,
         imageInput: raw.imageInput ?? true,
         imageGeneration,
+        videoGeneration,
         reasoning: raw.reasoning ?? false,
         samplingParameters: raw.samplingParameters ?? false,
         samplingRequiresNoReasoning: raw.samplingRequiresNoReasoning ?? false,

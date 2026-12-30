@@ -78,14 +78,26 @@ impl LlmClient {
         if req.prompt.trim().is_empty() {
             return Err(LlmError::Wire("image generation prompt must not be empty".into()));
         }
-        if route.receives_only_chat_text() && !req.reference_images.is_empty() {
+        if route.receives_only_chat_text() {
             return Err(LlmError::Wire(nola_types::data_tier::CHAT_TEXT_ONLY.into()));
         }
+        let sanitized_req;
+        let effective_req = if self.privacy_redaction {
+            let mut copy = req.clone();
+            copy.prompt = crate::privacy::PrivacyRedactor::redact_text_for_route(route, &copy.prompt);
+            for img in &mut copy.reference_images {
+                img.filename = crate::privacy::PrivacyRedactor::redact_text_for_route(route, &img.filename);
+            }
+            sanitized_req = copy;
+            &sanitized_req
+        } else {
+            req
+        };
         match route.protocol {
             ModelProtocol::OpenAiChat | ModelProtocol::OpenAiResponses => {
-                self.generate_images_openai(route, req, cancel.as_ref())
+                self.generate_images_openai(route, effective_req, cancel.as_ref())
             }
-            ModelProtocol::Gemini => self.generate_images_gemini(route, req, cancel.as_ref()),
+            ModelProtocol::Gemini => self.generate_images_gemini(route, effective_req, cancel.as_ref()),
             ModelProtocol::SiwcResponses
             | ModelProtocol::AnthropicMessages
             | ModelProtocol::AntigravityAcp => Err(LlmError::Wire(format!(
@@ -897,7 +909,7 @@ fn detect_image_mime(bytes: &[u8]) -> &'static str {
     }
 }
 
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -921,7 +933,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     let max_bytes = MAX_DOWNLOADED_IMAGE_BYTES as usize;
     let non_ws_len = input
         .bytes()

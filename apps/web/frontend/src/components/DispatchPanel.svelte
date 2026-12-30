@@ -5,6 +5,7 @@
     import { onCoreChange } from '../lib/changes';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
+    import { isImeComposingKeyEvent } from '../lib/ime';
     import {
         controlDispatch, fetchDispatchDiff, fetchDispatchRuns, isOpenDispatch,
         type DispatchAction, type DispatchActionId, type DispatchDiff, type DispatchItem, type DispatchRun,
@@ -33,6 +34,7 @@
     let diffs = $state.raw<Record<string, DispatchDiff | 'loading' | 'failed'>>({});
     let continuing = $state('');
     let instruction = $state('');
+    let continueCompositionEndMs = 0;
     let confirmation: ConfirmationHandle;
     let owner = '';
     let request: AbortController | undefined;
@@ -192,9 +194,11 @@
                                 {#if continuing === item.id}
                                     <form onsubmit={event => { event.preventDefault(); const send = offers(item, 'continue'); if (send && instruction.trim()) void act(send, item.id, instruction.trim()); }}>
                                         <textarea rows="2" bind:value={instruction} use:focus aria-label={t($locale, 'chatInspector.orchestrationContinueHint')} placeholder={t($locale, 'chatInspector.orchestrationContinueHint')}
+                                            oncompositionend={() => { continueCompositionEndMs = Date.now(); }}
                                             onkeydown={event => {
+                                                if (isImeComposingKeyEvent(event, continueCompositionEndMs)) return;
                                                 if (event.key === 'Escape') continuing = '';
-                                                else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) event.currentTarget.form?.requestSubmit();
+                                                else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit();
                                             }}></textarea>
                                         <button type="submit" class="send" disabled={!!busy || !instruction.trim()} aria-label={t($locale, 'chatPage.send')} title={t($locale, 'chatPage.send')}><PrototypeIcon name="arrow" size={16} /></button>
                                     </form>

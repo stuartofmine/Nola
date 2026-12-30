@@ -300,6 +300,7 @@ struct EdgeBorder: Shape {
 /// Navigation owns pages; ChatManager and the conversation draft store own work.
 struct ChatNavigationView: View {
     @EnvironmentObject private var container: ServiceContainer
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Binding var requestedConversationID: UUID?
     private enum Destination: Hashable {
         case compose
@@ -307,13 +308,17 @@ struct ChatNavigationView: View {
         case handoff(IOSHostHandoffTarget)
     }
     @State private var path: [Destination] = []
+    @State private var splitSelection: Destination = .compose
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var readingPositions = ChatReadingPositions()
     @State private var openingRequest: IOSOpeningHistory.Request?
     @State private var search = ""
     @State private var expertContinuation: IOSExpertHistoryContinuation?
 
-    private func selectConversation(_ id: UUID?) {
-        guard path.isEmpty, let manager = container.chatManager else { return }
+    private var isRegularSplit: Bool { horizontalSizeClass == .regular }
+
+    private func prepareConversationSelection(_ id: UUID?) {
+        guard let manager = container.chatManager else { return }
         let started = ContinuousClock.now
         expertContinuation = nil
         if manager.currentConversationId != id { manager.currentConversationId = id }
@@ -327,53 +332,112 @@ struct ChatNavigationView: View {
             )
         }
         IOSOpeningHistory.log.debug("Selection to push \(String(describing: started.duration(to: .now)), privacy: .public)")
-        path.append(id.map(Destination.conversation) ?? .compose)
+    }
+
+    private func selectConversation(_ id: UUID?) {
+        let next = id.map(Destination.conversation) ?? .compose
+        if isRegularSplit {
+            prepareConversationSelection(id)
+            splitSelection = next
+            path = [next]
+            return
+        }
+        guard path.isEmpty else { return }
+        prepareConversationSelection(id)
+        splitSelection = next
+        path.append(next)
+    }
+
+    @ViewBuilder
+    private var conversationsSidebar: some View {
+        ChatConversationsList(
+            search: $search,
+            onSelect: selectConversation,
+            onContinueExpert: { request in
+                expertContinuation = request
+                container.chatManager.currentConversationId = request.parentID
+                let next = Destination.conversation(request.parentID)
+                splitSelection = next
+                path = [next]
+            },
+            onOpenHostConversation: { target in
+                let next = Destination.handoff(target)
+                if isRegularSplit {
+                    splitSelection = next
+                    path = [next]
+                } else {
+                    guard path.isEmpty else { return }
+                    splitSelection = next
+                    path.append(next)
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func destinationView(_ destination: Destination, onBack: (() -> Void)?) -> some View {
+        switch destination {
+        case .handoff(let target):
+            ChatView(handoffTarget: target, autoAcquire: true, readingPositions: readingPositions, onBack: onBack)
+                .id(destination)
+        case .compose, .conversation:
+            ChatView(readingPositions: readingPositions, openingRequest: openingRequest,
+                     expertHistoryContinuation: expertContinuation, onBack: onBack)
+                .id(destination)
+        }
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            ChatConversationsList(
-                search: $search,
-                onSelect: selectConversation,
-                onContinueExpert: { request in
-                    expertContinuation = request
-                    container.chatManager.currentConversationId = request.parentID
-                    path = [.conversation(request.parentID)]
-                },
-                onOpenHostConversation: { target in
-                    guard path.isEmpty else { return }
-                    path.append(.handoff(target))
-                }
-            )
-            .navigationDestination(for: Destination.self) { destination in
-                switch destination {
-                case .handoff(let target):
-                    IOSHostHandoffView(
-                        host: target.host,
-                        hostName: target.hostName,
-                        storeEpoch: target.storeEpoch,
-                        row: target.row,
-                        autoAcquire: true
-                    ) {
-                        guard path.last == destination else { return }
-                        path.removeLast()
+        Group {
+            if isRegularSplit {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
+                    conversationsSidebar
+                        .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 380)
+                } detail: {
+                    let splitBack: (() -> Void)? = if case .handoff = splitSelection {
+                        {
+                            splitSelection = .compose
+                            path = []
+                        }
+                    } else {
+                        nil
                     }
-                    .id(destination)
-                case .compose, .conversation:
-                    ChatView(readingPositions: readingPositions, openingRequest: openingRequest,
-                             expertHistoryContinuation: expertContinuation) {
-                        guard path.last == destination else { return }
-                        path.removeLast()
-                    }
-                    .id(destination)
+                    destinationView(splitSelection, onBack: splitBack)
                 }
+                .navigationSplitViewStyle(.balanced)
+            } else {
+                NavigationStack(path: $path) {
+                    conversationsSidebar
+                        .navigationDestination(for: Destination.self) { destination in
+                            destinationView(destination) {
+                                guard path.last == destination else { return }
+                                path.removeLast()
+                            }
+                        }
+                }
+                // Apply the tab bar preference as the route changes. Waiting for the
+                // destination to mount gives the composer a transient extra bottom inset.
+                .toolbar(path.isEmpty ? .visible : .hidden, for: .tabBar)
             }
         }
-        // Apply the tab bar preference as the route changes. Waiting for the
-        // destination to mount gives the composer a transient extra bottom inset.
-        .toolbar(path.isEmpty ? .visible : .hidden, for: .tabBar)
+        .onChange(of: horizontalSizeClass) { _, next in
+            if next == .regular {
+                if let active = path.last {
+                    splitSelection = active
+                } else if let currentID = container.chatManager.currentConversationId {
+                    splitSelection = .conversation(currentID)
+                } else {
+                    splitSelection = .compose
+                }
+            } else if path.isEmpty && splitSelection != .compose {
+                path = [splitSelection]
+            }
+        }
         .onChange(of: path, initial: true) { _, value in
-            if value.isEmpty {
+            if let last = value.last {
+                splitSelection = last
+            }
+            if value.isEmpty && !isRegularSplit {
                 openingRequest = nil
                 expertContinuation = nil
             }
@@ -382,12 +446,18 @@ struct ChatNavigationView: View {
             guard let id else { return }
             expertContinuation = nil
             container.chatManager.currentConversationId = id
-            path = [.conversation(id)]
+            let next = Destination.conversation(id)
+            splitSelection = next
+            path = [next]
             requestedConversationID = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaSearchConversations)) { note in
             search = note.object as? String ?? ""
-            path = []
+            if isRegularSplit {
+                columnVisibility = .all
+            } else {
+                path = []
+            }
         }
     }
 }

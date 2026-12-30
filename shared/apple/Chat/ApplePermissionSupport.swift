@@ -181,14 +181,14 @@ struct AppleHandoffApproval: View {
                         Text(verbatim: summary).font(.subheadline).textSelection(.enabled)
                         if let arguments, !arguments.isEmpty {
                             #if os(iOS)
-                            DisclosureGroup(String(localized: "history.detail.diagnostics", defaultValue: "Technical details")) {
-                                Text(verbatim: arguments).font(.caption.monospaced()).textSelection(.enabled)
-                            }
+                            let detailsLabel = String(localized: "history.detail.diagnostics", defaultValue: "Technical details")
                             #else
-                            DisclosureGroup(String(localized: "Technical details", table: "Chat")) {
+                            let detailsLabel = String(localized: "Technical details", table: "Chat")
+                            #endif
+                            DisclosureGroup(detailsLabel) {
                                 Text(verbatim: arguments).font(.caption.monospaced()).textSelection(.enabled)
                             }
-                            #endif
+                            .disclosureGroupStyle(AppleFullRowDisclosureStyle())
                         }
                     } else if let review = arguments ?? pending.targetPreview, !review.isEmpty {
                         Text(verbatim: review).font(.subheadline.monospaced()).textSelection(.enabled)

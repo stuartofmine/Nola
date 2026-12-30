@@ -19,13 +19,16 @@ pub(super) fn hand_over(store: &Store, run_id: &str, owner: &Value) -> bool {
     if !ENDS_EARLY.load(Ordering::Relaxed) { return false; }
     let Some(mut keeper) = start(store, run_id, owner) else { return false };
     let deadline = Instant::now() + HAND_OVER;
-    let ours = || store.get_kv(&owner_key(run_id)).map_or(true, |stored| stored.as_ref() == Some(owner));
-    while ours() {
+    let check_ours = || -> Option<bool> {
+        store.get_kv(&owner_key(run_id)).ok().map(|stored| stored.as_ref() == Some(owner))
+    };
+    while check_ours().unwrap_or(true) {
         if Instant::now() >= deadline || !matches!(keeper.try_wait(), Ok(None)) {
+            // Re-check before killing so we never SIGKILL a keeper that just claimed ownership.
+            if check_ours() == Some(false) { break; }
             let _ = keeper.kill();
             let _ = keeper.wait();
-            // It can have taken the run in the last moment. Then the run is marked as interrupted, not lost.
-            if ours() { return false; }
+            if check_ours() != Some(false) { return false; }
             break;
         }
         std::thread::sleep(Duration::from_millis(20));

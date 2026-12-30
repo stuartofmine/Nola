@@ -1218,7 +1218,9 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                             .map_err(|(_, message)| message)?;
                         let suite = Arc::new(ModulesSuite::new(store.clone(), workspace_root.clone(), suite.user_home.clone()));
                         let caller = crate::config::http_model_caller(120).map_err(|e| e.to_string())?;
-                        let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(suite.tool_registry()), Arc::new(caller));
+                        let mut child_reg = suite.tool_registry();
+                        crate::register_media_generation_tools(&mut child_reg, Arc::new(store.clone()), None);
+                        let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(child_reg), Arc::new(caller));
                         let sys_prompt = req.str_or(&["system_prompt"], "You are a helpful Nola child assistant.");
                         let max_steps = req.u64_any(&["max_steps"]).unwrap_or(12) as usize;
                         let (ev_a, pend_a, tick_a) = (ev_tx_w.clone(), Arc::clone(&pending_w), Arc::clone(&ticket_c));

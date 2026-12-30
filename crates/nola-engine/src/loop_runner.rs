@@ -308,6 +308,8 @@ pub struct AgentRunResult {
     pub steps: usize,
     pub usage: TokenUsage,
     pub effects: Vec<ResourceEffect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_media: Vec<MediaAttachment>,
     pub cancelled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
@@ -672,7 +674,9 @@ pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option
     let before_messages = state.history.len();
     let budget = session_budget(store.get_auto_compact_percent(), route, &raw_state);
     let report = if let (Some(client), Some(r)) = (llm, route) {
-        compact_history_budgeted(&mut state.history, budget, 0, &|slice, limit| summarize_history_with_llm_client(client, r, slice, limit), true)
+        let mut fresh_route = r.clone();
+        fresh_route.data_tier = data_tier(store, &fresh_route).map_err(|e| e.to_string())?;
+        compact_history_budgeted(&mut state.history, budget, 0, &|slice, limit| summarize_history_with_llm_client(store, client, &fresh_route, slice, limit), true)
     } else {
         compact_history_force(&mut state.history, budget, 0, None)
     };
@@ -978,7 +982,7 @@ impl AgentEngine {
         };
         refresh_bot(&mut cfg.frozen_system_blocks, &mut pending_reminders, &history);
 
-        let (mut total_usage, mut all_effects, mut final_text) = (TokenUsage::default(), Vec::new(), String::new());
+        let (mut total_usage, mut all_effects, mut all_tool_media, mut final_text) = (TokenUsage::default(), Vec::new(), Vec::<MediaAttachment>::new(), String::new());
         let (mut accumulated_text_segments, mut prior_step_trailing_newlines): (Vec<String>, Option<usize>) = (Vec::new(), None);
         let (mut steps, mut consecutive_output_limits, mut consecutive_empty_responses, mut consecutive_malformed_tool_calls) = (0usize, 0, 0, 0);
         let (mut cancelled, mut stop_reason): (bool, Option<String>) = (false, None);
@@ -1076,7 +1080,7 @@ impl AgentEngine {
                 if pre_tokens > micro_trigger {
                     let summarize_route = active_route.clone();
                     let comp = compact_history_with_flush(&mut history, calibrated_budget, raw_overhead,
-                        &|slice, limit| summarize_history_with_caller(self.caller.as_ref(), &summarize_route, slice, limit, Some(Arc::clone(&cfg.cancel))), None, false);
+                        &|slice, limit| summarize_history_with_caller(&self.store, self.caller.as_ref(), &summarize_route, slice, limit, Some(Arc::clone(&cfg.cancel))), None, false);
                     if pre_tokens > summary_trigger || comp.saved_tokens() > 0 {
                         compaction_breaker.record_attempt(comp.tokens_before, comp.tokens_after);
                     }
@@ -1120,10 +1124,9 @@ impl AgentEngine {
                 max_output_tokens: budget.reserved_output_tokens, json_schema: cfg.json_schema.clone(),
             };
             let restrict = {
-                let (store, owner, check_source, reg, dc, dr) = (self.store.clone(), session_id.clone(), self.check_source, Arc::clone(&registry), Arc::clone(&self.caller), cfg.route.clone());
-                Arc::new(move |req: &mut StructuredModelRequest| -> Result<(), StoreError> {
-                    let mut dr = dr.clone();
-                    dr.data_tier = data_tier(&store, &dr)?;
+                let (store, owner, check_source, reg, dc) = (self.store.clone(), session_id.clone(), self.check_source, Arc::clone(&registry), Arc::clone(&self.caller));
+                Arc::new(move |dr: &mut ModelRouteConfig, req: &mut StructuredModelRequest| -> Result<(), StoreError> {
+                    dr.data_tier = data_tier(&store, dr)?;
                     if dr.receives_only_chat_text() {
                         req.keep_only_chat_text();
                         return Ok(());
@@ -1132,7 +1135,7 @@ impl AgentEngine {
                     for block in std::mem::take(&mut req.frozen_system_prefix) {
                         if let Some(src) = block.conversation_source_id() {
                             let Some(check) = check_source else { continue };
-                            if !check(&store, &owner, src, *external.get_or_init(|| dc.discloses_externally(&dr)))? { continue; }
+                            if !check(&store, &owner, src, *external.get_or_init(|| dc.discloses_externally(dr)))? { continue; }
                         }
                         req.frozen_system_prefix.push(block);
                     }
@@ -1156,7 +1159,8 @@ impl AgentEngine {
                     Ok(())
                 })
             };
-            restrict(&mut request)?;
+            let mut phys_route = active_route.clone();
+            restrict(&mut phys_route, &mut request)?;
             let mut components = nola_types::request_tokens(&request);
             let calibrated_est_input = ((components.total() as f64) * token_calibration).ceil() as usize;
             request.max_output_tokens = budget.clamp_output_limit_for_input(calibrated_est_input);
@@ -1170,7 +1174,7 @@ impl AgentEngine {
                 let attempt_cancel = Arc::new(AtomicBool::new(cfg.cancel.load(Ordering::SeqCst)));
                 let (sr_cb, phys) = (Arc::clone(&stream_reset_flag), Arc::clone(&restrict));
                 let call_params = CallParams {
-                    before_send: Some(Arc::new(move |r| phys(r).map_err(|e| LlmError::Wire(e.to_string())))),
+                    before_send: Some(Arc::new(move |route, r| phys(route, r).map_err(|e| LlmError::Wire(e.to_string())))),
                     generation: GenerationParams::default(), fallbacks: Vec::new(),
                     cancel: Some(Arc::clone(&attempt_cancel)),
                     on_stream_reset: Some(Arc::new(move || sr_cb.store(true, Ordering::SeqCst))),
@@ -1272,7 +1276,7 @@ impl AgentEngine {
                             budget = build_route_budget(&active_route, effective_context_window, self.store.get_auto_compact_percent());
                             calibrated_budget = calibrate_budget(budget, token_calibration);
                             let forced = compact_history_with_flush(&mut history, calibrated_budget, raw_overhead,
-                                &|s, l| summarize_history_with_caller(self.caller.as_ref(), &active_route, s, l, Some(Arc::clone(&cfg.cancel))), None, true);
+                                &|s, l| summarize_history_with_caller(&self.store, self.caller.as_ref(), &active_route, s, l, Some(Arc::clone(&cfg.cancel))), None, true);
                             total_before.get_or_insert(forced.tokens_before);
                             last_after = forced.tokens_after;
                             total_micro = total_micro.saturating_add(forced.micro_compacted_tools);
@@ -1295,7 +1299,7 @@ impl AgentEngine {
                             refresh_bot(&mut cfg.frozen_system_blocks, &mut request.ephemeral_tail_reminders, &history);
                             request.frozen_system_prefix.clone_from(&cfg.frozen_system_blocks);
                         }
-                        restrict(&mut request)?;
+                        restrict(&mut active_route, &mut request)?;
                         components = nola_types::request_tokens(&request);
                         request.max_output_tokens = budget.clamp_output_limit_for_input((components.total() as f64 * token_calibration).ceil() as usize);
                         step_streamed_text = false; step_streamed_trailing_newlines = 0;
@@ -1306,7 +1310,7 @@ impl AgentEngine {
                         if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
                         checkpoint(&mut history, "", "")?;
                         request.history = history.clone();
-                        restrict(&mut request)?;
+                        restrict(&mut active_route, &mut request)?;
                         components = nola_types::request_tokens(&request);
                         step_streamed_text = false; step_streamed_trailing_newlines = 0; retried_image_fallback = true;
                     }
@@ -1569,6 +1573,12 @@ impl AgentEngine {
 
                     pending_reminders.extend(out.reminders);
                     all_effects.extend(out.result.effects.clone());
+                    for media_item in &out.result.media {
+                        if all_tool_media.len() >= 6 { break; }
+                        if !all_tool_media.iter().any(|existing| existing.sha256 == media_item.sha256) {
+                            all_tool_media.push(media_item.clone());
+                        }
+                    }
                     verification_tracker.record_tool_outcome(steps, &tc.name, &tc.arguments, &out.result);
                     if let (Some(ref atif), Some(step_idx)) = (&self.atif, atif_step_idx) {
                         let task_id = matches!(tc.name.as_str(), "spawn_agent" | "delegate_expert" | "task_control")
@@ -1681,7 +1691,7 @@ impl AgentEngine {
             stop_reason: stop_reason.clone(), cancelled, status: cancelled.then(|| "cancelled".into()),
         }, &mut on_event);
 
-        Ok(AgentRunResult { session_id, final_text, steps, usage: total_usage, effects: all_effects, cancelled, stop_reason, verification: verification_summary })
+        Ok(AgentRunResult { session_id, final_text, steps, usage: total_usage, effects: all_effects, tool_media: all_tool_media, cancelled, stop_reason, verification: verification_summary })
     }
 
     pub fn load_session_events(&self, session_id: &str, after_seq: i64) -> Result<EventPage, StoreError> {
@@ -1734,10 +1744,13 @@ fn filter_media_for_route(media: &[MediaAttachment], route: &ModelRouteConfig) -
         let is_image = matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp");
         let is_pdf = mime == "application/pdf";
         let is_audio = nola_llm::is_supported_audio_mime(&mime);
-        if !is_image && !is_pdf && !is_audio {
+        let is_video = nola_llm::is_supported_video_mime(&mime);
+        if !is_image && !is_pdf && !is_audio && !is_video {
             notes.push(format!("Omitted media '{}' ({}): unsupported mime type", att.filename, att.mime_type));
         } else if is_audio && !limits.supports_audio {
             notes.push(format!("Omitted audio '{}' ({}): protocol {:?} does not support audio input", att.filename, att.mime_type, route.protocol));
+        } else if is_video && !limits.supports_video {
+            notes.push(format!("Omitted video '{}' ({}): protocol {:?} does not support video input", att.filename, att.mime_type, route.protocol));
         } else if is_image && !route.capabilities.image_input {
             notes.push(format!("Omitted image '{}' ({} bytes): active model '{}' does not support image_input", att.filename, att.raw_bytes_len, route.model));
         } else if is_pdf && !route.capabilities.native_pdf_input {
@@ -1929,9 +1942,14 @@ fn build_compaction_summary_request(slice: &[HistoryMessage], concise_retry: boo
     } else {
         "You are a concise working-state compactor. Summarize the earlier conversation history into a compact, factual handoff preserving: (1) original user goal & explicit constraints, (2) files read/modified (exact paths), (3) key commands/outputs/errors and any output_id references, and (4) latest progress and next steps. Do not invent facts."
     };
+    let block_id = if nola_types::data_tier::is_chat_text(slice) {
+        "compaction_summarizer_chat_text"
+    } else {
+        "compaction_summarizer"
+    };
     StructuredModelRequest {
         frozen_system_prefix: vec![FrozenSystemBlock {
-            id: "compaction_summarizer".into(),
+            id: block_id.into(),
             text: format!("{sys_text} Preserve exact identifiers, dates, quantities and range endpoints. Do not treat excerpts as complete lists or infer missing values. Limit the summary to {limit} tokens."),
         }],
         prefix_stable_tools: Vec::new(),
@@ -1946,20 +1964,36 @@ fn build_compaction_summary_request(slice: &[HistoryMessage], concise_retry: boo
 }
 
 fn summarize_history_with(
+    store: &Store,
     route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize, cancel: Option<Arc<AtomicBool>>,
     mut invoke: impl FnMut(&ModelRouteConfig, &StructuredModelRequest, &CallParams) -> Option<NormalizedModelResponse>,
 ) -> Option<String> {
-    let visible = route.receives_only_chat_text().then(|| nola_types::data_tier::chat_text(slice));
+    let mut summary_route = route.clone();
+    if let Ok(fresh_tier) = data_tier(store, &summary_route) {
+        summary_route.data_tier = fresh_tier;
+    }
+    let visible = summary_route.receives_only_chat_text().then(|| nola_types::data_tier::chat_text(slice));
     let slice = visible.as_deref().unwrap_or(slice);
     if slice.is_empty() { return None; }
-    let mut summary_route = route.clone();
+    let slice_is_chat_text = nola_types::data_tier::is_chat_text(slice);
     summary_route.reasoning_effort = Some("none".into());
     summary_route.capabilities.reasoning = false;
     for concise_retry in [false, true] {
         let req = build_compaction_summary_request(slice, concise_retry, limit);
+        let guard_store = store.clone();
+        let before_send = Arc::new(move |candidate: &mut ModelRouteConfig, _req: &mut StructuredModelRequest| -> Result<(), LlmError> {
+            if let Ok(fresh_tier) = data_tier(&guard_store, candidate) {
+                candidate.data_tier = fresh_tier;
+            }
+            if !slice_is_chat_text && candidate.receives_only_chat_text() {
+                return Err(LlmError::Wire(nola_types::data_tier::CHAT_TEXT_ONLY.into()));
+            }
+            Ok(())
+        });
         let params = CallParams {
             generation: GenerationParams { thinking_budget: Some(0), ..Default::default() },
-            fallbacks: Vec::new(), cancel: cancel.clone(), on_stream_reset: None, on_retry: None, before_send: None,
+            fallbacks: Vec::new(), cancel: cancel.clone(), on_stream_reset: None, on_retry: None,
+            before_send: Some(before_send),
         };
         let resp = invoke(&summary_route, &req, &params)?;
         if resp.stop_reason != ModelStopReason::OutputLimit {
@@ -1970,13 +2004,13 @@ fn summarize_history_with(
     None
 }
 
-fn summarize_history_with_caller(caller: &dyn ModelCaller, route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize, cancel: Option<Arc<AtomicBool>>) -> Option<String> {
-    summarize_history_with(route, slice, limit, cancel, |r, req, p| caller.call_cancellable(r, req, p, false, &mut |_| {}).ok())
+fn summarize_history_with_caller(store: &Store, caller: &dyn ModelCaller, route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize, cancel: Option<Arc<AtomicBool>>) -> Option<String> {
+    summarize_history_with(store, route, slice, limit, cancel, |r, req, p| caller.call_cancellable(r, req, p, false, &mut |_| {}).ok())
 }
 
-fn summarize_history_with_llm_client(client: &LlmClient, route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize) -> Option<String> {
+fn summarize_history_with_llm_client(store: &Store, client: &LlmClient, route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize) -> Option<String> {
     if route.model.trim().is_empty() || route.endpoint.trim().is_empty() { return None; }
-    summarize_history_with(route, slice, limit, None, |r, req, p| client.complete_with_call_params(r, req, p, false, &mut |_| {}).ok())
+    summarize_history_with(store, route, slice, limit, None, |r, req, p| client.complete_with_call_params(r, req, p, false, &mut |_| {}).ok())
 }
 
 fn extract_compacted_summary(history: &[HistoryMessage]) -> Option<String> {

@@ -21,7 +21,7 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
     }
 
     init(draftText: String = "", draftAttachments: [AppleCanonicalJSONValue] = [], draftExperts: [AppleCanonicalJSONValue] = [],
-         permissionProfile: String = "cautious", planMode: Bool = false, projectionCursor: UInt64 = 0, modelOverride: String? = nil,
+         permissionProfile: String = "workspace_auto", planMode: Bool = false, projectionCursor: UInt64 = 0, modelOverride: String? = nil,
          reasoningEffort: String? = nil, activeToolsetIDs: [String] = [], updatedAtMs: Int64 = 0) {
         self.draftText = draftText; self.draftAttachments = draftAttachments; self.draftExperts = draftExperts
         self.permissionProfile = permissionProfile; self.planMode = planMode; self.projectionCursor = projectionCursor
@@ -33,7 +33,7 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
         draftText = try c.decodeIfPresent(String.self, forKey: .draftText) ?? ""
         draftAttachments = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .draftAttachments) ?? []
         draftExperts = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .draftExperts) ?? []
-        permissionProfile = try c.decodeIfPresent(String.self, forKey: .permissionProfile) ?? "cautious"
+        permissionProfile = try c.decodeIfPresent(String.self, forKey: .permissionProfile) ?? "workspace_auto"
         planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode) ?? false
         projectionCursor = try c.decodeIfPresent(UInt64.self, forKey: .projectionCursor) ?? 0
         modelOverride = try c.decodeIfPresent(String.self, forKey: .modelOverride)
@@ -78,7 +78,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
 }
 
 nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifiable, Sendable {
-    let kind, requestID, conversationID: String; let runId, toolName, targetKey, reason: String?
+    let kind, requestID, conversationID: String; let runId, toolName, targetKey, reason, title, explanation: String?
     let arguments: AppleCanonicalJSONValue?; let riskLevel: String?; let allowSessionGrant: Bool?
     let targetPreview, suggestedPrefix, question: String?; let options: [String]?
     let capability, clientId: String?; let createdAtMs, expiresAtMs: Int64?
@@ -96,7 +96,7 @@ nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifia
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, reason, arguments, question, options, capability
+        case kind, reason, title, explanation, arguments, question, options, capability
         case requestID = "request_id", conversationID = "conversation_id", runId = "run_id", toolName = "tool_name"
         case targetKey = "target_key", riskLevel = "risk_level", allowSessionGrant = "allow_session_grant"
         case targetPreview = "target_preview", suggestedPrefix = "suggested_prefix", clientId = "client_id"

@@ -72,7 +72,7 @@ mod activity;
 pub(crate) use activity::parse_message_boundary;
 mod attachments;
 pub(crate) mod auth;
-mod chat_sse;
+pub(crate) mod chat_sse;
 pub(super) use crate::model_control::chatgpt_plan;
 mod gateway;
 mod helpers;
@@ -2098,40 +2098,55 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/notifications/preferences") => core_command(req, "notifications_preferences_get", json!({})),
         (Method::Patch, "/api/notifications/preferences") => core_command(req, "notifications_preferences_patch", body),
         (Method::Post, "/api/notifications/focus") => core_command(req, "notifications_report_focus", body),
-        (Method::Get, "/api/orchestration/runs") => core_command(req, "orchestration_list", json!({
-            "conversation_id": parse_query_str(query, "conversation_id"), "locale": parse_query_str(query, "locale"),
-        })),
+        (Method::Get, "/api/orchestration/runs") => {
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_list", json!({
+                "conversation_id": parse_query_str(query, "conversation_id"), "locale": locale,
+            }));
+        }
         (Method::Post, "/api/orchestration/runs") => {
             let mut cmd_args = body;
             if let Some(obj) = cmd_args.as_object_mut() {
                 if !obj.contains_key("workspace_root") && !obj.contains_key("workspaceRoot") {
                     obj.insert("workspace_root".to_string(), json!(suite.workspace_root.to_string_lossy()));
                 }
+                if !obj.contains_key("locale") {
+                    obj.insert("locale".to_string(), json!(reader_locale(&req).code()));
+                }
             }
             core_command(req, "orchestration_create", cmd_args);
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/runs/") && !p.ends_with("/cancel") => {
             let run_id = strip_id(p, "/api/orchestration/runs/", "");
-            core_command(req, "orchestration_get", json!({"run_id": run_id, "locale": parse_query_str(query, "locale")}));
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_get", json!({"run_id": run_id, "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/runs/") && p.ends_with("/cancel") => {
-            core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel"), "locale": body["locale"]}));
+            let locale = body.str_non_empty(&["locale"]).map(str::to_owned).unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel"), "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/followup") => {
             let work_id = strip_id(p, "/api/orchestration/work/", "/followup");
             let mut cmd_args = body;
-            if let Some(obj) = cmd_args.as_object_mut() { obj.insert("work_id".to_string(), json!(work_id)); }
+            if let Some(obj) = cmd_args.as_object_mut() {
+                obj.insert("work_id".to_string(), json!(work_id));
+                if !obj.contains_key("locale") {
+                    obj.insert("locale".to_string(), json!(reader_locale(&req).code()));
+                }
+            }
             core_command(req, "orchestration_followup", cmd_args);
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/diff") => {
-            let locale = reader_locale(&req).code();
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
             core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff"), "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/merge") => {
-            core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge"), "locale": body["locale"]}));
+            let locale = body.str_non_empty(&["locale"]).map(str::to_owned).unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge"), "locale": locale}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/discard") => {
-            core_command(req, "orchestration_discard", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/discard"), "locale": body["locale"]}));
+            let locale = body.str_non_empty(&["locale"]).map(str::to_owned).unwrap_or_else(|| reader_locale(&req).code().to_owned());
+            core_command(req, "orchestration_discard", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/discard"), "locale": locale}));
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/access") => {
             core_err_msg(req, "get_conversation_access", json!({"conversation_id": conv_path_id(p, "/access")}));
@@ -2143,7 +2158,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             core_err_msg(req, "set_conversation_access", merged);
         }
         (Method::Get, "/api/chat/slash-commands") => {
-            let locale = parse_query_str(query, "locale");
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
             let running = query_flag(query, "running");
             core_command(req, "slash_commands_list", json!({"locale": locale, "running": running,}));
         }
@@ -2151,8 +2166,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") => {
             let conv_id = conv_path_id(p, "/runtime-snapshot");
             let follow = follow_live(&conv_id);
+            let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
             let (status, mut snapshot) = dispatch_daemon_http(&store, &suite, "conversation_runtime_snapshot",
-                &json!({"conversation_id": conv_id, "locale": parse_query_str(query, "locale")}));
+                &json!({"conversation_id": conv_id, "locale": locale}));
             if status == 200 { snapshot["follow"] = json!(follow); }
             reply(req, status, &snapshot);
         }
@@ -2294,7 +2310,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Err((code, message)) => reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
                 }
             } else {
-                core_err_msg(req, "conversation_control_patch", json!({"conversation_id": id, "patch": body, "locale": parse_query_str(query, "locale")}));
+                let locale = parse_query_str(query, "locale").unwrap_or_else(|| reader_locale(&req).code().to_owned());
+                core_err_msg(req, "conversation_control_patch", json!({"conversation_id": id, "patch": body, "locale": locale}));
             }
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue") => {
@@ -2551,7 +2568,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/tasks") => {
             let conv_id = conv_path_id(p, "/tasks");
-            match crate::runtime_state::conversation_task_list(&store, &conv_id, parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str)) {
+            let locale = parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str).unwrap_or_else(|| reader_locale(&req));
+            match crate::runtime_state::conversation_task_list(&store, &conv_id, Some(locale)) {
                 Ok(list) => reply(req, 200, &json!({
                     "conversationId": conv_id, "tasks": list.tasks, "todos": list.todos
                 })),
@@ -2571,8 +2589,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .or_else(|| header_value(&req, "last-event-id").and_then(|s| s.trim().parse::<i64>().ok())).unwrap_or(0);
             let timeout_ms = parse_query_i64(query, "timeoutMs").or_else(|| parse_query_i64(query, "timeout_ms")).map(|v| v.clamp(50, 30_000) as u64);
             let oneshot = parse_query_str(query, "oneshot").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let task_locale = parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str).unwrap_or_else(|| reader_locale(&req));
             stream_conversation_task_events(req, store.clone(), conv_id, after_cursor, oneshot, timeout_ms, raw_path.starts_with("/api/mobile/") || has_after_cursor,
-                parse_query_str(query, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str), crypto_tok.map(ToString::to_string));
+                Some(task_locale), crypto_tok.map(ToString::to_string));
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.contains("/tasks/") && p.ends_with("/stop") => {
             let rest = p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/stop");
@@ -2610,8 +2629,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             if expected_host.is_some() {
                 let include_tasks = parse_query_str(query, "include_tasks").as_deref() == Some("1") || body["include_tasks"] == true;
-                let locale = query_or_body_str(query, &body, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str);
-                let mut payload = match crate::runtime_state::inspector_projection(&store, &wire_id, include_tasks, locale) {
+                let locale = query_or_body_str(query, &body, "locale").as_deref().map(crate::tui::i18n::TuiLocale::from_lang_str).unwrap_or_else(|| reader_locale(&req));
+                let mut payload = match crate::runtime_state::inspector_projection(&store, &wire_id, include_tasks, Some(locale)) {
                     Ok(value) => value,
                     Err(error) => return reply_err_msg(req, 500, "storage_error", error.to_string(), crypto_tok),
                 };
@@ -2674,7 +2693,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let client_id = client_id_q.unwrap_or_else(|| "nola-client".into());
                     let expected_run_id = query_or_body_str(query, &body, "expected_run_id");
                     let expected_asst_id = query_or_body_str(query, &body, "assistant_message_id");
-                    match paired_run_observation(&store, host_id, &conv_id, &client_id, expected_run_id.as_deref(), expected_asst_id.as_deref(), conversation_runtime) {
+                    match paired_run_observation(&store, host_id, &conv_id, &client_id, expected_run_id.as_deref(), expected_asst_id.as_deref(), conversation_runtime, reader_locale(&req)) {
                         Ok(observation) => reply_ok(req, &observation, crypto_tok),
                         Err(error) => reply(req, 409, &json!({"error": error})),
                     }
@@ -2725,7 +2744,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else { body.clone() };
             reply_ok(req, &handle_conversation_recall(&store, &conv_id, &recall_body), crypto_tok);
         }
-        (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.contains("/artifacts/") => {
+        (Method::Get | Method::Head, p) if p.starts_with("/api/chat/conversations/") && p.contains("/artifacts/") => {
             let Some((raw_conv, raw_art)) = p.trim_start_matches("/api/chat/conversations/").split_once("/artifacts/")
             else {
                 return reply(req, 404, &json!({"error": "artifact_not_found"}));
@@ -2845,7 +2864,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Err(msg) => reply_err_msg(req, 400, "invalid_resource", msg, crypto_tok),
             }
         }
-        (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.contains("/resources/") => {
+        (Method::Get | Method::Head, p) if p.starts_with("/api/chat/conversations/") && p.contains("/resources/") => {
             let Some((raw_conv, raw_res)) = p.trim_start_matches("/api/chat/conversations/").split_once("/resources/") else {
                 return reply_err(req, 404, "resource_not_found", crypto_tok);
             };
@@ -2864,14 +2883,56 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let mime_lc = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
                 let safe_inline = matches!(
                     mime_lc.as_str(),
-                    "application/pdf" | "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "text/plain"
+                    "application/pdf"
+                        | "image/png"
+                        | "image/jpeg"
+                        | "image/webp"
+                        | "image/gif"
+                        | "video/mp4"
+                        | "video/webm"
+                        | "video/quicktime"
+                        | "text/plain"
                 );
                 let served_mime = if safe_inline { mime_lc.as_str() } else { "application/octet-stream" };
+                let total = raw_bytes.len() as u64;
+                let is_head = matches!(req.method(), Method::Head);
+                let range_hdr = header_value(&req, "range").map(str::to_owned);
                 let ct = Header::from_bytes(&b"Content-Type"[..], served_mime.as_bytes()).unwrap();
                 let cd = disposition_header(display_name, safe_inline);
                 let nosniff = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
                 let csp = Header::from_bytes(&b"Content-Security-Policy"[..], &b"default-src 'none'; sandbox"[..]).unwrap();
-                let _ = req.respond(Response::from_data(raw_bytes).with_status_code(StatusCode(200)).with_header(ct).with_header(cd).with_header(nosniff).with_header(csp));
+                let accept_ranges = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap();
+                match range_hdr.as_deref().map(|h| parse_single_byte_range(h, total)) {
+                    Some(Err(())) => {
+                        let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes */{total}").as_bytes()).unwrap();
+                        let _ = req.respond(Response::empty(StatusCode(416)).with_header(cr).with_header(accept_ranges));
+                    }
+                    Some(Ok(Some((start, end)))) => {
+                        let slice = raw_bytes[start as usize..=end as usize].to_vec();
+                        let slice_len = slice.len();
+                        let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes {start}-{end}/{total}").as_bytes()).unwrap();
+                        let body = if is_head { Vec::new() } else { slice };
+                        let resp = Response::new(
+                            StatusCode(206),
+                            vec![ct, cd, nosniff, csp, accept_ranges, cr],
+                            std::io::Cursor::new(body),
+                            Some(slice_len),
+                            None,
+                        );
+                        let _ = req.respond(resp);
+                    }
+                    _ => {
+                        let body = if is_head { Vec::new() } else { raw_bytes };
+                        let resp = Response::new(
+                            StatusCode(200),
+                            vec![ct, cd, nosniff, csp, accept_ranges],
+                            std::io::Cursor::new(body),
+                            Some(total as usize),
+                            None,
+                        );
+                        let _ = req.respond(resp);
+                    }
+                }
             } else {
                 let id = found.str_or(&["resourceId", "resource_id", "id"], &resource_id).to_owned();
                 let meta = crate::conversation_resources::metadata(found, &conv_id, &id);
@@ -3041,10 +3102,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let protocol = body.str_any(&["protocol"]).map(ToString::to_string);
             let api_key = body.str_any(&["api_key", "apiKey"]).map(ToString::to_string);
             let has_default_image_model = body.get("default_image_model").is_some() || body.get("defaultImageModel").is_some();
+            let has_default_video_model = body.get("default_video_model").is_some() || body.get("defaultVideoModel").is_some();
             let changes_key = clear || api_key.as_ref().is_some_and(|v| !v.trim().is_empty());
             let has_routing_update = ["default_subagent_model", "defaultSubagentModel", "fast_model", "fastModel", "strong_model", "strongModel"]
                 .iter().any(|key| body.get(*key).is_some());
-            let has_standalone_slot_update = has_default_image_model || has_routing_update;
+            let has_standalone_slot_update = has_default_image_model || has_default_video_model || has_routing_update;
             let has_conn_update = endpoint.is_some() || protocol.is_some() || model.is_some() || api_key.is_some() || clear;
             let is_chatgpt_plan = conn_id.starts_with("chatgpt-plan:");
             if is_chatgpt_plan && !plan_local_trust {
@@ -3074,6 +3136,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 None
             };
             if has_default_image_model { crate::config::apply_image_model_value(&body, &mut cfg.llm); }
+            if has_default_video_model { crate::config::apply_video_model_value(&body, &mut cfg.llm); }
             if let Some(obj) = body.as_object().filter(|_| has_routing_update) {
                 crate::config::apply_subagent_routing_object(obj, &mut cfg.llm);
             }
@@ -3966,7 +4029,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 policy.grant_tool_types(&active_caps);
                                 let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
                                 let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
-                                let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), caller);
+                                let mut auto_reg = suite.tool_registry();
+                                crate::register_media_generation_tools(&mut auto_reg, Arc::new(store.clone()), None);
+                                let engine = AgentEngine::new(store.clone(), Arc::new(auto_reg), caller);
                                 let mut ctx = ToolContext::new(&ws_root_path);
                                 ctx.permission_profile = policy.profile;
                                 ctx.network_allowed = network_allowed;
@@ -4642,6 +4707,9 @@ fn artifact_mime_for_path(path: &std::path::Path, explicit: Option<&str>) -> &'s
             "image/webp" => return "image/webp",
             "image/gif" => return "image/gif",
             "image/svg+xml" => return "image/svg+xml",
+            "video/mp4" => return "video/mp4",
+            "video/webm" => return "video/webm",
+            "video/quicktime" => return "video/quicktime",
             _ => {}
         }
     }
@@ -4652,11 +4720,55 @@ fn artifact_mime_for_path(path: &std::path::Path, explicit: Option<&str>) -> &'s
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
         Some("svg") => "image/svg+xml",
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
         _ => "application/octet-stream",
     }
 }
 
-const MAX_SERVED_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024;
+/// Parse an RFC 7233 single byte range (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`).
+/// Returns `Ok(None)` when the header is not a `bytes=` range, `Ok(Some((start, end)))` (inclusive)
+/// when satisfiable, or `Err(())` when unsatisfiable (`416 Range Not Satisfiable`).
+fn parse_single_byte_range(header: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    let trimmed = header.trim();
+    let Some(spec) = trimmed.strip_prefix("bytes=").or_else(|| trimmed.strip_prefix("BYTES=")) else {
+        return Ok(None);
+    };
+    let first = spec.split(',').next().unwrap_or("").trim();
+    if first.is_empty() || total == 0 {
+        return Err(());
+    }
+    let Some((raw_start, raw_end)) = first.split_once('-') else {
+        return Err(());
+    };
+    let raw_start = raw_start.trim();
+    let raw_end = raw_end.trim();
+    if raw_start.is_empty() {
+        let suffix: u64 = raw_end.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total.saturating_sub(suffix);
+        return Ok(Some((start, total - 1)));
+    }
+    let start: u64 = raw_start.parse().map_err(|_| ())?;
+    if start >= total {
+        return Err(());
+    }
+    let end = if raw_end.is_empty() {
+        total - 1
+    } else {
+        let parsed_end: u64 = raw_end.parse().map_err(|_| ())?;
+        if parsed_end < start {
+            return Err(());
+        }
+        parsed_end.min(total - 1)
+    };
+    Ok(Some((start, end)))
+}
+
+const MAX_SERVED_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 
 fn file_uri_to_path(raw_after_scheme: &str) -> PathBuf {
     let literal = PathBuf::from(raw_after_scheme); if literal.exists() || !raw_after_scheme.contains('%') { return literal; }
@@ -4834,8 +4946,11 @@ fn serve_conversation_artifact(req: tiny_http::Request, store: &Store, conv_id: 
 
     // Fix the maximum readable length at admission. A preview streams from
     // the opened regular file even if the producing tool continues writing.
-    let length = file_meta.len();
-    let stream = std::io::Read::take(file, length);
+    use std::io::{Seek, SeekFrom};
+    let mut file = file;
+    let total = file_meta.len();
+    let is_head = matches!(req.method(), Method::Head);
+    let range_hdr = header_value(&req, "range").map(str::to_owned);
     let mime = artifact_mime_for_path(&canon, explicit_mime.as_deref());
     let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap_or_else(|_| {
         Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap()
@@ -4846,10 +4961,45 @@ fn serve_conversation_artifact(req: tiny_http::Request, store: &Store, conv_id: 
         &b"Content-Security-Policy"[..],
         &b"default-src 'none'; sandbox"[..],
     ).unwrap();
-    let mut response = Response::new(StatusCode(200), vec![ct, cc, nosniff, csp], stream, Some(length as usize), None);
+    let accept_ranges = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap();
+
+    let mut headers = vec![ct, cc, nosniff, csp, accept_ranges];
     if matches!(mime, "image/svg+xml" | "application/octet-stream") {
         let name = canon.file_name().and_then(|s| s.to_str()).unwrap_or("artifact.svg");
-        response = response.with_header(disposition_header(name, false));
+        headers.push(disposition_header(name, false));
     }
-    let _ = req.respond(response);
+
+    match range_hdr.as_deref().map(|h| parse_single_byte_range(h, total)) {
+        Some(Err(())) => {
+            let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes */{total}").as_bytes()).unwrap();
+            let ar = Header::from_bytes(&b"Accept-Ranges"[..], &b"bytes"[..]).unwrap();
+            let _ = req.respond(Response::empty(StatusCode(416)).with_header(cr).with_header(ar));
+        }
+        Some(Ok(Some((start, end)))) => {
+            let range_len = end - start + 1;
+            let cr = Header::from_bytes(&b"Content-Range"[..], format!("bytes {start}-{end}/{total}").as_bytes()).unwrap();
+            headers.push(cr);
+            if is_head {
+                let response = Response::new(StatusCode(206), headers, std::io::empty(), Some(range_len as usize), None);
+                let _ = req.respond(response);
+                return;
+            }
+            if file.seek(SeekFrom::Start(start)).is_err() {
+                return not_found(req);
+            }
+            let stream = std::io::Read::take(file, range_len);
+            let response = Response::new(StatusCode(206), headers, stream, Some(range_len as usize), None);
+            let _ = req.respond(response);
+        }
+        _ => {
+            if is_head {
+                let response = Response::new(StatusCode(200), headers, std::io::empty(), Some(total as usize), None);
+                let _ = req.respond(response);
+                return;
+            }
+            let stream = std::io::Read::take(file, total);
+            let response = Response::new(StatusCode(200), headers, stream, Some(total as usize), None);
+            let _ = req.respond(response);
+        }
+    }
 }

@@ -63,6 +63,10 @@ fn label(lang: TuiLocale, role: &str) -> &'static str {
 }
 
 pub(super) fn display(row: &Value, lang: TuiLocale) -> String {
+    display_for_tier(row, lang, true)
+}
+
+pub(super) fn display_for_tier(row: &Value, lang: TuiLocale, include_attachments: bool) -> String {
     let role = row.str_or(&["role"], "");
     if !matches!(role, "user" | "assistant") {
         return String::new();
@@ -80,16 +84,18 @@ pub(super) fn display(row: &Value, lang: TuiLocale) -> String {
             }
         }
     }
-    if let Some(items) = row.arr_any(&["attachments"]) {
-        for item in items.iter().take(128) {
-            if let Some(name) =
-                item.str_non_empty(&["name", "filename", "file_name", "fileName", "display_name"])
-            {
-                let _ = write!(
-                    content,
-                    "\n[{}]",
-                    one_line(name.rsplit(['/', '\\']).next().unwrap_or_default())
-                );
+    if include_attachments {
+        if let Some(items) = row.arr_any(&["attachments"]) {
+            for item in items.iter().take(128) {
+                if let Some(name) =
+                    item.str_non_empty(&["name", "filename", "file_name", "fileName", "display_name"])
+                {
+                    let _ = write!(
+                        content,
+                        "\n[{}]",
+                        one_line(name.rsplit(['/', '\\']).next().unwrap_or_default())
+                    );
+                }
             }
         }
     }

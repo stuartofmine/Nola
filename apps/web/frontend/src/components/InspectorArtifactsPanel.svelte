@@ -146,13 +146,13 @@
     }
 
     function openPreview(art: ArtifactRow) {
-        const kind = art.imageUrl ? 'image' : art.pdfUrl ? 'pdf' : art.kind === 'file' ? 'file' : 'text';
+        const kind = art.imageUrl ? 'image' : art.videoUrl ? 'video' : art.pdfUrl ? 'pdf' : art.kind === 'file' ? 'file' : 'text';
         onpreview?.({
             title: displayTitle(art),
             subtitle: [art.mimeType || localizedKindLabel($locale, art.kind), art.path, formatSize(art.size)].filter(Boolean).join(' · '),
             kind, mimeType: art.mimeType, path: art.path,
-            imageUrl: art.imageUrl, pdfUrl: art.pdfUrl,
-            text: kind === 'image' || kind === 'pdf' ? undefined : art.content ?? art.preview ?? art.path ?? '',
+            imageUrl: art.imageUrl, videoUrl: art.videoUrl, pdfUrl: art.pdfUrl,
+            text: kind === 'image' || kind === 'video' || kind === 'pdf' ? undefined : art.content ?? art.preview ?? art.path ?? '',
         });
     }
 
@@ -212,6 +212,9 @@
             <button type="button" class="art-thumb-btn" onclick={() => openPreview(art)} aria-label={t($locale, 'chatResource.previewTitle', { name: displayTitle(art) })}>
                 <img class="art-thumb" src={art.imageUrl} alt={art.title} loading="lazy" decoding="async" />
             </button>
+        {:else if art.videoUrl}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video class="art-thumb" src={art.videoUrl} controls playsinline preload="metadata"></video>
         {:else if art.preview || art.content}
             <pre class="art-preview">{(art.preview || art.content || '').slice(0, 240)}</pre>
         {/if}
@@ -219,9 +222,9 @@
             <p class="art-muted">{t($locale, 'chatResource.previewUnavailable')}</p>
         {/if}
         <div class="art-actions">
-            {#if art.pdfUrl || art.imageUrl || art.content !== undefined || art.preview}
+            {#if art.pdfUrl || art.imageUrl || art.videoUrl || art.content !== undefined || art.preview}
                 <button type="button" class="art-btn art-open" aria-label={t($locale, 'chatResource.previewTitle', { name: displayTitle(art) })} onclick={() => openPreview(art)}>
-                    {t($locale, art.pdfUrl ? 'chatResource.title' : art.imageUrl ? 'chatResource.imagePreview' : 'chatPage.openTextReader')}
+                    {t($locale, art.pdfUrl ? 'chatResource.title' : art.imageUrl || art.videoUrl ? 'chatResource.imagePreview' : 'chatPage.openTextReader')}
                 </button>
             {/if}
             {#if art.downloadUrl}

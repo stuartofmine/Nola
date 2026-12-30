@@ -3854,8 +3854,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         func captureIndicator(_ state: String) async throws {
             for scheme in [ColorScheme.light, .dark] {
                 let panel = HStack(spacing: 14) {
-                    MacDeviceActivityButton(server: server, session: session, selected: false,
-                        conversationActive: false, open: { _ in })
+                    MacDeviceActivityButton(server: server, session: session, selected: false, open: { _ in })
                     Text(AppleWorkerText(Locale(identifier: "zh-Hans"))("title"))
                 }.frame(width: 260, height: 88).background(MacDesignColor.canvas)
                 try await renderHostedView(panel, label: "Collaboration_" + state,
@@ -5247,13 +5246,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertFalse(steered.cancelledActiveRun, "cancelled_active must decode cleanly via AppleConversationQueueResponse")
         _ = try port.removeQueuedMessage(conversationID: queueConvID, itemID: enqueuedItem.id)
 
-        // 5. Real Core orchestration_list -> MacWorkspaceReviewView.MacOrchestrationListPayload
+        // 5. Real Core orchestration_list -> MacDispatchRun payload
         let orchestrationReq = try JSONSerialization.data(withJSONObject: ["type": "orchestration_list"])
         let orchestrationData = try port.executeRawCommand(orchestrationReq)
         let orchestrationObj = try XCTUnwrap(JSONSerialization.jsonObject(with: orchestrationData) as? [String: Any])
         XCTAssertEqual(orchestrationObj["ok"] as? Bool, true)
+        struct OrchestrationListPayload: Decodable { let runs: [MacDispatchRun] }
         let orchestrationPayload = try JSONDecoder().decode(
-            MacWorkspaceReviewView.MacOrchestrationListPayload.self,
+            OrchestrationListPayload.self,
             from: orchestrationData
         )
         XCTAssertGreaterThanOrEqual(orchestrationPayload.runs.count, 0)

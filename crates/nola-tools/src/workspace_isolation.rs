@@ -211,28 +211,25 @@ impl IsolatedWorkspace {
         };
         let canon_target = canonicalize_clean(&target_root)
             .map_err(|e| format!("failed to canonicalize target workspace root '{}': {e}", target_root.display()))?;
-        let mut applied = Vec::with_capacity(diff.upsert.len() + diff.delete.len());
-
+        let mut planned_deletes = Vec::new();
         for rel in &diff.delete {
             if !is_safe_relative_path(rel) { continue; }
             let Some(dst) = resolve_safe_target_path(&target_root, &canon_target, rel, false)? else { continue };
             match fs::symlink_metadata(&dst) {
                 Ok(meta) if meta.file_type().is_symlink() => return Err(format!("refusing to delete symlink target '{}'", dst.display())),
-                Ok(meta) if meta.file_type().is_file() => {
-                    fs::remove_file(&dst).map_err(|e| format!("failed to remove deleted file '{}': {e}", dst.display()))?;
-                    applied.push(rel.clone());
-                }
+                Ok(meta) if meta.file_type().is_file() => planned_deletes.push((rel.clone(), dst)),
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("failed to stat target '{}': {e}", dst.display())),
             }
         }
+        let mut planned_upserts = Vec::new();
         for rel in &diff.upsert {
             if !is_safe_relative_path(rel) { continue; }
             let src = self.work_path.join(rel);
             let Ok(meta) = fs::symlink_metadata(&src) else { continue };
             if !meta.file_type().is_file() { continue; }
-            let Some(dst) = resolve_safe_target_path(&target_root, &canon_target, rel, true)? else { continue };
+            let Some(dst) = resolve_safe_target_path(&target_root, &canon_target, rel, false)? else { continue };
             if let Ok(dst_meta) = fs::symlink_metadata(&dst) {
                 if dst_meta.file_type().is_symlink() {
                     return Err(format!("refusing to overwrite symlink target '{}'", dst.display()));
@@ -241,8 +238,18 @@ impl IsolatedWorkspace {
                     return Err(format!("refusing to overwrite directory target '{}' with a file", dst.display()));
                 }
             }
+            planned_upserts.push((rel.clone(), src));
+        }
+
+        let mut applied = Vec::with_capacity(planned_deletes.len() + planned_upserts.len());
+        for (rel, dst) in planned_deletes {
+            fs::remove_file(&dst).map_err(|e| format!("failed to remove deleted file '{}': {e}", dst.display()))?;
+            applied.push(rel);
+        }
+        for (rel, src) in planned_upserts {
+            let Some(dst) = resolve_safe_target_path(&target_root, &canon_target, &rel, true)? else { continue };
             fs::copy(&src, &dst).map_err(|e| format!("failed to apply '{}' -> '{}': {e}", src.display(), dst.display()))?;
-            applied.push(rel.clone());
+            applied.push(rel);
         }
         applied.sort();
         applied.dedup();

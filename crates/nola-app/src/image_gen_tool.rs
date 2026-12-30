@@ -19,8 +19,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::config::{
-    default_home_dir, load_active_config, resolve_requested_model_selection,
-    resolve_vault_path_for_store, shared_llm_client, AppliedConfig,
+    default_home_dir, ensure_fresh_route_credentials, load_active_config,
+    resolve_requested_model_selection, resolve_vault_path_for_store, shared_llm_client,
+    AppliedConfig,
 };
 use crate::model_catalog::is_image_generation_model_id;
 
@@ -164,12 +165,13 @@ impl ToolHandler for ImageGenerationTool {
             .filter(|s| !s.is_empty());
 
         let cfg = load_active_config(&self.store);
-        let route = match resolve_image_model_route(&self.store, &cfg, model_override) {
+        let mut route = match resolve_image_model_route(&self.store, &cfg, model_override) {
             Ok(r) => r,
             Err(msg) => {
                 return ToolExecutionResult::err_structured("no_image_model_configured", msg, None);
             }
         };
+        let _ = ensure_fresh_route_credentials(&self.store, &mut route);
 
         if !ctx.network_allowed && !nola_llm::is_loopback_url(&route.endpoint) {
             return ToolExecutionResult::err_structured(
@@ -288,17 +290,21 @@ impl ToolHandler for ImageGenerationTool {
             });
 
             filenames.push(filename.clone());
-            saved_images.push(json!({
-                "path": target_path.display().to_string(),
-                "uri": uri,
-                "filename": filename,
-                "mime_type": img.mime_type,
-                "size_bytes": after_size,
-                "after_size": after_size,
-                "after_sha256": after_sha256,
-                "artifact_id": artifact_id,
-                "revised_prompt": img.revised_prompt,
-            }));
+            let mut item = serde_json::Map::from_iter([
+                ("path".into(), json!(target_path.display().to_string())),
+                ("uri".into(), json!(uri)),
+                ("filename".into(), json!(filename)),
+                ("mime_type".into(), json!(img.mime_type)),
+                ("size_bytes".into(), json!(after_size)),
+                ("after_size".into(), json!(after_size)),
+                ("after_sha256".into(), json!(after_sha256)),
+                ("artifact_id".into(), json!(artifact_id)),
+            ]);
+            if let Some(rp) = img.revised_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let bounded: String = rp.chars().take(2048).collect();
+                item.insert("revised_prompt".into(), json!(bounded));
+            }
+            saved_images.push(Value::Object(item));
         }
 
         let count = saved_images.len();
@@ -307,15 +313,18 @@ impl ToolHandler for ImageGenerationTool {
             if count == 1 { "" } else { "s" },
             filenames.join(", ")
         );
-        let model_data = json!({
-            "model": route.model,
-            "connection_id": route.connection_id,
-            "count": count,
-            "images": saved_images,
-            "text": resp.text,
-        });
+        let mut model_data = serde_json::Map::from_iter([
+            ("model".into(), json!(route.model)),
+            ("connection_id".into(), json!(route.connection_id)),
+            ("count".into(), json!(count)),
+            ("images".into(), Value::Array(saved_images)),
+        ]);
+        if let Some(text) = resp.text.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let bounded: String = text.chars().take(2048).collect();
+            model_data.insert("text".into(), json!(bounded));
+        }
 
-        ToolExecutionResult::ok_structured(model_data, ui_summary).with_effects(effects)
+        ToolExecutionResult::ok_structured(Value::Object(model_data), ui_summary).with_effects(effects)
     }
 }
 
@@ -342,8 +351,19 @@ pub fn resolve_image_model_route(
         return resolve_explicit_image_spec(store, cfg, default_spec);
     }
 
+    let mut disabled_conns: HashSet<String> = HashSet::new();
+    if let Ok(records) = store.list_module_records::<Value>("model_connection") {
+        for rec in &records {
+            if is_connection_record_disabled(rec) {
+                if let Some(cid) = rec.get("id").or_else(|| rec.pointer("/connection/id")).and_then(Value::as_str) {
+                    disabled_conns.insert(cid.to_string());
+                }
+            }
+        }
+    }
+
     for conn in &cfg.llm.connections {
-        if !protocol_supports_image_gen(conn.model_protocol()) {
+        if disabled_conns.contains(&conn.id) || !protocol_supports_image_gen(conn.model_protocol()) {
             continue;
         }
         for model in &conn.models {
@@ -442,14 +462,33 @@ fn resolve_explicit_image_spec(
     spec: &str,
 ) -> Result<ModelRouteConfig, String> {
     if let Some((cid, mid)) = resolve_requested_model_selection(store, cfg, spec) {
-        let route = cfg.selected_route(Some(&cid), Some(&mid))?;
-        if !protocol_supports_image_gen(route.protocol) {
-            return Err(format!(
-                "Selected model '{spec}' uses protocol '{}' which does not support image generation.",
-                route.protocol.as_str()
-            ));
+        if let Ok(route) = cfg.selected_route(Some(&cid), Some(&mid)) {
+            if !protocol_supports_image_gen(route.protocol) {
+                return Err(format!(
+                    "Selected model '{spec}' uses protocol '{}' which does not support image generation.",
+                    route.protocol.as_str()
+                ));
+            }
+            return Ok(route);
         }
-        return Ok(route);
+        if let Some(conn) = cfg.connection(&cid).filter(|c| protocol_supports_image_gen(c.model_protocol())) {
+            return Ok(cfg.configured_route(conn, &mid));
+        }
+    }
+    for (idx, _) in spec.rmatch_indices(':') {
+        let cid = spec[..idx].trim();
+        let mid = spec[idx + 1..].trim();
+        if !cid.is_empty() && !mid.is_empty() {
+            if let Some(conn) = cfg.connection(cid) {
+                if !protocol_supports_image_gen(conn.model_protocol()) {
+                    return Err(format!(
+                        "Selected model '{spec}' uses protocol '{}' which does not support image generation.",
+                        conn.model_protocol().as_str()
+                    ));
+                }
+                return Ok(cfg.configured_route(conn, mid));
+            }
+        }
     }
     if let Some((conn, mid)) = cfg.model_selection(spec) {
         let route = cfg.configured_route(conn, mid);

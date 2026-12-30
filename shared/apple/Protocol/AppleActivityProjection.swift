@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Core history metadata shared by both Apple clients; no execution authority.
 import Foundation
+import SwiftUI
 
 // Core reserves these IDs for scheduled occurrences and Web-triggered runs.
 // Opening an existing run must not add it to the editable chat directory.
@@ -75,6 +76,7 @@ nonisolated struct AppleActivityEntry: Decodable, Identifiable, Hashable, Sendab
     let completed_at_ms: Int64?
     let status: String
     let needs_response: Bool
+    let opens: String?
     let is_current: Bool
     let work_id: String?
     let branch: String?

@@ -718,7 +718,7 @@ pub fn patch_conversation_control_state(
     conversation_id: &str,
     patch: &Value,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
-    patch_control_with_commit(store, runtime, conversation_id, patch, |_| Ok(()))
+    patch_control_with_commit(store, runtime, conversation_id, patch, None, |_| Ok(()))
 }
 
 /// Native transports persist the request receipt in the same SQLite transaction.
@@ -728,10 +728,11 @@ pub(crate) fn patch_control_with_commit(
     runtime: &ConversationRuntime,
     conversation_id: &str,
     patch: &Value,
+    locale: Option<crate::tui::i18n::TuiLocale>,
     commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
     let owner = commit_control(store, runtime, conversation_id, patch, RevisionOwner::Control, commit, str::to_owned)?;
-    Ok(hydrated_conversation_snapshot(store, runtime, &owner, None))
+    Ok(hydrated_conversation_snapshot(store, runtime, &owner, locale))
 }
 
 /// Acknowledgement-only callers must not hydrate the live transcript or task history.

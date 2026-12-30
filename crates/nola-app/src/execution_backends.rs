@@ -3534,8 +3534,6 @@ fn push_flag_opt(args: &mut Vec<String>, flag: &str, value: Option<&str>) {
 pub(crate) struct ExternalTurnPolicy {
     pub permission_profile: nola_types::PermissionProfile,
     pub plan_mode: bool,
-    /// Somebody is there to answer a question.
-    pub attended: bool,
 }
 
 impl Default for ExternalTurnPolicy {
@@ -3543,7 +3541,6 @@ impl Default for ExternalTurnPolicy {
         Self {
             permission_profile: nola_types::PermissionProfile::WorkspaceAuto,
             plan_mode: false,
-            attended: false,
         }
     }
 }
@@ -4161,7 +4158,7 @@ where
                 let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                     continue;
                 };
-                if v.get("id") == Some(&json!(1)) {
+                if v.get("method").is_none() && v.get("id") == Some(&json!(1)) {
                     init_ok = v.get("result").is_some() && v.get("error").is_none();
                     break;
                 }
@@ -4184,10 +4181,10 @@ where
 
     // 2. Start or resume thread
     let workspace_str = workspace.to_string_lossy().into_owned();
-    // "untrusted" asks before every change. "on-request" asks only when a step has to leave the sandbox.
+    // "untrusted" asks before every change. "on-request" asks when a step leaves the sandbox or hits policy/MCP gates.
+    // Never pass "never" for WorkspaceAuto (even unattended), so Nola's EffectivePolicy still blocks Deny/Ask/sensitive/dangerous ops.
     let codex_approval_policy = match turn_policy.permission_profile {
         nola_types::PermissionProfile::Cautious if !turn_policy.plan_mode => "untrusted",
-        nola_types::PermissionProfile::WorkspaceAuto if !turn_policy.attended => "never",
         _ => "on-request",
     };
     let codex_sandbox = if turn_policy.plan_mode {
@@ -4263,7 +4260,7 @@ where
                     }
                     continue;
                 }
-                if v.get("id") == Some(&json!(2)) {
+                if v.get("method").is_none() && v.get("id") == Some(&json!(2)) {
                     if let Some(error) = v.get("error") {
                         let reason = error["message"].as_str().unwrap_or_default();
                         if clean_session.is_some() && session_is_gone(reason) {
@@ -4341,6 +4338,7 @@ where
     let mut stream_error: Option<String> = None;
     let mut stream_state = ExternalStreamState::default();
     let mut turn_started = false;
+    let mut turn_start_answered = false;
     let mut reached: Option<String> = None;
     let mut turn_completed = false;
 
@@ -4360,7 +4358,21 @@ where
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if v.get("id") == Some(&json!(3)) {
+        // Handle server-initiated JSON-RPC requests first (their IDs are independent of client IDs 1/2/3).
+        if let (Some(req_id), Some(req_method)) =
+            (v.get("id"), v.get("method").and_then(Value::as_str))
+        {
+            let asked = v.get("params").unwrap_or(&Value::Null);
+            let changes = asked["itemId"].as_str().and_then(|item| proposed_changes.get(item));
+            let answer = permissions.answer_codex(req_method, asked, changes, enable_mcp_bridge);
+            let _ = send_rpc(&mut stdin, &match answer {
+                Some(result) => json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
+                None => json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32601, "message": "not supported by Nola" } }),
+            });
+            continue;
+        }
+        if !turn_start_answered && v.get("method").is_none() && v.get("id") == Some(&json!(3)) {
+            turn_start_answered = true;
             if let Some(err) = v.get("error") {
                 if !turn_started && reply.text.is_empty()
                     && matches!(err["code"].as_i64(), Some(-32600 | -32601 | -32602))
@@ -4386,20 +4398,6 @@ where
             if let Some(ref m) = reported_model {
                 on_event(ExternalAgentStreamEvent::ModelReported(m.clone()));
             }
-            continue;
-        }
-
-        // Codex waits for an answer to every request.
-        if let (Some(req_id), Some(req_method)) =
-            (v.get("id"), v.get("method").and_then(Value::as_str))
-        {
-            let asked = v.get("params").unwrap_or(&Value::Null);
-            let changes = asked["itemId"].as_str().and_then(|item| proposed_changes.get(item));
-            let answer = permissions.answer_codex(req_method, asked, changes, enable_mcp_bridge);
-            let _ = send_rpc(&mut stdin, &match answer {
-                Some(result) => json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
-                None => json!({ "jsonrpc": "2.0", "id": req_id, "error": { "code": -32601, "message": "not supported by Nola" } }),
-            });
             continue;
         }
 
@@ -5445,9 +5443,16 @@ pub(crate) fn ensure_external_expert_runner_registered() {
                             AgentPermissions::unattended(store, Some(id), &req.workspace, &resolved, &req.cancel),
                         )
                     }
-                    // Never inherit another conversation or database's last toggle.
+                    // Never inherit another conversation or database's last toggle; fail safe to Cautious + no network when unscoped.
                     None => {
-                        let policy = nola_engine::EffectivePolicy::load(&req.workspace, None, false, Some(Default::default()), true);
+                        let home = crate::config::default_home_dir();
+                        let policy = nola_engine::EffectivePolicy::load(
+                            &req.workspace,
+                            Some(&home),
+                            false,
+                            Some(nola_types::PermissionProfile::Cautious),
+                            false,
+                        );
                         (false, None, None, AgentPermissions::new(None, &req.workspace, policy, None, None, &req.cancel))
                     }
                 };

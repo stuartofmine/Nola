@@ -382,8 +382,8 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
     }
 
     static var supportedContentTypes: [UTType] {
-        var types: [UTType] = [.image, .pdf, .text, .plainText, .rtf, .html, .json, .xml, .commaSeparatedText, .zip, .archive]
-        for ext in ["md", "markdown", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "odt", "ppt", "pptx", "pages", "numbers", "key", "zip", "tar", "gz", "tgz", "7z", "rar"] {
+        var types: [UTType] = [.image, .movie, .video, .mpeg4Movie, .quickTimeMovie, .pdf, .text, .plainText, .rtf, .html, .json, .xml, .commaSeparatedText, .zip, .archive]
+        for ext in ["mp4", "mov", "m4v", "webm", "md", "markdown", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "odt", "ppt", "pptx", "pages", "numbers", "key", "zip", "tar", "gz", "tgz", "7z", "rar"] {
             if let type = UTType(filenameExtension: ext), !types.contains(type) { types.append(type) }
         }
         return types
@@ -467,6 +467,7 @@ struct ChatComposer<AccessControl: View>: View {
     var mentionEditor = AppleMentionEditor()
     var draftOwner: ConversationComposerDraftStore.Owner? = nil
     var placeholderText: String? = nil
+    var accessibilityPrefix: String = "chat.composer"
     var onToggleSlashCommands: (() -> Void)? = nil
     var isSlashCommandsVisible = false
     let accessControl: AccessControl
@@ -538,7 +539,7 @@ struct ChatComposer<AccessControl: View>: View {
             },
             onCancellation: cancelAttachmentPicker
         )
-        .photosPicker(isPresented: $showPhotosPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .images)
+        .photosPicker(isPresented: $showPhotosPicker, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .any(of: [.images, .videos]))
         .onChange(of: showPhotosPicker) { _, isPresented in
             if !isPresented && selectedPhotoItems.isEmpty && photoTransferTask == nil && attachmentCompletion != nil { cancelAttachmentPicker() }
         }
@@ -557,8 +558,10 @@ struct ChatComposer<AccessControl: View>: View {
             for item in items {
                 if Task.isCancelled { break }
                 if let data = try? await item.loadTransferable(type: Data.self), !Task.isCancelled {
-                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                    let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("photo-\(UUID().uuidString).\(ext)")
+                    let isVideo = item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) || $0.conforms(to: .video) })
+                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? (isVideo ? "mp4" : "jpg")
+                    let prefix = isVideo ? "video" : "photo"
+                    let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString).\(ext)")
                     if (try? data.write(to: tempURL, options: .atomic)) != nil { urls.append(tempURL) }
                 }
             }
@@ -602,7 +605,7 @@ struct ChatComposer<AccessControl: View>: View {
                 }
             )
             .id(draftOwner)
-            .accessibilityIdentifier("chat.composer.input")
+            .accessibilityIdentifier("\(accessibilityPrefix).input")
         }
         .frame(minHeight: editorMinimumHeight, alignment: .topLeading)
         .clipped()
@@ -627,7 +630,7 @@ struct ChatComposer<AccessControl: View>: View {
                 .frame(width: composerButtonSize, height: composerButtonSize).contentShape(Rectangle())
                 .buttonStyle(.nolaTactileControl)
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
-                .accessibilityIdentifier("chat.composer.queue")
+                .accessibilityIdentifier(accessibilityPrefix == "chat.handoff" ? "chat.handoff.send" : "\(accessibilityPrefix).queue")
                 .accessibilityLabel(AppleQueueCopy.queueSend)
                 .disabled(!queueReady || hasMarkedText)
             }
@@ -649,7 +652,7 @@ struct ChatComposer<AccessControl: View>: View {
             .disabled(!canSend)
             .animation(DesignTokens.streamRevealAnimation, value: canSend)
             .animation(DesignTokens.streamRevealAnimation, value: isGenerating)
-            .accessibilityIdentifier("chat.composer.send")
+            .accessibilityIdentifier(isGenerating && accessibilityPrefix == "chat.handoff" ? "chat.handoff.stop" : "\(accessibilityPrefix).send")
             .accessibilityLabel(isGenerating ? tr("chat.composer.stop_generation", "Stop generation", comment: "Accessibility label for stopping streaming generation") : L10n.chatSend)
         }
         .animation(.spring(response: 0.24, dampingFraction: 0.84), value: hasQueueableDraft)

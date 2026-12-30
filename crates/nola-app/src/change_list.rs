@@ -162,9 +162,33 @@ fn row(group: &str, path: &str, mark: char, patch: Option<&Patch>, locale: TuiLo
     })
 }
 
-/// The files of one patch, in Git's order.
-pub(crate) fn files(patch: &str, locale: TuiLocale) -> Vec<Value> {
-    read(patch).iter().map(|file| row("file", &file.path, file.mark, Some(file), locale)).collect()
+/// The files of one patch, in Git's order, supplemented by status lines (covering CoW/LayerFs
+/// sandboxes and files omitted when a large patch is truncated).
+pub(crate) fn files_with_status(patch: &str, status: &str, locale: TuiLocale) -> Vec<Value> {
+    let parsed = read(patch);
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<Value> = parsed
+        .iter()
+        .map(|file| {
+            seen.insert(file.path.clone());
+            row("file", &file.path, file.mark, Some(file), locale)
+        })
+        .collect();
+    for line in status.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() { continue; }
+        let (mark, path) = if let Some((code, rest)) = trimmed.split_once(char::is_whitespace) {
+            let m = code.chars().find(|c| !c.is_whitespace() && *c != '.').unwrap_or('M');
+            let p = rest.trim();
+            let p = p.rsplit_once(" -> ").map_or(p, |(_, to)| to);
+            (if m == '?' { 'U' } else { m }, unquote(p))
+        } else {
+            continue;
+        };
+        if path.is_empty() || !seen.insert(path.clone()) { continue; }
+        out.push(row("file", &path, mark, None, locale));
+    }
+    out
 }
 
 /// A workspace's open changes in groups, conflicts first. `status` is Git's inventory: a path

@@ -575,9 +575,7 @@ pub(super) fn execute_agent_turn(
         subagents.set_approval_callback(approval_cb.clone());
         subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, discovered_mcp_tools, active_toolsets.clone())));
         register_subagent_tools(&subagents, &mut registry);
-        let mut img_tool = crate::image_gen_tool::ImageGenerationTool::new(Arc::new(store.clone()));
-        if let Some(dir) = db_path.parent() { img_tool = img_tool.with_store_dir(dir.to_path_buf()); }
-        registry.register(Arc::new(img_tool));
+        crate::register_media_generation_tools(&mut registry, Arc::new(store.clone()), db_path.parent().map(Path::to_path_buf));
         nola_engine::register_cluster_tools(subagents.cluster_bus(), subagents.cluster_blackboard(), "", effective_session_id.clone(), &mut registry);
     }
 

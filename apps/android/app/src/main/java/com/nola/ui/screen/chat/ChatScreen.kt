@@ -330,13 +330,15 @@ internal fun ChatScreen(
         navigationFocusManager.clearFocus()
         navigationKeyboard?.hide()
     }
+    val foldable = com.nola.ui.adaptive.LocalFoldableWindowState.current
+    val dualPane = foldable.isDualPane
     var showConversations by rememberSaveable { mutableStateOf(true) }
     var choosingHostConversation by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     fun setShowConversations(show: Boolean) {
-        if (show) viewModel.continuity.leave()
+        if (show && !dualPane) viewModel.continuity.leave()
         if (!show) choosingHostConversation = false
         showConversations = show
-        onDetailVisibilityChanged(!show)
+        onDetailVisibilityChanged(!show && !dualPane)
     }
     LaunchedEffect(requestedConversationId, requestedNewConversation) {
         if (requestedNewConversation) {
@@ -354,10 +356,10 @@ internal fun ChatScreen(
             onRequestedConversationConsumed()
         }
     }
-    LaunchedEffect(showConversations) { onDetailVisibilityChanged(!showConversations) }
+    LaunchedEffect(showConversations, dualPane) { onDetailVisibilityChanged(!showConversations && !dualPane) }
     val continuity = viewModel.continuity
     val handoff = rememberConversationLock(
-        continuity, state.conversationId, !showConversations, state.executionHostBinding != null, viewModel::startedHere,
+        continuity, state.conversationId, !showConversations || dualPane, state.executionHostBinding != null, viewModel::startedHere,
     )
     val commandLocale = LocalConfiguration.current.locales[0]
     val commandLanguage = remember(commandLocale) { ComposerCommand.localeIndex(commandLocale) }
@@ -365,7 +367,7 @@ internal fun ChatScreen(
     val conversationTools = rememberConversationTools(
         continuity, state.conversationId,
         ComposerCommand.locales[commandLanguage],
-        !showConversations && handoff?.blocked == false,
+        (!showConversations || dualPane) && handoff?.blocked == false,
         onOpenConversation = { viewModel.loadConversation(it) },
     )
     // The computer chosen in Connections is independent of the model on this phone
@@ -387,8 +389,8 @@ internal fun ChatScreen(
     var lastConsumedHostRefreshTick by remember { mutableIntStateOf(0) }
     var acquiringHostRowId by remember { mutableStateOf<String?>(null) }
     val hostUnavailableText = stringResource(R.string.handoff_unavailable)
-    LaunchedEffect(showConversations, canHandoff, computerPairing, inlineHostSelectedId, inlineHostRefreshTick) {
-        if (!showConversations || !canHandoff) {
+    LaunchedEffect(showConversations, dualPane, canHandoff, computerPairing, inlineHostSelectedId, inlineHostRefreshTick) {
+        if ((!showConversations && !dualPane) || !canHandoff) {
             if (!canHandoff) {
                 inlineHostComputers = emptyList()
                 inlineHostDirectory = null
@@ -1428,7 +1430,7 @@ internal fun ChatScreen(
         navigationState.animateTo(showConversations)
     }
     ConversationBackGestureHandler(
-        canHandleBack = !showConversations && inspector == null &&
+        canHandleBack = !dualPane && !showConversations && inspector == null &&
             !showExpertPicker && !showContextSheetOpen && !showActions && !showIMSearch,
         navigationState = navigationState,
         onNavigateBack = {
@@ -1437,15 +1439,7 @@ internal fun ChatScreen(
             setShowConversations(true)
         },
     )
-    navigationTransition.AnimatedContent(modifier = Modifier.fillMaxSize(), transitionSpec = {
-        val movement = tween<androidx.compose.ui.unit.IntOffset>(260, easing = FastOutSlowInEasing)
-        val transition = if (targetState) (slideInHorizontally(movement, initialOffsetX = { -it * navigationDirection / 8 }) + fadeIn(tween(160))) togetherWith
-            slideOutHorizontally(movement, targetOffsetX = { it * navigationDirection })
-        else slideInHorizontally(movement, initialOffsetX = { it * navigationDirection }) togetherWith
-            (slideOutHorizontally(movement, targetOffsetX = { -it * navigationDirection / 8 }) + fadeOut(tween(160)))
-        transition.using(null)
-    }) { showingList ->
-    if (showingList) {
+    val conversationListPane: @Composable () -> Unit = {
         ConversationListScreen(
             conversations = conversationCatalog,
             directoryLoaded = directorySnapshot != null,
@@ -1534,7 +1528,8 @@ internal fun ChatScreen(
                 }
             },
         )
-    } else {
+    }
+    val activeChatPane: @Composable () -> Unit = {
 
     Column(
         modifier = Modifier
@@ -1595,14 +1590,16 @@ internal fun ChatScreen(
                 coreLive.any { (id, other) -> id != state.conversationId && other.waiting }
             val back = listOfNotNull(stringResource(R.string.common_back),
                 if (waitsElsewhere) stringResource(R.string.conversations_waiting) else null).joinToString(" · ")
-            TopBarActionIconButton(
-                label = back,
-                testTag = "chat.conversation.back",
-                onClick = { dismissNavigationKeyboard(); viewModel.loadConversations(); setShowConversations(true) },
-            ) {
-                Icon(painterResource(R.drawable.nola_back), contentDescription = back,
-                    modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
-                if (waitsElsewhere) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(7.dp).background(NolaColors.warning, CircleShape))
+            if (!dualPane) {
+                TopBarActionIconButton(
+                    label = back,
+                    testTag = "chat.conversation.back",
+                    onClick = { dismissNavigationKeyboard(); viewModel.loadConversations(); setShowConversations(true) },
+                ) {
+                    Icon(painterResource(R.drawable.nola_back), contentDescription = back,
+                        modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    if (waitsElsewhere) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(7.dp).background(NolaColors.warning, CircleShape))
+                }
             }
 
             Box(
@@ -2028,6 +2025,78 @@ internal fun ChatScreen(
                 }
             }
         }
+        val nolaVideoLoader: NolaVideoLoader = remember(activeConvIdForImages, state.currentModel?.source, context) {
+            { uriString, artifactId, mimeType ->
+                val trimmed = uriString.trim()
+                if (trimmed.isEmpty()) null
+                else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val lower = trimmed.lowercase(java.util.Locale.ROOT)
+                    val ext = when {
+                        mimeType?.contains("webm", ignoreCase = true) == true || lower.substringBefore('?').endsWith(".webm") -> "webm"
+                        mimeType?.contains("quicktime", ignoreCase = true) == true || lower.substringBefore('?').endsWith(".mov") -> "mov"
+                        else -> "mp4"
+                    }
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest("$trimmed|${activeConvIdForImages.orEmpty()}|${artifactId.orEmpty()}".toByteArray())
+                        .joinToString("") { "%02x".format(it) }
+                    val cacheFile = java.io.File(java.io.File(context.cacheDir, "video-artifacts").apply { mkdirs() }, "$digest.$ext")
+                    if (cacheFile.isFile && cacheFile.length() > 0L) return@withContext cacheFile
+
+                    if (trimmed.startsWith("content://", ignoreCase = true)) {
+                        return@withContext runCatching {
+                            context.contentResolver.openInputStream(android.net.Uri.parse(trimmed))?.use { input ->
+                                cacheFile.outputStream().use { out -> input.copyTo(out); out.flush() }
+                            }
+                            cacheFile.takeIf { it.isFile && it.length() > 0L }
+                        }.getOrNull()
+                    }
+                    val isRelativeApi = trimmed.startsWith("/api/") || trimmed.startsWith("api/")
+                    val isHttpUrl = lower.startsWith("http://") || lower.startsWith("https://")
+                    val isHostLocalPath = !isHttpUrl && !isRelativeApi && !trimmed.startsWith("content://", true) &&
+                        (trimmed.startsWith("/") || trimmed.startsWith("file:", true))
+                    val hostConfig = if (isRemoteForImages || isRelativeApi) {
+                        activeConvIdForImages?.let { runCatching { viewModel.resolveConversationProgressHost(it) }.getOrNull() }
+                            ?.let { Triple(it.hostBaseUrl, it.token, it.pinnedCertificateSha256) }
+                            ?: runCatching { artifactHostEntryPoint.preferenceDataStore().webHostConfiguration() }.getOrNull()
+                                ?.let { Triple(it.address, it.token, it.pin) }
+                    } else null
+                    val webHostApi = artifactHostEntryPoint.webHostApiService()
+                    suspend fun downloadFromHost(pathOrUrl: String) = hostConfig?.let { (base, tok, pin) ->
+                        runCatching {
+                            webHostApi.downloadArtifactToFile(base, tok, pathOrUrl, cacheFile, pin.takeIf { it.isNotBlank() })
+                        }.getOrNull()
+                    }
+                    when {
+                        hostConfig != null && isRelativeApi -> downloadFromHost(if (trimmed.startsWith("/")) trimmed else "/$trimmed")
+                        hostConfig != null && isHostLocalPath && !activeConvIdForImages.isNullOrBlank() -> {
+                            val artId = artifactId?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: trimmed.substringBefore('?').substringBefore('#').substringAfterLast('/').takeIf { it.isNotBlank() }
+                            artId?.let {
+                                val encConv = java.net.URLEncoder.encode(activeConvIdForImages, "UTF-8").replace("+", "%20")
+                                val encArt = java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+                                downloadFromHost("/api/chat/conversations/$encConv/artifacts/$encArt")
+                            }
+                        }
+                        hostConfig != null && isHttpUrl && runCatching {
+                            val t = java.net.URI(trimmed); val b = java.net.URI(hostConfig.first)
+                            t.host.equals(b.host, ignoreCase = true) && t.port == b.port
+                        }.getOrDefault(false) -> downloadFromHost(trimmed)
+                        isHttpUrl && com.nola.ui.components.openableToolUri(trimmed) != null -> runCatching {
+                            val conn = (java.net.URL(trimmed).openConnection() as? java.net.HttpURLConnection) ?: return@runCatching null
+                            conn.connectTimeout = 8_000; conn.readTimeout = 30_000; conn.instanceFollowRedirects = false
+                            try {
+                                if (conn.responseCode !in 200..299) return@runCatching null
+                                conn.inputStream.use { input ->
+                                    cacheFile.outputStream().use { out -> input.copyTo(out); out.flush() }
+                                }
+                                cacheFile.takeIf { it.isFile && it.length() > 0L }
+                            } finally { conn.disconnect() }
+                        }.getOrNull()
+                        else -> null
+                    }
+                }
+            }
+        }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalReplyViewportHeight provides maxHeight,
@@ -2036,6 +2105,7 @@ internal fun ChatScreen(
                     inspector = ConversationInspector.Resources
                 },
                 LocalNolaImageLoader provides nolaImageLoader,
+                LocalNolaVideoLoader provides nolaVideoLoader,
             ) {
             transcriptStates.SaveableStateProvider(pageOwner) {
             ChatTranscript(
@@ -2164,6 +2234,14 @@ internal fun ChatScreen(
                     }
                 }
             }
+        }
+
+        if (foldable.isTabletop) {
+            Box(
+                Modifier.fillMaxWidth().height(foldable.hingeSpacerHeightDp())
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    .testTag("chat.foldable.tabletopHinge"),
+            )
         }
 
         val dockBg = MaterialTheme.colorScheme.background
@@ -2554,7 +2632,7 @@ internal fun ChatScreen(
                     if (canMutateDraft() && !isImportingAttachments) {
                         composerDrafts.beginPicker(state.conversationId)
                         photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                         )
                     }
                 },
@@ -2618,8 +2696,36 @@ internal fun ChatScreen(
             ) }
         }
     }
-
     }
+
+    if (dualPane) {
+        BoxWithConstraints(Modifier.fillMaxSize().testTag("chat.foldable.dualPane")) {
+            val leftWidth = foldable.leftPaneWidthDp(maxWidth)
+            val hingeWidth = foldable.hingeSpacerWidthDp()
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width(leftWidth).fillMaxHeight()) {
+                    conversationListPane()
+                }
+                Box(
+                    Modifier.width(hingeWidth).fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                )
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    activeChatPane()
+                }
+            }
+        }
+    } else {
+        navigationTransition.AnimatedContent(modifier = Modifier.fillMaxSize(), transitionSpec = {
+            val movement = tween<androidx.compose.ui.unit.IntOffset>(260, easing = FastOutSlowInEasing)
+            val transition = if (targetState) (slideInHorizontally(movement, initialOffsetX = { -it * navigationDirection / 8 }) + fadeIn(tween(160))) togetherWith
+                slideOutHorizontally(movement, targetOffsetX = { it * navigationDirection })
+            else slideInHorizontally(movement, initialOffsetX = { it * navigationDirection }) togetherWith
+                (slideOutHorizontally(movement, targetOffsetX = { -it * navigationDirection / 8 }) + fadeOut(tween(160)))
+            transition.using(null)
+        }) { showingList ->
+            if (showingList) conversationListPane() else activeChatPane()
+        }
     }
 
     actionMessage?.let { message ->
@@ -4512,7 +4618,6 @@ fun MessageBubble(
         if (isUser) {
             if (visibleText.isNotBlank()) {
                 val userBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
-                val bubbleMaxWidth = (LocalConfiguration.current.screenWidthDp * 0.82f).dp.coerceAtMost(520.dp)
                 val mentionAccent = NolaColors.userBubbleMention
                 val userTextColor = NolaColors.userBubbleText
                 val styledUserText = remember(visibleText, message.id, message.meta, mentionAccent, onExpertMention) {
@@ -4525,7 +4630,8 @@ fun MessageBubble(
                         }
                     }
                 }
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    val bubbleMaxWidth = (maxWidth * 0.82f).coerceAtMost(520.dp)
                     Surface(Modifier.widthIn(max = bubbleMaxWidth), color = NolaColors.userBubble, contentColor = userTextColor, border = BorderStroke(0.75.dp, NolaColors.userBubbleBorder), shape = userBubbleShape) {
                         SelectionContainer {
                             val userReadingFamily = com.nola.ui.theme.LocalNolaReadingFont.current.toComposeFontFamily()

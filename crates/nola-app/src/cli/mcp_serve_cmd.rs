@@ -162,9 +162,7 @@ pub(super) fn handle_mcp_serve_cmd(
     crate::orchestrator::tools::register_orchestration_tools(&mut registry, suite.store.clone());
     // This bridge has no authenticated source conversation to check grants against.
     registry.unregister("conversation_history");
-    registry.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(
-        Arc::new(suite.store.clone()),
-    )));
+    crate::register_media_generation_tools(&mut registry, Arc::new(suite.store.clone()), None);
     // 4. Native macOS Calendar, Reminders & Apple Notes tools
     crate::macos_productivity::register_macos_productivity_tools(&mut registry);
     // 5. User-configured third-party & plugin MCP servers (bounded 3s concurrent discovery, self-loop guarded)

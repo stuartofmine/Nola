@@ -267,7 +267,7 @@
     @keyframes status-late { to { max-height: 1.1875rem; margin-block-start: 0; opacity: 1; } }
     .permission-raw-details { font-size: var(--text-detail); }
     .permission-raw-details summary {
-        width: fit-content;
+        width: 100%;
         list-style: none;
         cursor: pointer;
         color: var(--muted);

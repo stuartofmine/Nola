@@ -2968,3 +2968,11 @@
 "Close" = "關閉";
 "Expand" = "展開";
 "common.more" = "更多";
+"model.media_routing.image_model" = "預設繪圖模型";
+"model.media_routing.image_model_hint" = "供 generate_image 呼叫（如 gpt-image-1、imagen-3、gemini-2.5-flash-image）。";
+"model.media_routing.video_model" = "預設影片模型";
+"model.media_routing.video_model_hint" = "供 generate_video 呼叫（如 sora-2、veo-3、seedance、wan2.1）。";
+"chat.video.fullscreen" = "全螢幕播放";
+"chat.video.loading" = "正在載入影片…";
+"chat.video.load_failed" = "無法載入影片";
+"chat.video.save_unsupported" = "此影片格式暫不支援儲存至相簿";

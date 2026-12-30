@@ -350,24 +350,7 @@ struct MacTranscriptView: View {
                 scrollController.returnToLatest()
             }
             .onChange(of: messageIDs, initial: true) { _, ids in
-                if knownMessageConversationID == conversationID,
-                   let previousIDs = knownMessageIDs,
-                   ids != previousIDs {
-                    let previousSet = Set(previousIDs)
-                    let appendedNewUserMessage = messages.contains {
-                        !previousSet.contains($0.id) && $0.role == .user
-                    }
-                    if appendedNewUserMessage {
-                        scrollController.revealSubmittedUserTurn()
-                    }
-                }
-                knownMessageIDs = ids
-                knownMessageConversationID = conversationID
-                scrollController.updateRunContext(
-                    isRunning: isRunning,
-                    activeAssistantID: messages.last.flatMap { $0.role == .assistant ? $0.id : nil },
-                    written: messages.last?.content.isEmpty == false
-                )
+                handleMessageIDsChange(ids)
             }
             .onChange(of: conversationID, initial: true) { _, id in
                 // New history is a replacement, never a live append animation.
@@ -378,12 +361,7 @@ struct MacTranscriptView: View {
                 scrollController.reset(conversationID: id, viewportStore: viewportStore)
             }
             .onChange(of: isRunning, initial: true) { _, running in
-                scrollController.updateRunContext(
-                    isRunning: running,
-                    activeAssistantID: messages.last.flatMap { $0.role == .assistant ? $0.id : nil },
-                    written: messages.last?.content.isEmpty == false
-                )
-                scrollController.contentChanged()
+                handleIsRunningChange(running)
             }
             .onChange(of: searchNavigationToken) { _, _ in
                 guard let targetID = focusedSearchMessageID else { return }
@@ -413,6 +391,38 @@ struct MacTranscriptView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: compactionSourceNotice)
+    }
+
+    private func handleMessageIDsChange(_ ids: [UUID]) {
+        if knownMessageConversationID == conversationID,
+           let previousIDs = knownMessageIDs,
+           ids != previousIDs {
+            let previousSet = Set(previousIDs)
+            let appendedNewUserMessage = messages.contains { message in
+                !previousSet.contains(message.id) && message.role == .user
+            }
+            if appendedNewUserMessage {
+                scrollController.revealSubmittedUserTurn()
+            }
+        }
+        knownMessageIDs = ids
+        knownMessageConversationID = conversationID
+        let activeAssistant = messages.last.flatMap { $0.role == .assistant ? $0 : nil }
+        scrollController.updateRunContext(
+            isRunning: isRunning,
+            activeAssistantID: activeAssistant?.id,
+            written: activeAssistant?.text.isEmpty == false
+        )
+    }
+
+    private func handleIsRunningChange(_ running: Bool) {
+        let activeAssistant = messages.last.flatMap { $0.role == .assistant ? $0 : nil }
+        scrollController.updateRunContext(
+            isRunning: running,
+            activeAssistantID: activeAssistant?.id,
+            written: activeAssistant?.text.isEmpty == false
+        )
+        scrollController.contentChanged()
     }
 
     private func messageRow(_ message: MacChatMessage, transcriptWidth: CGFloat, lastMessageID: UUID?) -> some View {

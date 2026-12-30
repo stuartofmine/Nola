@@ -740,7 +740,7 @@ struct ChatBubble: View {
             let previewURL = previewableCanonicalAttachmentURL(for: attachment.uri)
             let subtitle = Self.localizedAttachmentSubtitle(operation: attachment.operation, mimeType: attachment.mimeType, filename: attachment.name)
             let mime = attachment.mimeType?.lowercased() ?? ""
-            let iconName = mime.hasPrefix("image/") ? "photo" : (mime == "application/pdf" ? "doc.richtext" : "doc.text")
+            let iconName = mime.hasPrefix("image/") ? "photo" : (mime.hasPrefix("video/") ? "film" : (mime == "application/pdf" ? "doc.richtext" : "doc.text"))
             VStack(alignment: .leading, spacing: 8) {
                 ChatArtifactImagePreview(uri: attachment.uri, mimeType: attachment.mimeType, conversationID: effectiveConversationIDString, artifactID: attachment.attachmentID, altText: attachment.name)
                 if let previewURL {
@@ -777,7 +777,6 @@ struct ChatBubble: View {
         let owner = disclosureKey()
         let choice = processChoice.flatMap { $0.owner == owner ? $0 : nil }
         let preview = choice?.preview ?? true
-        let activity = presentation.activity
         let calls = max(message.hostToolEvents.count, parts.filter { if case .tool = $0 { true } else { false } }.count)
         let expanded = Binding<Bool>(get: {
             CorePresentationPolicy.replyDetailsOpen(

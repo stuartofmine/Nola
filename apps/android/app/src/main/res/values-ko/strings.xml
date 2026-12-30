@@ -1570,4 +1570,10 @@
     <string name="notifications_policy_quiet_hours_sub">긴급 알림만 무음 배너</string>
     <string name="notifications_policy_cooldown_label">대화별 쿨다운</string>
     <string name="notifications_policy_rate_limit_label">전역 속도 제한</string>
+    <string name="models_execution_image_generation">이미지 생성</string>
+    <string name="models_execution_video_generation">동영상 생성</string>
+    <string name="models_subagent_routing_image_label">기본 이미지 생성 모델</string>
+    <string name="models_subagent_routing_image_hint">generate_image에서 사용합니다(예: gpt-image-1, imagen-3, gemini-2.5-flash-image).</string>
+    <string name="models_subagent_routing_video_label">기본 동영상 생성 모델</string>
+    <string name="models_subagent_routing_video_hint">generate_video에서 사용합니다(예: sora-2, veo-3, seedance, wan2.1).</string>
 </resources>

@@ -257,6 +257,7 @@ impl ToolExecutionMiddleware {
                 || (require_escalated
                     && !external_cwd
                     && (latest.allows_workspace_sandbox_escalation(&ctx.workspace_root)
+                        || latest.allows_in_workspace_sandbox_escalation(&args, &ctx.workspace_root)
                         || latest.allows_readonly_remote_git_escalation(&args, &ctx.workspace_root)
                         || (latest.profile == PermissionProfile::WorkspaceAuto
                             && self.has_session_sandbox_escalation_grant(
@@ -289,6 +290,7 @@ impl ToolExecutionMiddleware {
             && result.is_error
             && latest.profile == PermissionProfile::WorkspaceAuto
             && approved_decision.is_none()
+            && !external_cwd
         {
             let err_text = extract_result_error_text(&result.payload);
             let cmd_str = args.get("command").and_then(Value::as_str);
@@ -302,6 +304,7 @@ impl ToolExecutionMiddleware {
                 if let Some(hint) = nola_tools::sandbox::detect_sandbox_denial_hint(&err_text) {
                     let escalation_approved = if latest
                         .allows_workspace_sandbox_escalation(&ctx.workspace_root)
+                        || latest.allows_in_workspace_sandbox_escalation(&args, &ctx.workspace_root)
                         || self.has_session_sandbox_escalation_grant(
                             tool_name,
                             &args,
@@ -527,9 +530,22 @@ impl ToolExecutionMiddleware {
                 }
             }
 
+            let unattended = self.approval.is_none();
             for id in &chain {
                 if let Some(profile) = Self::read_session_meta_profile(store, id) {
-                    effective.profile = profile;
+                    if unattended {
+                        // Unattended runs (IM gateway, scheduler, goals, workers) must only
+                        // attenuate permissions, never escalate above the runner's ceiling.
+                        effective.profile = match (effective.profile, profile) {
+                            (nola_types::PermissionProfile::Cautious, _)
+                            | (_, nola_types::PermissionProfile::Cautious) => nola_types::PermissionProfile::Cautious,
+                            (nola_types::PermissionProfile::WorkspaceAuto, _)
+                            | (_, nola_types::PermissionProfile::WorkspaceAuto) => nola_types::PermissionProfile::WorkspaceAuto,
+                            (nola_types::PermissionProfile::AllowAll, nola_types::PermissionProfile::AllowAll) => nola_types::PermissionProfile::AllowAll,
+                        };
+                    } else {
+                        effective.profile = profile;
+                    }
                     has_persisted_profile = true;
                     break;
                 }
@@ -539,8 +555,10 @@ impl ToolExecutionMiddleware {
             effective
                 .rules
                 .retain(|r| r.scope != nola_types::RuleScope::User);
-            for id in &chain {
-                effective.apply_durable_grants(store, id, workspace_root);
+            if !unattended {
+                for id in &chain {
+                    effective.apply_durable_grants(store, id, workspace_root);
+                }
             }
             effective.apply_stored_user_rules(store);
             // A new limit counts at once.

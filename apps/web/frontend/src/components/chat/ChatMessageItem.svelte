@@ -178,9 +178,9 @@
             && textBoundary(reasoning, call.reasoningEnd) && textBoundary(beforeTools, Math.min(call.textEnd, beforeTools.length))
             && call.reasoningEnd >= (records[i - 1]?.reasoningEnd ?? 0) && call.textEnd >= (records[i - 1]?.textEnd ?? 0));
         if (!placed) {
+            if (reasoning.trim()) ordered.push({ key: 'reasoning', reasoning, last: true });
             if (beforeTools) ordered.push({ key: 'text', text: beforeTools });
             if (records.length) ordered.push({ key: 'calls', calls: records });
-            if (reasoning.trim()) ordered.push({ key: 'reasoning', reasoning, last: true });
             return ordered;
         }
         let thought = 0, said = 0;
@@ -286,8 +286,10 @@
 
     const messageSources = $derived(!isStreamingMessage && msg.role === 'assistant' && showBody ? extractMessageSources(answerText) : []);
     const isAssistantImg = (att: V2Attachment) => att.mimeType?.toLowerCase().startsWith('image/') && Boolean(att.url || att.dataUrl);
+    const isAssistantVid = (att: V2Attachment) => att.mimeType?.toLowerCase().startsWith('video/') && Boolean(att.url || att.dataUrl);
     const assistantImageAttachments = $derived(msg.role === 'assistant' && msg.attachments?.length ? msg.attachments.filter(isAssistantImg) : []);
-    const chipAttachments = $derived(msg.role === 'assistant' ? (msg.attachments ?? []).filter(a => !isAssistantImg(a)) : (msg.attachments ?? []));
+    const assistantVideoAttachments = $derived(msg.role === 'assistant' && msg.attachments?.length ? msg.attachments.filter(isAssistantVid) : []);
+    const chipAttachments = $derived(msg.role === 'assistant' ? (msg.attachments ?? []).filter(a => !isAssistantImg(a) && !isAssistantVid(a)) : (msg.attachments ?? []));
     let sourcesExpanded = $state(false), showRaw = $state(false), editText = $state(''), editTextarea = $state<HTMLTextAreaElement>(), editCompositionEndMs = 0;
     const visibleSources = $derived(sourcesExpanded ? messageSources : messageSources.slice(0, 3));
     $effect(() => {
@@ -459,6 +461,20 @@
                 <figure class="assistant-image-card">
                     <button type="button" class="assistant-image-btn" title={att.name} onclick={() => onopenAttachment(att)}><img class="assistant-generated-image" src={att.url || att.dataUrl || ''} alt={att.name} loading="lazy" /></button>
                     {#if att.url}<figcaption class="assistant-image-caption"><a href={att.url} target="_blank" rel="noopener noreferrer" title={att.name}>{att.name}</a></figcaption>{/if}
+                </figure>
+            {/each}
+        </div>
+    {/if}
+    {#if assistantVideoAttachments.length > 0}
+        <div class="assistant-video-gallery">
+            {#each assistantVideoAttachments as att, vidIdx (attachmentItemKey(msg.id, vidIdx, att.id || att.url || att.name))}
+                <figure class="assistant-video-card">
+                    <!-- svelte-ignore a11y_media_has_caption -->
+                    <video class="assistant-generated-video" src={att.url || att.dataUrl || ''} controls playsinline preload="metadata"></video>
+                    <figcaption class="assistant-video-caption">
+                        <button type="button" class="assistant-video-open-btn" title={att.name} onclick={() => onopenAttachment(att)}>{att.name}</button>
+                        {#if att.url}<a href={att.url} download={att.name} title={t($locale, 'chatResource.downloadFile')}>{t($locale, 'chatResource.downloadFile')}</a>{/if}
+                    </figcaption>
                 </figure>
             {/each}
         </div>
@@ -639,5 +655,13 @@
     @media (pointer: coarse), (max-width: 600px) { .msg-action svg { width: 17px; height: 17px; } }
     @media (max-width: 760px) { .user-text { line-height: 1.72; } .reasoning-prose { line-height: 1.68; } }
     @media (pointer: coarse) { .reply-references li, .reply-references-toggle { min-height: 44px; } }
+    .assistant-video-gallery { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; max-width: 520px; }
+    .assistant-video-card { margin: 0; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border); background: var(--surface-elevated); }
+    .assistant-generated-video { display: block; width: 100%; max-height: 360px; background: #000; }
+    .assistant-video-caption { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: var(--text-caption); color: var(--muted); }
+    .assistant-video-open-btn { border: 0; background: transparent; padding: 0; color: var(--content); font: inherit; font-weight: 500; cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .assistant-video-open-btn:hover { text-decoration: underline; }
+    .assistant-video-caption a { color: var(--accent); text-decoration: none; flex-shrink: 0; }
+    .assistant-video-caption a:hover { text-decoration: underline; }
 
 </style>

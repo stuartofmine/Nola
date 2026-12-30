@@ -3193,3 +3193,11 @@
 "Close" = "Schließen";
 "Expand" = "Erweitern";
 "common.more" = "Mehr";
+"model.media_routing.image_model" = "Standard-Bildmodell";
+"model.media_routing.image_model_hint" = "Wird von generate_image verwendet (z. B. gpt-image-1, imagen-3, gemini-2.5-flash-image).";
+"model.media_routing.video_model" = "Standard-Videomodell";
+"model.media_routing.video_model_hint" = "Wird von generate_video verwendet (z. B. sora-2, veo-3, seedance, wan2.1).";
+"chat.video.fullscreen" = "Vollbild";
+"chat.video.loading" = "Video wird geladen…";
+"chat.video.load_failed" = "Video konnte nicht geladen werden";
+"chat.video.save_unsupported" = "Dieses Videoformat kann nicht in Fotos gespeichert werden";

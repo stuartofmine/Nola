@@ -1380,11 +1380,18 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot {
-        try executeQuery(AppleDynamicRPCCommand(type: "conversation_runtime_snapshot", ["conversation_id": conversationID]))
+        try executeQuery(AppleDynamicRPCCommand(type: "conversation_runtime_snapshot", [
+            "conversation_id": conversationID,
+            "locale": Locale.preferredLanguages.first ?? "en",
+        ]))
     }
 
     func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) throws -> AppleConversationRuntimeSnapshot {
-        try executeMutation(AppleDynamicRPCCommand(type: "conversation_control_patch", ["conversation_id": conversationID, "patch": patch]))
+        try executeMutation(AppleDynamicRPCCommand(type: "conversation_control_patch", [
+            "conversation_id": conversationID,
+            "patch": patch,
+            "locale": Locale.preferredLanguages.first ?? "en",
+        ]))
     }
 
     func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult {

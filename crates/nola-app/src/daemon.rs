@@ -743,12 +743,14 @@ fn control_receipt(
     digest: &str,
 ) -> Result<Value, (&'static str, String)> {
     let id = args.req_str_non_empty(&["conversation_id", "session_id", "id"], "invalid_params", "missing conversation_id")?;
+    let locale = args.str_non_empty(&["locale"]).map(|name| crate::continuity::locale(Some(name)));
     let mut receipt = Value::Null;
     let snapshot = crate::runtime_state::patch_control_with_commit(
         store,
         &crate::shared_conversation_runtime(),
         id,
         args.get("patch").unwrap_or(args),
+        locale,
         |tx| {
             let key = format!("cmd_receipt:{request_id}");
             // Another process may have committed between lookup and BEGIN.
@@ -1635,7 +1637,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 .or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| std::path::PathBuf::from("."));
             let (run, items) = crate::orchestrator::ExternalAgentOrchestrator::global()
                 .create_and_start_run(store, title, conversation_id, workspace_root, merge_policy, specs)
-                .map_err(|e| ("invalid_work_items", e))?;
+                .map_err(|e| ("invalid_work_items", crate::reasons::explain(&e, crate::continuity::locale(args.str_non_empty(&["locale"])))))?;
             let unseen = crate::orchestrator::uncommitted_files_for(&run, &items);
             Ok(json!({"ok": true, "run": run, "work_items": items, "uncommitted_files": unseen}))
         },
@@ -1656,7 +1658,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             match cmd_type {
                 "orchestration_diff" => orchestrator.inspect_work_diff(store, id).map(|report| {
                     let mut shown = json!(report);
-                    shown["files"] = json!(crate::change_list::files(&report.diff_patch, crate::continuity::locale(args.str_non_empty(&["locale"]))));
+                    shown["files"] = json!(crate::change_list::files_with_status(&report.diff_patch, &report.git_status, crate::continuity::locale(args.str_non_empty(&["locale"]))));
                     shown
                 }),
                 "orchestration_merge" => orchestrator.merge_work_branch(store, id).map(|item| json!({"ok": true, "work_item": item})),
@@ -3027,6 +3029,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 None if key == crate::config::PRODUCT_SETTING_IMAGE_MODEL => {
                     let cfg = crate::config::load_active_config(store);
                     let val = crate::config::image_model_setting_value(&cfg.llm);
+                    let val_json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+                    json!({"key": key, "value_json": val_json, "value": val, "revision": 0, "updated_at_ms": 0})
+                }
+                None if key == crate::config::PRODUCT_SETTING_VIDEO_MODEL => {
+                    let cfg = crate::config::load_active_config(store);
+                    let val = crate::config::video_model_setting_value(&cfg.llm);
                     let val_json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
                     json!({"key": key, "value_json": val_json, "value": val, "revision": 0, "updated_at_ms": 0})
                 }
@@ -5801,6 +5809,9 @@ fn put_product_setting_impl(store: &Store, args: &Value, require_check: bool) ->
     }
     if key == crate::config::PRODUCT_SETTING_IMAGE_MODEL && !matches!(val, Value::Null | Value::String(_) | Value::Object(_)) {
         return Err(("invalid_argument", "chat.default_image_model value must be a string, null, or JSON object".into()));
+    }
+    if key == crate::config::PRODUCT_SETTING_VIDEO_MODEL && !matches!(val, Value::Null | Value::String(_) | Value::Object(_)) {
+        return Err(("invalid_argument", "chat.default_video_model value must be a string, null, or JSON object".into()));
     }
     crate::product_settings::validate(key, &val).map_err(|msg| ("invalid_argument", msg))?;
     let ts = pick_i64(&[input, args], &["updated_at_ms"]).unwrap_or_else(now_ms);

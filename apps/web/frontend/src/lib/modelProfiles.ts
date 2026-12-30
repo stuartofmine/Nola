@@ -18,6 +18,7 @@ export type ModelExecutionCapabilities = {
     toolCalls: boolean;
     imageInput: boolean;
     imageGeneration?: boolean;
+    videoGeneration?: boolean;
     reasoning: boolean;
     samplingParameters: boolean;
     samplingRequiresNoReasoning?: boolean;
@@ -25,7 +26,7 @@ export type ModelExecutionCapabilities = {
 };
 
 export const importExecutionCapabilities = (): ModelExecutionCapabilities => ({
-    toolCalls: true, imageInput: true, imageGeneration: false, reasoning: false, samplingParameters: false,
+    toolCalls: true, imageInput: true, imageGeneration: false, videoGeneration: false, reasoning: false, samplingParameters: false,
     samplingRequiresNoReasoning: false,
     chatOutputTokenField: 'auto',
 });
@@ -107,9 +108,9 @@ export function metadataDraft(profile: RemoteProfileDraft): {
     executionCapabilitiesConfirmed: boolean;
 } {
     const rawExec = (profile.executionCapabilities ?? profile.executionCapabilityDraft) as
-        (ModelExecutionCapabilities & { image_generation?: boolean }) | null | undefined;
+        (ModelExecutionCapabilities & { image_generation?: boolean; video_generation?: boolean }) | null | undefined;
     const baseExec = importExecutionCapabilities();
-    const { image_generation: _ignoredSnakeCase, ...cleanRawExec } = rawExec ?? {};
+    const { image_generation: _ignoredSnakeCase, video_generation: _ignoredVideoSnake, ...cleanRawExec } = rawExec ?? {};
     return {
         displayName: profile.displayName,
         enabled: profile.enabled,
@@ -119,6 +120,7 @@ export function metadataDraft(profile: RemoteProfileDraft): {
             ...baseExec,
             ...cleanRawExec,
             imageGeneration: Boolean(rawExec?.imageGeneration ?? rawExec?.image_generation ?? baseExec.imageGeneration),
+            videoGeneration: Boolean(rawExec?.videoGeneration ?? rawExec?.video_generation ?? baseExec.videoGeneration),
         },
         executionCapabilitiesConfirmed: profile.executionCapabilities != null,
     };

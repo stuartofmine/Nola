@@ -514,14 +514,8 @@ impl ModelCaller for LlmClientCaller {
         stream: bool,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        self.client.complete_cancellable(
-            route,
-            req,
-            &call_params.generation,
-            call_params.cancel.clone(),
-            stream,
-            on_delta,
-        )
+        self.client
+            .complete_with_call_params(route, req, call_params, stream, on_delta)
     }
 }
 

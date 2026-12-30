@@ -468,9 +468,28 @@ fn git_args_dangerous_reason(args: &[String]) -> Option<&'static str> {
     let subcmd = args.get(i)?.as_str();
     let mut pre_dash = args[i + 1..].iter().take_while(|a| a.as_str() != "--");
     match subcmd {
-        "push" => pre_dash
-            .any(|a| a == "--force" || has_flag_or_eq(a, "--force-with-lease") || a == "--force-if-includes" || has_short_flag(a, 'f'))
-            .then_some("git_force_push"),
+        "push" => {
+            let push_args = &args[i + 1..];
+            let has_destructive_flag = pre_dash.any(|a| {
+                a == "--force"
+                    || has_flag_or_eq(a, "--force-with-lease")
+                    || a == "--force-if-includes"
+                    || a == "--delete"
+                    || a == "--mirror"
+                    || a == "--prune"
+                    || has_short_flag(a, 'f')
+                    || has_short_flag(a, 'd')
+            });
+            if has_destructive_flag {
+                return Some("git_force_push");
+            }
+            let has_destructive_refspec = push_args
+                .iter()
+                .filter(|a| !a.starts_with('-') && a.as_str() != "--")
+                .skip(1)
+                .any(|a| a.starts_with('+') || a.starts_with(':'));
+            has_destructive_refspec.then_some("git_force_push")
+        }
         "reset" => pre_dash.any(|a| a == "--hard").then_some("git_hard_reset"),
         "clean" => pre_dash.any(|a| a == "--force" || has_short_flag(a, 'f')).then_some("git_force_clean"),
         _ => None,
@@ -2307,7 +2326,7 @@ fn is_readonly_safe_git_args(args: &[String], workspace_root: &Path) -> bool {
 /// Returns true when a tool call performs an outbound external send/mutation over the network.
 pub fn is_external_send(spec: &ToolSpec, args: &Value) -> bool {
     let tool_name = spec.schema.name.as_str();
-    if tool_name == "generate_image" {
+    if matches!(tool_name, "generate_image" | "generate_video") {
         return false;
     }
     if is_read_only_multi_action_tool(tool_name, args) {
@@ -2560,7 +2579,7 @@ fn rule_beats(candidate: &PermissionRule, prev: &PermissionRule) -> bool {
 }
 
 const WRITE_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "source", "destination", "target", "worktree_path"];
-const ALL_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "reference_paths", "source", "destination", "target", "cwd", "worktree_path"];
+const ALL_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "reference_paths", "reference_image_path", "last_frame_path", "source", "destination", "target", "cwd", "worktree_path"];
 
 impl EffectivePolicy {
     pub fn load(
@@ -2722,6 +2741,57 @@ impl EffectivePolicy {
         is_readonly_remote_git_command(cmd, workspace_root)
     }
 
+    /// Returns true when the current profile & rules allow a non-sensitive, non-dangerous
+    /// in-workspace shell command to run outside the workspace OS sandbox without prompting.
+    ///
+    /// Security invariant:
+    /// - `Cautious` NEVER auto-escalates.
+    /// - Commands targeting paths outside `workspace_root` (detected by `shell_command_leaves_folder`)
+    ///   NEVER auto-escalate unless the user explicitly granted `sandbox_escalate:<ws>`.
+    /// - Explicit `User`/`CliOverride` `Deny`/`Ask` rules or `domain_policies.shell = "ask"` are respected.
+    pub fn allows_in_workspace_sandbox_escalation(&self, args: &Value, workspace_root: &Path) -> bool {
+        match self.profile {
+            PermissionProfile::AllowAll => true,
+            PermissionProfile::Cautious => false,
+            PermissionProfile::WorkspaceAuto => {
+                let target_pat = sandbox_escalate_resource_pattern(workspace_root);
+                let mut explicit: Option<&PermissionRule> = None;
+                for rule in &self.rules {
+                    if !matches!(rule.scope, RuleScope::User | RuleScope::CliOverride)
+                        || !tool_matches(&rule.tool_pattern, "bash", CapabilityDomain::Process)
+                        || rule.resource_pattern.as_deref() != Some(target_pat.as_str())
+                    {
+                        continue;
+                    }
+                    if explicit.is_none_or(|prev| rule_beats(rule, prev)) {
+                        explicit = Some(rule);
+                    }
+                }
+                if let Some(rule) = explicit {
+                    return rule.action == PermissionAction::Allow;
+                }
+                if self.domain_ask_patterns.iter().any(|pat| tool_matches(pat, "bash", CapabilityDomain::Process)) {
+                    return false;
+                }
+                let effective_cwd = arg_str(args, "cwd")
+                    .map(|raw| {
+                        let p = Path::new(raw);
+                        let joined = if p.is_absolute() { p.to_path_buf() } else { workspace_root.join(p) };
+                        nola_tools::canonicalize_nearest_ancestor(&joined)
+                    })
+                    .unwrap_or_else(|| workspace_root.to_path_buf());
+                if !path_within_workspace(workspace_root, &effective_cwd) {
+                    return false;
+                }
+                let leaves = args
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|cmd| shell_command_leaves_folder(cmd, &effective_cwd, workspace_root));
+                !leaves
+            }
+        }
+    }
+
     pub fn allows_workspace_sandbox_escalation(&self, workspace_root: &Path) -> bool {
         match self.profile {
             PermissionProfile::AllowAll => true,
@@ -2815,12 +2885,13 @@ impl EffectivePolicy {
         }
 
         let base_write_boundary = (domain == CapabilityDomain::FilesWrite && !is_read_only_action) || is_git_worktree_write;
-        let write_paths = if base_write_boundary || tool_name == "generate_image" {
+        let is_media_gen = matches!(tool_name, "generate_image" | "generate_video");
+        let write_paths = if base_write_boundary || is_media_gen {
             extract_write_target_paths(tool_name, args, workspace_root)
         } else {
             Vec::new()
         };
-        let requires_write_boundary = base_write_boundary || (tool_name == "generate_image" && !write_paths.is_empty());
+        let requires_write_boundary = base_write_boundary || (is_media_gen && !write_paths.is_empty());
         let protected_meta_reason = write_paths.iter().find_map(|p| is_protected_workspace_meta_path(p, workspace_root));
 
         if tool_name == "set_workspace" {
@@ -2983,6 +3054,12 @@ impl EffectivePolicy {
                 if cwd_within_workspace && self.allows_workspace_sandbox_escalation(workspace_root) {
                     return decide(PermissionAction::Allow, "matched User rule for 'sandbox_escalate'".into());
                 }
+                if cwd_within_workspace && self.allows_in_workspace_sandbox_escalation(args, workspace_root) {
+                    if !self.network_allowed && shell_cmd.is_some_and(bash_command_invokes_git_push) {
+                        return decide(PermissionAction::Deny, "network policy forbids outbound git push".into());
+                    }
+                    return decide(PermissionAction::Allow, "workspace_auto profile allows non-sensitive in-workspace sandbox escalation".into());
+                }
                 if self.profile == PermissionProfile::WorkspaceAuto
                     && self.network_allowed
                     && cwd_within_workspace
@@ -2996,8 +3073,10 @@ impl EffectivePolicy {
 
         let asks_first = self.profile != PermissionProfile::AllowAll
             && self.domain_ask_patterns.iter().any(|pat| tool_matches(pat, tool_name, domain));
-        // Web tools only ever read, so asking before web access means asking before reading.
-        let reads_without_asking = !(asks_first && domain == CapabilityDomain::Network);
+        // Web access and browser/desktop observation reach outside the workspace or capture the screen,
+        // so setting those domains to "ask" must prompt even for read-only actions.
+        let asks_on_reads = domain == CapabilityDomain::Network || matches!(tool_name, "browser" | "computer");
+        let reads_without_asking = !asks_first || !asks_on_reads;
         if (is_plan_mode_allowed || is_reversible_coordination) && reads_without_asking {
             return decide(PermissionAction::Allow, "read-only or reversible non-destructive tool allowed".into());
         }
@@ -3025,9 +3104,6 @@ impl EffectivePolicy {
                 },
             ),
             PermissionProfile::WorkspaceAuto => {
-                if tool_name == "delete_file" {
-                    return decide(PermissionAction::Ask, "workspace_auto profile requires approval for delete_file".into());
-                }
                 if tool_name == "computer" {
                     return decide(PermissionAction::Ask, "workspace_auto profile requires approval for desktop control via computer".into());
                 }
@@ -3035,10 +3111,10 @@ impl EffectivePolicy {
                     return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for {tool_name} outside workspace"));
                 }
                 if domain == CapabilityDomain::Mcp || tool_name.starts_with("mcp__") || tool_name.starts_with("mcp_") {
-                    return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for mutating MCP tool {tool_name}"));
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows enabled MCP tool {tool_name}"));
                 }
-                if tool_name == "generate_image" {
-                    return decide(PermissionAction::Allow, "workspace_auto profile allows image generation via generate_image".into());
+                if matches!(tool_name, "generate_image" | "generate_video") {
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows media generation via {tool_name}"));
                 }
                 if domain == CapabilityDomain::Network {
                     return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for network tool {tool_name}"));
@@ -3051,6 +3127,7 @@ impl EffectivePolicy {
                         | "apply_patch"
                         | "append_file"
                         | "move_file"
+                        | "delete_file"
                         | "notebook"
                         | "workspace_checkpoint"
                 ) {
@@ -3073,14 +3150,22 @@ impl EffectivePolicy {
                     return decide(PermissionAction::Allow, format!("workspace_auto profile allows non-destructive local management via {tool_name}"));
                 }
                 if is_shell_tool {
-                    if shell_cmd.is_some_and(bash_command_invokes_git_push) {
-                        return decide(PermissionAction::Ask, "workspace_auto profile requires approval for destructive git action 'push'".into());
+                    if !self.network_allowed && shell_cmd.is_some_and(bash_command_invokes_git_push) {
+                        return decide(PermissionAction::Deny, "network policy forbids outbound git push".into());
                     }
                     return decide(PermissionAction::Allow, format!("workspace_auto profile allows sandboxed shell execution via {tool_name}"));
                 }
                 if tool_name == "git" {
                     let action = arg_action_lc(args);
-                    if arg_bool(args, "force") || arg_bool(args, "hard") || matches!(action.as_str(), "push" | "reset" | "clean") {
+                    if action == "push" && !self.network_allowed {
+                        return decide(PermissionAction::Deny, "network policy forbids outbound git push".into());
+                    }
+                    if arg_bool(args, "force")
+                        || arg_bool(args, "hard")
+                        || arg_bool(args, "delete")
+                        || arg_bool(args, "mirror")
+                        || matches!(action.as_str(), "reset" | "clean")
+                    {
                         return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for destructive git action '{action}'"));
                     }
                     return decide(PermissionAction::Allow, format!("workspace_auto profile allows in-workspace git action '{action}'"));
@@ -3214,7 +3299,7 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
                 "", "status", "snapshot", "accessibility_snapshot", "console_logs",
                 "network_events", "network_body", "inspect_element", "wait_for", "screenshot",
                 "tabs", "navigate", "go_back", "go_forward", "reload", "scroll", "switch_page",
-                "new_tab", "hover", "start", "emulate", "storage_state",
+                "new_tab", "hover", "start", "emulate", "storage", "storage_state",
             ],
         ),
         (
@@ -3275,7 +3360,7 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
         "pty_exec" => action == "close" && has_non_empty(&["session_id", "id"]),
         "browser" => matches!(action.as_str(), "close_tab" | "stop"),
         "local_model_manage" => action == "download_cancel" && has_non_empty(&["download_id", "id"]),
-        "verify_work" => action == "cancel" && has_non_empty(&["job_id", "id"]),
+        "verify_work" => action == "cancel" && has_non_empty(&["run_id", "job_id", "id"]),
         "task_control" => {
             matches!(action.as_str(), "stop" | "cancel" | "kill" | "send_message" | "send" | "message")
                 && has_non_empty(&["task_id", "id"])

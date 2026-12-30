@@ -505,7 +505,7 @@ where
         effective_prompt = format!("{}\n\n{effective_prompt}", bot_block.text);
     }
 
-    const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the tools exposed by the `nola` MCP server (prefixed by your CLI's MCP namespace) for Nola-managed capabilities: `automation_manage` for recurring or one-shot scheduled tasks/reminders, `memory_save`/`memory_search` for long-term memory, `data_source_manage`/`document_search` for data sources, `goal_manage`/`sop_manage` for goals/SOPs, `messaging_manage` for messaging channels, `bot_memory_write` for Bot memory, `browser` for Nola's Chrome Native Browser Bridge (`target=\"attached\"`) or managed browser, `dispatch_external_work`/`verify_work`/`list_execution_targets` for multi-agent/node orchestration, `generate_image` for image generation, macOS Calendar/Reminders/Notes (`search_calendar_events`/`create_calendar_event`, `search_reminders`/`create_reminder`/`update_reminder`, `search_notes`/`create_note`/`append_note`), and any user-configured third-party/plugin MCP tools forwarded through `nola` — instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
+    const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the tools exposed by the `nola` MCP server (prefixed by your CLI's MCP namespace) for Nola-managed capabilities: `automation_manage` for recurring or one-shot scheduled tasks/reminders, `memory_save`/`memory_search` for long-term memory, `data_source_manage`/`document_search` for data sources, `goal_manage`/`sop_manage` for goals/SOPs, `messaging_manage` for messaging channels, `bot_memory_write` for Bot memory, `browser` for Nola's Chrome Native Browser Bridge (`target=\"attached\"`) or managed browser, `dispatch_external_work`/`verify_work`/`list_execution_targets` for multi-agent/node orchestration, `generate_image` for image generation, `generate_video` for video generation, macOS Calendar/Reminders/Notes (`search_calendar_events`/`create_calendar_event`, `search_reminders`/`create_reminder`/`update_reminder`, `search_notes`/`create_note`/`append_note`), and any user-configured third-party/plugin MCP tools forwarded through `nola` — instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
     let mut reported_model = model.map(ToString::to_string);
     let enable_mcp_bridge = crate::execution_backends::conversation_mcp_bridge_enabled(store, conv_id);
     if enable_mcp_bridge {
@@ -688,7 +688,10 @@ where
         } else {
             current_seq
         };
-        let _ = store.remember_agent_session(conv_id, backend, sid, synced_seq, synced_seq, res.reached.as_deref());
+        // Never pin a rollback mark at `chat_user`'s seq for a cancelled attempt, so
+        // Regenerate rewinds before the cancelled turn rather than resuming on aborted tool state.
+        let reached_mark = if res.cancelled { None } else { res.reached.as_deref() };
+        let _ = store.remember_agent_session(conv_id, backend, sid, synced_seq, synced_seq, reached_mark);
     }
     crate::execution_backends::persist_external_turn_session_state(
         store,
@@ -715,6 +718,7 @@ where
             steps: 1,
             usage: res.usage,
             effects: Vec::new(),
+            tool_media: Vec::new(),
             cancelled: res.cancelled,
             stop_reason: None,
             verification: None,
@@ -1163,17 +1167,10 @@ pub(crate) fn classify_external_cli_error(msg: String) -> nola_llm::LlmError {
     {
         return nola_llm::LlmError::Status { status: 401, body: msg };
     }
-    if lower.contains("not installed")
-        || lower.contains("binary not found")
-        || lower.contains("not found on path")
-        || lower.contains("command not found")
-        || lower.contains("no such file or directory")
-    {
-        return nola_llm::LlmError::Status { status: 404, body: msg };
-    }
     if ["request timed out", "connection timed out", "connection refused", "connection reset", "connection lost", "econnreset", "network error"].iter().any(|words| lower.contains(words)) {
         return nola_llm::LlmError::Http(msg.strip_prefix("Network error: ").map(str::to_owned).unwrap_or(msg));
     }
-    // An agent can pass on the error envelope of its provider.
+    // Local CLI/shell errors (not installed, command/file not found) stay typed as Agent errors
+    // rather than misleading HTTP 404 "Model or endpoint not found".
     if msg.trim_start().starts_with('{') { nola_llm::LlmError::Wire(msg) } else { nola_llm::LlmError::Agent(msg) }
 }

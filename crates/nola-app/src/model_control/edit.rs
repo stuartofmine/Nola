@@ -3,7 +3,7 @@
 //! account credentials and product settings stay with their current owners.
 
 use super::connections::{configured_connection_record, write_error, write_record, ConnectionVersion};
-use crate::config::{self, AppliedConfig, KV_APPLIED_CONFIG, PRODUCT_SETTING_IMAGE_MODEL, PRODUCT_SETTING_SUBAGENT_ROUTING};
+use crate::config::{self, AppliedConfig, KV_APPLIED_CONFIG, PRODUCT_SETTING_IMAGE_MODEL, PRODUCT_SETTING_SUBAGENT_ROUTING, PRODUCT_SETTING_VIDEO_MODEL};
 use nola_store::{Store, StoreError, StoreTx};
 use serde_json::{json, Value};
 
@@ -45,6 +45,7 @@ pub(crate) struct ModelConfigEdit {
     version: ConnectionVersion,
     routing: Slot,
     image: Slot,
+    video: Slot,
 }
 
 impl ModelConfigEdit {
@@ -53,11 +54,13 @@ impl ModelConfigEdit {
         let setting = |key| store.get_kv(&format!("product_setting:{key}")).map_err(write_error);
         let routing = setting(PRODUCT_SETTING_SUBAGENT_ROUTING)?;
         let image = setting(PRODUCT_SETTING_IMAGE_MODEL)?;
+        let video = setting(PRODUCT_SETTING_VIDEO_MODEL)?;
         let cfg = config::load_active_config(store);
         Ok(Self {
             id: id.to_owned(), version,
             routing: Slot { key: PRODUCT_SETTING_SUBAGENT_ROUTING, before: routing, initial: config::subagent_routing_setting_value(&cfg.llm) },
             image: Slot { key: PRODUCT_SETTING_IMAGE_MODEL, before: image, initial: config::image_model_setting_value(&cfg.llm) },
+            video: Slot { key: PRODUCT_SETTING_VIDEO_MODEL, before: video, initial: config::video_model_setting_value(&cfg.llm) },
             cfg,
         })
     }
@@ -87,6 +90,7 @@ impl ModelConfigEdit {
             }
             self.routing.write(tx, config::subagent_routing_setting_value(&self.cfg.llm))?;
             self.image.write(tx, config::image_model_setting_value(&self.cfg.llm))?;
+            self.video.write(tx, config::video_model_setting_value(&self.cfg.llm))?;
             if let Some(record) = record { write_record(tx, id, record)?; }
             if changes_key { bump_credential_revision(tx, id)?; }
             let saved = config::prepare_model_edit(

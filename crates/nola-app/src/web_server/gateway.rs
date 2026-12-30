@@ -78,9 +78,7 @@ pub(super) fn reconcile_messaging_worker(
         let store_for_route = store.clone();
         let extra_tools: nola_modules::im_gateway::ExtraToolsHook =
             Arc::new(|st, registry| {
-                registry.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(
-                    Arc::new(st.clone()),
-                )));
+                crate::register_media_generation_tools(registry, Arc::new(st.clone()), None);
             });
         let _handle = spawn_messaging_channel_worker_with_tools(
             store.clone(),

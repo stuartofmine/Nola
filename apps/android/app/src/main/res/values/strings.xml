@@ -1590,4 +1590,10 @@
     <string name="notifications_policy_quiet_hours_sub">Silent critical banners only</string>
     <string name="notifications_policy_cooldown_label">Per-conversation cooldown</string>
     <string name="notifications_policy_rate_limit_label">Global rate limit</string>
+    <string name="models_execution_image_generation">Image generation</string>
+    <string name="models_execution_video_generation">Video generation</string>
+    <string name="models_subagent_routing_image_label">Default image model</string>
+    <string name="models_subagent_routing_image_hint">Used by generate_image (e.g. gpt-image-1, imagen-3, gemini-2.5-flash-image).</string>
+    <string name="models_subagent_routing_video_label">Default video model</string>
+    <string name="models_subagent_routing_video_hint">Used by generate_video (e.g. sora-2, veo-3, seedance, wan2.1).</string>
 </resources>

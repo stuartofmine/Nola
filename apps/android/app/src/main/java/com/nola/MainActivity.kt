@@ -30,6 +30,8 @@ import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.data.local.datastore.AppearancePreference
 import com.nola.data.local.datastore.FontScalePreference
 import com.nola.data.local.datastore.PreferenceDataStore
+import com.nola.ui.adaptive.LocalFoldableWindowState
+import com.nola.ui.adaptive.rememberFoldableWindowState
 import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaMotion
@@ -96,11 +98,13 @@ class MainActivity : ComponentActivity() {
                 AppearancePreference.Dark -> true
             }
             val density = LocalDensity.current
+            val foldableWindowState = rememberFoldableWindowState(this)
             CompositionLocalProvider(
                 LocalDensity provides Density(
                     density = density.density,
                     fontScale = density.fontScale * fontScale.multiplier,
-                )
+                ),
+                LocalFoldableWindowState provides foldableWindowState,
             ) {
                 NolaTheme(darkTheme = darkTheme, readingFont = readingFont, uiFont = uiFont) {
                     var welcomeSection by rememberSaveable { mutableStateOf<ConnectionSection?>(null) }

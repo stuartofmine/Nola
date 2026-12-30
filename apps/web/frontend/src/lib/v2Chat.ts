@@ -323,6 +323,7 @@ export interface V2Artifact {
     resourceUnavailable?: boolean;
     downloadUrl?: string;
     imageUrl?: string;
+    videoUrl?: string;
     pdfUrl?: string;
 }
 export interface V2RecallHit { messageId: string; seq?: number; ordinal?: number; role: string; snippet: string; timestamp?: string; }
@@ -1363,6 +1364,9 @@ export async function listV2ConversationArtifacts(conversationId: string, signal
                 } else if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(type)) {
                     artifact.imageUrl = url;
                     artifact.kind = 'image';
+                } else if (['video/mp4', 'video/webm', 'video/quicktime'].includes(type)) {
+                    artifact.videoUrl = url;
+                    artifact.kind = 'video';
                 }
             } catch {
                 // One unsupported legacy attachment must not conceal the rest of the list.

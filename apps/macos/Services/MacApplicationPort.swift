@@ -1424,7 +1424,10 @@ nonisolated final class MacApplicationPort:
             let conversation_id, core_session_id: String
             let task_projection: AppleLocalTaskProjection
         }
-        let projection: Projection = try executeRPC("load_conversation_task_projection_v1", ["conversation_id": conversationID])
+        let projection: Projection = try executeRPC("load_conversation_task_projection_v1", [
+            "conversation_id": conversationID,
+            "locale": Locale.preferredLanguages.first ?? "en",
+        ])
         let owned = try projection.task_projection.ownedTasks(for: conversationID)
         guard projection.conversation_id == conversationID, coreSessionID == nil || projection.core_session_id == coreSessionID,
               let task = owned.tasks[intent.taskId],
@@ -1440,7 +1443,11 @@ nonisolated final class MacApplicationPort:
     }
 
     func inspectorProgress(_ conversationID: String) throws -> AppleInspectorProgress {
-        let projection: AppleInspectorProgress = try executeRPC("load_session_projection", ["conversation_id": conversationID, "view": "progress"])
+        let projection: AppleInspectorProgress = try executeRPC("load_session_projection", [
+            "conversation_id": conversationID,
+            "view": "progress",
+            "locale": Locale.preferredLanguages.first ?? "en",
+        ])
         guard projection.matches(owner: conversationID, host: nil) else { throw MacApplicationPortError.invalidResponse }
         return projection
     }

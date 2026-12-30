@@ -765,6 +765,17 @@ impl PrivacyRedactor {
         Self::redact_request(out, &[&route.api_key], RedactionOptions { redact_pii: redacts_pii(&route.endpoint, route.data_tier) })
     }
 
+    /// Wire text redaction obeying the active route's endpoint, trust tier, and API key secret.
+    pub fn redact_text_for_route(route: &ModelRouteConfig, input: &str) -> String {
+        let mut out = input.to_string();
+        redact_string_in_place(
+            &mut out,
+            &[&route.api_key],
+            RedactionOptions { redact_pii: redacts_pii(&route.endpoint, route.data_tier) },
+        );
+        out
+    }
+
     fn redact_request(mut out: StructuredModelRequest, extra_secrets: &[&str], options: RedactionOptions) -> StructuredModelRequest {
         for tool in &mut out.prefix_stable_tools {
             redact_string_in_place(&mut tool.description, extra_secrets, options);

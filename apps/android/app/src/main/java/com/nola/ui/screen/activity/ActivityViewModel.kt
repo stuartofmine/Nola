@@ -37,6 +37,7 @@ internal data class ActivityEntry(
     val completed_at_ms: Long?,
     val status: String,
     val needs_response: Boolean,
+    val opens: String? = null,
     val is_current: Boolean,
     val summary: String? = null,
     val section: String? = null,

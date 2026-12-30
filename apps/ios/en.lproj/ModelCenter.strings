@@ -183,3 +183,5 @@
 "Protocol default" = "Protocol default";
 "Save explicit settings" = "Save explicit settings";
 "Clear settings" = "Clear settings";
+"model.execution.image_generation" = "Image generation";
+"model.execution.video_generation" = "Video generation";

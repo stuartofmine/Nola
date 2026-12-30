@@ -87,6 +87,7 @@ protocol AppleHandoffActions: AnyObject {
     private var polling: Task<Void, Never>?
     private var writer: Task<Void, Never>?
     private var transport: Task<Void, Never>?
+    private var acquirer: Task<Void, Never>?
     // Never rebind a lease after a failed return. This reference exists
     // solely for an explicit retry of release against the same Host.
     private var pendingReturn: AppleHostConversationClient?
@@ -100,6 +101,14 @@ protocol AppleHandoffActions: AnyObject {
               AppleRemoteHostAPI.sameOwner(first.conversationID, snapshot.conversationID),
               first.runId == nil || first.runId == snapshot.activeRunID else { return nil }
         return first
+    }
+
+    func startAcquire(host: AppleContinuityHost, storeEpoch: String?, row: AppleHostConversation) {
+        guard !starting, client == nil, !releasing, pendingReturn == nil else { return }
+        acquirer?.cancel()
+        acquirer = Task { [weak self] in
+            await self?.acquire(host: host, storeEpoch: storeEpoch, row: row)
+        }
     }
 
     func acquire(host: AppleContinuityHost, storeEpoch: String?, row: AppleHostConversation) async {
@@ -224,7 +233,8 @@ protocol AppleHandoffActions: AnyObject {
         polling?.cancel()
         transport?.cancel()
         writer?.cancel()
-        renewal = nil; polling = nil; writer = nil; transport = nil
+        acquirer?.cancel()
+        renewal = nil; polling = nil; writer = nil; transport = nil; acquirer = nil
         actions.bindHandoff(nil)
         client = nil
         snapshot = nil

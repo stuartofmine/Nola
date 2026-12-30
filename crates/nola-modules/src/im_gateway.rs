@@ -780,10 +780,13 @@ pub struct ImOutboundImage {
     pub uri: String,
 }
 
+pub type ImOutboundVideo = ImOutboundImage;
+
 #[derive(Debug, Clone)]
 pub struct ImTurnOutput {
     pub text: String,
     pub outbound_images: Vec<ImOutboundImage>,
+    pub outbound_videos: Vec<ImOutboundVideo>,
 }
 
 pub type ExtraToolsHook = Arc<dyn Fn(&Store, &mut nola_tools::ToolRegistry) + Send + Sync>;
@@ -1085,14 +1088,6 @@ fn sanitize_session_segment(raw: &str) -> String {
         .take(64)
         .collect();
     if cleaned.is_empty() { "default".into() } else { cleaned }
-}
-
-fn split_text_chunks(text: &str, max_chars: usize) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max_chars {
-        return vec![text.to_string()];
-    }
-    chars.chunks(max_chars).map(|c| c.iter().collect()).collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2094,7 +2089,10 @@ fn try_handle_im_slash_command_inner(
 }
 
 const MAX_INBOUND_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_INBOUND_VIDEO_BYTES: usize = 20 * 1024 * 1024;
+const MAX_OUTBOUND_VIDEO_BYTES: usize = 50 * 1024 * 1024;
 const MAX_OUTBOUND_IMAGES_PER_TURN: usize = 4;
+const MAX_OUTBOUND_VIDEOS_PER_TURN: usize = 2;
 
 fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -2108,6 +2106,43 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn sniff_video_mime(bytes: &[u8], path_hint: Option<&Path>) -> Option<&'static str> {
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("video/webm");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") {
+            return None;
+        }
+        if brand == b"qt  " {
+            return Some("video/quicktime");
+        }
+        return Some("video/mp4");
+    }
+    match path_hint.and_then(|p| p.extension()).and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("mp4" | "m4v") => Some("video/mp4"),
+        Some("webm") => Some("video/webm"),
+        Some("mov") => Some("video/quicktime"),
+        _ => None,
+    }
+}
+
+pub fn build_video_media_attachment(bytes: &[u8], filename: &str) -> Option<MediaAttachment> {
+    if bytes.is_empty() || bytes.len() > MAX_INBOUND_VIDEO_BYTES {
+        return None;
+    }
+    let mime_type = sniff_video_mime(bytes, Some(Path::new(filename)))?.to_string();
+    let sha256 = hex::encode(Sha256::digest(bytes));
+    Some(MediaAttachment {
+        mime_type,
+        filename: filename.to_string(),
+        bytes_base64: BASE64.encode(bytes),
+        sha256,
+        raw_bytes_len: bytes.len(),
+    })
 }
 
 fn im_image_download_failed_text(locale: &str) -> &'static str {
@@ -2204,12 +2239,41 @@ fn try_load_outbound_image(
     Some(ImOutboundImage { path: canonical, filename, mime_type, bytes_len: bytes.len(), sha256, uri })
 }
 
-fn collect_outbound_images(
+fn try_load_outbound_video(
+    candidate: &Path,
+    allowed_roots: &[PathBuf],
+    seen: &mut std::collections::HashSet<PathBuf>,
+) -> Option<ImOutboundVideo> {
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    if !allowed_roots.iter().any(|root| canonical.starts_with(root)) || !seen.insert(canonical.clone()) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canonical).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_OUTBOUND_VIDEO_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(&canonical).ok()?;
+    let mime_type = sniff_video_mime(&bytes, Some(&canonical))?.to_string();
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let filename = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("video.mp4")
+        .to_string();
+    let uri = Url::from_file_path(&canonical)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| format!("file://{}", canonical.display()));
+    Some(ImOutboundVideo { path: canonical, filename, mime_type, bytes_len: bytes.len(), sha256, uri })
+}
+
+fn collect_outbound_media(
     effective_workspace: &Path,
     user_home: Option<&Path>,
     effects: &[ResourceEffect],
+    tool_media: &[MediaAttachment],
     final_text: &str,
-) -> Vec<ImOutboundImage> {
+) -> (Vec<ImOutboundImage>, Vec<ImOutboundVideo>) {
     let mut allowed_roots = Vec::new();
     for dir in [
         Some(effective_workspace.to_path_buf()),
@@ -2226,23 +2290,38 @@ fn collect_outbound_images(
         }
     }
     if allowed_roots.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
-    let mut out = Vec::new();
+    let mut out_images = Vec::new();
+    let mut out_videos = Vec::new();
     let mut seen = std::collections::HashSet::new();
+
     for eff in effects {
-        if out.len() >= MAX_OUTBOUND_IMAGES_PER_TURN { break; }
-        if matches!(eff.operation, ResourceOperation::Create | ResourceOperation::Edit) && eff.uri.starts_with("file://") {
-            if let Some(path) = Url::parse(&eff.uri).ok().and_then(|u| u.to_file_path().ok()) {
-                if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
-                    out.push(img);
-                }
+        if !matches!(eff.operation, ResourceOperation::Create | ResourceOperation::Edit) {
+            continue;
+        }
+        let path_opt = if eff.uri.starts_with("file://") {
+            Url::parse(&eff.uri).ok().and_then(|u| u.to_file_path().ok())
+        } else {
+            let p = PathBuf::from(&eff.uri);
+            Some(if p.is_absolute() { p } else { effective_workspace.join(p) })
+        };
+        let Some(path) = path_opt else { continue };
+        if out_images.len() < MAX_OUTBOUND_IMAGES_PER_TURN {
+            if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
+                out_images.push(img);
+                continue;
+            }
+        }
+        if out_videos.len() < MAX_OUTBOUND_VIDEOS_PER_TURN {
+            if let Some(vid) = try_load_outbound_video(&path, &allowed_roots, &mut seen) {
+                out_videos.push(vid);
             }
         }
     }
+
     for target in extract_markdown_image_targets(final_text) {
-        if out.len() >= MAX_OUTBOUND_IMAGES_PER_TURN { break; }
         let lower = target.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:") {
             continue;
@@ -2254,11 +2333,56 @@ fn collect_outbound_images(
             let p = PathBuf::from(&target);
             if p.is_absolute() { p } else { effective_workspace.join(p) }
         };
-        if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
-            out.push(img);
+        if out_images.len() < MAX_OUTBOUND_IMAGES_PER_TURN {
+            if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
+                out_images.push(img);
+                continue;
+            }
+        }
+        if out_videos.len() < MAX_OUTBOUND_VIDEOS_PER_TURN {
+            if let Some(vid) = try_load_outbound_video(&path, &allowed_roots, &mut seen) {
+                out_videos.push(vid);
+            }
         }
     }
-    out
+
+    // Forward in-memory tool screenshots (e.g. `browser(screenshot)`, `computer(screenshot)`)
+    // by materializing them into `<workspace>/.nola/artifacts/screenshots/`.
+    if out_images.len() < MAX_OUTBOUND_IMAGES_PER_TURN && !tool_media.is_empty() {
+        let shot_dir = effective_workspace.join(".nola").join("artifacts").join("screenshots");
+        let _ = std::fs::create_dir_all(&shot_dir);
+        for (idx, att) in tool_media.iter().enumerate() {
+            if out_images.len() >= MAX_OUTBOUND_IMAGES_PER_TURN { break; }
+            if !att.mime_type.to_ascii_lowercase().starts_with("image/") { continue; }
+            if out_images.iter().any(|existing| existing.sha256 == att.sha256) { continue; }
+            let Ok(bytes) = BASE64.decode(att.bytes_base64.trim()) else { continue };
+            if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES { continue; }
+            let Some(mime) = sniff_image_mime(&bytes) else { continue };
+            let ext = match mime {
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => "png",
+            };
+            let target = shot_dir.join(format!("shot-{}-{idx}.{ext}", &att.sha256[..att.sha256.len().min(12)]));
+            if std::fs::write(&target, &bytes).is_ok() {
+                if let Ok(canon) = std::fs::canonicalize(&target) {
+                    if seen.insert(canon.clone()) {
+                        let uri = Url::from_file_path(&canon).map(|u| u.to_string()).unwrap_or_else(|_| format!("file://{}", canon.display()));
+                        out_images.push(ImOutboundImage {
+                            path: canon,
+                            filename: if att.filename.trim().is_empty() { format!("screenshot.{ext}") } else { att.filename.clone() },
+                            mime_type: mime.to_string(),
+                            bytes_len: bytes.len(),
+                            sha256: att.sha256.clone(),
+                            uri,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    (out_images, out_videos)
 }
 
 /// Shared AgentEngine turn executor for native IM gateways with streaming callback support.
@@ -2401,7 +2525,7 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
 ) -> Result<ImTurnOutput, String> {
     if media.is_empty() {
         if let Some(cmd_reply) = try_handle_im_slash_command(store, channel, thread_id, workspace_root, &route, text) {
-            return Ok(ImTurnOutput { text: cmd_reply, outbound_images: Vec::new() });
+            return Ok(ImTurnOutput { text: cmd_reply, outbound_images: Vec::new(), outbound_videos: Vec::new() });
         }
     }
     let effective_text = if text.trim().is_empty() && !media.is_empty() {
@@ -2455,15 +2579,22 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
         "(empty response)".to_string()
     };
 
-    let outbound_images = collect_outbound_images(effective_workspace, user_home_dir().as_deref(), &res.effects, &final_text);
+    let (outbound_images, outbound_videos) = collect_outbound_media(
+        effective_workspace,
+        user_home_dir().as_deref(),
+        &res.effects,
+        &res.tool_media,
+        &final_text,
+    );
     let outbound_attachments: Vec<ImChannelAttachment> = outbound_images
         .iter()
-        .map(|img| ImChannelAttachment {
-            filename: img.filename.clone(),
-            mime_type: img.mime_type.clone(),
-            size_bytes: img.bytes_len,
-            sha256: img.sha256.clone(),
-            uri: img.uri.clone(),
+        .chain(outbound_videos.iter())
+        .map(|item| ImChannelAttachment {
+            filename: item.filename.clone(),
+            mime_type: item.mime_type.clone(),
+            size_bytes: item.bytes_len,
+            sha256: item.sha256.clone(),
+            uri: item.uri.clone(),
         })
         .collect();
     let _ = store.append_event(
@@ -2475,7 +2606,7 @@ fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
         }),
         DEFAULT_MAX_EVENTS_PER_SCOPE,
     );
-    Ok(ImTurnOutput { text: final_text, outbound_images })
+    Ok(ImTurnOutput { text: final_text, outbound_images, outbound_videos })
 }
 
 // ============================================================================
@@ -2500,17 +2631,29 @@ fn telegram_send_message(
     chat_id: &str,
     text: &str,
 ) -> Result<Option<i64>, String> {
+    let html = crate::messaging_format::markdown_to_telegram_html(text);
     let resp = client
         .post(telegram_api_url(api_base, bot_token, "sendMessage"))
-        .json(&json!({ "chat_id": chat_id, "text": text }))
+        .json(&json!({ "chat_id": chat_id, "text": html, "parse_mode": "HTML" }))
         .send()
         .map_err(|e| format!("telegram sendMessage failed: {e}"))?;
     let status = resp.status();
     let body: Value = resp.json().unwrap_or_default();
-    if !status.is_success() || body.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Err(format!("telegram sendMessage HTTP {status}: {body}"));
+    if status.is_success() && body.get("ok").and_then(Value::as_bool) != Some(false) {
+        return Ok(body.pointer("/result/message_id").and_then(Value::as_i64));
     }
-    Ok(body.pointer("/result/message_id").and_then(Value::as_i64))
+    // Fallback to plain text if Telegram rejects an HTML entity or tag.
+    let fb = client
+        .post(telegram_api_url(api_base, bot_token, "sendMessage"))
+        .json(&json!({ "chat_id": chat_id, "text": text }))
+        .send()
+        .map_err(|e| format!("telegram sendMessage fallback failed: {e}"))?;
+    let fb_status = fb.status();
+    let fb_body: Value = fb.json().unwrap_or_default();
+    if !fb_status.is_success() || fb_body.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(format!("telegram sendMessage HTTP {fb_status}: {fb_body}"));
+    }
+    Ok(fb_body.pointer("/result/message_id").and_then(Value::as_i64))
 }
 
 fn telegram_edit_message(
@@ -2521,15 +2664,73 @@ fn telegram_edit_message(
     message_id: i64,
     text: &str,
 ) -> Result<(), String> {
+    let html = crate::messaging_format::markdown_to_telegram_html(text);
     let resp = client
+        .post(telegram_api_url(api_base, bot_token, "editMessageText"))
+        .json(&json!({ "chat_id": chat_id, "message_id": message_id, "text": html, "parse_mode": "HTML" }))
+        .send()
+        .map_err(|e| format!("telegram editMessageText failed: {e}"))?;
+    if resp.status().is_success() {
+        return Ok(());
+    }
+    let fb = client
         .post(telegram_api_url(api_base, bot_token, "editMessageText"))
         .json(&json!({ "chat_id": chat_id, "message_id": message_id, "text": text }))
         .send()
-        .map_err(|e| format!("telegram editMessageText failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("telegram editMessageText HTTP {}", resp.status()));
+        .map_err(|e| format!("telegram editMessageText fallback failed: {e}"))?;
+    if !fb.status().is_success() {
+        return Err(format!("telegram editMessageText HTTP {}", fb.status()));
     }
     Ok(())
+}
+
+fn telegram_send_video(
+    client: &reqwest::blocking::Client,
+    api_base: &str,
+    bot_token: &str,
+    chat_id: &str,
+    vid: &ImOutboundVideo,
+    caption: Option<&str>,
+) -> Result<(), String> {
+    let bytes = std::fs::read(&vid.path)
+        .map_err(|e| format!("failed to read outbound video {}: {e}", vid.path.display()))?;
+    let mut fields: Vec<(&str, &str)> = vec![("chat_id", chat_id), ("supports_streaming", "true")];
+    let short_caption: String;
+    if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
+        short_caption = cap.chars().take(1000).collect();
+        fields.push(("caption", &short_caption));
+    }
+    let (content_type, body) = build_multipart_form_data(&fields, "video", &vid.filename, &vid.mime_type, &bytes);
+    let resp = client
+        .post(telegram_api_url(api_base, bot_token, "sendVideo"))
+        .header("Content-Type", content_type)
+        .body(body)
+        .send()
+        .map_err(|e| format!("telegram sendVideo failed: {e}"))?;
+    let status = resp.status();
+    let resp_body: Value = resp.json().unwrap_or_default();
+    if !status.is_success() || resp_body.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(format!("telegram sendVideo HTTP {status}"));
+    }
+    Ok(())
+}
+
+fn telegram_download_video(
+    client: &reqwest::blocking::Client,
+    api_base: &str,
+    bot_token: &str,
+    file_id: &str,
+) -> Option<MediaAttachment> {
+    let info_url = format!("{}?file_id={}", telegram_api_url(api_base, bot_token, "getFile"), url_encode(file_id));
+    let info_resp = client.get(&info_url).send().ok()?;
+    if !info_resp.status().is_success() { return None; }
+    let info_json: Value = info_resp.json().ok()?;
+    let file_path = info_json.pointer("/result/file_path")?.as_str()?;
+    if !is_safe_telegram_file_path(file_path) { return None; }
+    let file_url = format!("{}/file/bot{bot_token}/{file_path}", api_base.trim_end_matches('/'));
+    let mut file_resp = client.get(&file_url).send().ok()?;
+    let bytes = read_bounded_bytes(&mut file_resp, MAX_INBOUND_VIDEO_BYTES)?;
+    build_video_media_attachment(&bytes, file_path.rsplit('/').next().unwrap_or("telegram-video.mp4"))
 }
 
 fn telegram_send_photo(
@@ -2645,12 +2846,24 @@ fn poll_telegram_long_once_with_vault(
                     .then(|| upd.pointer("/message/document/file_id").and_then(Value::as_str))
                     .flatten()
             });
+        let video_file_id = upd
+            .pointer("/message/video/file_id")
+            .or_else(|| upd.pointer("/message/animation/file_id"))
+            .or_else(|| upd.pointer("/message/video_note/file_id"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                upd.pointer("/message/document/mime_type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.starts_with("video/"))
+                    .then(|| upd.pointer("/message/document/file_id").and_then(Value::as_str))
+                    .flatten()
+            });
         let chat_id = val_id_str(upd.pointer("/message/chat/id").or_else(|| upd.pointer("/chat_id"))).unwrap_or_default();
         let sender_id = val_id_str(upd.pointer("/message/from/id"))
             .or_else(|| upd.pointer("/message/from/username").and_then(Value::as_str).map(ToString::to_string))
             .unwrap_or_else(|| chat_id.clone());
 
-        if (text.is_empty() && photo_file_id.is_none()) || chat_id.is_empty() {
+        if (text.is_empty() && photo_file_id.is_none() && video_file_id.is_none()) || chat_id.is_empty() {
             continue;
         }
         if let ImAccessDecision::PairingRequired { code } = try_evaluate_sender_access(store, &channel.id, &sender_id)? {
@@ -2660,8 +2873,13 @@ fn poll_telegram_long_once_with_vault(
             continue;
         }
 
-        let media: Vec<_> = photo_file_id.and_then(|fid| telegram_download_image(&client, api_base, bot_token, fid)).into_iter().collect();
-        if photo_file_id.is_some() && media.is_empty() && text.is_empty() {
+        let mut media: Vec<_> = photo_file_id.and_then(|fid| telegram_download_image(&client, api_base, bot_token, fid)).into_iter().collect();
+        if let Some(vid_id) = video_file_id {
+            if let Some(att) = telegram_download_video(&client, api_base, bot_token, vid_id) {
+                media.push(att);
+            }
+        }
+        if (photo_file_id.is_some() || video_file_id.is_some()) && media.is_empty() && text.is_empty() {
             let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, image_download_failed_notice(store, channel, &chat_id));
             processed += 1;
             continue;
@@ -2675,7 +2893,7 @@ fn poll_telegram_long_once_with_vault(
             |acc| {
                 if let Some(mid) = placeholder_id {
                     if !acc.trim().is_empty() && acc != last_sent_text && last_edit.elapsed() >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS) {
-                        let preview: String = acc.chars().take(3900).collect();
+                        let preview: String = acc.chars().take(3800).collect();
                         if telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, &preview).is_ok() {
                             last_sent_text = preview;
                             last_edit = Instant::now();
@@ -2684,11 +2902,11 @@ fn poll_telegram_long_once_with_vault(
                 }
             },
         );
-        let (final_text, outbound_images) = match reply_res {
-            Ok(out) => (out.text, out.outbound_images),
-            Err(err) => (format!("Error: {err}"), Vec::new()),
+        let (final_text, outbound_images, outbound_videos) = match reply_res {
+            Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
+            Err(err) => (format!("Error: {err}"), Vec::new(), Vec::new()),
         };
-        for (idx, chunk) in split_text_chunks(&final_text, 4000).iter().enumerate() {
+        for (idx, chunk) in crate::messaging_format::split_markdown_chunks(&final_text, 3800).iter().enumerate() {
             if idx == 0 {
                 if let Some(mid) = placeholder_id {
                     if *chunk != last_sent_text && telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, chunk).is_err() {
@@ -2700,7 +2918,14 @@ fn poll_telegram_long_once_with_vault(
             let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
         }
         for img in &outbound_images {
-            let _ = telegram_send_photo(&client, api_base, bot_token, &chat_id, img, None);
+            if let Err(err) = telegram_send_photo(&client, api_base, bot_token, &chat_id, img, None) {
+                eprintln!("[nola-im] telegram sendPhoto failed ({}): {err}", img.filename);
+            }
+        }
+        for vid in &outbound_videos {
+            if let Err(err) = telegram_send_video(&client, api_base, bot_token, &chat_id, vid, None) {
+                eprintln!("[nola-im] telegram sendVideo failed ({}): {err}", vid.filename);
+            }
         }
         processed += 1;
     }
@@ -3209,6 +3434,44 @@ fn feishu_upload_and_send_image(
     Ok(image_key)
 }
 
+fn feishu_upload_and_send_video(
+    client: &reqwest::blocking::Client,
+    domain: &str,
+    tenant_token: &str,
+    chat_id: &str,
+    vid: &ImOutboundVideo,
+) -> Result<String, String> {
+    let bytes = std::fs::read(&vid.path)
+        .map_err(|e| format!("failed to read outbound video {}: {e}", vid.path.display()))?;
+    let file_type = if vid.mime_type == "video/mp4" { "mp4" } else { "stream" };
+    let (content_type, body) = build_multipart_form_data(
+        &[("file_type", file_type), ("file_name", &vid.filename)],
+        "file",
+        &vid.filename,
+        &vid.mime_type,
+        &bytes,
+    );
+    let upload_url = format!("{}/open-apis/im/v1/files", domain.trim_end_matches('/'));
+    let upload_resp = client
+        .post(&upload_url)
+        .bearer_auth(tenant_token)
+        .header("Content-Type", content_type)
+        .body(body)
+        .send()
+        .map_err(|e| format!("feishu file upload failed: {e}"))?;
+    let status = upload_resp.status();
+    let upload_json: Value = upload_resp.json().unwrap_or_default();
+    if !status.is_success() || upload_json.get("code").and_then(Value::as_i64) != Some(0) {
+        return Err(format!("feishu file upload failed HTTP {status}"));
+    }
+    let file_key = first_str(&upload_json, &["/data/file_key"])
+        .ok_or("feishu file upload missing data.file_key")?
+        .to_string();
+    let msg_type = if file_type == "mp4" { "media" } else { "file" };
+    feishu_send_im_message(client, domain, tenant_token, chat_id, msg_type, json!({ "file_key": file_key }))?;
+    Ok(file_key)
+}
+
 fn parse_feishu_post_content(parsed: &Value) -> (String, Vec<String>) {
     let post_obj = if parsed.get("content").and_then(Value::as_array).is_some() {
         Some(parsed)
@@ -3290,8 +3553,9 @@ impl<'a> FeishuStreamingCard<'a> {
 
     fn update_content(&mut self, full_text: &str) {
         self.sequence += 1;
+        let normalized = crate::messaging_format::markdown_to_feishu_card_md(full_text);
         let url = format!("{}/open-apis/cardkit/v1/cards/{}/elements/markdown_1/content", self.domain.trim_end_matches('/'), self.card_id);
-        let _ = self.client.put(&url).bearer_auth(self.tenant_token).json(&json!({ "content": full_text, "sequence": self.sequence })).send();
+        let _ = self.client.put(&url).bearer_auth(self.tenant_token).json(&json!({ "content": normalized, "sequence": self.sequence })).send();
     }
 
     fn finish(&mut self, final_text: &str) {
@@ -3558,17 +3822,26 @@ fn run_feishu_ws_session_with_vault(
                             }
                         },
                     );
-                    let (reply, outbound_images) = match turn_res {
-                        Ok(out) => (out.text, out.outbound_images),
-                        Err(e) => (format!("Error: {e}"), Vec::new()),
+                    let (reply, outbound_images, outbound_videos) = match turn_res {
+                        Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
+                        Err(e) => (format!("Error: {e}"), Vec::new(), Vec::new()),
                     };
                     if let Some(ref mut c) = card {
                         c.finish(&reply);
                     } else {
-                        let _ = feishu_send_text_message(&http, &domain_c, &token, &chat_id, &reply);
+                        for chunk in crate::messaging_format::split_markdown_chunks(&reply, 3800) {
+                            let _ = feishu_send_text_message(&http, &domain_c, &token, &chat_id, &chunk);
+                        }
                     }
                     for img in &outbound_images {
-                        let _ = feishu_upload_and_send_image(&http, &domain_c, &token, &chat_id, img);
+                        if let Err(err) = feishu_upload_and_send_image(&http, &domain_c, &token, &chat_id, img) {
+                            eprintln!("[nola-im] feishu image upload failed ({}): {err}", img.filename);
+                        }
+                    }
+                    for vid in &outbound_videos {
+                        if let Err(err) = feishu_upload_and_send_video(&http, &domain_c, &token, &chat_id, vid) {
+                            eprintln!("[nola-im] feishu video upload failed ({}): {err}", vid.filename);
+                        }
                     }
                 });
             }
@@ -3776,7 +4049,8 @@ pub fn weixin_ilink_send_text(
     context_token: Option<&str>,
     text: &str,
 ) -> Result<(), String> {
-    for chunk in split_text_chunks(text, 1800) {
+    let formatted = crate::messaging_format::markdown_to_wechat_plain(text);
+    for chunk in crate::messaging_format::split_markdown_chunks(&formatted, 1800) {
         let ret = weixin_send_item_message(
             client, base_url, bot_token, to_user_id, context_token, "nola-wx-",
             json!({ "type": 1, "text_item": { "text": chunk } }),
@@ -3784,6 +4058,91 @@ pub fn weixin_ilink_send_text(
         if ret != 0 {
             return Err(format!("weixin sendmessage failed ret={ret}"));
         }
+    }
+    Ok(())
+}
+
+pub fn weixin_ilink_send_video(
+    client: &reqwest::blocking::Client,
+    base_url: &str,
+    saved_base_url: Option<&str>,
+    bot_token: &str,
+    to_user_id: &str,
+    context_token: Option<&str>,
+    vid: &ImOutboundVideo,
+) -> Result<(), String> {
+    let raw = std::fs::read(&vid.path)
+        .map_err(|e| format!("failed to read outbound video {}: {e}", vid.path.display()))?;
+    let mut aes_key = [0u8; 16];
+    SystemRandom::new().fill(&mut aes_key).map_err(|_| "failed to generate random AES key")?;
+    let encrypted = aes128_ecb_pkcs7_encrypt(&raw, &aes_key);
+    let filesize = encrypted.len();
+    let filekey = format!("nola-vid-{}", new_id().replace('-', ""));
+
+    let get_url = format!("{}/ilink/bot/getuploadurl", base_url.trim_end_matches('/'));
+    let upload_meta = ilink_authed_post(
+        client,
+        &get_url,
+        bot_token,
+        &json!({
+            "filekey": filekey, "media_type": 2, "to_user_id": to_user_id,
+            "rawsize": raw.len(), "rawfilemd5": md5_hex(&raw), "filesize": filesize,
+            "no_need_thumb": true, "aeskey": hex::encode(aes_key), "base_info": ilink_base_info(),
+        }),
+    )?;
+    let ret = upload_meta.get("ret").and_then(Value::as_i64).unwrap_or(0);
+    if ret != 0 {
+        return Err(format!("weixin getuploadurl(video) failed ret={ret}"));
+    }
+    let upload_param = first_str(&upload_meta, &["upload_param"]).unwrap_or("").to_string();
+    let upload_url = first_str(&upload_meta, &["upload_full_url"])
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                "{}/upload?encrypted_query_param={}&filekey={}",
+                weixin_cdn_base(base_url),
+                url_encode(&upload_param),
+                url_encode(&filekey)
+            )
+        });
+    let valid_upload_url = validate_weixin_url_origin(&upload_url, saved_base_url)
+        .map_err(|e| format!("weixin video upload URL rejected: {e}"))?;
+    let upload_resp = client
+        .post(valid_upload_url)
+        .header("Content-Type", "application/octet-stream")
+        .body(encrypted)
+        .send()
+        .map_err(|e| format!("weixin video CDN upload failed: {e}"))?;
+    if !upload_resp.status().is_success() {
+        return Err(format!("weixin video CDN upload HTTP {}", upload_resp.status()));
+    }
+    let header_param = upload_resp
+        .headers()
+        .get("x-encrypted-param")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let body_param = upload_resp
+        .json::<Value>()
+        .ok()
+        .and_then(|v| first_str(&v, &["encrypt_query_param", "encrypted_query_param"]).map(ToString::to_string));
+    let download_param = header_param.or(body_param).unwrap_or(upload_param);
+    if download_param.is_empty() {
+        return Err("weixin video CDN upload returned empty encrypted param".into());
+    }
+    let send_ret = weixin_send_item_message(
+        client, base_url, bot_token, to_user_id, context_token, "nola-wx-vid-",
+        json!({
+            "type": 5,
+            "video_item": {
+                "media": { "encrypt_query_param": download_param, "aes_key": BASE64.encode(aes_key), "encrypt_type": 1 },
+                "video_size": filesize
+            }
+        }),
+    )?;
+    if send_ret != 0 {
+        return Err(format!("weixin sendmessage video failed ret={send_ret}"));
     }
     Ok(())
 }
@@ -4020,13 +4379,20 @@ fn poll_weixin_ilink_once_with_vault(
         let turn_res = run_im_agent_turn_with_media_and_vault(
             store, vault, Arc::clone(&caller), route.clone(), workspace_root, channel, &from_user, &from_user, &text, media, extra_tools, |_| {},
         );
-        let (reply, outbound_images) = match turn_res {
-            Ok(out) => (out.text, out.outbound_images),
-            Err(e) => (format!("Error: {e}"), Vec::new()),
+        let (reply, outbound_images, outbound_videos) = match turn_res {
+            Ok(out) => (out.text, out.outbound_images, out.outbound_videos),
+            Err(e) => (format!("Error: {e}"), Vec::new(), Vec::new()),
         };
         let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &reply);
         for img in &outbound_images {
-            let _ = weixin_ilink_send_image(&client, base_url, cfg.weixin_base_url.as_deref(), bot_token, &from_user, effective_ctx.as_deref(), img);
+            if let Err(err) = weixin_ilink_send_image(&client, base_url, cfg.weixin_base_url.as_deref(), bot_token, &from_user, effective_ctx.as_deref(), img) {
+                eprintln!("[nola-im] weixin image upload failed ({}): {err}", img.filename);
+            }
+        }
+        for vid in &outbound_videos {
+            if let Err(err) = weixin_ilink_send_video(&client, base_url, cfg.weixin_base_url.as_deref(), bot_token, &from_user, effective_ctx.as_deref(), vid) {
+                eprintln!("[nola-im] weixin video upload failed ({}): {err}", vid.filename);
+            }
         }
         processed += 1;
     }

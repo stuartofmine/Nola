@@ -140,4 +140,54 @@ nonisolated extension AppleApplicationCommandExecutor {
             updatedAtMs: updatedAtMs
         )
     }
+
+    func loadMediaModelSlot(key: String, field: String) throws -> String? {
+        guard let setting = try productSetting(key: key) else { return nil }
+        let trimmed = setting.valueJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "null", let data = trimmed.data(using: .utf8) else { return nil }
+        if let raw = try? JSONDecoder().decode(String.self, from: data) {
+            return SubagentRoutingConfig.normalizedSlot(raw)
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let val = obj[field] as? String {
+            return SubagentRoutingConfig.normalizedSlot(val)
+        }
+        return nil
+    }
+
+    func loadDefaultImageModel() throws -> String? {
+        try loadMediaModelSlot(key: "chat.default_image_model", field: "default_image_model")
+    }
+
+    func loadDefaultVideoModel() throws -> String? {
+        try loadMediaModelSlot(key: "chat.default_video_model", field: "default_video_model")
+    }
+
+    @discardableResult
+    func saveDefaultImageModel(
+        _ value: String?,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
+    ) throws -> AppleCanonicalProductSetting {
+        let payload: [String: Any] = ["default_image_model": SubagentRoutingConfig.normalizedSlot(value) ?? NSNull()]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        return try putProductSetting(
+            key: "chat.default_image_model",
+            valueJSON: String(decoding: data, as: UTF8.self),
+            updatedAtMs: updatedAtMs
+        )
+    }
+
+    @discardableResult
+    func saveDefaultVideoModel(
+        _ value: String?,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
+    ) throws -> AppleCanonicalProductSetting {
+        let payload: [String: Any] = ["default_video_model": SubagentRoutingConfig.normalizedSlot(value) ?? NSNull()]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        return try putProductSetting(
+            key: "chat.default_video_model",
+            valueJSON: String(decoding: data, as: UTF8.self),
+            updatedAtMs: updatedAtMs
+        )
+    }
 }

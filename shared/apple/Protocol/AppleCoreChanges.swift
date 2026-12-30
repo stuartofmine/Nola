@@ -32,7 +32,7 @@ final class AppleLiveChats {
 
     /// What a closed group or a hidden list shows. A chat that needs the person comes first.
     func summary(of ids: some Sequence<String>) -> AppleLiveChat? {
-        let live = ids.compactMap { chats[$0] }
+        let live = ids.compactMap { self[$0] }
         return live.first(where: \.waiting) ?? live.first
     }
 

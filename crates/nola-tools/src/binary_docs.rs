@@ -173,6 +173,7 @@ pub(crate) enum BinaryFormat {
     RichDocument,
     Audio(&'static str),
     Image(&'static str),
+    Video(&'static str),
 }
 
 fn sniff_zip_kind(bytes: &[u8]) -> Option<BinaryFormat> {
@@ -208,6 +209,7 @@ pub fn attachment_mime(name: &str, declared: &str, bytes: &[u8]) -> String {
     }
     match sniff_binary_format(bytes, name.rsplit_once('.').map(|(_, ext)| ext), None) {
         Some(BinaryFormat::Image(kind)) => kind.to_owned(),
+        Some(BinaryFormat::Video(kind)) => kind.to_owned(),
         Some(BinaryFormat::Pdf) => "application/pdf".to_owned(),
         Some(BinaryFormat::Audio("mp3")) => "audio/mpeg".to_owned(),
         Some(BinaryFormat::Audio("m4a")) => "audio/mp4".to_owned(),
@@ -240,7 +242,20 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
     {
         return Some(BinaryFormat::Audio("mp3"));
     }
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" { return Some(BinaryFormat::Audio("m4a")); }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some(BinaryFormat::Video("video/webm"));
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        let ext_lc = ext_hint.map(str::to_ascii_lowercase);
+        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") || ext_lc.as_deref() == Some("m4a") {
+            return Some(BinaryFormat::Audio("m4a"));
+        }
+        if brand == b"qt  " || ext_lc.as_deref() == Some("mov") {
+            return Some(BinaryFormat::Video("video/quicktime"));
+        }
+        return Some(BinaryFormat::Video("video/mp4"));
+    }
 
     // 2. Extension hint
     if let Some(ext) = ext_hint.map(str::to_ascii_lowercase) {
@@ -255,7 +270,10 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
             "mp3" => Some(BinaryFormat::Audio("mp3")),
             "flac" => Some(BinaryFormat::Audio("flac")),
             "ogg" => Some(BinaryFormat::Audio("ogg")),
-            "m4a" | "mp4" => Some(BinaryFormat::Audio("m4a")),
+            "m4a" => Some(BinaryFormat::Audio("m4a")),
+            "mp4" | "m4v" => Some(BinaryFormat::Video("video/mp4")),
+            "webm" => Some(BinaryFormat::Video("video/webm")),
+            "mov" => Some(BinaryFormat::Video("video/quicktime")),
             "aac" => Some(BinaryFormat::Audio("aac")),
             "png" => Some(BinaryFormat::Image("image/png")),
             "jpg" | "jpeg" => Some(BinaryFormat::Image("image/jpeg")),
@@ -279,6 +297,10 @@ pub(crate) fn sniff_binary_format(bytes: &[u8], ext_hint: Option<&str>, mime_hin
         "image/jpeg" | "image/jpg" => Some(BinaryFormat::Image("image/jpeg")),
         "image/gif" => Some(BinaryFormat::Image("image/gif")),
         "image/webp" => Some(BinaryFormat::Image("image/webp")),
+        "video/mp4" => Some(BinaryFormat::Video("video/mp4")),
+        "video/webm" => Some(BinaryFormat::Video("video/webm")),
+        "video/quicktime" => Some(BinaryFormat::Video("video/quicktime")),
+        m if m.starts_with("video/") => Some(BinaryFormat::Video("video/mp4")),
         m if m.contains("wordprocessingml.document") => Some(BinaryFormat::Docx),
         m if m.contains("presentationml.presentation") => Some(BinaryFormat::Pptx),
         m if m.contains("spreadsheetml.sheet") || m.contains("opendocument.spreadsheet") => Some(BinaryFormat::Spreadsheet),
@@ -332,6 +354,7 @@ pub(crate) fn read_with_options(
         },
         BinaryFormat::Audio(audio_ext) => read_audio(path, audio_ext),
         BinaryFormat::Image(mime) => read_image(path, mime),
+        BinaryFormat::Video(mime) => read_video(path, mime),
     })
 }
 
@@ -485,7 +508,7 @@ pub fn parse_document(name: &str, mime: &str, bytes: &[u8]) -> DocumentExtractio
         Some(BinaryFormat::Pptx) => ("pptx", extract_pptx_text_from_bytes(bytes).ok()),
         Some(BinaryFormat::Spreadsheet) => ("spreadsheet", extract_spreadsheet_text_from_bytes(bytes, 500, &mut partial).ok()),
         Some(BinaryFormat::RichDocument) => ("rich_text", extract_rich_document_text_from_bytes(name, bytes).ok()),
-        Some(BinaryFormat::Image(_) | BinaryFormat::Audio(_)) => return DocumentExtraction::empty("media"),
+        Some(BinaryFormat::Image(_) | BinaryFormat::Audio(_) | BinaryFormat::Video(_)) => return DocumentExtraction::empty("media"),
         None => {
             let Some(decoded) = decode_document_text(bytes) else {
                 return DocumentExtraction::empty("unsupported");
@@ -1587,4 +1610,32 @@ fn read_image(path: &Path, mime: &str) -> ToolExecutionResult {
         format!("Loaded image {filename} ({} bytes)", bytes.len()),
     )
     .with_media(vec![att])
+}
+
+fn read_video(path: &Path, mime: &str) -> ToolExecutionResult {
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => return err_res("video_read_error", format!("cannot stat video: {e}")),
+    };
+    let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("video.mp4").to_string();
+    let payload = json!({
+        "path": path.display().to_string(),
+        "format": "video",
+        "mime_type": mime,
+        "bytes": meta.len(),
+    });
+    if meta.len() <= 20 * 1024 * 1024 {
+        if let Ok(bytes) = fs::read(path) {
+            let att = make_media_attachment(mime, filename.clone(), &bytes);
+            return ToolExecutionResult::ok_structured(
+                payload,
+                format!("Loaded video {filename} ({mime}, {} bytes)", bytes.len()),
+            )
+            .with_media(vec![att]);
+        }
+    }
+    ToolExecutionResult::ok_structured(
+        payload,
+        format!("Video file {filename} ({mime}, {} bytes; exceeds inline 20 MiB preview limit)", meta.len()),
+    )
 }

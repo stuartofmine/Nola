@@ -182,3 +182,5 @@
 "Protocol default" = "기본 프로토콜";
 "Save explicit settings" = "명시적 설정 저장";
 "Clear settings" = "설정 지우기";
+"model.execution.image_generation" = "이미지 생성";
+"model.execution.video_generation" = "동영상 생성";

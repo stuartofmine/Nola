@@ -29,6 +29,7 @@ pub mod goals_sops;
 pub mod im_gateway;
 pub mod local_models_plugins;
 pub mod memory;
+pub mod messaging_format;
 pub mod notifications;
 pub mod rooms_peers;
 pub mod scheduler;

@@ -275,10 +275,21 @@ impl ExternalAgentOrchestrator {
         // Held until the result is saved: a merge moves the work out of the copy.
         let merging = (matches!(outcome, Outcome::Done(WorkItemStatus::ReadyToMerge)) && run.merge_policy == MergePolicy::AllowAll)
             .then(|| workspace::merge_guard(store));
+        let persisted_cancelled = store
+            .with_read_snapshot(|view| {
+                let run_cancelled = view
+                    .get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &run.id)?
+                    .is_some_and(|r| r.status != OrchestrationRunStatus::Running);
+                let item_cancelled = view
+                    .get_module_record::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, &item.id)?
+                    .is_some_and(|i| i.status == WorkItemStatus::Cancelled);
+                Ok(run_cancelled || item_cancelled)
+            })
+            .unwrap_or(false);
         item.error = None;
         (item.state.active_tool, item.state.retrying) = (None, None);
         match outcome {
-            _ if cancel.load(Ordering::Relaxed) => item.status = WorkItemStatus::Cancelled,
+            _ if cancel.load(Ordering::Relaxed) || persisted_cancelled => item.status = WorkItemStatus::Cancelled,
             Outcome::Done(status) => {
                 item.status = status;
                 item.state.followup = None;

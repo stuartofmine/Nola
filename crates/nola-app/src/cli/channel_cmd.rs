@@ -114,12 +114,7 @@ pub(super) fn handle_channel_cmd(
             let db_dir = db_path.parent().map(Path::to_path_buf);
             let extra_tools: nola_modules::im_gateway::ExtraToolsHook =
                 Arc::new(move |st, registry| {
-                    let mut img_tool =
-                        crate::image_gen_tool::ImageGenerationTool::new(Arc::new(st.clone()));
-                    if let Some(ref dir) = db_dir {
-                        img_tool = img_tool.with_store_dir(dir.clone());
-                    }
-                    registry.register(Arc::new(img_tool));
+                    crate::register_media_generation_tools(registry, Arc::new(st.clone()), db_dir.clone());
                 });
             let handle = spawn_messaging_channel_worker_with_tools(
                 store.clone(),

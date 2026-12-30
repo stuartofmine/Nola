@@ -183,3 +183,5 @@
 "Updating This Mac’s Account…" = "このMacのアカウントを更新中…";
 "Use this Mac’s ChatGPT account controls above to discover models. API-key capability tests do not apply to this authorization." = "モデルを取得するには、上にあるこのMacのChatGPTアカウント操作を使ってください。APIキーの機能テストはこの認証には適用されません。";
 "Waiting for Authorization…" = "認証待ち…";
+"model.execution.image_generation" = "画像生成";
+"model.execution.video_generation" = "動画生成";

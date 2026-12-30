@@ -192,7 +192,8 @@ private fun SavedRules(
             Row(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(vertical = NolaSpacing.sm)) {
                     Text(rule.tool, style = mono)
-                    val detail = listOfNotNull(words("rules.action.${rule.action}").takeIf { rule.action != "allow" }, rule.resource).joinToString(" · ")
+                    val actionLabel = if (rule.action != "allow" && rule.action in setOf("ask", "deny")) words("rules.action.${rule.action}") else null
+                    val detail = listOfNotNull(actionLabel, rule.resource).joinToString(" · ")
                     if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton({ revokeRule(rule.id) }) { Text(words("rules.revoke"), color = MaterialTheme.colorScheme.error) }

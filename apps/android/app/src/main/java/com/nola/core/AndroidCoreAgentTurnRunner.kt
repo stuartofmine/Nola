@@ -51,7 +51,8 @@ internal object AndroidCoreAgentTurnRunner {
             effort?.takeIf(String::isNotBlank)?.let { put("reasoning_effort", it) }
             putJsonObject("capabilities") {
                 put("toolCalls", cfg.executionCapabilities.toolCalls); put("imageInput", cfg.executionCapabilities.imageInput)
-                put("imageGeneration", cfg.executionCapabilities.imageGeneration); put("reasoning", cfg.executionCapabilities.reasoning)
+                put("imageGeneration", cfg.executionCapabilities.imageGeneration); put("videoGeneration", cfg.executionCapabilities.videoGeneration)
+                put("reasoning", cfg.executionCapabilities.reasoning)
                 put("samplingParameters", cfg.executionCapabilities.samplingParameters); put("streamReasoning", true)
             }
         }

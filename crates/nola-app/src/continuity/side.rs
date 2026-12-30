@@ -95,7 +95,7 @@ fn failed(lang: TuiLocale) -> Error {
     )
 }
 
-fn context(store: &Store, id: &str, lang: TuiLocale, limit: usize) -> String {
+fn context(store: &Store, id: &str, lang: TuiLocale, limit: usize, chat_text_only: bool) -> String {
     let mut blocks = Vec::new();
     let mut remaining = limit;
     // Read only the live visible text, never a private thinking or tool buffer.
@@ -109,7 +109,7 @@ fn context(store: &Store, id: &str, lang: TuiLocale, limit: usize) -> String {
         .rows
         .iter()
         .rev()
-        .map(|message| transcript::display(message, lang));
+        .map(|message| transcript::display_for_tier(message, lang, !chat_text_only));
     for row in live.into_iter().chain(saved) {
         if remaining == 0 {
             break;
@@ -224,6 +224,9 @@ pub(crate) fn side_question_with_cancel(
         return Err(unavailable(lang));
     }
     crate::config::ensure_fresh_route_credentials(store, &mut route);
+    if let Ok(fresh_tier) = nola_store::data_tier::connection_tier(store, &route.connection_id) {
+        route.data_tier = fresh_tier;
+    }
     let output = route
         .max_output_tokens
         .unwrap_or(1536)
@@ -239,6 +242,7 @@ pub(crate) fn side_question_with_cancel(
             &scope_id,
             lang,
             (available - question.len()).min(24 * 1024),
+            route.receives_only_chat_text(),
         )
     } else {
         String::new()

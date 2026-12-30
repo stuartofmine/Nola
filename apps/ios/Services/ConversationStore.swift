@@ -185,7 +185,7 @@ extension IOSApplicationRuntime {
     }
 }
 
-private struct ConversationStoreMutex: @unchecked Sendable {
+nonisolated private struct ConversationStoreMutex: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     nonisolated func sync<T>(execute body: () throws -> T) rethrows -> T {
         lock.lock()

@@ -830,7 +830,7 @@ class WebHostApiService @Inject constructor(
         hostBaseUrl: String, token: String, previous: SubagentRoutingConfig, config: SubagentRoutingConfig,
         pinnedCertificateSha256: String = "",
     ): SubagentRoutingConfig {
-        val changes = config.changesFrom(previous)
+        val changes = config.hostChangesFrom(previous)
         if (changes.isEmpty()) return getSubagentRoutingConfig(hostBaseUrl, token, pinnedCertificateSha256)
         return routingFromResponse(postV2Json(hostBaseUrl, token, "models/config", changes, pinnedCertificateSha256))
     }
@@ -938,6 +938,62 @@ class WebHostApiService @Inject constructor(
             val bytes = response.bodyAsChannel().readRemaining(maxBytes.toLong() + 1).readBytes()
             require(bytes.size <= maxBytes) { "Artifact response exceeds 20 MB limit" }
             bytes
+        }
+    }
+
+    suspend fun downloadArtifactToFile(
+        hostBaseUrl: String,
+        token: String,
+        pathOrUrl: String,
+        destination: java.io.File,
+        pinnedCertificateSha256: String? = null,
+    ): java.io.File {
+        val trimmed = pathOrUrl.trim()
+        require(trimmed.isNotEmpty()) { "Artifact path or URL is blank" }
+        val url = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) trimmed
+        else {
+            val base = normalizeWebHostBaseUrl(hostBaseUrl)
+            require(base.isNotBlank()) { "Web Host base URL is blank" }
+            if (trimmed.startsWith("/")) "$base$trimmed" else "$base/$trimmed"
+        }
+        val maxBytes = 256L * 1024L * 1024L
+        destination.parentFile?.mkdirs()
+        val tempFile = java.io.File(destination.parentFile, "${destination.name}.part")
+        return httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256.orEmpty()).prepareGet(url) {
+            header("X-Nola-Client", "android")
+            header("Accept", "video/*, image/*, */*")
+            if (token.isNotBlank()) {
+                header("Authorization", "Bearer $token")
+                mobileAuthHeaders(token, "GET", url, body = "").forEach { (k, v) -> header(k, v) }
+            }
+        }.execute { response ->
+            val status = response.status.value
+            if (status !in 200..299) throw WebHostStatusException(statusCode = status)
+            val channel = response.bodyAsChannel()
+            var total = 0L
+            val buffer = ByteArray(64 * 1024)
+            try {
+                tempFile.outputStream().use { out ->
+                    while (!channel.isClosedForRead) {
+                        val n = channel.readAvailable(buffer, 0, buffer.size)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        total += n
+                        require(total <= maxBytes) { "Artifact response exceeds 256 MB limit" }
+                        out.write(buffer, 0, n)
+                    }
+                    out.flush()
+                }
+                if (destination.exists()) destination.delete()
+                if (!tempFile.renameTo(destination)) {
+                    tempFile.copyTo(destination, overwrite = true)
+                    tempFile.delete()
+                }
+                destination
+            } catch (t: Throwable) {
+                tempFile.delete()
+                throw t
+            }
         }
     }
 }

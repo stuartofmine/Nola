@@ -7,7 +7,10 @@ import android.net.Uri
 import android.os.*
 import android.provider.MediaStore
 import android.util.Base64
+import android.widget.MediaController
 import android.widget.Toast
+import android.widget.VideoView
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -55,6 +58,7 @@ private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A,
 private val PDF_MAGIC = "%PDF-".encodeToByteArray()
 private val IMAGE_FILENAME_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
 private val IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif")
+private val VIDEO_EXTENSIONS = listOf(".mp4", ".m4v", ".mov", ".webm")
 private val TEXT_EXTENSIONS = listOf(
     ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".log",
     ".rs", ".kt", ".kts", ".java", ".swift", ".ts", ".tsx", ".js", ".jsx", ".py", ".sh", ".sql", ".html", ".css",
@@ -404,8 +408,10 @@ private fun CanonicalActivityRow(
                     }
                     onReadText(CanonicalPartTextSnapshot(part.partId, field, label, text, true))
                 }
-                val (images, metadata) = remember(facts.artifacts) { facts.artifacts.partition(::isImageArtifact) }
-                images.forEach { ArtifactCard(it) }
+                val (mediaArtifacts, metadata) = remember(facts.artifacts) {
+                    facts.artifacts.partition { isImageArtifact(it) || isVideoArtifact(it) }
+                }
+                mediaArtifacts.forEach { ArtifactCard(it) }
                 if (output.isBlank()) facts.summary?.takeIf { it.isNotBlank() }?.let {
                     Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it)
                 }
@@ -564,6 +570,8 @@ internal data class AndroidInlinePreviewRequest(val uri: String, val mimeType: S
 internal val LocalAndroidAttachmentPreview = staticCompositionLocalOf<((AndroidInlinePreviewRequest) -> Unit)?> { null }
 internal typealias NolaImageLoader = suspend (uri: String, artifactId: String?) -> ByteArray?
 internal val LocalNolaImageLoader = staticCompositionLocalOf<NolaImageLoader?> { null }
+internal typealias NolaVideoLoader = suspend (uri: String, artifactId: String?, mimeType: String?) -> File?
+internal val LocalNolaVideoLoader = staticCompositionLocalOf<NolaVideoLoader?> { null }
 
 internal fun canPreviewAttachmentUri(uriString: String): Boolean {
     val trimmed = uriString.trim()
@@ -621,6 +629,14 @@ internal fun isImagePreviewUri(uriString: String, mimeType: String?): Boolean {
 }
 
 internal fun isImageArtifact(artifact: PartArtifact): Boolean = isImagePreviewUri(artifact.uri, artifact.mimeType)
+
+internal fun isVideoPreviewUri(uriString: String, mimeType: String?): Boolean {
+    if (mimeType?.trim()?.lowercase(Locale.ROOT)?.startsWith("video/") == true) return true
+    val lowerUri = uriString.trim().lowercase(Locale.ROOT).substringBefore('?').substringBefore('#')
+    return VIDEO_EXTENSIONS.any { lowerUri.endsWith(it) }
+}
+
+internal fun isVideoArtifact(artifact: PartArtifact): Boolean = isVideoPreviewUri(artifact.uri, artifact.mimeType)
 
 private fun localFilePathFromUri(uriString: String): String? {
     val trimmed = uriString.trim()
@@ -713,6 +729,11 @@ private val IMAGE_ACTION_LABELS: Map<String, Array<String>> = mapOf(
     "save_failed" to arrayOf("Could not save image", "无法保存图片", "無法儲存圖片", "画像を保存できませんでした", "이미지를 저장할 수 없습니다", "Bild konnte nicht gespeichert werden", "No se pudo guardar la imagen", "Impossible d'enregistrer l'image", "Не удалось сохранить изображение"),
     "share_failed" to arrayOf("Could not share image", "无法分享图片", "無法分享圖片", "画像を共有できませんでした", "이미지를 공유할 수 없습니다", "Bild konnte nicht geteilt werden", "No se pudo compartir la imagen", "Impossible de partager l'image", "Не удалось поделиться изображением"),
     "load_failed" to arrayOf("Failed to load image. Tap to retry", "图片加载失败，点击重试", "圖片載入失敗，點擊重試", "画像を読み込めませんでした。タップして再試行", "이미지를 불러올 수 없습니다. 탭하여 다시 시도", "Bild konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar la imagen. Toca para reintentar", "Échec du chargement de l'image. Appuyer pour réessayer", "Не удалось загрузить изображение. Нажмите для повтора"),
+    "video_loading" to arrayOf("Loading video…", "正在加载视频…", "正在載入影片…", "動画を読み込み中…", "동영상을 불러오는 중…", "Video wird geladen…", "Cargando vídeo…", "Chargement de la vidéo…", "Загрузка видео…"),
+    "video_load_failed" to arrayOf("Failed to load video. Tap to retry", "视频加载失败，点击重试", "影片載入失敗，點擊重試", "動画を読み込めませんでした。タップして再試行", "동영상을 불러올 수 없습니다. 탭하여 다시 시도", "Video konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar el vídeo. Toca para reintentar", "Échec du chargement de la vidéo. Appuyer pour réessayer", "Не удалось загрузить видео. Нажмите для повтора"),
+    "video_save_failed" to arrayOf("Could not save video", "无法保存视频", "無法儲存影片", "動画を保存できませんでした", "동영상을 저장할 수 없습니다", "Video konnte nicht gespeichert werden", "No se pudo guardar el vídeo", "Impossible d'enregistrer la vidéo", "Не удалось сохранить видео"),
+    "video_share_failed" to arrayOf("Could not share video", "无法分享视频", "無法分享影片", "動画を共有できませんでした", "동영상을 공유할 수 없습니다", "Video konnte nicht geteilt werden", "No se pudo compartir el vídeo", "Impossible de partager la vidéo", "Не удалось поделиться видео"),
+    "fullscreen" to arrayOf("Full screen", "全屏播放", "全螢幕播放", "全画面表示", "전체 화면", "Vollbild", "Pantalla completa", "Plein écran", "На весь экран"),
 )
 
 internal fun nolaImageActionLabel(key: String, locale: Locale = Locale.getDefault()): String {
@@ -902,11 +923,124 @@ internal suspend fun loadAttachmentPreviewText(context: Context?, uriString: Str
     }.getOrNull()
 }
 
+private suspend fun saveVideoToGallery(context: Context, file: File, title: String, mimeType: String?): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        if (!file.isFile || file.length() <= 0L) return@runCatching false
+        val lowerExt = file.extension.lowercase(Locale.ROOT).takeIf { it in setOf("mp4", "m4v", "mov", "webm") } ?: "mp4"
+        val resolvedMime = mimeType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.startsWith("video/") } ?: when (lowerExt) {
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            else -> "video/mp4"
+        }
+        val finalName = sanitizeImageFileName(title.ifBlank { file.name }, lowerExt)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                put(MediaStore.Video.Media.MIME_TYPE, resolvedMime)
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Nola")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                    out.flush()
+                } ?: return@runCatching false
+                values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } catch (e: Throwable) {
+                resolver.delete(uri, null, null); throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Nola").apply { mkdirs() }
+            val outFile = File(dir, finalName)
+            file.copyTo(outFile, overwrite = true)
+            true
+        }
+    }.getOrDefault(false)
+}
+
+private suspend fun shareVideoViaFileProvider(context: Context, file: File, title: String, mimeType: String?): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        if (!file.isFile || file.length() <= 0L) return@runCatching false
+        val lowerExt = file.extension.lowercase(Locale.ROOT).takeIf { it in setOf("mp4", "m4v", "mov", "webm") } ?: "mp4"
+        val resolvedMime = mimeType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+        val sharedFile = File(File(context.cacheDir, "shared-videos").apply { mkdirs() }, sanitizeImageFileName(title.ifBlank { file.name }, lowerExt))
+        if (file.canonicalPath != sharedFile.canonicalPath) file.copyTo(sharedFile, overwrite = true)
+        val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", sharedFile)
+        val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = resolvedMime; putExtra(Intent.EXTRA_STREAM, contentUri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, nolaImageActionLabel("share", context.resources.configuration.locales[0] ?: Locale.getDefault())).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        withContext(Dispatchers.Main) { context.startActivity(chooser) }; true
+    }.getOrDefault(false)
+}
+
+@Composable
+internal fun NolaFullscreenVideoDialog(
+    file: File,
+    title: String = "",
+    mimeType: String? = null,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val controller = MediaController(ctx)
+                        controller.setAnchorView(this)
+                        setMediaController(controller)
+                        setVideoURI(Uri.fromFile(file))
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = false
+                            start()
+                        }
+                    }
+                },
+                onRelease = { view -> runCatching { view.stopPlayback() } },
+            )
+            Row(
+                Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
+                    .statusBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                LightboxCircleButton(enabled = !saving, onClick = {
+                    saving = true
+                    scope.launch {
+                        val ok = saveVideoToGallery(context, file, title, mimeType); saving = false
+                        val activeLoc = context.resources.configuration.locales[0] ?: Locale.getDefault()
+                        Toast.makeText(context, nolaImageActionLabel(if (ok) "saved" else "video_save_failed", activeLoc), Toast.LENGTH_SHORT).show()
+                    }
+                }) { if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White) else Icon(NolaIcons.Download, stringResource(R.string.common_save), tint = Color.White) }
+                LightboxCircleButton(onClick = {
+                    scope.launch {
+                        if (!shareVideoViaFileProvider(context, file, title, mimeType)) {
+                            Toast.makeText(context, nolaImageActionLabel("video_share_failed", context.resources.configuration.locales[0] ?: Locale.getDefault()), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Icon(NolaIcons.Share, nolaImageActionLabel("share", LocalConfiguration.current.locales[0] ?: Locale.getDefault()), tint = Color.White) }
+                LightboxCircleButton(onClick = onDismiss) { Icon(NolaIcons.Close, stringResource(R.string.common_close), tint = Color.White) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ArtifactCard(artifact: PartArtifact) {
     val context = LocalContext.current
     val inlinePreview = LocalAndroidAttachmentPreview.current
     val imageLoader = LocalNolaImageLoader.current
+    val videoLoader = LocalNolaVideoLoader.current
     val canOpen = canPreviewAttachmentUri(artifact.uri)
     val openInInspectorOrExternal = {
         when (resolveAttachmentPreviewTarget(artifact.uri, hasInlineInspector = inlinePreview != null)) {
@@ -915,20 +1049,46 @@ private fun ArtifactCard(artifact: PartArtifact) {
             AttachmentPreviewTarget.Unsupported -> Unit
         }
     }
+    val isImage = isImageArtifact(artifact)
+    val isVideo = isVideoArtifact(artifact)
     var previewBytes by remember(artifact.uri, imageLoader) { mutableStateOf<ByteArray?>(null) }
     var previewBitmap by remember(artifact.uri, imageLoader) { mutableStateOf<Bitmap?>(null) }
     var showLightbox by remember(artifact.uri) { mutableStateOf(false) }
-    if (canOpen && isImageArtifact(artifact)) {
+
+    var videoFile by remember(artifact.uri, videoLoader) { mutableStateOf<File?>(null) }
+    var videoLoading by remember(artifact.uri, videoLoader) { mutableStateOf(false) }
+    var videoLoadFailed by remember(artifact.uri, videoLoader) { mutableStateOf(false) }
+    var videoReloadToken by remember(artifact.uri) { mutableIntStateOf(0) }
+    var showVideoDialog by remember(artifact.uri) { mutableStateOf(false) }
+
+    if (canOpen && isImage) {
         LaunchedEffect(artifact.uri, imageLoader) {
             val bytes = loadArtifactImageBytes(context, artifact.uri, imageLoader, artifact.name)
             previewBytes = bytes
             previewBitmap = bytes?.let { withContext(Dispatchers.IO) { decodeDownsampledBitmap(it) } }
         }
     }
+    if (isVideo) {
+        LaunchedEffect(artifact.uri, videoLoader, videoReloadToken) {
+            videoLoading = true
+            videoLoadFailed = false
+            val resolved = withContext(Dispatchers.IO) {
+                val localPath = localFilePathFromUri(artifact.uri)?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                localPath ?: runCatching { videoLoader?.invoke(artifact.uri, artifact.name, artifact.mimeType) }.getOrNull()
+            }
+            videoFile = resolved
+            videoLoading = false
+            videoLoadFailed = resolved == null
+        }
+    }
     if (showLightbox) previewBitmap?.let {
         NolaFullscreenImageLightbox(it, previewBytes, artifact.name, artifact.mimeType) { showLightbox = false }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    if (showVideoDialog) videoFile?.let { file ->
+        NolaFullscreenVideoDialog(file, artifact.name, artifact.mimeType) { showVideoDialog = false }
+    }
+    val activeLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         previewBitmap?.let { bitmap ->
             Image(
                 bitmap.asImageBitmap(), artifact.name,
@@ -936,11 +1096,77 @@ private fun ArtifactCard(artifact: PartArtifact) {
                 contentScale = ContentScale.Fit,
             )
         }
-        val titleModifier = if (canOpen) Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
-            if (previewBitmap != null) showLightbox = true else openInInspectorOrExternal()
+        if (isVideo) {
+            val file = videoFile
+            when {
+                file != null -> {
+                    Box(
+                        Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(NolaRadius.sm))
+                            .background(Color.Black).clickable(role = Role.Button) { showVideoDialog = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    setVideoURI(Uri.fromFile(file))
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = false
+                                        runCatching { seekTo(1) }
+                                    }
+                                }
+                            },
+                            onRelease = { view -> runCatching { view.stopPlayback() } },
+                        )
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.56f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(NolaIcons.Play, contentDescription = nolaImageActionLabel("fullscreen", activeLocale), tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showVideoDialog = true }) {
+                            Icon(NolaIcons.Expand, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(nolaImageActionLabel("fullscreen", activeLocale))
+                        }
+                    }
+                }
+                videoLoading -> {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(nolaImageActionLabel("video_loading", activeLocale), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                videoLoadFailed -> {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(NolaRadius.sm))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .clickable(role = Role.Button) { videoReloadToken++ }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(NolaIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(nolaImageActionLabel("video_load_failed", activeLocale), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        val titleModifier = if (canOpen || videoFile != null) Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
+            when {
+                videoFile != null -> showVideoDialog = true
+                previewBitmap != null -> showLightbox = true
+                else -> openInInspectorOrExternal()
+            }
         } else Modifier
         Text(artifact.name, titleModifier, style = MaterialTheme.typography.labelMedium,
-            color = if (canOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            color = if (canOpen || videoFile != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
         listOfNotNull(artifact.mimeType, artifact.operation).filter { it.isNotBlank() }.joinToString(" · ")
             .takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
     }

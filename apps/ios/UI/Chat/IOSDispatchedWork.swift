@@ -38,10 +38,10 @@ final class IOSDispatchModel {
     var instruction = ""
     var changes: Changes?
     var confirming: AppleCoreAction?
-    fileprivate var confirm: () -> Void = {}
+    fileprivate var confirm: @MainActor () -> Void = {}
 
     func perform(_ action: String, id: String, title: String = "", prompt: String? = nil,
-                 control: @escaping @MainActor (String, String, String?) async throws -> AgentCoreJSONValue, changed: @escaping () -> Void) {
+                 control: @escaping @MainActor (String, String, String?) async throws -> AgentCoreJSONValue, changed: @escaping @MainActor () -> Void) {
         guard busyID == nil else { return }
         (busyID, failure) = (id, nil)
         Task {
@@ -79,7 +79,7 @@ struct IOSDispatchedWork: View {
     let model: IOSDispatchModel
     /// Action, task or run, and what to do next.
     let control: @MainActor (String, String, String?) async throws -> AgentCoreJSONValue
-    let changed: () -> Void
+    let changed: @MainActor () -> Void
 
     private struct Run: Identifiable {
         let id: String
@@ -191,7 +191,11 @@ struct IOSDispatchedWork: View {
             TextField(dispatchText("dispatch.continue_hint", "What should happen next?"), text: $model.instruction, axis: .vertical)
                 .lineLimit(1...5).nolaInputFieldSurface()
             Button { perform("continue", id, prompt: text) } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.title2).frame(width: 44, height: 44).contentShape(Rectangle())
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle((text.isEmpty || model.busyID != nil) ? DesignTokens.secondaryContentColor.opacity(0.45) : Color.accentColor)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(text.isEmpty || model.busyID != nil).accessibilityLabel(label)
         }

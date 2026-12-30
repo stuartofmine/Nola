@@ -1743,7 +1743,7 @@ private struct MacModelCapabilityOverrideEditor: View {
     let service: MacModelConnectionService; let onSave: () -> Void; let onError: (String) -> Void
     @State private var values = Values(); @State private var expanded = false; @State private var declarationError = false
     private struct Values: Codable {
-        var toolCalls = true, imageInput = true, reasoning = false, samplingParameters = false, samplingRequiresNoReasoning = false
+        var toolCalls = true, imageInput = true, imageGeneration = false, videoGeneration = false, reasoning = false, samplingParameters = false, samplingRequiresNoReasoning = false
         var chatOutputTokenField = "auto"
     }
     private var saved: MacCanonicalJSONValue? {
@@ -1755,6 +1755,8 @@ private struct MacModelCapabilityOverrideEditor: View {
                 Text(String(localized: "These are your explicit settings, not test results. Saving disables unchecked capabilities. Clear settings to use the source declaration.", table: "ModelCenter")).font(.callout).foregroundStyle(.secondary)
                 Toggle(String(localized: "Tool calls", table: "ModelCenter"), isOn: $values.toolCalls).toggleStyle(.macSwitch)
                 Toggle(String(localized: "Image input", table: "ModelCenter"), isOn: $values.imageInput).toggleStyle(.macSwitch)
+                Toggle(String(localized: "Image generation", table: "ModelCenter"), isOn: $values.imageGeneration).toggleStyle(.macSwitch)
+                Toggle(String(localized: "Video generation", table: "ModelCenter"), isOn: $values.videoGeneration).toggleStyle(.macSwitch)
                 Toggle(String(localized: "Reasoning", table: "ModelCenter"), isOn: $values.reasoning).toggleStyle(.macSwitch)
                 Toggle(String(localized: "Sampling parameters", table: "ModelCenter"), isOn: $values.samplingParameters).toggleStyle(.macSwitch)
                 Toggle(String(localized: "Sampling requires reasoning disabled", table: "ModelCenter"), isOn: $values.samplingRequiresNoReasoning).toggleStyle(.macSwitch).disabled(!values.samplingParameters)
@@ -1777,7 +1779,9 @@ private struct MacModelCapabilityOverrideEditor: View {
             guard let declaration = saved ?? model.execution_capabilities else { values = Values(); return }
             do {
                 let d = try JSONDecoder().decode(MacModelExecutionCapabilities.self, from: JSONEncoder().encode(declaration))
-                values = Values(toolCalls: d.toolCalls, imageInput: d.imageInput, reasoning: d.reasoning,
+                values = Values(toolCalls: d.toolCalls, imageInput: d.imageInput,
+                                imageGeneration: d.imageGeneration ?? false, videoGeneration: d.videoGeneration ?? false,
+                                reasoning: d.reasoning,
                                 samplingParameters: d.samplingParameters, samplingRequiresNoReasoning: d.samplingRequiresNoReasoning,
                                 chatOutputTokenField: d.chatOutputTokenField?.rawValue ?? "auto")
             } catch { declarationError = true; onError(error.localizedDescription) }

@@ -813,6 +813,8 @@ private struct IOSModelExecutionCapabilitiesView: View {
                     Text(mLoc("model.execution.hint", "Tool calls are enabled by default on import. Provider declarations and your explicit settings override this default.")).font(.footnote).foregroundStyle(.secondary)
                     Toggle(mLoc("model.execution.tools", "Native tool calls"), isOn: $capabilities.toolCalls)
                     Toggle(mLoc("model.execution.images", "Image input"), isOn: $capabilities.imageInput)
+                    Toggle(mLoc("model.execution.image_generation", "Image generation"), isOn: $capabilities.imageGeneration)
+                    Toggle(mLoc("model.execution.video_generation", "Video generation"), isOn: $capabilities.videoGeneration)
                     Toggle(mLoc("model.execution.reasoning", "Reasoning summaries"), isOn: $capabilities.reasoning)
                     Toggle(mLoc("model.execution.sampling", "Temperature and Top P"), isOn: $capabilities.samplingParameters)
                     Picker(mLoc("model.execution.output_field", "Chat output limit field"), selection: Binding(get: { capabilities.chatOutputTokenField ?? .auto }, set: { capabilities.chatOutputTokenField = $0 })) {

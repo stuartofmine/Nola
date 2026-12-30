@@ -14,17 +14,21 @@ export function createReplyHold() {
     let started: number | undefined;
     let seen: number | undefined;
     let decided = false;
+    let expectsReply = false;
     /** True in the moment the reply no longer fits and has to stay at its beginning. */
-    return function holds(current: unknown, written: boolean, height: number, viewport: number, now: number): boolean {
+    function holds(current: unknown, written: boolean, height: number, viewport: number, now: number): boolean {
         if (!(height > 0) || !(viewport > 0)) return false;
         const full = viewport * replyMotion.holdToFraction;
         if (current !== reply) {
+            const isNew = expectsReply;
             reply = current;
             first = height;
             // Words that are there at first sight, as in a second window, began to grow before.
             started = seen = written ? now : undefined;
-            // A reply that was already long when this view opened is followed.
             decided = height >= full;
+            expectsReply = false;
+            // A reply that was already long when this view opened is followed.
+            if (decided) return isNew;
         }
         if (decided) return false;
         first = Math.min(first, height);
@@ -36,5 +40,8 @@ export function createReplyHold() {
         if (height < full) return false;
         decided = true;
         return now - started < replyMotion.holdMs;
-    };
+    }
+    /** The reader has just sent something. The next reply is new, even if it appears whole. */
+    holds.expectReply = () => { expectsReply = true; };
+    return holds;
 }

@@ -112,6 +112,17 @@
                             <PrototypeIcon name="download" size={15} />
                             <span class="sr-only">{t($locale, 'chatResource.downloadFile')}</span>
                         </a>
+                    {:else if item.kind === 'video' && item.videoUrl}
+                        <a
+                            class="file-preview-pill"
+                            href={item.videoUrl}
+                            download={item.title}
+                            aria-label={t($locale, 'chatResource.downloadFile')}
+                            title={t($locale, 'chatResource.downloadFile')}
+                        >
+                            <PrototypeIcon name="download" size={15} />
+                            <span class="sr-only">{t($locale, 'chatResource.downloadFile')}</span>
+                        </a>
                     {:else if item.kind === 'pdf' && item.pdfUrl}
                         <a
                             class="file-preview-pill"
@@ -179,6 +190,11 @@
                             <span class="file-preview-dims">{imageDims.width} × {imageDims.height} px</span>
                         {/if}
                     </div>
+                {:else if item.kind === 'video' && item.videoUrl}
+                    <div class="file-preview-video-stage">
+                        <!-- svelte-ignore a11y_media_has_caption -->
+                        <video class="file-preview-video" src={item.videoUrl} controls autoplay playsinline preload="metadata"></video>
+                    </div>
                 {:else if item.kind === 'pdf' && item.pdfUrl}
                     <iframe
                         class="file-preview-pdf-frame"
@@ -222,6 +238,22 @@
 
     .file-preview-dialog.is-pdf {
         height: min(86vh, 840px);
+    }
+
+    .file-preview-video-stage {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        padding: 16px;
+        background: #000;
+    }
+
+    .file-preview-video {
+        max-width: 100%;
+        max-height: 72vh;
+        border-radius: 8px;
+        background: #000;
     }
 
     .file-preview-header {

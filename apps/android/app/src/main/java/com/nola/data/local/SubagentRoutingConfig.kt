@@ -9,24 +9,33 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 
 const val PRODUCT_SETTING_SUBAGENT_ROUTING = "chat.subagent_routing"
+const val PRODUCT_SETTING_DEFAULT_IMAGE_MODEL = "chat.default_image_model"
+const val PRODUCT_SETTING_DEFAULT_VIDEO_MODEL = "chat.default_video_model"
 
 data class SubagentRoutingConfig(
     val defaultSubagentModel: String? = null,
     val fastModel: String? = null,
     val strongModel: String? = null,
+    val defaultImageModel: String? = null,
+    val defaultVideoModel: String? = null,
 ) {
     val hasAnyConfigured: Boolean
         get() = !defaultSubagentModel.isNullOrBlank() ||
             !fastModel.isNullOrBlank() ||
-            !strongModel.isNullOrBlank()
+            !strongModel.isNullOrBlank() ||
+            !defaultImageModel.isNullOrBlank() ||
+            !defaultVideoModel.isNullOrBlank()
 
     val configuredCount: Int
-        get() = listOf(defaultSubagentModel, fastModel, strongModel).count { !it.isNullOrBlank() }
+        get() = listOf(defaultSubagentModel, fastModel, strongModel, defaultImageModel, defaultVideoModel)
+            .count { !it.isNullOrBlank() }
 
     fun normalized(): SubagentRoutingConfig = SubagentRoutingConfig(
         defaultSubagentModel = defaultSubagentModel?.trim()?.takeIf { it.isNotEmpty() },
         fastModel = fastModel?.trim()?.takeIf { it.isNotEmpty() },
         strongModel = strongModel?.trim()?.takeIf { it.isNotEmpty() },
+        defaultImageModel = defaultImageModel?.trim()?.takeIf { it.isNotEmpty() },
+        defaultVideoModel = defaultVideoModel?.trim()?.takeIf { it.isNotEmpty() },
     )
 
     fun toJsonObject(): JsonObject {
@@ -38,6 +47,17 @@ data class SubagentRoutingConfig(
         }
     }
 
+    fun toHostPatchJsonObject(): JsonObject {
+        val clean = normalized()
+        return buildJsonObject {
+            put("default_subagent_model", clean.defaultSubagentModel?.let(::JsonPrimitive) ?: JsonNull)
+            put("fast_model", clean.fastModel?.let(::JsonPrimitive) ?: JsonNull)
+            put("strong_model", clean.strongModel?.let(::JsonPrimitive) ?: JsonNull)
+            put("default_image_model", clean.defaultImageModel?.let(::JsonPrimitive) ?: JsonNull)
+            put("default_video_model", clean.defaultVideoModel?.let(::JsonPrimitive) ?: JsonNull)
+        }
+    }
+
     fun toValueJson(): String = toJsonObject().toString()
 
     // Both Core and a paired Host merge only supplied keys. Keep explicit null
@@ -45,6 +65,11 @@ data class SubagentRoutingConfig(
     internal fun changesFrom(previous: SubagentRoutingConfig): JsonObject {
         val before = previous.toJsonObject()
         return JsonObject(toJsonObject().filter { (key, value) -> before[key] != value })
+    }
+
+    internal fun hostChangesFrom(previous: SubagentRoutingConfig): JsonObject {
+        val before = previous.toHostPatchJsonObject()
+        return JsonObject(toHostPatchJsonObject().filter { (key, value) -> before[key] != value })
     }
 
     companion object {
@@ -62,6 +87,8 @@ data class SubagentRoutingConfig(
                 defaultSubagentModel = pick("default_subagent_model", "defaultSubagentModel"),
                 fastModel = pick("fast_model", "fastModel"),
                 strongModel = pick("strong_model", "strongModel"),
+                defaultImageModel = pick("default_image_model", "defaultImageModel"),
+                defaultVideoModel = pick("default_video_model", "defaultVideoModel"),
             )
         }
 
@@ -70,5 +97,21 @@ data class SubagentRoutingConfig(
             val element = runCatching { Json.parseToJsonElement(valueJson) }.getOrNull() ?: return SubagentRoutingConfig()
             return fromJsonObject(element as? JsonObject)
         }
+
+        fun parseSingleSlotValue(valueJson: String?, vararg fieldKeys: String): String? {
+            if (valueJson.isNullOrBlank()) return null
+            val element = runCatching { Json.parseToJsonElement(valueJson) }.getOrNull() ?: return null
+            if (element is JsonPrimitive && element.isString) {
+                return element.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            val obj = element as? JsonObject ?: return null
+            return fieldKeys.firstNotNullOfOrNull { key ->
+                (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+
+        fun singleSlotJson(fieldKey: String, value: String?): String = buildJsonObject {
+            put(fieldKey, value?.trim()?.takeIf { it.isNotEmpty() }?.let(::JsonPrimitive) ?: JsonNull)
+        }.toString()
     }
 }

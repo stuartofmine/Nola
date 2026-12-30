@@ -6672,6 +6672,10 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         const pairing = pageActions(cdp);
         await pairing.click('.verify-header-actions a.button');
         await pairing.ready(pairing.query('[data-testid=create-worker]:enabled'));
+        if (process.platform === 'darwin') {
+            await pairing.click('[data-platform=macos]');
+            await pairing.ready(pairing.query('[data-platform=macos][aria-pressed=true]'));
+        }
         const sourceField = '.options select';
         await pairing.click('.options summary');
         for (const mode of ['delegated', 'worker', 'host']) {

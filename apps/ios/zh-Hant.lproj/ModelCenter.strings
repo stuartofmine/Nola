@@ -182,3 +182,5 @@
 "Protocol default" = "協議預設";
 "Save explicit settings" = "保存能力設置";
 "Clear settings" = "清除覆蓋";
+"model.execution.image_generation" = "圖像生成";
+"model.execution.video_generation" = "影片生成";
