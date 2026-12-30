@@ -248,7 +248,7 @@ fn run_external_agent(
     let database = store.database_path().ok().flatten();
     let result = run_external_agent_turn(
         &item.backend, prompt, folder, database.as_deref(), conversation, item.model.as_deref(), item.reasoning_effort.as_deref(),
-        item.external_session_id.as_deref(), crate::execution_backends::conversation_mcp_bridge_enabled(store, conversation.unwrap_or_default()),
+        item.external_session_id.as_deref().and_then(nola_store::AgentSession::whole).as_ref(), crate::execution_backends::conversation_mcp_bridge_enabled(store, conversation.unwrap_or_default()),
         &permissions, stop,
         |event| {
             let mut live = lock(live);

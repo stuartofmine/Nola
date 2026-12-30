@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Host execution backend discovery and usage/quota probing for CLI, Web, and native clients.
 use nola_modules::local_models_plugins::find_binary_on_path;
+use nola_store::AgentSession;
 use nola_types::{
     extract_semver, is_supported_external_agent, semver_at_least, ExternalAgentId,
     ExternalAgentSpec, SUPPORTED_EXTERNAL_AGENTS,
@@ -2548,6 +2549,8 @@ pub(crate) struct ExternalAgentRunResult {
     pub final_text: String,
     pub reported_model: Option<String>,
     pub session_id: Option<String>,
+    /// The point of the session that this turn reached, for an agent that can go back to one.
+    pub reached: Option<String>,
     pub usage: nola_types::TokenUsage,
     pub cancelled: bool,
 }
@@ -2590,63 +2593,6 @@ fn parse_usage_object(
         reasoning_tokens,
         usage_reported: true,
     })
-}
-
-pub(crate) fn external_session_kv_key(conv_id: &str, backend_id: &str) -> String {
-    let canonical = ExternalAgentId::parse(backend_id)
-        .map(|a| a.as_str())
-        .unwrap_or(backend_id);
-    format!("conv_ext_session:{conv_id}:{canonical}")
-}
-
-pub(crate) fn load_persisted_external_session_state(
-    store: &nola_store::Store,
-    conv_id: &str,
-    backend_id: &str,
-) -> (Option<String>, i64) {
-    let key = external_session_kv_key(conv_id, backend_id);
-    let Some(v) = store.get_kv(&key).ok().flatten() else {
-        return (None, 0);
-    };
-    if let Some(sid) = v.as_str() {
-        let trimmed = sid.trim();
-        return ((!trimmed.is_empty()).then(|| trimmed.to_string()), 0);
-    }
-    let sid = v
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let last_synced_seq = v
-        .get("last_synced_seq")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        .max(0);
-    (sid, last_synced_seq)
-}
-
-pub(crate) fn save_persisted_external_session_state(
-    store: &nola_store::Store,
-    conv_id: &str,
-    backend_id: &str,
-    session_id: &str,
-    last_synced_seq: i64,
-) {
-    let sid = session_id.trim();
-    if sid.is_empty() {
-        return;
-    }
-    let key = external_session_kv_key(conv_id, backend_id);
-    let _ = store.with_write_tx(|tx| {
-        if !tx.conversation_deleted(conv_id)? {
-            tx.set_kv(&key, &json!({
-                "session_id": sid,
-                "last_synced_seq": last_synced_seq.max(0),
-            }))?;
-        }
-        Ok(())
-    });
 }
 
 pub(crate) fn persist_external_turn_session_state(
@@ -2755,6 +2701,8 @@ struct ExternalStreamState {
     claude_streamed_text_in_msg: bool,
     claude_streamed_thinking_in_msg: bool,
     claude_wrote: bool,
+    /// The last message of the agent itself, by its id in the session.
+    last_message: Option<String>,
     claude_emitted_tool_ids: std::collections::HashSet<String>,
     open_claude_tools: Vec<(String, String)>,
     codex_streamed_text_by_item: std::collections::HashMap<String, String>,
@@ -4331,6 +4279,7 @@ fn parse_claude_compatible_stream_json(
         "assistant" => {
             // A message the program wrote itself, such as the reason why its model did not answer.
             let synthetic = v.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>");
+            if let Some(id) = v["uuid"].as_str().filter(|_| !from_helper) { state.last_message = Some(id.to_owned()); }
             if let Some(m) = v
                 .pointer("/message/model")
                 .and_then(Value::as_str)
@@ -4535,12 +4484,13 @@ pub(crate) fn build_external_agent_args(
     prompt: &str,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
-    external_session_id: Option<&str>,
+    session: Option<&AgentSession>,
     turn_policy: ExternalTurnPolicy,
 ) -> Vec<String> {
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let clean_effort = sanitize_reasoning_effort(reasoning_effort);
-    let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_session = session.map(|s| s.id.as_str());
+    let fork_at = session.and_then(|s| s.at.as_deref());
     let auto_approve = turn_policy.allows_auto_approve();
 
     let mut args: Vec<String> = Vec::new();
@@ -4573,6 +4523,9 @@ pub(crate) fn build_external_agent_args(
             push_flag_opt(&mut args, "--model", clean_model);
             push_flag_opt(&mut args, "--effort", clean_effort);
             push_flag_opt(&mut args, "--resume", clean_session);
+            if let Some(at) = fork_at {
+                args.extend(["--resume-session-at", at, "--fork-session"].map(String::from));
+            }
         }
         ExternalAgentId::Antigravity => {
             args.extend(["--output-format", "stream-json"].map(String::from));
@@ -4940,7 +4893,7 @@ fn run_codex_app_server_turn<F>(
     conversation_id: Option<&str>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
-    external_session_id: Option<&str>,
+    session: Option<&AgentSession>,
     enable_mcp_bridge: bool,
     permissions: &AgentPermissions,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -4956,7 +4909,8 @@ where
 
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let clean_effort = sanitize_reasoning_effort(reasoning_effort);
-    let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_session = session.map(|s| s.id.as_str());
+    let fork_at = session.and_then(|s| s.at.as_deref());
     let turn_policy = permissions.turn_policy();
 
     let mut cmd = build_windows_safe_command(bin_path);
@@ -5182,7 +5136,8 @@ where
                 return CodexAppServerAttempt::Completed(Ok(ExternalAgentRunResult {
                     final_text: String::new(),
                     reported_model: clean_model.map(ToString::to_string),
-                    session_id: clean_session.map(ToString::to_string),
+                    session_id: None,
+                    reached: None,
                     usage: nola_types::TokenUsage::default(),
                     cancelled: true,
                 }));
@@ -5236,7 +5191,12 @@ where
     }
     let thread_method = if let Some(sid) = clean_session {
         thread_params["threadId"] = json!(sid);
-        "thread/resume"
+        if let Some(at) = fork_at {
+            thread_params["lastTurnId"] = json!(at);
+            "thread/fork"
+        } else {
+            "thread/resume"
+        }
     } else {
         "thread/start"
     };
@@ -5269,7 +5229,8 @@ where
                 return CodexAppServerAttempt::Completed(Ok(ExternalAgentRunResult {
                     final_text: String::new(),
                     reported_model,
-                    session_id: clean_session.map(ToString::to_string),
+                    session_id: None,
+                    reached: None,
                     usage: nola_types::TokenUsage::default(),
                     cancelled: true,
                 }));
@@ -5298,6 +5259,9 @@ where
                         }
                         break;
                     }
+                    // An older Codex copies the whole conversation, whatever it is asked for.
+                    let last_turn = v.pointer("/result/thread/turns").and_then(Value::as_array).and_then(|turns| turns.last());
+                    if fork_at.is_some() && last_turn.and_then(|turn| turn["id"].as_str()) != fork_at { break; }
                     thread_id = v
                         .pointer("/result/thread/id")
                         .and_then(Value::as_str)
@@ -5320,6 +5284,8 @@ where
     let Some(active_thread_id) = thread_id else {
         drop(stdin);
         shutdown_child(&mut child, &reaped);
+        // `codex exec` cannot go back to an earlier point.
+        if fork_at.is_some() { return CodexAppServerAttempt::Completed(Err(CANNOT_GO_BACK.to_owned())); }
         return CodexAppServerAttempt::FallbackToExec;
     };
 
@@ -5361,6 +5327,7 @@ where
     let mut stream_error: Option<String> = None;
     let mut stream_state = ExternalStreamState::default();
     let mut turn_started = false;
+    let mut reached: Option<String> = None;
     let mut turn_completed = false;
 
     loop {
@@ -5395,6 +5362,7 @@ where
                 break;
             }
             turn_started = true;
+            reached = v.pointer("/result/turn/id").and_then(Value::as_str).map(str::to_owned);
             if !session_emitted {
                 session_emitted = true;
                 on_event(ExternalAgentStreamEvent::SessionStarted(
@@ -5628,6 +5596,7 @@ where
         final_text: reply.text,
         reported_model,
         session_id: Some(active_thread_id),
+        reached,
         usage: acc_usage,
         cancelled: was_cancelled,
     }))
@@ -5679,7 +5648,7 @@ pub(crate) fn run_external_agent_turn<F>(
     conversation_id: Option<&str>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
-    external_session_id: Option<&str>,
+    session: Option<&AgentSession>,
     enable_mcp_bridge: bool,
     permissions: &AgentPermissions,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -5709,7 +5678,7 @@ where
             conversation_id,
             external_model,
             reasoning_effort,
-            external_session_id,
+            session,
             enable_mcp_bridge,
             permissions,
             cancel,
@@ -5741,7 +5710,7 @@ where
             conversation_id,
             external_model,
             reasoning_effort,
-            external_session_id,
+            session,
             enable_mcp_bridge,
             permissions,
             cancel,
@@ -5761,7 +5730,7 @@ where
                 conversation_id,
                 external_model,
                 None,
-                external_session_id,
+                session,
                 enable_mcp_bridge,
                 permissions,
                 cancel,
@@ -6161,9 +6130,13 @@ fn effective_command_home(cmd: &std::process::Command) -> Option<PathBuf> {
         .or_else(home_dir)
 }
 
-/// The agent no longer has the conversation that it was asked to continue. Agents delete old ones by themselves.
+const CANNOT_GO_BACK: &str = "session not found at the requested point";
+
+/// The agent no longer has the conversation that it was asked to continue, or cannot go back in it.
+/// Agents delete old ones by themselves.
 pub(crate) fn session_is_gone(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
+    if lower.contains("message.uuid") || lower.contains("--resume-session-at") { return true; }
     let has = |parts: &[&str]| parts.iter().any(|part| lower.contains(part));
     has(&["session", "thread"]) && has(&["not found", "invalid", "expired", "unknown", "no conversation", "no rollout", "does not exist"])
 }
@@ -6201,7 +6174,7 @@ fn run_external_agent_turn_once<F>(
     conversation_id: Option<&str>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
-    external_session_id: Option<&str>,
+    session: Option<&AgentSession>,
     enable_mcp_bridge: bool,
     permissions: &AgentPermissions,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -6230,7 +6203,7 @@ where
             conversation_id,
             external_model,
             reasoning_effort,
-            external_session_id,
+            session,
             enable_mcp_bridge,
             permissions,
             cancel,
@@ -6254,7 +6227,7 @@ where
         prompt,
         external_model,
         reasoning_effort,
-        external_session_id,
+        session,
         turn_policy,
     );
     let profile = cached_agent_profile(&normalized);
@@ -6422,10 +6395,7 @@ where
     let mut reply = ReplySoFar::default();
     let mut fallback_text: Option<String> = None;
     let mut reported_model: Option<String> = clean_model.map(ToString::to_string);
-    let mut session_id: Option<String> = external_session_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let mut session_id: Option<String> = session.filter(|s| s.at.is_none()).map(|s| s.id.clone());
     let mut acc_usage = nola_types::TokenUsage::default();
     let mut stream_error: Option<String> = None;
     let mut stream_state = ExternalStreamState::default();
@@ -6535,6 +6505,7 @@ where
         final_text,
         reported_model,
         session_id,
+        reached: stream_state.last_message.take().filter(|_| agent == ExternalAgentId::ClaudeCode),
         usage: acc_usage,
         cancelled: was_cancelled,
     })

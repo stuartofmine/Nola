@@ -621,7 +621,6 @@
     <string name="common_enabled">Aktiviert</string>
     <string name="common_disabled">Deaktiviert</string>
     <string name="common_retry">Erneut versuchen</string>
-    <string name="chat_model_retrying">Modellantwort wird erneut versucht…</string>
     <string name="chat_host_tool_full_output">Referenz zur vollständigen Ausgabe</string>
     <string name="chat_host_tool_recovery_title">Empfohlener nächster Schritt</string>
     <string name="chat_host_tool_recovery_retry">Mit denselben geprüften Parametern kann sicher erneut versucht werden.</string>

@@ -8,6 +8,7 @@ pub mod service_lock;
 pub mod vault;
 
 pub use db::{
+    AgentSession,
     bilingual_jaccard, compute_local_semantic_embedding, extract_bilingual_terms, CodeEdgeRow,
     CodeFileRow, CodeIndexStats, CodeSymbolRow, DocChunkHit, DocChunkRecord, EventPage,
     HistoryBoundary, TranscriptIndex, Store, StoreError, StoreTx, StoredEvent, SyncChangeRecord,

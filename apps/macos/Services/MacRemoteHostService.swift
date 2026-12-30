@@ -2951,10 +2951,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             return MacLocalAgentEvent(kind: .status, text: "", title: nil, detail: nil, isError: false,
                 assistantJournalCursor: accepted).bindingCanonicalRun(notification.through.identity.run_id)
         }
-        if object["type"] as? String == "status_notice" {
-            // Transient Host retry / backoff notice (e.g. HTTP 429/5xx retry); not a protocol error.
-            return nil
-        }
         object["source_host_id"] = sourceHostID
         if let v2Event = decodeV2Event(
             from: object,

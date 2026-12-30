@@ -10,7 +10,13 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension ChatManager {
+    /// New words or steps arrived: whatever the reply waited for is over.
+    func replyGoesOn() {
+        if modelRetry != nil { modelRetry = nil }
+    }
+
     func beginAgentTrace(conversationId: UUID?, assistantMessageID: String?) {
+        replyGoesOn()
         let conversationIdentity = conversationId?.uuidString ?? ""
         let messageIdentity = assistantMessageID
         if agentTraceReducer.projection.lastSequence == 0,

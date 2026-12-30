@@ -93,6 +93,7 @@ struct ChatBubble: View {
     let isLatestAssistant: Bool
     let isStreaming: Bool
     let isRetrieving: Bool
+    var modelRetry: String? = nil
     var hasPendingUserQuestion = false
     // Each surface owns its decision controls. Only project their status here.
     var awaitingApproval = false
@@ -141,14 +142,14 @@ struct ChatBubble: View {
                 userMessage
             } else {
                 let livePresentation = ChatAssistantPresentation(
-                    message: message, streaming: isStreaming, retrieving: isRetrieving,
+                    message: message, streaming: isStreaming, retrieving: isRetrieving, modelRetry: modelRetry,
                     awaitingInteraction: hasPendingUserQuestion || awaitingApproval
                 )
                 let showsHeaderActivity = livePresentation.active && !hasPendingUserQuestion && !awaitingApproval
                 // From the first step or word on, the reply itself says what is happening.
-                let hasStarted = livePresentation.hasStartedText || livePresentation.hasThoughts
-                    || !message.hostToolEvents.isEmpty
+                let hasSteps = livePresentation.hasThoughts || !message.hostToolEvents.isEmpty
                     || message.canonicalParts.contains { if case .tool = $0 { true } else { false } }
+                let hasStarted = livePresentation.hasStartedText || hasSteps
                 AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .center, spacing: 8) {
@@ -159,8 +160,8 @@ struct ChatBubble: View {
                             }
                             if showsHeaderActivity {
                                 IOSAssistantHeaderActivityBadge(
-                                    hasResponseText: livePresentation.hasStartedText,
-                                    compactDotOnly: hasStarted
+                                    hasResponseText: livePresentation.hasStartedText, modelRetry: hasSteps ? nil : modelRetry,
+                                    compactDotOnly: hasStarted && (hasSteps || modelRetry == nil)
                                 )
                             }
                             Spacer(minLength: 0)
@@ -842,7 +843,7 @@ struct ChatBubble: View {
 
     private var assistantMessage: some View {
         let presentation = ChatAssistantPresentation(
-            message: message, streaming: isStreaming, retrieving: isRetrieving,
+            message: message, streaming: isStreaming, retrieving: isRetrieving, modelRetry: modelRetry,
             awaitingInteraction: hasPendingUserQuestion || awaitingApproval
         )
         return VStack(alignment: .leading, spacing: 5) {

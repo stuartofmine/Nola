@@ -35,17 +35,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nola.R
+import com.nola.domain.model.ExternalAgents
 import com.nola.domain.model.ReplyAttribution
 import com.nola.ui.theme.NolaIcons
 
 internal object ReplyAttributionColors {
     val indigoLight = Color(0xFF4F46E5)
     val indigoDark = Color(0xFF818CF8)
-    val tealLight = Color(0xFF0D9488)
-    val tealDark = Color(0xFF2DD4BF)
 
     fun indigo(isDark: Boolean): Color = if (isDark) indigoDark else indigoLight
-    fun teal(isDark: Boolean): Color = if (isDark) tealDark else tealLight
+
+    /** The color of the coding agent that wrote the reply, as in the composer. */
+    fun agent(attribution: ReplyAttribution, isDark: Boolean): Color {
+        val agent = ExternalAgents.find(attribution.backendId) ?: ExternalAgents.find(attribution.backendName) ?: ExternalAgents.all.first()
+        return Color(if (isDark) agent.dark else agent.light)
+    }
 }
 
 /**
@@ -96,7 +100,7 @@ internal fun Modifier.nolaTintedGlassPill(
 /**
  * Draws a 2.5.dp rounded vertical accent bar on the start edge of an Expert reply body:
  * - `expert`: Indigo
- * - `expert_via_external`: Indigo-to-Teal vertical gradient
+ * - `expert_via_external`: Indigo to the color of the agent
  * - `external_agent`, `nola`, or null: no-op (keeps normal assistant layout with only the header badge above)
  */
 @Composable
@@ -109,7 +113,7 @@ internal fun Modifier.replyAttributionAccentBar(
     }
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val indigo = ReplyAttributionColors.indigo(isDark)
-    val teal = ReplyAttributionColors.teal(isDark)
+    val agent = ReplyAttributionColors.agent(attribution, isDark)
     return this
         .drawWithContent {
             val barWidthPx = 2.5.dp.toPx()
@@ -118,9 +122,9 @@ internal fun Modifier.replyAttributionAccentBar(
             val cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
             val brush: Brush = when (kind) {
                 ReplyAttribution.KIND_EXPERT -> SolidColor(indigo)
-                ReplyAttribution.KIND_EXTERNAL_AGENT -> SolidColor(teal)
+                ReplyAttribution.KIND_EXTERNAL_AGENT -> SolidColor(agent)
                 ReplyAttribution.KIND_EXPERT_VIA_EXTERNAL -> Brush.verticalGradient(
-                    colors = listOf(indigo, teal),
+                    colors = listOf(indigo, agent),
                     startY = insetPx,
                     endY = insetPx + barHeight,
                 )
@@ -149,7 +153,7 @@ internal fun ReplyAttributionHeader(
     if (attribution == null || attribution.isNola) return
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val indigo = ReplyAttributionColors.indigo(isDark)
-    val teal = ReplyAttributionColors.teal(isDark)
+    val agent = ReplyAttributionColors.agent(attribution, isDark)
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     FlowRow(
@@ -230,7 +234,7 @@ internal fun ReplyAttributionHeader(
                 )
                 Row(
                     modifier = Modifier
-                        .nolaTintedGlassPill(tint = teal, isDark = isDark)
+                        .nolaTintedGlassPill(tint = agent, isDark = isDark)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -242,7 +246,7 @@ internal fun ReplyAttributionHeader(
                             lineHeight = 12.sp,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = teal,
+                        color = agent,
                     )
                     Text(
                         text = backendLabel,
@@ -251,7 +255,7 @@ internal fun ReplyAttributionHeader(
                             lineHeight = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                         ),
-                        color = teal,
+                        color = agent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -307,7 +311,7 @@ internal fun ReplyAttributionHeader(
                 attribution.displayBackendName?.let { backendLabel ->
                     Row(
                         modifier = Modifier
-                            .nolaTintedGlassPill(tint = teal, isDark = isDark)
+                            .nolaTintedGlassPill(tint = agent, isDark = isDark)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -315,7 +319,7 @@ internal fun ReplyAttributionHeader(
                         Icon(
                             imageVector = NolaIcons.Execution,
                             contentDescription = null,
-                            tint = teal,
+                            tint = agent,
                             modifier = Modifier.size(12.dp),
                         )
                         Text(
@@ -325,7 +329,7 @@ internal fun ReplyAttributionHeader(
                                 lineHeight = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            color = teal,
+                            color = agent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

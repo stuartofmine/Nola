@@ -675,7 +675,6 @@
     <string name="common_enabled">Enabled</string>
     <string name="common_disabled">Disabled</string>
     <string name="common_retry">Retry</string>
-    <string name="chat_model_retrying">Retrying model response…</string>
     <string name="chat_context_compacting">Organizing context…</string>
     <string name="chat_host_tool_full_output">Full output reference</string>
     <string name="chat_host_tool_recovery_title">Suggested next step</string>

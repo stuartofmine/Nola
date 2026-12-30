@@ -2148,6 +2148,7 @@
             if (serial !== generation || (!textChunk && !reasoningChunk)) return;
             const target = resolveTarget();
             if (!target) return;
+            if (target.retrying) target.retrying = undefined;
             const beginsAnswer = !!textChunk.trim();
             if (textChunk) {
                 let prefix = '';
@@ -2200,13 +2201,13 @@
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
                 if (breakTextAfterTool) needsTextBreakAfterTool = true;
-                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { ...call, textEnd: committedTextLen, reasoningEnd: committedReasoningLen }) }));
+                updateMessage(m => ({ ...m, retrying: undefined, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { ...call, textEnd: committedTextLen, reasoningEnd: committedReasoningLen }) }));
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
             onToolFinished: call => {
                 if (serial !== generation) return;
                 flushDeltas(); syncCommittedLens();
-                updateMessage(m => ({ ...m, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { ...call, textEnd: committedTextLen, reasoningEnd: committedReasoningLen }) }));
+                updateMessage(m => ({ ...m, retrying: undefined, replyProgress: progress(null), toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { ...call, textEnd: committedTextLen, reasoningEnd: committedReasoningLen }) }));
                 if (call.status === 'completed' && call.name === 'propose_agent_plan') {
                     void getV2ConversationPlan(convId).then(plan => { if (isCurrentConversation(convId, serial)) conversationPlan = plan; }).catch(() => {});
                 }
@@ -2241,7 +2242,7 @@
                 // tool row is already identified by Core's distinct call ID.
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
-            onStatusNotice: notice => { if (serial === generation && notice.message) setStatusNotice(notice.message, notice.delayMs ? Math.max(notice.delayMs + 1000, 4000) : 5000); },
+            onStatusNotice: notice => { if (serial === generation) { flushDeltas(); updateMessage(m => ({ ...m, retrying: notice.message })); } },
             onCompacted: (summary, before, after) => {
                 if (serial !== generation) return;
                 // Compaction is a runtime notice, never a tool call. Keep the
@@ -5581,8 +5582,10 @@
 
     .composer-wrap { max-width: calc(var(--transcript-width) + 2 * var(--transcript-inset)); width: 100%; margin: 0 auto; padding: 10px var(--transcript-inset) max(18px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 8px; contain: layout style; }
     .composer-footer { container-type: inline-size; display: flex; align-items: center; justify-content: space-between; gap: 4px; padding-top: 2px; }
-    .permission-control { display: inline-flex; align-items: center; gap: 5px; max-width: min(220px, 28vw); flex: none; }
-    .permission-control .permission-name { flex-shrink: 0; max-width: 55%; }
+    .permission-control { display: inline-flex; align-items: center; gap: 5px; max-width: min(260px, 30vw); flex: none; }
+    /* The tool set gives way first; the permission itself stays readable. */
+    .permission-control .permission-name { flex: 0 1 auto; min-width: 3em; }
+    .permission-control .set-name { flex: 0 100 auto; min-width: 2em; }
     .permission-control .permission-extra { flex: none; }
     .permission-control .permission-icon { display: block; width: 14px; height: 14px; flex: none; }
     .permission-control.unrestricted { color: var(--warning); }

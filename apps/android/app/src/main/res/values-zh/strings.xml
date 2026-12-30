@@ -662,7 +662,6 @@
     <string name="common_enabled">已启用</string>
     <string name="common_disabled">已停用</string>
     <string name="common_retry">重试</string>
-    <string name="chat_model_retrying">正在重试模型响应…</string>
     <string name="chat_context_compacting">正在整理上下文…</string>
     <string name="chat_host_tool_full_output">完整输出引用</string>
     <string name="chat_host_tool_recovery_title">建议的下一步</string>

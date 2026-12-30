@@ -606,7 +606,12 @@ fn run_agent_turn_worker(
         Arc::new(LocalHostModelCaller { bridge: bridge.clone(), timeout: Duration::from_secs(req.timeout_secs) })
     } else {
         match crate::config::http_model_caller(req.timeout_secs) {
-            Ok(http_caller) => Arc::new(http_caller.with_generation(req.generation.clone())),
+            Ok(http_caller) => {
+                let (retries, locale) = (Mutex::new(ev_tx.clone()), req.locale.code());
+                Arc::new(http_caller.with_generation(req.generation.clone()).with_retry_notice(move |notice| {
+                    if let Ok(events) = retries.lock() { let _ = events.send(retry_event(&notice, locale)); }
+                }))
+            }
             Err(e) => {
                 let canon = crate::reasons::told(&e, req.locale);
                 let _ = ev_tx.send(json!({
@@ -1004,7 +1009,7 @@ fn run_agent_turn_worker(
                     let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
                 }
             }
-            let _ = ev_tx.send(normalize_agent_event(&filtered, &run_id_ref));
+            let _ = ev_tx.send(normalize_agent_event(&filtered, &run_id_ref, req.locale.code()));
         }
         for update in out.updates {
             let result = if update.is_delete {
@@ -1077,7 +1082,7 @@ fn run_agent_turn_worker(
                     let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
                 }
             }
-            let _ = ev_tx.send(normalize_agent_event(&agent_ev, &run_id_ref));
+            let _ = ev_tx.send(normalize_agent_event(&agent_ev, &run_id_ref, req.locale.code()));
         },
     );
 
@@ -1196,7 +1201,13 @@ fn run_agent_turn_worker(
     let _ = ev_tx.send(terminal);
 }
 
-fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
+fn retry_event(notice: &nola_llm::RetryNotice, locale: &str) -> Value {
+    let mut event = notice.to_event(locale);
+    event["kind"] = json!("model_retry");
+    event
+}
+
+fn normalize_agent_event(ev: &AgentEvent, run_id: &str, locale: &str) -> Value {
     let tool_meta = |name: &str| {
         let meta = tool_presentation_meta(name);
         json!({"display_category": meta.display_category, "is_plumbing": meta.is_plumbing})
@@ -1209,7 +1220,7 @@ fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
         AgentEvent::ReasoningDelta { delta } => json!({"kind": "reasoning_delta", "delta": delta}),
         AgentEvent::StreamReset => json!({"kind": "stream_reset"}),
         AgentEvent::HostedToolStarted { name } => json!({"kind": "hosted_tool_started", "name": name}),
-        AgentEvent::ModelRetry(notice) => json!({"kind": "model_retry", "notice": notice}),
+        AgentEvent::ModelRetry(notice) => retry_event(notice, locale),
         AgentEvent::ToolStarted { call_id, name, arguments } => json!({
             "kind": "tool_started", "call_id": call_id, "name": name, "arguments": arguments, "meta": tool_meta(name),
         }),

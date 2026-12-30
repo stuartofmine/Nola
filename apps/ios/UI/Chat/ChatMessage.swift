@@ -230,7 +230,7 @@ struct ChatAssistantPresentation {
             answer: answer, thinking: false, history: false) == .waiting
     }
 
-    init(message: ChatMessage, streaming: Bool, retrieving: Bool, awaitingInteraction: Bool) {
+    init(message: ChatMessage, streaming: Bool, retrieving: Bool, modelRetry: String? = nil, awaitingInteraction: Bool) {
         let interrupted = ChatResponseStatusPolicy.terminalState(message.metadata) != nil
         let isActive = streaming && !interrupted &&
             message.metadata[ChatConversationSurfaceMeta.stateKey] != IOSConversationProjectionV1.MessageState.completed.rawValue
@@ -304,8 +304,8 @@ struct ChatAssistantPresentation {
         let projection = CorePresentationPolicy.replyActivity(
             live: isActive,
             input: requiresInput || events.contains { $0.status == .permissionRequired },
-            executing: runningTool || step != nil,
-            answer: answering,
+            executing: modelRetry == nil && (runningTool || step != nil),
+            answer: answering && (modelRetry == nil || !hasProcess),
             thinking: reasoningRunning || liveSummary != nil || phase == "thinking" || phase == "reasoning",
             history: hasProcess || !visible.isEmpty
         )
@@ -313,7 +313,7 @@ struct ChatAssistantPresentation {
         // A running tool already supplies its own title. Other live phases
         // replace the label in place, even when earlier details remain open.
         let title: String? = switch projection {
-        case .thinking: L10n.chatThinkingActive
+        case .thinking: modelRetry ?? L10n.chatThinkingActive
         case .executing where !runningTool: step.map { String(localized: $0) }
         default: nil
         }

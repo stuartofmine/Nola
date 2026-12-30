@@ -337,14 +337,14 @@ impl InteractionHub {
     #[allow(clippy::too_many_arguments)]
     fn register_approval_channel<T>(
         &self, request_id: String, conversation_id: String, run_id: Option<String>,
-        tool_name: String, target_key: String, reason: String, mut arguments: Value,
+        tool_name: String, target_key: String, reason: String, arguments: Value,
         expires_at_ms: i64, profile: PermissionProfile,
         delivery: fn(mpsc::Sender<T>) -> ApprovalDelivery,
     ) -> mpsc::Receiver<T> {
         let meta = crate::policy::classify_approval_metadata_for_profile(
             &tool_name, &arguments, &reason, profile,
         );
-        nola_llm::PrivacyRedactor::redact_json_value(&mut arguments);
+        let (arguments, _) = crate::policy::approval_review_args(&tool_name, &arguments, &reason);
         self.register_channel(conversation_id.clone(), |now, tx| {
             let view = PendingInteractionView::Approval {
                 request_id, conversation_id, run_id,

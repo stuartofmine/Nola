@@ -744,6 +744,9 @@ final class MacWorkspaceModel {
     @ObservationIgnored private var liveQuestionHosts: [MacRemoteUserInputRequest: MacExecutionHost] = [:]
     @ObservationIgnored private(set) var v2SessionIDByConversation: [String: String] = [:]
     private(set) var v2CompactionSummary: String?
+    private var retryNotice: (generationID: UInt64, message: String)?
+    /// Why the current reply waits. Gone as soon as it goes on.
+    var modelRetry: String? { retryNotice.flatMap { $0.generationID == activeGenerationID ? $0.message : nil } }
 
     func dismissV2CompactionSummary() { v2CompactionSummary = nil }
     @ObservationIgnored private var userInputWaitReadRevisions: [String: UInt64] = [:]
@@ -8173,7 +8176,11 @@ final class MacWorkspaceModel {
                 if existing.conversationID != conversationID || existing.messageID != assistantMessageID
                     || existing.generationID != generationID { flushPendingV2Deltas() }
             }
+            if retryNotice != nil, v2Event != .streamReset { retryNotice = nil }
             switch v2Event {
+            case .modelRetry(let message):
+                flushPendingV2Deltas()
+                retryNotice = (generationID, message)
             case .sessionStarted(let sessionID, _):
                 flushV2PendingIfTargetChanged()
                 resetV2PendingDeltas()

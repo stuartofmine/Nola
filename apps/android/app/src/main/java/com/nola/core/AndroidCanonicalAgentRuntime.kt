@@ -19,6 +19,7 @@ enum class DeviceAgentInputOrigin(val wireValue: String) {
 sealed interface DeviceAgentCoordinatorEvent {
     data class Admitted(val conversationId: String, val submissionId: String) : DeviceAgentCoordinatorEvent
     data class JournalPublications(val cursors: List<JsonObject>) : DeviceAgentCoordinatorEvent
+    data class ModelRetry(val message: String) : DeviceAgentCoordinatorEvent
     data class PermissionRequested(val request: AndroidAgentPermissionRequest) : DeviceAgentCoordinatorEvent
     data class Completed(val seal: AndroidCanonicalRunTerminalSeal, val status: String? = null) : DeviceAgentCoordinatorEvent
 }

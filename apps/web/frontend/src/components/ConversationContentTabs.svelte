@@ -457,7 +457,7 @@
         .phone-model :global(.runtime-effort-badge),
         .phone-model :global(.runtime-sep),
         .phone-model :global(.runtime-engine-name) { display: none; }
-        .phone-model :global(.runtime-pill-trigger) { gap: 2px; padding-inline: 0; }
+        .phone-model :global(.runtime-pill-trigger) { gap: 4px; padding-inline: 8px; }
     }
     @container phone-model (width < 100px) {
         .phone-model :global(.runtime-model-name) {

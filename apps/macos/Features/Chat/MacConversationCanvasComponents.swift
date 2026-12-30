@@ -109,9 +109,11 @@ struct MacUserInputCard: View {
 
     @ViewBuilder
     private func questionForm(_ question: MacRemoteUserInputQuestion) -> some View {
+        // Core puts what the options mean below the question.
+        let parts = question.prompt.components(separatedBy: "\n\n")
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(question.prompt)
+                Text(parts[0])
                     .font(.system(size: 13.5, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -125,6 +127,13 @@ struct MacUserInputCard: View {
                         colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045),
                         in: Capsule()
                     )
+            }
+            if parts.count > 1 {
+                Text(verbatim: parts.dropFirst().joined(separator: "\n\n"))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
             }
 
             VStack(spacing: 8) {

@@ -517,29 +517,17 @@ where
         model: initial_model,
     });
 
-    let (persisted_sid, persisted_synced_seq) =
-        crate::execution_backends::load_persisted_external_session_state(store, conv_id, backend);
-    let explicit_sid = external_session_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let (effective_sid, last_synced_seq) = match explicit_sid {
-        Some(sid) => {
-            let synced = if persisted_sid.as_deref() == Some(sid.as_str()) {
-                persisted_synced_seq
-            } else {
-                0
-            };
-            (Some(sid), synced)
-        }
-        None => (persisted_sid, persisted_synced_seq),
-    };
+    // Core follows the agent through edits and lost conversations. What a client noted counts only for a
+    // chat from before Core did.
+    let (mut session, last_synced_seq) = store.agent_session(conv_id, backend)?
+        .unwrap_or_else(|| (external_session_id.and_then(nola_store::AgentSession::whole), 0));
+    let seen_seq = store.latest_event_sequence(conv_id).unwrap_or(0);
 
     let mut effective_prompt = build_external_agent_history_prompt(
         store,
         conv_id,
         prompt,
-        effective_sid.is_some(),
+        session.is_some(),
         last_synced_seq,
     );
     if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
@@ -565,12 +553,11 @@ where
         backend,
         workspace,
         &format!("{backend} ({})", model.unwrap_or("default")),
-        effective_sid.as_deref(),
+        session.as_ref().map(|s| s.id.as_str()),
     );
     let emitted_turn_activity = std::sync::atomic::AtomicBool::new(false);
-    let mut active_sid_for_run = effective_sid.clone();
     let mut run_prompt = effective_prompt.clone();
-    let mut attempt_turn = |sid_opt: Option<&str>, prompt_text: &str| {
+    let mut attempt_turn = |session: Option<&nola_store::AgentSession>, prompt_text: &str| {
         let mut open_tools: Vec<(String, String)> = Vec::new();
         let run_res = crate::execution_backends::run_external_agent_turn(
             backend,
@@ -580,7 +567,7 @@ where
             Some(conv_id),
             model,
             reasoning_effort,
-            sid_opt,
+            session,
             enable_mcp_bridge,
             permissions,
             cancel,
@@ -646,13 +633,7 @@ where
                 }
                 crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
                     recorder.session(&sid);
-                    crate::execution_backends::save_persisted_external_session_state(
-                        store,
-                        conv_id,
-                        backend,
-                        &sid,
-                        last_synced_seq,
-                    );
+                    let _ = store.remember_agent_session(conv_id, backend, &sid, last_synced_seq, seen_seq, None);
                     on_session_started(&sid);
                 }
                 crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
@@ -691,17 +672,16 @@ where
         }
         run_res
     };
-    let res = match attempt_turn(active_sid_for_run.as_deref(), &run_prompt) {
+    let res = match attempt_turn(session.as_ref(), &run_prompt) {
         Ok(r) => r,
         Err(msg)
-            if active_sid_for_run.is_some()
+            if session.is_some()
                 && !emitted_turn_activity.load(std::sync::atomic::Ordering::Acquire)
                 && !cancel.load(std::sync::atomic::Ordering::Acquire)
                 && crate::execution_backends::session_is_gone(&msg) =>
         {
-            // Stale external CLI session/thread: evict canonical persisted session key and retry fresh once.
-            let _ = store.delete_kv(&crate::execution_backends::external_session_kv_key(conv_id, backend));
-            active_sid_for_run = None;
+            // Begin a new conversation and tell the agent what this chat says.
+            session = None;
             run_prompt = build_external_agent_history_prompt(store, conv_id, prompt, false, 0);
             if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
                 run_prompt = format!("{}\n\n{run_prompt}", knowledge_block.text);
@@ -724,7 +704,6 @@ where
             return Err(AgentError::Llm(classify_external_cli_error(msg)));
         }
     };
-    let effective_sid = active_sid_for_run;
     recorder.finish(
         if res.cancelled { 130 } else { 0 },
         if res.cancelled { "cancelled" } else { "completed" },
@@ -733,7 +712,7 @@ where
     if let Some(m) = res.reported_model {
         reported_model = Some(m);
     }
-    if let Some(ref sid) = res.session_id.as_ref().or(effective_sid.as_ref()) {
+    if let Some(sid) = res.session_id.as_deref().or(session.as_ref().filter(|s| s.at.is_none()).map(|s| s.id.as_str())) {
         // Callers append `chat_assistant` immediately after this function returns, so advancing
         // `last_synced_seq` by 1 when an assistant reply will be persisted marks both this turn's
         // `chat_user` and `chat_assistant` as synced without skipping future turns.
@@ -743,13 +722,7 @@ where
         } else {
             current_seq
         };
-        crate::execution_backends::save_persisted_external_session_state(
-            store,
-            conv_id,
-            backend,
-            sid,
-            synced_seq,
-        );
+        let _ = store.remember_agent_session(conv_id, backend, sid, synced_seq, synced_seq, res.reached.as_deref());
     }
     crate::execution_backends::persist_external_turn_session_state(
         store,
@@ -837,8 +810,7 @@ where
             nola_engine::classify_approval_metadata_for_profile(tool_name, args, reason, active_profile);
         let req_id = format!("{request_prefix}{}", nola_types::new_id());
         let expires_at_ms = nola_types::now_ms() + timeout_ms;
-        let mut review_args = args.clone();
-        let redacted = nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
+        let (review_args, redacted) = nola_engine::approval_review_args(tool_name, args, reason);
         let review_reason = nola_llm::PrivacyRedactor::redact_text(reason);
 
         let rx = {

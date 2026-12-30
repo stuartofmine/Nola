@@ -65,6 +65,7 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     hostTaskList = null,
     coreTaskProjection = AgentCoreTaskProjection(),
     traceProjection = AgentTraceProjection(),
+    modelRetry = null,
     userQuestionQueue = emptyList(),
     submittingUserQuestionId = null,
     v2UiSurfaces = emptyList(),

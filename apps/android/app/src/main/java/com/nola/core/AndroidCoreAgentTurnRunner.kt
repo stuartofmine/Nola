@@ -155,6 +155,7 @@ internal object AndroidCoreAgentTurnRunner {
                             require(ev.conversationId == d.conversationId && ev.messageId == d.userMessageId)
                             emit(DeviceAgentCoordinatorEvent.Admitted(d.conversationId, d.submissionId))
                         }
+                        is CoreAgentTurnEvent.ModelRetry -> emit(DeviceAgentCoordinatorEvent.ModelRetry(ev.message))
                         is CoreAgentTurnEvent.JournalCommitted -> ev.frame.obj("through")?.let { emit(DeviceAgentCoordinatorEvent.JournalPublications(listOf(it))) }
                         is CoreAgentTurnEvent.DeviceToolRequest -> {
                             if (cancelledFlag.get()) return@collect

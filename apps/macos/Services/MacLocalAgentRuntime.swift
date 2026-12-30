@@ -427,6 +427,7 @@ nonisolated struct MacRemoteUserInputRequest: Identifiable, Hashable, Sendable {
 nonisolated enum MacV2StreamEvent: Sendable, Equatable {
     case sessionStarted(sessionID: String, model: String)
     case streamReset
+    case modelRetry(message: String)
     case textDelta(String)
     case reasoningDelta(String)
     case toolStarted(callID: String, name: String, arguments: String?)
@@ -2979,10 +2980,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         let type = optionalString(in: nestedEvent ?? object, keys: ["type"])
             ?? optionalString(in: object, keys: ["type"])
             ?? "unknown"
-        if type == "status_notice" {
-            // Transient Host retry / backoff notice (e.g. HTTP 429/5xx retry); not a protocol error.
-            return nil
-        }
         if let v2Event = decodeV2LocalEvent(object: nestedEvent ?? object, type: type, conversationID: conversationID) {
             return v2Event
         }
@@ -3055,6 +3052,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             return MacLocalAgentEvent(kind: .status, title: "session_started", detail: sessionID, v2Event: .sessionStarted(sessionID: sessionID, model: model))
         case .streamReset:
             return MacLocalAgentEvent(kind: .status, title: "stream_reset", v2Event: .streamReset)
+        case .modelRetry(let message):
+            return MacLocalAgentEvent(kind: .status, title: "status_notice", v2Event: .modelRetry(message: message))
         case .textDelta(let delta):
             return MacLocalAgentEvent(kind: .status, text: delta, detail: "v2_text_delta", v2Event: .textDelta(delta))
         case .reasoningDelta(let delta):

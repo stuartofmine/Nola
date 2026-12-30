@@ -555,7 +555,10 @@ extension ChatManager {
                 case .v2StreamReset:
                     accumulated = ""; webAgentThinkingOpen = false
                     if currentConversationId == generationConversationId { currentResponse = ""; thinking = ""; thinkingFinished = false }
+                case .v2ModelRetry(let message):
+                    if currentConversationId == generationConversationId { modelRetry = message }
                 case .v2TextDelta(let delta):
+                    replyGoesOn()
                     // The Host sends both the journal cursor and the raw
                     // stream. A cursor can already include later deltas.
                     // Once admitted, never append them a second time.
@@ -570,6 +573,7 @@ extension ChatManager {
                         }
                     }
                 case .v2ReasoningDelta(let delta):
+                    replyGoesOn()
                     guard journalConsumer?.receivedAssistantCursor == nil else { continue }
                     if !delta.isEmpty, currentConversationId == generationConversationId {
                         retrievalInProgress = false; thinkingFinished = false
@@ -577,12 +581,14 @@ extension ChatManager {
                         processingState = .streaming(progress: min(0.98, max(0.05, Double(chunkIdx) * 0.04)))
                     }
                 case .v2ToolStarted:
+                    replyGoesOn()
                     if currentConversationId == generationConversationId {
                         if !thinking.isEmpty && !thinkingFinished { thinkingFinished = true }
                         applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                         retrievalInProgress = false; processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
                     }
                 case .v2ToolFinished:
+                    replyGoesOn()
                     if currentConversationId == generationConversationId {
                         applyAgentTrace(AgentTraceAdapter.web(event, context: &agentTraceContext))
                         processingState = .streaming(progress: min(0.98, Double(hostToolEvents.count) * 0.10))
@@ -851,10 +857,12 @@ extension ChatManager {
             },
             onTextDelta: { [weak self] delta in
                 guard let self, self.activeGenerationId == owningGeneration else { return }
+                self.replyGoesOn()
                 pendingTextDelta += delta; scheduleStreamFlush()
             },
             onReasoningDelta: { [weak self] delta in
                 guard let self, self.activeGenerationId == owningGeneration else { return }
+                self.replyGoesOn()
                 pendingReasoningDelta += delta; scheduleStreamFlush()
             },
             onStreamReset: { [weak self] in
@@ -866,8 +874,14 @@ extension ChatManager {
                 if !self.thinking.isEmpty { self.thinking = "" }
                 if self.thinkingFinished { self.thinkingFinished = false }
             },
+            onModelRetry: { [weak self] message in
+                guard let self, self.activeGenerationId == owningGeneration else { return }
+                flushPendingStreamDeltas()
+                self.modelRetry = message
+            },
             onToolStarted: { [weak self] callId, name, argsPreview in
                 guard let self, self.activeGenerationId == owningGeneration else { return }
+                self.replyGoesOn()
                 flushPendingStreamDeltas()
                 if !self.thinking.isEmpty && !self.thinkingFinished { self.thinkingFinished = true }
                 self.upsertHostToolEvent(HostAgentToolEvent(id: callId, name: name, argsPreview: argsPreview, status: .running, display: name))

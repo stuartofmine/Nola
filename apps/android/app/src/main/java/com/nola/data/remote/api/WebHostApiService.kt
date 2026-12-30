@@ -1192,7 +1192,6 @@ internal fun buildWebHostAgentRequestBody(
     clientId: String = "",
     deviceBridge: JsonObject? = null,
     executionBackend: String = "nola",
-    externalSessionId: String = "",
     submissionId: String? = null,
     queuedUserCommandId: String? = null,
     queuedMessageId: String? = null,
@@ -1208,7 +1207,7 @@ internal fun buildWebHostAgentRequestBody(
     queuedUserCommandId?.let {
         require(it == submissionId && it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= 128 &&
             it.trim() == it && it.none(Char::isISOControl)) { "Invalid queued UI command identity" }
-        require(executionBackend == "nola" && externalSessionId.isEmpty())
+        require(executionBackend == "nola")
         put("queued_user_command_id", it)
         put("user_message_id", "ui:$it:user")
     }
@@ -1227,5 +1226,4 @@ internal fun buildWebHostAgentRequestBody(
     putIfNotBlank("client_id", clientId)
     deviceBridge?.let { put("device_bridge", it) }
     put("execution_backend", executionBackend.ifBlank { "nola" })
-    putIfNotBlank("external_session_id", externalSessionId)
 }

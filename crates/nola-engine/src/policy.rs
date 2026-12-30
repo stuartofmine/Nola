@@ -465,6 +465,20 @@ pub fn is_sandbox_escalation_approval(tool_name: &str, args: &Value, reason: &st
         || reason_lc.contains("failed inside workspace sandbox")
 }
 
+/// The arguments that a person reviews. When the reason says that a command leaves the sandbox, the
+/// option that asked for it says nothing more. Returns whether something was redacted.
+pub fn approval_review_args(tool_name: &str, args: &Value, reason: &str) -> (Value, bool) {
+    let mut review = args.clone();
+    let reason_lc = reason.to_ascii_lowercase();
+    if is_sandbox_escalation_approval(tool_name, args, reason) && reason_lc.contains("outside") {
+        if let Some(fields) = review.as_object_mut() {
+            fields.retain(|name, _| !matches!(name.as_str(), "require_escalated" | "escalate"));
+        }
+    }
+    let redacted = nola_llm::PrivacyRedactor::redact_json_value(&mut review);
+    (review, redacted)
+}
+
 /// Canonical resource pattern for a workspace-scoped permanent sandbox escalation grant.
 pub fn sandbox_escalate_resource_pattern(workspace_root: &Path) -> String {
     format!("sandbox_escalate:{}", canonical_ws_string(workspace_root))

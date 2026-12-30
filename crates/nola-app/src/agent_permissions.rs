@@ -59,7 +59,14 @@ impl AgentPermissions {
     fn ask(&self, question: &Value) -> Option<String> {
         let labels: Vec<String> = question["options"].as_array().into_iter().flatten()
             .filter_map(|option| option["label"].as_str().map(str::to_owned)).collect();
-        self.question.as_ref()?(question["question"].as_str()?, &labels)
+        // The answer is a label. What a label means belongs to the question.
+        let meanings: Vec<String> = question["options"].as_array().into_iter().flatten().filter_map(|option| {
+            let (label, meaning) = (option["label"].as_str()?, option["description"].as_str()?.trim());
+            (!meaning.is_empty()).then(|| format!("{label} — {meaning}"))
+        }).collect();
+        let mut text = question["question"].as_str()?.to_owned();
+        if !meanings.is_empty() { text = format!("{text}\n\n{}", meanings.join("\n")); }
+        self.question.as_ref()?(&text, &labels)
     }
 
     /// The answer to a `can_use_tool` request of Claude Code.

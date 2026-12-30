@@ -604,6 +604,8 @@ nonisolated enum AppleRemoteHostHTTP {
 }
 
 nonisolated enum AppleV2StreamEventPayload {
+    /// The model did not answer and is asked again. Core wrote the words.
+    case modelRetry(message: String)
     case sessionStarted(sessionID: String, model: String), streamReset, textDelta(String), reasoningDelta(String)
     case toolStarted(callID: String, name: String, arguments: String? = nil)
     case toolFinished(callID: String, name: String, isError: Bool, summary: String, cancelled: Bool = false)
@@ -654,6 +656,9 @@ nonisolated enum AppleV2StreamEventPayload {
         switch type {
         case "session_started": return .sessionStarted(sessionID: (o["session_id"] as? String) ?? defaultConversationID, model: (o["model"] as? String) ?? "")
         case "stream_reset": return .streamReset
+        case "status_notice":
+            guard let message = (o["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
+            return .modelRetry(message: message)
         case "text_delta": return .textDelta((o["delta"] as? String) ?? "")
         case "reasoning_delta": return .reasoningDelta((o["delta"] as? String) ?? "")
         case "tool_started":

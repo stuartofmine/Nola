@@ -345,6 +345,8 @@ private struct MacJournalProcessPartIDsKey: EnvironmentKey {
 }
 extension EnvironmentValues {
     @Entry var macTranscriptVisibleHeight: CGFloat? = nil
+    /// The model did not answer the live reply and is asked again.
+    @Entry var macModelRetry: String? = nil
     var macActivityWait: MacActivityWait? {
         get { self[MacActivityWaitKey.self] }
         set { self[MacActivityWaitKey.self] = newValue }

@@ -20,17 +20,20 @@
     } = $props();
 
     let questionCompositionEndMs = 0;
+    // Core puts what the options mean below the question.
+    const parts = $derived(question.question.split(/\n{2,}/));
 </script>
 
 <div class="interactive-card question-card">
     <header class="interactive-head">
-        <strong role="status">{question.question}</strong>
+        <strong role="status">{parts[0]}</strong>
         {#if onskip}
             <button type="button" class="question-skip" disabled={submitting} onclick={onskip}>
                 {t($locale, 'chatInspector.questionSkip')}
             </button>
         {/if}
     </header>
+    {#if parts.length > 1}<p class="question-detail">{parts.slice(1).join('\n\n')}</p>{/if}
     {#if queueCount > 1}
         <span class="queue-count-badge">
             1 / {queueCount} · {t($locale, 'chatInspector.queueMore', { count: queueCount - 1 })}
@@ -72,7 +75,7 @@
             disabled={submitting}
             placeholder={t($locale, 'chatPage.customAnswer')}
             title={t($locale, 'chatInspector.questionPlaceholder')}
-            aria-label={question.question || t($locale, 'chatPage.stateWaitingInput')}
+            aria-label={parts[0] || t($locale, 'chatPage.stateWaitingInput')}
             oncompositionend={() => (questionCompositionEndMs = Date.now())}
             onkeydown={e => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -122,6 +125,7 @@
     }
     .question-skip:hover:not(:disabled) { background: var(--choice-hover-bg); }
     .interactive-head strong { white-space: pre-wrap; line-height: 1.5; font-size: 1rem; text-wrap: pretty; min-width: 0; }
+    .question-detail { margin: -6px 0 2px; white-space: pre-wrap; line-height: 1.55; font-size: var(--text-detail); color: var(--muted); }
     .queue-count-badge {
         align-self: flex-start;
         padding: 2px 7px;

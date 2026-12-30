@@ -414,6 +414,8 @@ export interface V2Message {
     expertMentions?: Pick<V2Expert, 'id' | 'name'>[]; createdAtMs?: number; startedAtMs?: number; finishedAtMs?: number;
     stage?: string; stepCount?: number; stageTimeline?: V2StageTimelineEntry[]; streaming?: boolean;
     compaction?: { summary: string; before?: number; after?: number };
+    /** The model did not answer and is asked again. Gone as soon as the reply goes on. */
+    retrying?: string;
 }
 
 export function messageRenderKey(msg: Pick<V2Message, 'id' | 'renderKey'>): string {
@@ -530,9 +532,6 @@ export interface V2SendOptions {
 
 export interface V2StatusNotice {
     message: string;
-    title?: string;
-    detail?: string;
-    text?: string;
     status?: number;
     delayMs?: number;
     attempt?: number;
@@ -1028,12 +1027,6 @@ function dispatchV2StreamEvent(
         case 'status_notice': {
             const message = pickTrim(ev, 'message', 'text', 'detail');
             if (message) callbacks.onStatusNotice?.({ message, status: pickNum(ev, 'status'), delayMs: pickNum(ev, 'delay_ms'), attempt: pickNum(ev, 'attempt'), maxRetries: pickNum(ev, 'max_retries') });
-            break;
-        }
-        case 'status': {
-            const title = pickTrim(ev, 'title'), detail = pickTrim(ev, 'detail'), text = pickTrim(ev, 'text');
-            const message = pickTrim(ev, 'message') || [title, detail].filter(Boolean).join(': ') || text;
-            if (message) callbacks.onStatusNotice?.({ message, title, detail, text });
             break;
         }
         case 'compacted':

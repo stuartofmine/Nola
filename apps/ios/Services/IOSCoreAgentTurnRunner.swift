@@ -8,6 +8,7 @@ nonisolated struct IOSCoreAgentTurnCallbacks: Sendable {
     let onTextDelta: @MainActor @Sendable (String) -> Void
     let onReasoningDelta: @MainActor @Sendable (String) -> Void
     let onStreamReset: @MainActor @Sendable () -> Void
+    let onModelRetry: @MainActor @Sendable (String) -> Void
     let onToolStarted: @MainActor @Sendable (_ callId: String, _ name: String, _ argsPreview: String) -> Void
     let onToolFinished: @MainActor @Sendable (_ callId: String, _ name: String, _ status: HostAgentToolEvent.Status, _ summary: String) -> Void
     let onJournalCommitted: @MainActor @Sendable () -> Void
@@ -247,6 +248,8 @@ nonisolated enum IOSCoreAgentTurnRunner {
                 case "reasoning_delta":
                     if let delta = event["delta"] as? String, !delta.isEmpty { await callbacks.onReasoningDelta(delta) }
                 case "stream_reset": await callbacks.onStreamReset()
+                case "model_retry":
+                    if let message = event["message"] as? String, !message.isEmpty { await callbacks.onModelRetry(message) }
                 case "tool_started":
                     guard let callID = event["call_id"] as? String, !callID.isEmpty else { continue }
                     let toolName = event["name"] as? String ?? "tool"

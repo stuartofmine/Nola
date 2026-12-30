@@ -481,6 +481,7 @@ struct ChatMessageTimeline: View {
     var isHydrating: Bool = false
     let activeAssistantMessageID: UUID?
     let retrievalInProgress: Bool
+    var modelRetry: String? = nil
     let modelChoices: ChatModelChoices
     let modelNotice: String?
     private var selectedModel: ModelInfo? { modelChoices.selectedModel }
@@ -945,6 +946,7 @@ struct ChatMessageTimeline: View {
                                 conversationID: conversationID, message: message,
                                 isLatestAssistant: isLatestAssistant, isStreaming: isActiveAssistant,
                                 isRetrieving: isActiveAssistant && retrievalInProgress,
+                                modelRetry: isActiveAssistant ? modelRetry : nil,
                                 hasPendingUserQuestion: ownsInteraction && hasPendingUserQuestion,
                                 awaitingApproval: ownsInteraction && pendingHostPermissionRequest != nil,
                                 ownerIsRunning: ownerIsRunning, hostPinnedSHA256: resolvedHostPinnedSHA256,

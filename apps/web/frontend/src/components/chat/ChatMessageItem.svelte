@@ -63,6 +63,7 @@
     import { extractMessageSources } from '../../lib/messageSources';
     import { resolveReplyAttribution } from '../../lib/replyAttribution';
     import { avatarInitial } from '../../lib/avatarInitial';
+    import { externalAgentTone } from '../../lib/externalAgents';
     import { identityAccent, identitySolid } from '../../lib/identityColors';
     import type { V2ToolCall, V2Attachment, V2LiveTurnSnapshot, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
@@ -87,6 +88,7 @@
     const attribution = $derived(msg.role === 'assistant' ? resolveReplyAttribution(msg) : null);
     const isAttributed = $derived(Boolean(attribution && (attribution.kind === 'expert' || attribution.kind === 'expert_via_external')));
     const expertAccent = $derived(isAttributed && attribution ? identityAccent(expertColor(attribution.expert_id ?? msg.expertId, attribution.expert_name ?? msg.expertName ?? undefined)) : undefined);
+    const agentTone = $derived(attribution?.backend_id || attribution?.backend_name ? externalAgentTone(attribution.backend_id ?? attribution.backend_name) : undefined);
     const messageAriaLabel = $derived(msg.role === 'user' ? t($locale, 'chatInspector.you') : isAttributed ? `@${attribution?.expert_name ?? msg.expertName ?? 'Expert'}` : attribution?.kind === 'external_agent' ? attribution.backend_name ?? t($locale, 'chatInspector.attributionExternalAgent') : (botIdentity?.name || 'Nola'));
     const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
 
@@ -106,6 +108,19 @@
     });
     const answerText = $derived(beforeTools ? msg.content.slice(beforeTools.length).replace(/^[\r\n]+/, '') : msg.content);
     const hasReply = $derived(hasBody || !!msg.expertReplies?.length || !!msg.uiSurfaces?.length || !!msg.attachments?.length);
+    // Words that turn out to lead to a step move into the process in one go. Their room closes
+    // gently, so what is read around it does not jump. New words grow in it as usual.
+    let bodyElement = $state<HTMLElement>(), roomBefore = 0;
+    $effect.pre(() => {
+        void beforeTools;
+        roomBefore = untrack(() => isStreamingMessage && bodyElement ? bodyElement.offsetHeight : 0);
+    });
+    $effect(() => {
+        void beforeTools;
+        const body = untrack(() => bodyElement), spare = roomBefore - (roomBefore && body ? body.offsetHeight : 0);
+        if (!body || spare < 1 || !roomBefore || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        body.animate([{ paddingBlockEnd: `${spare}px` }, { paddingBlockEnd: '0px' }], { duration: replyMotion.handoffMs, easing: 'cubic-bezier(.2, .75, .26, 1)' });
+    });
     // A resumed or archived turn arrives with visible text already in place.
     // Only a new block enters. Markdown reveals subsequent increments in situ.
     const revealFirstReply = untrack(() => isStreamingMessage && !hasReply);
@@ -139,8 +154,8 @@
         live,
         input: !!interactionLabel,
         executing: running.length > 0,
-        answer: hasReply && !hasLiveReasoning && !betweenSteps,
-        thinking: hasLiveReasoning || !!backendStage,
+        answer: hasReply && !hasLiveReasoning && !betweenSteps && !(msg.retrying && hasProcess),
+        thinking: hasLiveReasoning || !!backendStage || !!msg.retrying,
         history: hasProcess,
     }));
     // Words that lead straight to the next tool do not replace the title either.
@@ -228,6 +243,7 @@
             }
             return singleCall ? localizedToolName($locale, singleCall.name) : t($locale, 'chatPage.execProcess');
         }
+        if (msg.retrying) return msg.retrying;
         if (currentCall) {
             const stage = classifyToolCallStage(currentCall);
             if (stage === 'working') return localizedToolName($locale, currentCall.name) + ' · ' + t($locale, 'chatPage.toolRunning');
@@ -253,7 +269,7 @@
             }
         }
         if (activeInk) {
-            return completed.length ? t($locale, 'chatPage.stepsDone', { count: completed.length }) : '';
+            return completed.length && !msg.retrying ? t($locale, 'chatPage.stepsDone', { count: completed.length }) : '';
         }
         if (!showResult || cancelled) return '';
         if (singleCall) return formatToolInlinePreview(singleCall);
@@ -310,7 +326,7 @@
     class:user={msg.role === 'user'} class:editing={confirmingEdit} class:assistant={msg.role === 'assistant'}
     class:attributed={isAttributed} class:attributed-expert={attribution?.kind === 'expert'} class:attributed-external={attribution?.kind === 'external_agent'} class:attributed-hybrid={attribution?.kind === 'expert_via_external'}
     class:search-highlighted={searchHighlighted}
-    style:--expert-accent={expertAccent}
+    style:--expert-accent={expertAccent} style:--agent-tone={agentTone}
     data-role={msg.role} data-attribution={attribution?.kind ?? 'none'} data-message-id={msg.id} aria-label={messageAriaLabel}
 >
     {#if msg.role === 'user'}
@@ -326,6 +342,8 @@
             {:else}{@render nolaRoleMark()}{/if}
             {#if showsHeaderActivity}
                 <span class="assistant-header-dot" aria-hidden="true"></span>
+                <!-- Beside plain words: a line above them would push them down. -->
+                {#if msg.retrying && hasReply && !hasProcess}<span class="assistant-header-note" role="status" in:fade={{ duration: replyMotion.leaveMs }}>{msg.retrying}</span>{/if}
             {/if}
         </div></div>
     {/if}
@@ -424,7 +442,7 @@
         {#if msg.uiSurfaces?.length && SurfaceComponentRef}<div class="ui-surfaces">{#each msg.uiSurfaces as snap (uiIdentityKey(snap.identity))}<SurfaceComponentRef snapshot={snap} streaming={isStreamingMessage} oninteraction={onsurfaceInteraction} onrefresh={onsurfaceRefresh} />{/each}</div>{/if}
         {#if msg.expertReplies?.length}<ChatExpertReplies replies={msg.expertReplies} {expertColor} />{/if}
         {#if showBody && !(confirmingEdit && msg.role === 'user')}
-            <div class="message-body" class:first-reply={revealFirstReply}>
+            <div class="message-body" class:first-reply={revealFirstReply} bind:this={bodyElement}>
                 {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{answerText}</code></pre>{:else}<Markdown prose source={answerText} initialText={answerText} streaming={isStreamingMessage} entering={revealFirstReply} />{/if}{/if}
                 {:else}<p class="user-text">{msg.content}</p>{/if}
             </div>
@@ -482,19 +500,20 @@
     .message.assistant { width: 100%; padding: 6px 2px; border: none; border-radius: 0; background: transparent; }
     .message.assistant.attributed { position: relative; padding: 8px 4px 8px 16px; }
     .message.assistant.attributed::before { content: ''; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px; border-radius: 999px; background: var(--expert-accent); }
-    .message.assistant.attributed-hybrid::before { background: linear-gradient(180deg, var(--expert-accent) 0%, var(--attr-external-accent) 100%); }
+    .message.assistant.attributed-hybrid::before { background: linear-gradient(180deg, var(--expert-accent) 0%, var(--agent-tone) 100%); }
     .attribution-header { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
     .attribution-glass-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: var(--text-caption); line-height: 1.25; box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .attribution-glass-pill.expert-pill { color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 11%, transparent); border: 1px solid color-mix(in srgb, var(--expert-accent) 24%, transparent); }
-    .attribution-glass-pill.external-pill { color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); }
-    .attribution-icon { width: 13px; height: 13px; flex: none; } .attribution-name { color: var(--content); font-weight: 650; font-size: var(--text-detail); letter-spacing: -0.01em; } .external-pill .attribution-name { color: var(--attr-external-accent); }
+    .external-pill, .attribution-via-pill { color: var(--agent-tone); background: color-mix(in srgb, var(--agent-tone) 11%, transparent); border: 1px solid color-mix(in srgb, var(--agent-tone) 24%, transparent); }
+    .attribution-icon { width: 13px; height: 13px; flex: none; } .attribution-name { color: var(--content); font-weight: 650; font-size: var(--text-detail); letter-spacing: -0.01em; } .external-pill .attribution-name { color: inherit; }
     .attribution-kind-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; letter-spacing: 0.04em; }
     .attribution-kind-tag.expert-tag { color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 13%, transparent); }
-    .attribution-via-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
+    .attribution-via-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: var(--text-micro); font-weight: 600; box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .attribution-model { font-size: var(--text-caption); font-weight: 500; color: var(--muted); }
     .attribution-model-mono { font-family: var(--font-code); font-size: var(--text-micro); font-weight: 500; color: var(--muted); padding: 2px 7px; border-radius: 999px; background: var(--composer-pill-bg); border: 1px solid var(--hairline); }
     .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; } .message-role { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--text-caption); font-weight: 600; color: var(--muted); }
     .assistant-header-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent, var(--info)); flex: none; animation: reply-pulse 1.56s ease-in-out infinite; }
+    .assistant-header-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-caption); font-weight: 400; color: var(--muted); }
     .live-tool-rows { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px 4px; padding-left: 10px; border-left: 2px solid var(--hairline); }
     .live-tool-row { display: flex; align-items: center; gap: 6px; min-height: 20px; font-size: var(--text-caption); color: var(--muted); }
     .live-tool-row[data-status='running'] { color: var(--content); font-weight: 500; }

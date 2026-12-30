@@ -42,6 +42,7 @@ sealed interface CoreAgentTurnEvent {
     data class TextDelta(val delta: String) : CoreAgentTurnEvent
     data class ReasoningDelta(val delta: String) : CoreAgentTurnEvent
     data object StreamReset : CoreAgentTurnEvent
+    data class ModelRetry(val message: String) : CoreAgentTurnEvent
     data class ToolStarted(
         val callId: String,
         val name: String,
@@ -248,6 +249,7 @@ class CoreAgentTurnSession internal constructor(
                         if (delta.isNotEmpty()) emit(CoreAgentTurnEvent.ReasoningDelta(delta))
                     }
                     "stream_reset" -> emit(CoreAgentTurnEvent.StreamReset)
+                    "model_retry" -> obj["message"]?.jsonPrimitive?.contentOrNull?.let { emit(CoreAgentTurnEvent.ModelRetry(it)) }
                     "tool_started" -> {
                         val meta = obj["meta"] as? JsonObject
                         emit(

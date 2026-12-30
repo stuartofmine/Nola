@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -24,7 +25,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.dp
 import com.nola.R
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /** A display value only. Never key transitions on a stream delta, timer or pending request ID. */
 internal data class ReplyActivityLabel(
@@ -175,6 +181,43 @@ private fun ReplyPulse(description: String, style: androidx.compose.ui.text.Text
             }
         },
     )
+}
+
+/** Words that turn out to lead to a step move into the process in one frame. Their room closes gently,
+ * so what is read around it does not jump. Growing is never delayed. */
+@Composable
+internal fun Modifier.closesGently(live: Boolean): Modifier {
+    val scope = rememberCoroutineScope()
+    val room = remember { ReplyRoom(scope) }
+    room.live = room.live || live
+    if (!room.live) return this
+    return layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, room.heightOf(placeable.height, atLeast = 40.dp.roundToPx())) { placeable.place(0, 0) }
+    }
+}
+
+private class ReplyRoom(private val scope: CoroutineScope) {
+    var live = false
+    private var last = 0
+    private var spare by mutableIntStateOf(0)
+    private var closing: Job? = null
+
+    fun heightOf(height: Int, atLeast: Int): Int {
+        val lost = last - height
+        last = height
+        // An animated detail gets smaller in many short steps by itself.
+        if (lost > atLeast) {
+            spare += lost
+            closing?.cancel()
+            closing = scope.launch {
+                animate(spare.toFloat(), 0f, animationSpec = tween(NolaReplyMotion.handoffMs, easing = LinearOutSlowInEasing)) { value, _ ->
+                    spare = value.roundToInt()
+                }
+            }
+        }
+        return height + spare
+    }
 }
 
 /** The gradient and layer are bounded to the short active label. Only draw reads the phase. */

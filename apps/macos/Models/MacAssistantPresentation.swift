@@ -914,7 +914,6 @@ nonisolated struct MacAgentTraceReducer {
 
     private func meaningfulToolProgress(_ event: MacAgentTraceEnvelope, projectionID: String) -> String? {
         let candidate = (event.payload.summary ?? event.payload.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if candidate == "model_retry" { return Bundle.main.localizedString(forKey: "mac.memory.retry", value: "Retry", table: nil) }
         guard candidate.count >= 12 else { return nil }
         let arguments = event.payload.arguments?.displayString.trimmingCharacters(in: .whitespacesAndNewlines)
         let result = event.payload.result?.displayString.trimmingCharacters(in: .whitespacesAndNewlines)

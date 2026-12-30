@@ -42,13 +42,13 @@ class AgentTraceSession(
         is SseEvent.TaskProjection -> null
         is SseEvent.TaskStreamCheckpoint -> null
         is SseEvent.AssistantJournal, is SseEvent.AssistantTerminal -> null
-        is SseEvent.ExternalSessionStarted -> null
         is SseEvent.V2SessionStarted,
         is SseEvent.V2TextDelta,
         is SseEvent.V2ReasoningDelta,
         is SseEvent.V2PermissionResolved,
         is SseEvent.V2UserQuestionResolved,
         is SseEvent.V2StreamReset,
+        is SseEvent.V2ModelRetry,
         is SseEvent.V2ExpertReply,
         is SseEvent.V2TaskSnapshot,
         is SseEvent.V2TaskEvent,

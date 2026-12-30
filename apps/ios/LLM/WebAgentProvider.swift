@@ -212,6 +212,7 @@ public enum WebAgentStreamEvent {
     case v2SessionStarted(sessionId: String)
     case v2TextDelta(String)
     case v2StreamReset
+    case v2ModelRetry(message: String)
     case v2ReasoningDelta(String)
     case v2ToolStarted(callID: String, name: String, arguments: String? = nil)
     case v2ToolFinished(callID: String, name: String, isError: Bool, summary: String, cancelled: Bool = false)
@@ -2345,6 +2346,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             case .sessionStarted(let sessionId, _): return .v2SessionStarted(sessionId: sessionId)
             case .textDelta(let delta): return .v2TextDelta(delta)
             case .streamReset: return .v2StreamReset
+            case .modelRetry(let message): return .v2ModelRetry(message: message)
             case .reasoningDelta(let delta): return .v2ReasoningDelta(delta)
             case .toolStarted(let callID, let name, let arguments): return .v2ToolStarted(callID: callID, name: name, arguments: arguments)
             case .toolFinished(let callID, let name, let isError, let summary, let cancelled):

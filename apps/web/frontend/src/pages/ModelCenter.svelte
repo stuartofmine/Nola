@@ -1250,7 +1250,7 @@
     .model-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .model-title h3 { font-size: .9375rem; font-weight: 600; margin: 0; }
     .status-pill { font-size: .75rem; padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--glass-track-bg); color: var(--muted); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
-    .status-pill[data-running] { background: var(--attr-external-bg); border-color: var(--attr-external-border); color: var(--attr-external-accent); font-weight: 600; }
+    .status-pill[data-running] { background: color-mix(in srgb, var(--success) 11%, transparent); border-color: color-mix(in srgb, var(--success) 24%, transparent); color: var(--success); font-weight: 600; }
     .tabular { font-variant-numeric: tabular-nums; }
     .model-row {
         display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; min-width: 0;
@@ -1311,7 +1311,7 @@
         font-size: var(--text-detail); color: var(--content); user-select: text;
     }
     .copy-pill { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 8px; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
-    .copy-pill[data-copied] { background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent); color: var(--attr-external-accent, var(--success)); border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent); }
+    .copy-pill[data-copied] { background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
     .external-agent-footer { margin-top: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
     .external-agent-meta-pills { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; }
     .external-agent-meta-pills .meta-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }

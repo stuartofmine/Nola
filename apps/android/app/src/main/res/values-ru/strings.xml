@@ -621,7 +621,6 @@
     <string name="common_enabled">Включено</string>
     <string name="common_disabled">Отключено</string>
     <string name="common_retry">Повторить</string>
-    <string name="chat_model_retrying">Повторная попытка ответа модели…</string>
     <string name="chat_host_tool_full_output">Ссылка на полный вывод</string>
     <string name="chat_host_tool_recovery_title">Предлагаемый следующий шаг</string>
     <string name="chat_host_tool_recovery_retry">Безопасно повторить с теми же проверенными параметрами.</string>

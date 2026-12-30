@@ -5720,6 +5720,7 @@ class ChatViewModel @Inject constructor(
                                 role = ChatRole.user, text = canonicalTurn.userText, createdAt = canonicalTurn.createdAtMs)
                         })
                     }
+                    is DeviceAgentCoordinatorEvent.ModelRetry -> _uiState.update { it.copy(modelRetry = event.message) }
                     is DeviceAgentCoordinatorEvent.JournalPublications -> for (cursor in event.cursors) {
                         val identity = cursor.getValue("identity").jsonObject
                         require(identity.getValue("conversation_id").jsonPrimitive.content == convId && identity.getValue("run_id").jsonPrimitive.content == canonicalTurn.submissionId) { "Local journal belongs to another conversation or Run" }
@@ -5739,7 +5740,7 @@ class ChatViewModel @Inject constructor(
                             if (s.conversationId != convId || turnRuntime.agentTurnHandle() !== turn) s else {
                                 val messages = CanonicalConversationProjector.mergeJournalMessage(s.messages, localJournalAdmissions, updated)
                                 if (messageId != canonicalTurn.assistantMessageId) s.copy(messages = messages)
-                                else s.copy(messages = messages, journalResponse = updated, currentResponse = updated.text, thinking = decodedThinking, toolEvents = decodedTools)
+                                else s.copy(messages = messages, modelRetry = null, journalResponse = updated, currentResponse = updated.text, thinking = decodedThinking, toolEvents = decodedTools)
                             }
                         }
                     }
@@ -6174,8 +6175,11 @@ class ChatViewModel @Inject constructor(
         }
         ensureTraceSession(convId).fromSse(event)?.let { applyTraceEvent(it) }
         val isDisplayed: () -> Boolean = { composerDrafts.ownerKey(displayedState.value.conversationId) == executionSession.ownerKey }
+        if (_uiState.value.modelRetry != null && (event is SseEvent.V2TextDelta || event is SseEvent.V2ReasoningDelta || event is SseEvent.V2Tool ||
+                event is SseEvent.V2TurnCompleted || event is SseEvent.Error)) _uiState.update { it.copy(modelRetry = null) }
         when (event) {
             is SseEvent.SubmissionReceipt, is SseEvent.Trace -> Unit
+            is SseEvent.V2ModelRetry -> _uiState.update { it.copy(modelRetry = event.message) }
             is SseEvent.CoreProjectionHint -> require(event.conversationId == convId)
             is SseEvent.ContextUsageChanged -> {
                 val owner = checkNotNull(remoteJournalTurn); val loadGeneration = conversationLoads.currentGeneration()
@@ -6340,12 +6344,6 @@ class ChatViewModel @Inject constructor(
             }
             is SseEvent.TaskProjection -> applyRemoteTaskProjection(event)
             is SseEvent.TaskStreamCheckpoint -> if (event.conversationId == convId) remoteTaskObservation.advance(event.cursor)
-            is SseEvent.ExternalSessionStarted -> {
-                if (event.backendId.isBlank() || event.sessionId.isBlank()) return
-                val conv = conversationRepo.getConversation(convId)?.takeIf { it.executionBackend == event.backendId } ?: return
-                val rev = conversationRepo.updateExecutionBackend(convId, conv.executionBackend, conv.externalExecutionSessions + (event.backendId to event.sessionId))
-                updateConversationState(convId) { it.copy(configurationRevision = maxOf(it.configurationRevision, rev)) }
-            }
             is SseEvent.PermissionRequest -> {
                 val cfg = remoteObservationConfiguration
                 val next = acceptHostPermissionEvent(_uiState.value, event, convId, cfg?.expectedHostId, cfg?.clientId, System.currentTimeMillis() / 1_000L)

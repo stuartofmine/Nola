@@ -2,6 +2,7 @@
 //! Chats answered by Claude Code and Codex, on a real nola web. The two programs
 //! here say what the real ones (2.1 and 0.162) say when their connection breaks,
 //! a helper works for them, they need a permission, or they forgot a conversation.
+//! Each keeps what it was told in `known-<session>`, one line per turn, and can go back in it.
 #![cfg(unix)]
 use super::{isolated_conversation_web, ChildGuard};
 use serde_json::{json, Value};
@@ -10,14 +11,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const CLAUDE: &str = r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, re, sys, time
 if "--version" in sys.argv: print("2.1.358 (Claude Code)"); sys.exit(0)
-resumed = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else None
-session, n = resumed or f"s-{os.getpid()}", 0
-known = os.path.join(os.environ["HOME"], "known-" + session)
+def option(name): return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+def file(session): return os.path.join(os.environ["HOME"], "known-" + session)
+resumed, back_to, n = option("--resume"), option("--resume-session-at"), 0
+session = resumed if resumed and "--fork-session" not in sys.argv else f"s-{os.getpid()}"
 def say(kind, **more): print(json.dumps({"type": kind, "session_id": session, "parent_tool_use_id": None, **more}), flush=True)
 def part(text): say("stream_event", event={"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}})
-def message(text, helper=None): say("assistant", parent_tool_use_id=helper, message={"content": [{"type": "text", "text": text}]})
+def message(text, helper=None): say("assistant", uuid=f"u-{os.getpid()}-{'h' if helper else 'end'}", parent_tool_use_id=helper, message={"content": [{"type": "text", "text": text}]})
 def background(*kinds): say("system", subtype="background_tasks_changed", tasks=[{"task_id": k, "task_type": k} for k in kinds])
 def tool(name, helper=None, blocked=None, **args):
     global n; n += 1
@@ -29,10 +31,13 @@ def tool(name, helper=None, blocked=None, **args):
     say("user", parent_tool_use_id=helper, message={"content": [{"type": "tool_result", "tool_use_id": f"t{n}", "content": told, "is_error": answer["behavior"] == "deny"}]})
 def done(text): say("result", is_error=False, result=text)
 
-task = json.loads(sys.stdin.readline())["message"]["content"].splitlines()[-1]
-if resumed and not os.path.exists(known):
+prompt = json.loads(sys.stdin.readline())["message"]["content"]; task = prompt.splitlines()[-1]
+if resumed and not os.path.exists(file(resumed)):
     say("result", subtype="error_during_execution", is_error=True, errors=[f"No conversation found with session ID: {resumed}"]); sys.exit(1)
-open(known, "w").close()
+turns = [json.loads(line) for line in open(file(resumed))] if resumed else []
+if back_to: turns = turns[:[turn[0] for turn in turns].index(back_to) + 1]
+turns.append([f"u-{os.getpid()}-end", re.findall("KEEP|RED|BLUE|GREEN", prompt)])
+with open(file(session), "w") as kept: kept.writelines(json.dumps(turn) + "\n" for turn in turns)
 say("system", subtype="init", model="claude")
 if task == "break":
     say("stream_event", event={"type": "message_start"}); part("half a sen")
@@ -47,35 +52,42 @@ elif task == "outside": tool("Bash", blocked="/etc/nola-e2e", command="echo x > 
 elif task == "inside": tool("Write", file_path=os.path.join(os.getcwd(), "new.txt"), content="x"); message("Written.")
 elif task == "question":
     tool("AskUserQuestion", questions=[{"question": "Which color?", "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cold"}]}]); message("Thanks.")
+elif task == "recall": message(" ".join(word for turn in turns for word in turn[1]) or "nothing")
 else: message("Hello.")
 done("The end.")
 sys.exit(0 if sys.stdin.read() == "" else 1)
 "#;
 
 const CODEX: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, re, sys
 if "--version" in sys.argv: print("codex-cli 0.162.1"); sys.exit(0)
 if sys.argv[1] != "app-server": print("the one-shot mode is not for this", file=sys.stderr); sys.exit(1)
-asked, policy = 100, None
+asked, policy, thread, turns = 100, None, None, []
 def say(**message): print(json.dumps(message), flush=True)
-def tell(method, of="main", **params): say(method=method, params={"threadId": of, **params})
-def text(id, words, of="main"): tell("item/agentMessage/delta", of, itemId=id, delta=words)
-def end(of="main"): tell("turn/completed", of, turn={"status": "completed"})
+def tell(method, of=None, **params): say(method=method, params={"threadId": of or thread, **params})
+def text(id, words, of=None): tell("item/agentMessage/delta", of, itemId=id, delta=words)
+def end(of=None): tell("turn/completed", of, turn={"status": "completed"})
 def step(kind, status="inProgress", **item): tell("item/started" if status == "inProgress" else "item/completed", item={"id": "i1", "type": kind, "status": status, **item})
 def ask(method, **params):
     global asked; asked += 1
-    say(id=asked, method=method, params={"threadId": "main", "itemId": "i1", **params})
+    say(id=asked, method=method, params={"threadId": thread, "itemId": "i1", **params})
     return json.loads(sys.stdin.readline())["result"]
-known = os.path.join(os.environ["HOME"], "known-main")
+def file(session): return os.path.join(os.environ["HOME"], "known-" + session)
+old = os.path.exists(os.path.join(os.environ["HOME"], "old-codex"))
 for line in sys.stdin:
     message = json.loads(line); method, params = message.get("method"), message.get("params") or {}
     if method == "initialize": say(id=message["id"], result={})
-    elif method == "thread/resume" and not os.path.exists(known): say(id=message["id"], error={"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"})
-    elif method in ("thread/start", "thread/resume"):
-        open(known, "w").close(); policy = params["approvalPolicy"]
-        say(id=message["id"], result={"thread": {"id": "main"}, "model": "scripted"})
+    elif method in ("thread/resume", "thread/fork") and not os.path.exists(file(params["threadId"])): say(id=message["id"], error={"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"})
+    elif method in ("thread/start", "thread/resume", "thread/fork"):
+        policy, thread = params["approvalPolicy"], params["threadId"] if method == "thread/resume" else f"t-{os.getpid()}"
+        turns = [json.loads(line) for line in open(file(params["threadId"]))] if "threadId" in params else []
+        # A Codex from before it could go back copies everything and says nothing about it.
+        if method == "thread/fork" and not old: turns = turns[:[turn[0] for turn in turns].index(params["lastTurnId"]) + 1]
+        say(id=message["id"], result={"thread": {"id": thread, "turns": [{"id": turn[0]} for turn in turns]}, "model": "scripted"})
     elif method == "turn/start":
-        task = params["input"][0]["text"].splitlines()[-1]; say(id=message["id"], result={"turn": {"id": "turn"}})
+        prompt = params["input"][0]["text"]; task, turn = prompt.splitlines()[-1], f"turn-{os.getpid()}"; say(id=message["id"], result={"turn": {"id": turn}})
+        turns.append([turn, re.findall("KEEP|RED|BLUE|GREEN", prompt)])
+        with open(file(thread), "w") as kept: kept.writelines(json.dumps(turn) + "\n" for turn in turns)
         if task == "break":
             text("a", "half a sen"); tell("error", error={"message": "Reconnecting... 1/3"}, willRetry=True); text("b", "The whole sentence.")
         elif task == "helper":
@@ -89,6 +101,7 @@ for line in sys.stdin:
             text("a", " ".join(ask("mcpServer/elicitation/request", serverName=server, **question)["action"] for server in ("nola", "other")))
         elif task == "question":
             text("a", json.dumps(ask("item/tool/requestUserInput", questions=[{"id": "q", "question": "Which color?", "options": [{"label": "Red", "description": "warm"}]}])["answers"]))
+        elif task == "recall": text("a", " ".join(word for turn in turns for word in turn[1]) or "nothing")
         else: text("a", "Hello.")
         end()
 "#;
@@ -161,8 +174,8 @@ impl Chat {
 fn real_agent_replies_survive_broken_connections_helpers_and_lost_conversations() {
     let chat = Chat::start();
     for (agent, helped, notice) in [
-        ("claude_code", "I ask a helper.\n\nIt is done.", "Claude Code (HTTP 529) · 0.5 s 后重试 (1/3)"),
-        ("codex", "It is done.", "Codex · 正在重新连接 (1/3)"),
+        ("claude_code", "I ask a helper.\n\nIt is done.", "0.5 s 后重试 (1/3) · Claude Code (HTTP 529)"),
+        ("codex", "It is done.", "正在重新连接 (1/3) · Codex"),
     ] {
         let id = chat.new_chat("workspace_auto");
         // What was written before the break is written again. It must not stay there twice.
@@ -210,5 +223,43 @@ fn real_agents_ask_the_person_by_the_rules_of_nola() {
         assert_eq!((change.text.as_str(), asked(&change)), (words, vec!["apply_patch".to_owned()]));
         let request = change.of("permission_requested")[0];
         assert!(request["target_preview"].as_str().unwrap().contains("kept.txt") && request["arguments"].to_string().contains("+new"), "{request:#}");
+    }
+}
+
+/// What the person took back must be gone for the agent too, and what they kept must reach it once.
+#[test]
+fn real_agents_go_back_with_an_edited_or_branched_chat() {
+    let chat = Chat::start();
+    let post = |id: &str, path: &str, body: Value| chat.send(reqwest::Method::POST, &format!("chat/conversations/{id}/{path}"), body);
+    let messages = |id: &str| chat.send(reqwest::Method::GET, &format!("chat/conversations/{id}/messages"), Value::Null)["messages"].as_array().unwrap().clone();
+    let take_back = |id: &str| {
+        let question = messages(id).into_iter().rfind(|m| m["role"] == "user").unwrap();
+        post(id, "truncate", json!({"message_id": question["id"]}));
+    };
+    let branch = |id: &str, body: Value| {
+        let made = post(id, "branch", body);
+        made["conversation_id"].as_str().or_else(|| made["id"].as_str()).or_else(|| made["conversation"]["id"].as_str()).unwrap().to_owned()
+    };
+    for (agent, old) in [("claude_code", false), ("codex", false), ("codex", true)] {
+        if old { std::fs::write(chat.home.join("old-codex"), "").unwrap(); }
+        let say = |id: &str, words: &str| chat.ask(id, agent, words, "deny").text;
+        let recall = |id: &str, known: &str, when: &str| {
+            assert_eq!(say(id, "recall"), known, "{agent} (old: {old}) {when}");
+            take_back(id);
+        };
+        let id = chat.new_chat("workspace_auto");
+        for word in ["KEEP", "RED"] { say(&id, word); }
+        take_back(&id);
+        say(&id, "BLUE");
+        recall(&id, "KEEP BLUE", "after an edit");
+        let first = messages(&id).into_iter().find(|m| m["role"] == "assistant").unwrap();
+        let copy = branch(&id, json!({"message_id": first["id"]}));
+        say(&copy, "GREEN");
+        recall(&copy, "KEEP GREEN", "in a branch");
+        recall(&id, "KEEP BLUE", "in the chat that was branched");
+        let whole = branch(&id, json!({}));
+        recall(&whole, "KEEP BLUE", "in a branch of everything");
+        for _ in 0..2 { take_back(&id); }
+        assert_eq!(say(&id, "recall"), "nothing", "{agent} (old: {old}) after everything was taken back");
     }
 }

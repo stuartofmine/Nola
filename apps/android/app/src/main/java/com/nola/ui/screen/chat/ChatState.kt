@@ -201,6 +201,8 @@ data class ChatUiState(
     val hostTaskList: com.nola.data.remote.sse.SseEvent.TaskProjection? = null,
     val coreTaskProjection: AgentCoreTaskProjection = AgentCoreTaskProjection(),
     val traceProjection: AgentTraceProjection = AgentTraceProjection(),
+    /** Why the reply waits, in the words of Core. Gone as soon as it goes on. */
+    val modelRetry: String? = null,
     val error: String? = null,
     val pendingCommandId: String? = null,
     val pendingExpertHostAdmission: com.nola.data.local.AndroidPendingExpertAdmission? = null,
@@ -332,6 +334,7 @@ internal fun ChatUiState.beginAssistantTurn(
     answerSources = emptyList(),
     coreTaskProjection = AgentCoreTaskProjection(),
     traceProjection = AgentTraceProjection(),
+    modelRetry = null,
     error = null,
     queueErrorRes = null,
     pendingCommandId = null,

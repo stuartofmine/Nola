@@ -410,10 +410,15 @@ pub(super) fn execute_agent_turn(
     let mut http_caller = crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
         .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
         .with_fallbacks(fallbacks.clone());
-    if !opts.json_mode && !opts.host_request_stdin {
-        let retry_locale = crate::tui::tool_locale(opts.lang.as_deref());
-        http_caller = http_caller.with_retry_notice(move |notice| print_retry(&notice, retry_locale));
-    }
+    let retry_locale = crate::tui::tool_locale(overrides.as_ref().and_then(|ov| ov.locale.as_deref()).or(opts.lang.as_deref()));
+    let (for_script, for_host) = (opts.json_mode, opts.host_request_stdin);
+    http_caller = http_caller.with_retry_notice(move |notice| {
+        let event = if for_host { notice.to_event(retry_locale) }
+            else if for_script { json!(AgentEvent::ModelRetry(notice)) }
+            else { return print_retry(&notice, retry_locale); };
+        println!("{event}");
+        let _ = io::stdout().flush();
+    });
     let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
     let has_plan_mode_component = overrides.as_ref().is_some_and(|ov| ov.context_components.iter().any(|c| {
         c.str_any(&["kind"]).is_some_and(|k| k.eq_ignore_ascii_case("plan_mode"))
@@ -1071,6 +1076,7 @@ fn run_canonical_mac_host_turn(
         match ev {
             AgentEvent::SessionStarted { .. } => { emit_trace("run.started", "running", None, json!({})); }
             AgentEvent::StreamReset => emit_line(&json!({"type": "stream_reset", "session_id": conv_id})),
+            AgentEvent::ModelRetry(ref notice) => emit_line(&notice.to_event(crate::tui::tool_locale(ov.locale.as_deref()))),
             AgentEvent::ReasoningDelta { ref delta } if !delta.is_empty() => {
                 emit_line(&json!({"type": "reasoning_delta", "delta": delta, "session_id": conv_id}));
             }

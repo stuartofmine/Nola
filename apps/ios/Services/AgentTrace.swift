@@ -258,11 +258,7 @@ nonisolated public struct AgentTraceReducer: Sendable {
     private mutating func applyPayload(_ event: AgentTraceEvent) {
         switch event.kind {
         case .promptComposed, .hookStarted, .hookCompleted, .planUpdated, .subagentUpdated: break
-        case .toolProgress where event.payload.toolName == nil && event.payload.callId == nil:
-            if projection.phase != "compacting" {
-                if event.payload.summary == "model_retry" { projection.phase = "model_retry" }
-                else if event.payload.summary == "model_attempt_started" { projection.phase = "processing" }
-            }
+        case .toolProgress where event.payload.toolName == nil && event.payload.callId == nil: break
         case .toolStarted, .toolProgress, .toolPermissionRequested, .toolPermissionResolved, .toolCompleted:
             applyActivity(event)
         case .usageSnapshot:
@@ -275,7 +271,7 @@ nonisolated public struct AgentTraceReducer: Sendable {
         case .validationUpdated: projection.validation = event.payload.validation
         case .runCompleted, .runFailed, .runCancelled:
             projection.terminalReason = event.payload.reason
-            if ["compacting", "model_retry"].contains(projection.phase ?? "") { projection.phase = nil }
+            if projection.phase == "compacting" { projection.phase = nil }
         case .runStarted, .phaseChanged:
             if let phase = event.payload.phase { projection.phase = phase }
         }
@@ -347,7 +343,7 @@ nonisolated public enum AgentTraceAdapter {
             context.adopt(trace); return [trace]
         case .coreTaskUpdated, .corePermissionProjectionUpdated, .coreMemoryRuntimeProjectionUpdated,
              .contextUsageUpdated, .submissionReceipt, .assistantJournalCommitted, .assistantRunTerminalSealed,
-             .delegatedPermissionRequest, .externalSessionStarted, .v2StreamReset, .v2TextDelta, .v2ReasoningDelta,
+             .delegatedPermissionRequest, .externalSessionStarted, .v2StreamReset, .v2ModelRetry, .v2TextDelta, .v2ReasoningDelta,
              .v2UserQuestionResolved, .v2UiSurface, .v2TurnCompleted:
             return []
         case .v2SessionStarted(let sessionId):

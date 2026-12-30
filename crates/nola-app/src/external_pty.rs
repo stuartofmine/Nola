@@ -752,16 +752,12 @@ pub fn takeover_external_pty(
             format!("external CLI binary for '{backend}' was not found on PATH"),
         )
     })?;
-    let (persisted, _) = crate::execution_backends::load_persisted_external_session_state(
-        store,
-        &session.id,
-        backend,
-    );
-    let resume = persisted.or_else(|| {
-        (state.stream.backend == backend)
-            .then(|| state.stream.external_session_id.clone())
-            .flatten()
-    });
+    let resume = match store.agent_session(&session.id, backend).ok().flatten() {
+        // A terminal can only continue a conversation at its end.
+        Some((known, _)) => known.filter(|s| s.at.is_none()).map(|s| s.id),
+        None if state.stream.backend == backend => state.stream.external_session_id.clone(),
+        None => None,
+    };
     let preview = build_interactive_cli_command(backend, &bin_path, resume.as_deref());
     let (command, env_script) = wrap_command_with_runtime_env(store, backend, &preview)?;
     let (cols, rows) = (cols.clamp(40, 300), rows.clamp(12, 120));

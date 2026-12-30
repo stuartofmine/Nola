@@ -77,7 +77,7 @@ internal fun CanonicalActivityCards(
     replyProgress: ReplyProgress? = null,
     hostPreamble: String? = null,
     thinkingFinished: Boolean = false,
-    retryingModel: Boolean = false,
+    modelRetry: String? = null,
     compacting: Boolean = false,
     allowWaiting: Boolean = true,
     modifier: Modifier = Modifier,
@@ -119,12 +119,14 @@ internal fun CanonicalActivityCards(
     val single = tools.singleOrNull()
     val singleId = single?.let { it.toolCallId.ifBlank { it.partId } } ?: calls.singleOrNull()?.id
     val canExpand = tool != null || hasReasoning || hostPreamble != null
+    // Beside plain words the header says it: a line above them would push them down.
+    val retry = modelRetry.takeIf { canExpand || !hasStreamingText }
     // Feed the same Core facts for a journal projection and a Host stream.
     // The shared policy owns phase priority, including when prose takes over.
     val phase = CorePresentationPolicy.replyActivity(
         live = isLive,
         input = interaction != null || tool?.attention == true,
-        executing = compactingNow || retryingModel || tool?.active == true,
+        executing = compactingNow || retry != null || tool?.active == true,
         answer = hasStreamingText && !(reasoning == null && thinking),
         thinking = thinking,
         history = canExpand || !allowWaiting || visible.isNotEmpty() || hostEvents.isNotEmpty(),
@@ -147,7 +149,7 @@ internal fun CanonicalActivityCards(
             else R.string.canonical_waiting_permission), attention = true)
         ReplyActivity.Executing -> when {
             compactingNow -> ReplyActivityLabel(stringResource(R.string.chat_context_compacting), active = true)
-            retryingModel -> ReplyActivityLabel(stringResource(R.string.chat_model_retrying), active = true)
+            retry != null -> ReplyActivityLabel(retry, active = true)
             else -> tool ?: return
         }
         ReplyActivity.Answer, ReplyActivity.Settled -> when {
@@ -967,7 +969,7 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
 
 /** Shows that the reply is still being written. The line below it says what is happening. */
 @Composable
-internal fun ReplyLiveDot(responding: Boolean) {
+internal fun ReplyLiveDot(responding: Boolean, note: String? = null) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "assistantHeaderPulse")
     val pulse by transition.animateFloat(
         initialValue = 0.55f,
@@ -983,6 +985,8 @@ internal fun ReplyLiveDot(responding: Boolean) {
         contentAlignment = Alignment.Center) {
         Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = pulse)))
     }
+    if (note != null) Text(note, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

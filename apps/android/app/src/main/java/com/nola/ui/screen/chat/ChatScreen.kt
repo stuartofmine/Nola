@@ -3,6 +3,7 @@
 package com.nola.ui.screen.chat
 
 import com.nola.ui.components.NolaReplyMotion
+import com.nola.ui.components.closesGently
 import com.nola.ui.components.NolaTextField
 import com.nola.data.local.OnCoreChange
 import com.nola.data.local.QueuedMessageItem
@@ -3193,7 +3194,7 @@ internal fun ChatTranscript(
                         revealOnFirstComposition = isActiveResponse || message.id == state.revealResponseId,
                         replyEntrance = Modifier.takeIf { message.id == readBefore },
                         isStreaming = isActiveResponse && state.processingState.isGenerating,
-                        isRetryingModel = isActiveResponse && state.traceProjection.phase == "model_retry",
+                        modelRetry = state.modelRetry.takeIf { isActiveResponse },
                         isCompactingContext = isActiveResponse && state.traceProjection.phase == "compacting",
                         thinking = if (isActiveResponse) live?.thinking ?: state.thinking else historicalThinking,
                         thinkingFinished = live?.thinkingFinished ?: state.thinkingFinished,
@@ -4230,6 +4231,8 @@ private fun UserQuestionCard(
     var answerText by rememberSaveable(requestId) { mutableStateOf("") }
     var selectedOption by rememberSaveable(requestId) { mutableStateOf<String?>(null) }
     LaunchedEffect(isSubmitting) { if (!isSubmitting) selectedOption = null }
+    // Core puts what the options mean below the question.
+    val parts = remember(question) { question.split(Regex("\n{2,}"), limit = 2) }
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.sm).testTag("chat.v2.userQuestionCard"),
         colors = CardDefaults.cardColors(containerColor = NolaDialogTokens.containerColor),
@@ -4238,7 +4241,7 @@ private fun UserQuestionCard(
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(question, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+                Text(parts.first(), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f).padding(vertical = 10.dp))
                 if (pendingCount > 1) {
                     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.testTag("chat.v2.userQuestionCountBadge")) {
@@ -4249,6 +4252,10 @@ private fun UserQuestionCard(
                     enabled = !isSubmitting, modifier = Modifier.testTag("chat.v2.question.skip"),
                     onClick = { onRespond(requestId, null) },
                 ) { Text(stringResource(R.string.chat_v2_question_skip)) }
+            }
+            parts.getOrNull(1)?.let { detail ->
+                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp))
             }
             if (options.isNotEmpty()) {
                 val shape = NolaDialogTokens.optionShape
@@ -4350,7 +4357,7 @@ fun MessageBubble(
     isActiveResponse: Boolean = false,
     revealOnFirstComposition: Boolean = false,
     isStreaming: Boolean = false,
-    isRetryingModel: Boolean = false,
+    modelRetry: String? = null,
     isCompactingContext: Boolean = false,
     thinking: String = "",
     thinkingEnabled: Boolean = true,
@@ -4423,7 +4430,7 @@ fun MessageBubble(
     val expertPadding = if (LocalConfiguration.current.screenWidthDp < 360) 12.dp else 14.dp
     val enteredLive = remember(message.presentationId) { isStreaming }
     val compactExpertWidth = if (assistantContainerColor != null && !enteredLive && !isStreaming && thinking.isBlank() &&
-        !isRetryingModel && !isCompactingContext && visibleHostToolEvents.isEmpty() &&
+        modelRetry == null && !isCompactingContext && visibleHostToolEvents.isEmpty() &&
         taskHandles.isEmpty() && answerSources.isEmpty() &&
         message.canonicalParts.all { it is ConversationProjectionV1.Part.Text }) {
         expertReplyBubbleWidth(visibleText, expertPadding)
@@ -4440,6 +4447,8 @@ fun MessageBubble(
     ) {
         val replyAttribution = if (!isUser) message.replyAttribution?.takeUnless { it.isNola } else null
         val showsHeaderActivity = !isUser && isStreaming && !readOnlyHistory
+        val onlyWords = visibleText.isNotBlank() && thinking.isBlank() && visibleHostToolEvents.isEmpty() &&
+            message.canonicalParts.all { it is ConversationProjectionV1.Part.Text }
         if (readOnlyHistory && historyAuthor != null) {
             Text(historyAuthor, Modifier.testTag("chat.history.author.${message.id}").padding(bottom = 4.dp),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4452,7 +4461,7 @@ fun MessageBubble(
                     botAvatarImage = botAvatarImage,
                 )
                 if (showsHeaderActivity) {
-                    ReplyLiveDot(responding = visibleText.isNotBlank())
+                    ReplyLiveDot(responding = visibleText.isNotBlank(), note = modelRetry.takeIf { onlyWords })
                 }
             }
         } else if (!isUser && assistantContainerColor == null) {
@@ -4479,7 +4488,7 @@ fun MessageBubble(
                     Text("Nola", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (showsHeaderActivity) {
-                    ReplyLiveDot(responding = visibleText.isNotBlank())
+                    ReplyLiveDot(responding = visibleText.isNotBlank(), note = modelRetry.takeIf { onlyWords })
                 }
             }
         }
@@ -4542,7 +4551,7 @@ fun MessageBubble(
                     .padding(horizontal = expertPadding, vertical = 14.dp)
             } else Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(vertical = 2.dp)
             Box(Modifier.replyAttributionAccentBar(replyAttribution)) {
-            Column(assistantContainerModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(assistantContainerModifier.closesGently(isStreaming), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val activity = canonicalBlocks.firstOrNull { it is CanonicalMessageBlock.Activity } as? CanonicalMessageBlock.Activity
                 val firstProse = canonicalBlocks.firstOrNull {
                     it is CanonicalMessageBlock.Part && it.part is ConversationProjectionV1.Part.Text
@@ -4562,7 +4571,7 @@ fun MessageBubble(
                         answered = started, interaction = toolInteraction,
                         hostEvents = visibleHostToolEvents, fallbackThinking = thinking, thinkingFinished = thinkingFinished,
                         replyProgress = progress, hostPreamble = presentation.preamble,
-                        retryingModel = isRetryingModel, compacting = isCompactingContext, allowWaiting = taskHandles.isEmpty(),
+                        modelRetry = modelRetry, compacting = isCompactingContext, allowWaiting = taskHandles.isEmpty(),
                         modifier = if (activity == null || !activityAtStart) Modifier else Modifier.testTag("chat.part.${activity.key}"),
                     )
                 }

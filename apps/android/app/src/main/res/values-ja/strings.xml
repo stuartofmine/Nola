@@ -621,7 +621,6 @@
     <string name="common_enabled">有効</string>
     <string name="common_disabled">無効</string>
     <string name="common_retry">再試行</string>
-    <string name="chat_model_retrying">モデル応答を再試行中…</string>
     <string name="chat_host_tool_full_output">完全な出力の参照</string>
     <string name="chat_host_tool_recovery_title">推奨される次の手順</string>
     <string name="chat_host_tool_recovery_retry">同じ検証済みパラメータで安全に再試行できます。</string>

@@ -45,7 +45,6 @@ sealed class SseEvent {
         val toolName: String, val capability: String, val arguments: JsonObject, val args: Map<String, String>,
         val expiresAt: Long, val protocolVersion: Int,
     ) : SseEvent()
-    data class ExternalSessionStarted(val backendId: String, val sessionId: String) : SseEvent()
     sealed class V2 : SseEvent()
     data class V2SessionStarted(val sessionId: String, val model: String = "") : V2()
     data class V2TextDelta(val delta: String) : V2()
@@ -70,6 +69,8 @@ sealed class SseEvent {
     data class V2UserQuestion(val requestId: String, val question: String, val options: List<String> = emptyList()) : V2()
     data class V2UserQuestionResolved(val requestId: String) : V2()
     data class V2ExpertReply(val roomId: String = "", val expertId: String = "", val expertName: String = "", val role: String = "", val content: String = "") : V2()
+    /** The model did not answer and is asked again. */
+    data class V2ModelRetry(val message: String) : V2()
     data object V2StreamReset : V2()
     data class V2TaskSnapshot(val conversationId: String, val cursor: Long = 0L, val payload: JsonObject = JsonObject(emptyMap())) : V2()
     data class V2TaskEvent(val conversationId: String, val seq: Long = 0L, val kind: String = "", val payload: JsonObject = JsonObject(emptyMap())) : V2()
@@ -192,7 +193,7 @@ internal fun decodeSsePayload(payload: String, mobileCryptoToken: String?, json:
         try { MobileCrypto.decryptJsonObject(json.decodeFromJsonElement<EncryptedEnvelope>(raw), token) }
         catch (e: Exception) { throw IllegalStateException("Failed to decrypt Web host SSE event", e) }
     } else raw
-    if (event.isEmpty() || event.str("type") == "status_notice") return null
+    if (event.isEmpty()) return null
     decodeV2AgentEvent(event)?.let { return it }
     val source = if (isEncrypted) "Web host" else "Agent Host"
     try { require(event.obj("trace")?.obj("payload")?.containsKey("delta") != true) { "Trace cannot carry assistant or tool body deltas" } }
@@ -237,7 +238,6 @@ private fun decodeLegacyHostEvent(e: JsonObject, json: Json): SseEvent {
                 expiresAt = e.long("expires_at") ?: 0L, protocolVersion = e.int("protocol_version") ?: 0,
             )
         }
-        "external_session_started" -> SseEvent.ExternalSessionStarted(e.str("backend_id").orEmpty(), e.str("session_id") ?: e.str("external_session_id") ?: "")
         "task_stream_checkpoint" -> SseEvent.TaskStreamCheckpoint(e.str("conversationId") ?: e.str("conversation_id") ?: "", (e.long("cursor") ?: 0L).coerceAtLeast(0L))
         "error", "submission_rejected" -> SseEvent.Error(
             e.obj("error_detail")?.str("user_message")?.takeIf { it.isNotBlank() }
@@ -293,6 +293,7 @@ private fun decodeV2AgentEvent(e: JsonObject): SseEvent? {
         "user_question" -> SseEvent.V2UserQuestion(e.str("request_id").orEmpty(), e.str("question").orEmpty(), e.arr("options")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList())
         "user_question_resolved" -> SseEvent.V2UserQuestionResolved(e.str("request_id").orEmpty())
         "stream_reset" -> SseEvent.V2StreamReset
+        "status_notice" -> e.str("message")?.takeIf { it.isNotBlank() }?.let(SseEvent::V2ModelRetry)
         "expert_reply" -> SseEvent.V2ExpertReply(e.str("room_id").orEmpty(), e.str("expert_id").orEmpty(), e.str("expert_name").orEmpty(), e.str("role").orEmpty(), e.str("content").orEmpty())
         "task_snapshot" -> SseEvent.V2TaskSnapshot(convId(), (e.long("cursor") ?: 0L).coerceAtLeast(0L), e)
         "task_event" -> SseEvent.V2TaskEvent(convId(), (e.long("seq") ?: e.str("id")?.toLongOrNull() ?: 0L).coerceAtLeast(0L), e.str("kind").orEmpty(), e.obj("payload") ?: e)

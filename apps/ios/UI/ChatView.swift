@@ -1879,6 +1879,7 @@ struct ChatView: View {
                     && messages.isEmpty,
                 activeAssistantMessageID: activeAssistantMessageID,
                 retrievalInProgress: container.chatManager.retrievalInProgress,
+                modelRetry: container.chatManager.modelRetry,
                 modelChoices: modelChoices,
                 modelNotice: emptyTimeline ? visibleModelNotice : nil,
                 hybridDeviceToolsEnabled: hybridDeviceToolsEnabled,
@@ -5115,11 +5116,13 @@ struct IOSQuestionCard: View {
     let submitAnswer: (String?) -> Void
 
     private var trimmedAnswer: String { answer.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// Core puts what the options mean below the question.
+    private var parts: [String] { question.components(separatedBy: "\n\n") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                Text(verbatim: question)
+                Text(verbatim: parts[0])
                     .font(.body.weight(.semibold))
                     .foregroundStyle(DesignTokens.contentColor)
                     .fixedSize(horizontal: false, vertical: true)
@@ -5135,6 +5138,12 @@ struct IOSQuestionCard: View {
                 .buttonStyle(.nolaTactileControl)
                 .layoutPriority(1)
                 .accessibilityIdentifier("chat.v2.question.skip")
+            }
+            if parts.count > 1 {
+                Text(verbatim: parts.dropFirst().joined(separator: "\n\n"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !options.isEmpty {
                 AppleBadgeFlowLayout(spacing: 8) {

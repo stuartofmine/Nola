@@ -300,6 +300,8 @@ public final class ChatManager: ObservableObject {
     @Published public var modelFallbackNotice: String? = nil
     @Published public var enableRetrieval: Bool = false
     @Published public var retrievalInProgress: Bool = false
+    /// Why the live reply waits, in the words of Core. Gone as soon as it goes on.
+    @Published var modelRetry: String?
     var inPlaceExpertWorkspaces: [UUID: IOSRoomSubmissionWorkspace] = [:]
     var editedResendJobs: [UUID: Task<Void, Never>] = [:]
     let container: ServiceContainer
@@ -743,7 +745,7 @@ public final class ChatManager: ObservableObject {
             committedAssistantProjection = nil; committedAssistantJournalContent = nil; committedAssistantJournalBatch = []; committedJournalPresentation = nil
             agentTraceProjection = AgentRunProjection(); agentTaskProjection = AgentCoreTaskProjection()
             agentCoreSnapshot = nil; permissionConfigurationOwner = .inactive; latestResponseMeta = [:]
-            currentTokenCount = 0; retrievalInProgress = false; thinkingFinished = false; sourceReferences = []
+            currentTokenCount = 0; retrievalInProgress = false; modelRetry = nil; thinkingFinished = false; sourceReferences = []
             hostPermissionSubmissionError = nil; submittingHostPermissionRequestID = nil; modelFallbackNotice = nil
             remoteObservationUnresolved = false
             remoteRunNeedsResume = false; remoteSubmissionPending = false; remoteRunObservationError = nil
@@ -811,6 +813,7 @@ public final class ChatManager: ObservableObject {
         bindEq(session.$currentTokenCount, to: \.currentTokenCount)
         bindEq(session.$modelFallbackNotice, to: \.modelFallbackNotice)
         bindEq(session.$retrievalInProgress, to: \.retrievalInProgress)
+        bindEq(session.$modelRetry, to: \.modelRetry)
         bindEq(session.$remoteRunNeedsResume, to: \.remoteRunNeedsResume)
         bindEq(session.$remoteRunObservationError, to: \.remoteRunObservationError)
         bindEq(session.$remoteObservationUnresolved, to: \.remoteObservationUnresolved)

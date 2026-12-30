@@ -118,6 +118,14 @@ pub struct RetryNotice {
 }
 
 impl RetryNotice {
+    /// What every host sends to its clients. They show the message until the reply goes on.
+    pub fn to_event(&self, locale: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "status_notice", "message": self.display_message(locale), "status": self.status,
+            "delay_ms": self.delay_ms, "attempt": self.attempt, "max_retries": self.max_retries,
+        })
+    }
+
     pub fn display_message(&self, locale: &str) -> String {
         let model = &self.model;
         let status = self.status.map(|code| format!(" (HTTP {code})")).unwrap_or_default();
@@ -135,7 +143,7 @@ impl RetryNotice {
             };
             return format!("{from}{status} {label} {model}");
         }
-        let delay = format!("{:.1} s", self.delay_ms as f64 / 1000.0);
+        let delay = format!("{} s", (self.delay_ms as f64 / 100.0).round() / 10.0);
         let label = match locale {
             "zh-Hans" if self.delay_ms == 0 => "正在重新连接".into(),
             "zh-Hant" if self.delay_ms == 0 => "正在重新連線".into(),
@@ -156,7 +164,8 @@ impl RetryNotice {
             "ru" => format!("Повтор через {delay}"),
             _ => format!("Retrying in {delay}"),
         };
-        format!("{model}{status} · {label} ({}/{})", self.attempt, self.max_retries)
+        // What matters comes first: a narrow header may cut the rest.
+        format!("{label} ({}/{}) · {model}{status}", self.attempt, self.max_retries)
     }
 }
 

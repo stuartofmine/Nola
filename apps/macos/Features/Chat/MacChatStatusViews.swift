@@ -89,8 +89,10 @@ struct MacAssistantHeaderActivityBadge: View {
     let hasResponseText: Bool
     var compactDotOnly = false
     var showsAnimatedStatusLight = true
+    @Environment(\.macModelRetry) private var retry
 
     private var statusTitle: String {
+        if let retry { return retry }
         if hasResponseText {
             return String(localized: "Responding", table: "Chat")
         }
@@ -103,7 +105,8 @@ struct MacAssistantHeaderActivityBadge: View {
 
     var body: some View {
         Group {
-            if compactDotOnly {
+            // A dot is enough while the reply speaks for itself, not while it waits.
+            if compactDotOnly && retry == nil {
                 Group {
                     if showsAnimatedStatusLight {
                         MacBreathingStatusLight(diameter: 12, dotScale: 1.45)

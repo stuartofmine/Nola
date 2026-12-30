@@ -62,7 +62,7 @@ pub use planning::{
 pub use policy::{
     approval_target_key_for_workspace, bash_command_invokes_git_push, classify_approval_metadata,
     approval_review_text, classify_approval_metadata_for_profile, dispatched_work_text, is_external_send, is_protected_workspace_meta_path,
-    is_readonly_safe_shell_command, is_sandbox_escalation_approval, is_sensitive_path,
+    is_readonly_safe_shell_command, approval_review_args, is_sandbox_escalation_approval, is_sensitive_path,
     load_active_permission_grants, persist_permission_grant, sandbox_escalate_resource_pattern,
     suggest_command_prefix, ApprovalMetadata, DurablePermissionGrant, EffectivePolicy,
 };

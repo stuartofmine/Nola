@@ -621,7 +621,6 @@
     <string name="common_enabled">Habilitado</string>
     <string name="common_disabled">Deshabilitado</string>
     <string name="common_retry">Reintentar</string>
-    <string name="chat_model_retrying">Reintentando la respuesta del modelo…</string>
     <string name="chat_host_tool_full_output">Referencia de salida completa</string>
     <string name="chat_host_tool_recovery_title">Siguiente paso sugerido</string>
     <string name="chat_host_tool_recovery_retry">Es seguro reintentar con los mismos parámetros validados.</string>

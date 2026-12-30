@@ -660,7 +660,6 @@
     <string name="common_enabled">활성화됨</string>
     <string name="common_disabled">비활성화됨</string>
     <string name="common_retry">다시 시도</string>
-    <string name="chat_model_retrying">모델 응답 재시도 중…</string>
     <string name="chat_context_compacting">컨텍스트 정리 중…</string>
     <string name="chat_host_tool_full_output">전체 출력 참조</string>
     <string name="chat_host_tool_recovery_title">권장 다음 단계</string>

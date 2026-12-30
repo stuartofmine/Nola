@@ -59,18 +59,13 @@ object AgentTraceReducer {
             )
             "context.compacted" -> next.copy(phase = "processing", status = "running")
             "tool.progress" -> if (event.payload.toolName == null && event.payload.callId == null) {
-                if (next.phase == "compacting") next else when (event.payload.summary) {
-                    "model_retry" -> next.copy(phase = "model_retry", status = event.status)
-                    "model_attempt_started" -> next.copy(phase = "processing", status = event.status)
-                    else -> next
-                }
+                next
             } else {
                 next.upsertTool(event)
             }
             "tool.started", "tool.permission.requested",
             "tool.permission.resolved", "tool.completed", "tool.failed" -> next
                 .upsertTool(event)
-                .copy(phase = next.phase.takeUnless { it == "model_retry" })
             "usage.snapshot" -> next.copy(
                 usage = event.payload.usage ?: next.usage,
                 promptCacheDiagnostic = event.payload.promptCacheDiagnostic
@@ -80,17 +75,17 @@ object AgentTraceReducer {
             "validation.updated" -> next.copy(validation = event.payload.validation ?: next.validation)
             "run.completed" -> next.copy(
                 status = "succeeded",
-                phase = next.phase.takeUnless { it == "compacting" || it == "model_retry" },
+                phase = next.phase.takeUnless { it == "compacting" },
                 terminalReason = event.payload.reason ?: "completed",
             )
             "run.failed" -> next.copy(
                 status = "failed",
-                phase = next.phase.takeUnless { it == "compacting" || it == "model_retry" },
+                phase = next.phase.takeUnless { it == "compacting" },
                 terminalReason = event.payload.reason ?: event.payload.summary ?: "failed",
             )
             "run.cancelled" -> next.copy(
                 status = "cancelled",
-                phase = next.phase.takeUnless { it == "compacting" || it == "model_retry" },
+                phase = next.phase.takeUnless { it == "compacting" },
                 terminalReason = event.payload.reason ?: "cancelled",
             )
             else -> next

@@ -39,7 +39,6 @@
     --md-link: #2F639D; --citation-muted-default: var(--ink-muted); --md-code-bg: rgb(0 0 0 / .035);
     --danger-button-text: var(--danger);
     --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2345454E' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    --attr-external-accent: #0D9488; --attr-external-bg: rgba(13, 148, 136, 0.10); --attr-external-border: rgba(13, 148, 136, 0.22);
     --tone-code-fg: #4F6BED; --tone-code-bg: rgba(79, 107, 237, 0.11); --tone-research-fg: #2A9D8F; --tone-research-bg: rgba(42, 157, 143, 0.11); --tone-writing-fg: #D98A2B; --tone-writing-bg: rgba(217, 138, 43, 0.11); --tone-other-fg: #8B6CE0; --tone-other-bg: rgba(139, 108, 224, 0.11);
     --tok-kw: #9B2393; --tok-str: #B02525; --tok-num: #1C00CF; --tok-cmt: #27703F; --tok-type: #3F6E74; --tok-attr: #643820; --tok-tag: #9B2393; --tok-meta: #643820; --tok-key: #514EC8; --tok-var: #326D74; --tok-add: var(--success); --tok-del: var(--danger); --tok-hunk: var(--info);
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted); --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
@@ -84,7 +83,6 @@
     --dark-card-rim: var(--surface-shadow); --dark-card-rim-lg: var(--surface-shadow);
     --dark-card-hover-shadow: 0 3px 12px -6px rgb(0 0 0 / .17);
     --dialog-bg: var(--surface); --dialog-border: var(--glass-rim);
-    --attr-external-strip: linear-gradient(90deg, var(--attr-external-bg), transparent);
 
     --user-bubble-bg: var(--user-bubble); --user-bubble-shadow: none;
     --composer-bg: var(--canvas);
@@ -124,7 +122,6 @@
         --md-link: #8DBEFF; --citation-muted-default: var(--ink-muted); --md-code-bg: rgb(255 255 255 / .06);
         --danger-button-text: #FF9494;
         --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8b8c2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-        --attr-external-accent: #2DD4BF; --attr-external-bg: rgba(45, 212, 191, 0.18); --attr-external-border: rgba(45, 212, 191, 0.28);
         --tone-code-fg: #7C9BFF; --tone-code-bg: rgba(124, 155, 255, 0.14); --tone-research-fg: #5CCBB8; --tone-research-bg: rgba(92, 203, 184, 0.14); --tone-writing-fg: #EDB361; --tone-writing-bg: rgba(237, 179, 97, 0.14); --tone-other-fg: #B296FF; --tone-other-bg: rgba(178, 150, 255, 0.14);
         --tok-kw: #D28AF1; --tok-str: #FF8170; --tok-num: #409CFF; --tok-cmt: #78C58E; --tok-type: #5DD8FF; --tok-attr: #D0A8FF; --tok-tag: #D28AF1; --tok-meta: #FD8F3F; --tok-key: #9EF1DD; --tok-var: #67B7A4;
         --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted); --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
@@ -154,7 +151,6 @@
     --md-link: #8DBEFF; --citation-muted-default: var(--ink-muted); --md-code-bg: rgb(255 255 255 / .06);
     --danger-button-text: #FF9494;
     --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b8b8c2' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-    --attr-external-accent: #2DD4BF; --attr-external-bg: rgba(45, 212, 191, 0.18); --attr-external-border: rgba(45, 212, 191, 0.28);
     --tone-code-fg: #7C9BFF; --tone-code-bg: rgba(124, 155, 255, 0.14); --tone-research-fg: #5CCBB8; --tone-research-bg: rgba(92, 203, 184, 0.14); --tone-writing-fg: #EDB361; --tone-writing-bg: rgba(237, 179, 97, 0.14); --tone-other-fg: #B296FF; --tone-other-bg: rgba(178, 150, 255, 0.14);
     --tok-kw: #D28AF1; --tok-str: #FF8170; --tok-num: #409CFF; --tok-cmt: #78C58E; --tok-type: #5DD8FF; --tok-attr: #D0A8FF; --tok-tag: #D28AF1; --tok-meta: #FD8F3F; --tok-key: #9EF1DD; --tok-var: #67B7A4;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted); --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);

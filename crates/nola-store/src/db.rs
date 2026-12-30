@@ -2,6 +2,8 @@
 //! SQLite WAL + FTS5 unified store with per-scope event retention,
 //! atomic `VACUUM INTO` backup, and generic typed business-module CRUD.
 
+mod agent_sessions;
+pub use agent_sessions::AgentSession;
 mod changes;
 pub use changes::ChangeSet;
 mod remote;
@@ -1899,7 +1901,7 @@ impl Store {
         // resume state belonging to a different conversation.
         let mut remove_external = tx.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
         for backend in nola_types::SUPPORTED_EXTERNAL_AGENTS {
-            remove_external.execute([format!("conv_ext_session:{id}:{}", backend.canonical_id)])?;
+            remove_external.execute([agent_sessions::key(id, backend.canonical_id)])?;
         }
         tx.execute(
             "DELETE FROM kv WHERE ((key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4))

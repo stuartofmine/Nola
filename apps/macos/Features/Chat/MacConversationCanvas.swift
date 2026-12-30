@@ -186,7 +186,8 @@ struct MacConversationCanvas: View {
                             submitUI: model.submitUIInteraction, readLocalSource: { try model.isLocalConversationSource(cid) },
                             botIdentity: model.selectedConversation?.botReplyIdentity,
                             activityWait: model.selectedPendingRemotePermission.map { .permission($0.callID) }
-                                ?? model.selectedPendingUserInputRequest.map { _ in .input }
+                                ?? model.selectedPendingUserInputRequest.map { _ in .input },
+                            modelRetry: model.modelRetry
                         )
                     }
                 }

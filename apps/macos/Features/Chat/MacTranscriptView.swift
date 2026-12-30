@@ -90,6 +90,7 @@ struct MacTranscriptView: View {
     var sourceAuthors: [String: String] = [:]
     var botIdentity: AppleBotReplyIdentity? = nil
     var activityWait: MacActivityWait? = nil
+    var modelRetry: String? = nil
     @State private var scrollController = MacTranscriptScrollController()
     @State private var journalResidency = MacJournalPresentationResidency()
     @State private var trackedConversationID = ""
@@ -445,6 +446,7 @@ struct MacTranscriptView: View {
         )
         .equatable()
         .environment(\.macActivityWait, isActiveAssistantTail ? activityWait : nil)
+        .environment(\.macModelRetry, isActiveAssistantTail ? modelRetry : nil)
         }
         }
         .id(message.id)

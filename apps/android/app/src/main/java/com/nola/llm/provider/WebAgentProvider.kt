@@ -346,7 +346,7 @@ class WebAgentProvider @Inject constructor(
         input: ModelInput, conversationId: String? = null, agentMode: Boolean = true,
         responseStyle: String = "casual", customSystemPrompt: String = "", nativeAppHostId: String = "",
         hybridDeviceToolsEnabled: Boolean = false, hybridDeviceCapabilities: Set<String> = emptySet(),
-        executionBackend: String = "nola", externalSessionId: String = "", submissionId: String,
+        executionBackend: String = "nola", submissionId: String,
         currentUserDisplayText: String? = null, configuration: Config? = config,
         expectedConfigurationRevision: Long? = null, expectedParentMessageId: String? = null,
         queuedUserCommandId: String? = null, selectedExperts: JsonArray? = null,
@@ -362,7 +362,7 @@ class WebAgentProvider @Inject constructor(
             maxIterations = cfg.maxIterations, timezone = cfg.timezone, language = cfg.language, agentMode = agentMode,
             responseStyle = responseStyle, customSystemPrompt = customSystemPrompt,
             nativeAppHostId = nativeAppHostId.ifBlank { cfg.nativeAppHostId }, expectedHostId = cfg.expectedHostId, clientId = cfg.clientId,
-            deviceBridge = deviceBridge, executionBackend = executionBackend, externalSessionId = externalSessionId,
+            deviceBridge = deviceBridge, executionBackend = executionBackend,
             submissionId = submissionId, queuedUserCommandId = queuedUserCommandId, queuedMessageId = queuedMessageId,
         )
         val documents = input.attachments.documentAttachments()

@@ -213,7 +213,7 @@
                         <button type="button" class="engine-chip" aria-pressed={!isExternal} data-active={!isExternal || undefined} onclick={() => onSelectExecutionBackend('nola')}><span>Nola</span></button>
                         {#each externalBackends as backend (backend.id)}
                             <button type="button" class="engine-chip" aria-pressed={executionBackend === backend.id} data-active={executionBackend === backend.id || undefined} disabled={!backend.available} title={!backend.available ? `${backend.display_name} · ${t($locale, 'plugin.runtimeMissing')}` : backend.display_name} onclick={() => onSelectExecutionBackend(backend.id)}>
-                                {#if backend.available}<span class="chip-dot" aria-hidden="true"></span>{/if}
+                                {#if backend.available}<span class="chip-dot" style:background={externalAgentTone(backend.id)} aria-hidden="true"></span>{/if}
                                 <span>{backend.display_name}</span>
                                 {#if typeof backend.usage_quota?.remaining_percent === 'number'}<span class="chip-quota tabular">{backend.usage_quota.remaining_percent}%</span>{/if}
                             </button>
@@ -266,7 +266,7 @@
                                     else { onSelectExecutionBackend(item.backend.id); onSelectExternalModel(item.modelId); }
                                     closePicker();
                                 }}>
-                                    <span class="ext-quick-label"><span class="chip-dot" aria-hidden="true"></span><span>{item.backend.display_name} · {item.displayName}</span></span>
+                                    <span class="ext-quick-label"><span class="chip-dot" style:background={externalAgentTone(item.backend.id)} aria-hidden="true"></span><span>{item.backend.display_name} · {item.displayName}</span></span>
                                     {#if formatContextK(item.contextWindow)}<span class="opt-meta tabular">{formatContextK(item.contextWindow)}</span>{/if}
                                 </button>
                             {/each}
@@ -318,7 +318,7 @@
     .effort-pill { min-height: 30px; color: var(--content); font-size: .75rem; }
     .engine-chip[data-active], .effort-pill[data-active] { border-color: color-mix(in srgb, var(--runtime-tone, var(--accent)) 45%, transparent); background: color-mix(in srgb, var(--runtime-tone, var(--accent)) 14%, transparent); color: var(--content); font-weight: 600; }
     .engine-chip:disabled { opacity: .45; cursor: not-allowed; }
-    .chip-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
+    .chip-dot { width: 5px; height: 5px; border-radius: 999px; }
     .chip-quota { font-size: .7rem; color: var(--muted); }
     .runtime-model-search { width: 100%; min-height: 30px; padding: 4px 10px; border-radius: 9px; border: 1px solid var(--border); background: var(--input-bg, var(--canvas)); color: var(--content); font-size: .78rem; box-sizing: border-box; }
     .runtime-model-list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; padding: 4px; margin: -4px; scroll-padding: 5px; gap: 4px; max-height: 196px; overflow-y: auto; }

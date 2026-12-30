@@ -354,6 +354,7 @@ impl Store {
                     params![format!("conv_meta:{}", dest.id), cleaned, updated_ms],
                 )?;
             }
+            super::agent_sessions::branch(tx, source, &dest.id, last)?;
             if let Some(from) = last.checked_add(1) {
                 trim_model_history(tx, source, &dest.id, from)?;
             }
@@ -468,6 +469,7 @@ fn truncate(tx: &Transaction<'_>, scope: &str, from_seq: i64) -> Result<usize, S
         params![scope, from_seq],
     )?;
     if deleted > 0 {
+        super::agent_sessions::cut(tx, scope, from_seq)?;
         let proj_scope = Store::conversation_projection_scope(scope);
         tx.execute("DELETE FROM events WHERE scope = ?1", params![proj_scope])?;
         tx.execute(

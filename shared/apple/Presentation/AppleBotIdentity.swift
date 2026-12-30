@@ -340,16 +340,16 @@ struct AppleReplyAttributionHeader: View {
             : Color(red: 0.310, green: 0.275, blue: 0.898) // #4F46E5
     }
 
-    private var tealAccent: Color {
-        colorScheme == .dark
-            ? Color(red: 0.176, green: 0.831, blue: 0.749) // #2DD4BF
-            : Color(red: 0.051, green: 0.580, blue: 0.533) // #0D9488
+    /// The color of the coding agent that wrote the reply, as in the composer.
+    private var agentAccent: Color {
+        let agent = [attribution.backendID, attribution.backendName].compactMap { $0 }.lazy.compactMap(NolaExternalAgent.find).first
+        return (agent ?? NolaExternalAgent.all[0]).accent(colorScheme)
     }
 
     private var primaryAccent: Color {
         switch attribution.kind {
         case .expert, .expertViaExternal: indigoAccent
-        case .externalAgent: tealAccent
+        case .externalAgent: agentAccent
         case .nola: .primary
         }
     }
@@ -436,22 +436,22 @@ struct AppleReplyAttributionHeader: View {
         HStack(spacing: 4) {
             Text(verbatim: "●")
                 .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(tealAccent)
+                .foregroundStyle(agentAccent)
             Text(verbatim: name)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(tealAccent)
+                .foregroundStyle(agentAccent)
                 .lineLimit(1)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
-        .background(tealAccent.opacity(colorScheme == .dark ? 0.18 : 0.10), in: Capsule(style: .continuous))
+        .background(agentAccent.opacity(colorScheme == .dark ? 0.18 : 0.10), in: Capsule(style: .continuous))
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(
                     LinearGradient(
                         colors: [
                             Color.white.opacity(colorScheme == .dark ? 0.28 : 0.72),
-                            tealAccent.opacity(0.26)
+                            agentAccent.opacity(0.26)
                         ],
                         startPoint: .top,
                         endPoint: .bottom

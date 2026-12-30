@@ -782,12 +782,11 @@ pub(super) fn handle_sse_chat_turn(
         );
 
         let conv_id_retry = conv_id_c.clone();
-        let retry_frame = move |notice: &nola_llm::RetryNotice| json!({
-            "type": "status_notice", "session_id": conv_id_retry,
-            "status": notice.status, "delay_ms": notice.delay_ms,
-            "attempt": notice.attempt, "max_retries": notice.max_retries,
-            "message": notice.display_message(tool_locale)
-        });
+        let retry_frame = move |notice: &nola_llm::RetryNotice| {
+            let mut frame = notice.to_event(tool_locale);
+            frame["session_id"] = json!(conv_id_retry);
+            frame
+        };
         let (tx_retry, crypto_retry, model_retry_frame) = (Mutex::new(tx.clone()), crypto_tok.clone(), retry_frame.clone());
         let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
             Ok(c) => Arc::new(

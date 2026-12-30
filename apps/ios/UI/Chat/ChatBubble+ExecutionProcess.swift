@@ -630,11 +630,13 @@ private extension String {
 /// header row above the reply bubble (matching macOS `MacAssistantHeaderActivityBadge`).
 struct IOSAssistantHeaderActivityBadge: View {
     let hasResponseText: Bool
+    var modelRetry: String? = nil
     var compactDotOnly = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var statusTitle: String {
-        hasResponseText
+        if let modelRetry { return modelRetry }
+        return hasResponseText
             ? NSLocalizedString("chat.activity.responding", value: "Responding", comment: "Assistant streaming reply")
             : NSLocalizedString("chat.activity.thinking", value: "Thinking", comment: "Assistant thinking")
     }
