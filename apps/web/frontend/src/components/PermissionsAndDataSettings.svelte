@@ -60,7 +60,7 @@
     let sharedRootsDraft = $state<string[]>([]);
     let newRootDir = $state('');
     let newRootCompositionEndMs = 0;
-    let bashPrefixesDraft = $state('');
+    let newPrefix = $state('');
 
     // Directory picker modal state
     let pickerDialog = $state<HTMLDialogElement>();
@@ -80,26 +80,19 @@
             JSON.stringify(sharedRootsDraft) !== JSON.stringify(policy.allowed_dirs)
         );
     });
-    const prefixesDirty = $derived.by(() => {
-        if (!policy) return false;
-        return JSON.stringify(parseUniqueLines(bashPrefixesDraft)) !== JSON.stringify(policy.bash_prefixes);
-    });
-
-    const hasEdits = $derived(workspaceDirty || prefixesDirty || !!newRootDir.trim());
+    const hasEdits = $derived(workspaceDirty || !!newPrefix.trim() || !!newRootDir.trim());
     const beforeUnload = workspaceBeforeUnload(() => hasEdits || saving);
 
     // A patch returns the entire Core snapshot. Apply it to clean fields and
     // the section that was saved, without resetting a draft in another tab.
     function applySnapshot(next: SecurityPolicySnapshot, patch?: SecurityPolicyPatch) {
         const updateWorkspace = !patch || patch.default_workspace_dir !== undefined || !workspaceDirty;
-        const updatePrefixes = !patch || patch.bash_prefixes !== undefined || !prefixesDirty;
         policy = next;
         if (updateWorkspace) {
             defaultWorkspaceDraft = next.is_scratch_workspace ? '' : next.default_workspace_dir;
             sharedRootsDraft = [...next.allowed_dirs];
         }
-        if (updatePrefixes) bashPrefixesDraft = next.bash_prefixes.join('\n');
-        if (!patch) newRootDir = '';
+        if (!patch) newRootDir = newPrefix = '';
     }
 
     // A refresh nobody asked for keeps the message about the user's last action.
@@ -198,6 +191,13 @@
         if (!trimmed) return;
         sharedRootsDraft = parseUniqueLines([...sharedRootsDraft, trimmed].join('\n'));
         newRootDir = '';
+    }
+
+    async function addPrefix() {
+        const prefix = newPrefix.trim();
+        if (!prefix) return;
+        await applyPatch({ bash_prefixes_add: [prefix] });
+        if (policy?.bash_prefixes.includes(prefix)) newPrefix = '';
     }
 
     async function saveWorkspaceSettings() {
@@ -525,10 +525,19 @@
             <section class="card preferences-card policy-section" aria-labelledby="sec-prefixes-title">
                 <h3 id="sec-prefixes-title">{t($locale, 'securityPolicy.prefixes.title')}</h3>
                 <p class="muted">{t($locale, 'securityPolicy.prefixes.hint')}</p>
-                <textarea rows="4" spellcheck="false" bind:value={bashPrefixesDraft} disabled={busy} placeholder={t($locale, 'securityPolicy.prefixes.placeholder')}></textarea>
-                <div class="actions">
-                    <button type="button" class="primary" disabled={busy || !prefixesDirty} onclick={() => void applyPatch({ bash_prefixes: parseUniqueLines(bashPrefixesDraft) })}>{t($locale, 'securityPolicy.prefixes.save')}</button>
-                </div>
+                <ul class="row-list">
+                    {#each policy.bash_prefixes as prefix (prefix)}
+                        <li>
+                            <div class="policy-row-info"><code class="rule-tool">{prefix}</code></div>
+                            <button type="button" class="danger-subtle" disabled={busy} onclick={() => void applyPatch({ bash_prefixes_remove: [prefix] })}>{t($locale, 'securityPolicy.prefixes.remove')}</button>
+                        </li>
+                    {/each}
+                </ul>
+                <form class="dir-input-row prefix-add" onsubmit={e => { e.preventDefault(); void addPrefix(); }}>
+                    <input name="command_prefix" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" bind:value={newPrefix} readonly={busy}
+                        aria-labelledby="sec-prefixes-title" placeholder={t($locale, 'securityPolicy.prefixes.example')} />
+                    <button type="submit" class="dir-action-btn" disabled={busy || !newPrefix.trim()}>{t($locale, 'securityPolicy.prefixes.add')}</button>
+                </form>
             </section>
         {/if}
     {/if}
@@ -642,7 +651,8 @@
     .rule-resource { font-size: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
     .danger-subtle { color: var(--danger-button-text, var(--danger)); border-color: color-mix(in srgb, var(--danger) 30%, transparent); background: transparent; }
     .danger-subtle:hover:not(:disabled) { background: var(--danger-hover-bg); }
-    textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-detail); }
+    .prefix-add { padding-block: 10px; border-top: 1px solid var(--row-divider); }
+    .prefix-add input { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-detail); }
     .actions { display: flex; justify-content: flex-end; gap: 8px; padding-block: 6px 10px; }
     .dir-picker-dialog { max-width: min(560px, 92vw); width: 100%; border-radius: 14px; border: 1px solid var(--hairline); padding: 0; }
     .dir-picker-modal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }

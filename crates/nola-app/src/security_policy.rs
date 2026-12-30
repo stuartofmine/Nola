@@ -686,11 +686,15 @@ pub fn patch_security_policy(
         .map(|v| parse_str_list(v, "shared_root_dirs"))
         .transpose()?;
 
-    let bash_prefixes = saved_rules
-        .and_then(|o| o.get("bash_prefixes"))
-        .or_else(|| root.get("bash_prefixes"))
-        .map(|v| parse_str_list(v, "bash_prefixes"))
-        .transpose()?;
+    // A page names the one it adds or removes. The whole list may be older than the saved one.
+    let prefix_patch = |field: &str| saved_rules
+        .and_then(|o| o.get(field))
+        .or_else(|| root.get(field))
+        .map(|v| parse_str_list(v, field))
+        .transpose();
+    let bash_prefixes = prefix_patch("bash_prefixes")?;
+    let added_prefixes = prefix_patch("bash_prefixes_add")?.unwrap_or_default();
+    let removed_prefixes = prefix_patch("bash_prefixes_remove")?.unwrap_or_default();
 
     // 2. All validations succeeded — apply mutations atomically inside a write transaction.
     let mut final_pii_mode = None;
@@ -734,7 +738,9 @@ pub fn patch_security_policy(
                 || default_workspace_dir.is_some()
                 || allowed_dirs.is_some()
                 || shared_root_dirs.is_some()
-                || bash_prefixes.is_some();
+                || bash_prefixes.is_some()
+                || !added_prefixes.is_empty()
+                || !removed_prefixes.is_empty();
 
             if needs_settings_sync {
                 let mut settings = tx.get_kv("agent_settings")?.unwrap_or_else(|| json!({}));
@@ -759,7 +765,12 @@ pub fn patch_security_policy(
                     if let Some(ref roots) = shared_root_dirs {
                         obj.insert("shared_root_dirs".into(), json!(roots));
                     }
-                    if let Some(ref prefixes) = bash_prefixes {
+                    let mut prefixes = bash_prefixes.clone().unwrap_or_else(|| collect_string_array(obj.get("bash_prefixes")));
+                    prefixes.retain(|prefix| !removed_prefixes.contains(prefix));
+                    for prefix in &added_prefixes {
+                        if !prefixes.contains(prefix) { prefixes.push(prefix.clone()); }
+                    }
+                    if bash_prefixes.is_some() || !added_prefixes.is_empty() || !removed_prefixes.is_empty() {
                         obj.insert("bash_prefixes".into(), json!(prefixes));
                     }
                 }

@@ -77,7 +77,7 @@ private val permissionTabs = listOf("data_boundary", "tool_permissions", "saved_
 @Composable
 internal fun PermissionsAndDataSection(
     policy: SecurityPolicyState?, failed: Boolean, reload: () -> Unit, change: (String, JsonElement) -> Unit,
-    editPrefixes: ((List<String>) -> List<String>) -> Unit, revokeRule: (String?) -> Unit,
+    revokeRule: (String?) -> Unit,
     dataManagement: @Composable () -> Unit,
 ) {
     val words = rememberPermissionStrings()
@@ -91,7 +91,7 @@ internal fun PermissionsAndDataSection(
     if (policy == null) { if (!failed) LinearProgressIndicator(Modifier.fillMaxWidth()) } else when (tab) {
         "data_boundary" -> ModelData(policy, words, change)
         "tool_permissions" -> ToolPermissions(policy, words, change)
-        else -> SavedRules(policy, words, editPrefixes, revokeRule)
+        else -> SavedRules(policy, words, change, revokeRule)
     }
     if (tab == "data_boundary") dataManagement()
 }
@@ -175,14 +175,14 @@ private fun ToolPermissions(policy: SecurityPolicyState, words: PermissionString
 
 @Composable
 private fun SavedRules(
-    policy: SecurityPolicyState, words: PermissionStrings, editPrefixes: ((List<String>) -> List<String>) -> Unit, revokeRule: (String?) -> Unit,
+    policy: SecurityPolicyState, words: PermissionStrings, change: (String, JsonElement) -> Unit, revokeRule: (String?) -> Unit,
 ) {
     val mono = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
     var confirming by rememberSaveable { mutableStateOf(false) }
     var added by rememberSaveable { mutableStateOf("") }
     val add = {
         val prefix = added.trim()
-        if (prefix.isNotEmpty()) editPrefixes { (it + prefix).distinct() }
+        if (prefix.isNotEmpty()) change("bash_prefixes_add", buildJsonArray { add(prefix) })
         added = ""
     }
     NolaGroup(words("rules.title")) {
@@ -210,7 +210,7 @@ private fun SavedRules(
             NolaGroupDivider()
             Row(Modifier.fillMaxWidth().padding(start = NolaSpacing.lg, end = NolaSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
                 Text(prefix, Modifier.weight(1f), style = mono)
-                IconButton({ editPrefixes { it - prefix } }) {
+                IconButton({ change("bash_prefixes_remove", buildJsonArray { add(prefix) }) }) {
                     Icon(NolaIcons.Close, words("prefixes.remove"), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

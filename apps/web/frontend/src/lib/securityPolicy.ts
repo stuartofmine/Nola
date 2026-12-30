@@ -89,7 +89,8 @@ export interface SecurityPolicyPatch {
     default_workspace_dir?: string;
     allowed_dirs?: string[];
     shared_root_dirs?: string[];
-    bash_prefixes?: string[];
+    bash_prefixes_add?: string[];
+    bash_prefixes_remove?: string[];
 }
 
 export interface ConversationAccessSnapshot {

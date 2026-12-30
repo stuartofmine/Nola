@@ -183,6 +183,20 @@ fn real_settings_from_elsewhere_announce_themselves_e2e() {
     });
 }
 
+/// Two pages edit the commands that need no question. Neither brings back what the other removed.
+#[test]
+fn real_command_prefixes_are_edited_one_by_one_e2e() {
+    let app = App::new();
+    let web = |patch: Value| app.web(Method::PATCH, "/api/security/policy", patch)["saved_rules"]["bash_prefixes"].clone();
+    let native = |patch: Value| app.native("security_policy_patch", patch)["saved_rules"]["bash_prefixes"].clone();
+    assert_eq!(web(json!({"bash_prefixes_add": ["git status", "cargo test"]})), json!(["git status", "cargo test"]));
+    assert_eq!(native(json!({"bash_prefixes_remove": ["git status"]})), json!(["cargo test"]));
+    assert_eq!(web(json!({"bash_prefixes_add": ["ls", "ls", "cargo test"]})), json!(["cargo test", "ls"]));
+    assert_eq!(native(json!({"input": {"bash_prefixes_add": ["pwd"]}})), json!(["cargo test", "ls", "pwd"]));
+    assert_eq!(web(json!({"pii_redaction_mode": "always"})), json!(["cargo test", "ls", "pwd"]));
+    assert_eq!(web(json!({"bash_prefixes": ["one"]})), json!(["one"]));
+}
+
 /// A file added by one client, or a skill saved by it, reaches the pages other
 /// clients already have open.
 #[test]

@@ -1666,7 +1666,7 @@ test('Real Chrome E2E for independent permission drafts and keyboard tabs', asyn
         await cdp.evalJson("localStorage.setItem('nola.web.locale','zh-Hans');true");
         await cdp.navigate(baseUrl + '/settings?section=permissions');
         const tabs = '.security-center .tabs';
-        const workspace = '#sec-default-workspace-dir', prefix = '.policy-section textarea';
+        const workspace = '#sec-default-workspace-dir', prefix = '.policy-section [name=command_prefix]';
         const restore = '.page-header .page-actions .refresh-button';
         const mode = '.policy-section .mode-card:not(.danger-mode)[aria-checked=false]';
         const cancel = 'dialog[open] .confirmation .actions button:first-child';
@@ -4462,10 +4462,10 @@ test('Real Chrome E2E for edits begun while a page follows a change made elsewhe
         await fill(name, 'Shared Bot');
         await ready('document.body.innerText.includes("Second") || [...document.querySelectorAll("textarea")].some(el => el.value === "Second")');
 
-        const prefixes = '.security-center textarea';
+        const prefixes = '.security-center [name=command_prefix]';
         await cdp.navigate(baseUrl + '/settings?section=permissions');
         await ready('Boolean(' + query('.security-center') + ')');
-        await cdp.evalJson('[...document.querySelectorAll(".security-center [role=tab]")].forEach(tab => { if (!document.querySelector(".security-center textarea")) tab.click(); });true');
+        await cdp.evalJson('[...document.querySelectorAll(".security-center [role=tab]")].forEach(tab => { if (!document.querySelector(".security-center [name=command_prefix]")) tab.click(); });true');
         await ready(query(prefixes) + '?.matches(":enabled")');
         const original = await cdp.evalJson(query(prefixes) + '.value');
         await cdp.evalJson(query(prefixes) + '.focus();true');
