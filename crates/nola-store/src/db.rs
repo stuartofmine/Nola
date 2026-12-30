@@ -1636,6 +1636,15 @@ impl Store {
         rows.into_iter().map(|(k, raw)| Ok((k, serde_json::from_str(&raw)?))).collect()
     }
 
+    /// When these records were written and how long they are, without reading them.
+    pub fn kv_stamps(&self, keys: &[String]) -> Result<HashMap<String, (i64, i64)>, StoreError> {
+        if keys.is_empty() { return Ok(HashMap::new()); }
+        Ok(self.read_vec(
+            "SELECT key, updated_at_ms, octet_length(value_json) FROM kv WHERE key IN (SELECT value FROM json_each(?1))",
+            params![serde_json::to_string(keys)?], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))),
+        )?.into_iter().collect())
+    }
+
     /// Look up related KV records against a single SQLite read snapshot.
     pub fn with_kv_snapshot<T>(
         &self, read: impl FnOnce(&dyn Fn(&str) -> Result<Option<Value>, StoreError>) -> Result<T, StoreError>,

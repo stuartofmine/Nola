@@ -438,7 +438,7 @@ fn with_usage(
     store: &Store, s: &Session, mut header: Value, history: HistorySlice,
     route: Option<&nola_types::ModelRouteConfig>,
     preloaded_auto_compact_percent: Option<Option<u8>>,
-    preloaded_session_state: Option<Option<&Value>>,
+    preloaded_head: Option<Option<&Value>>,
 ) -> Value {
     let ctx = crate::daemon::context::context_usage_with_preloaded_state(
         store,
@@ -446,7 +446,7 @@ fn with_usage(
         1,
         route,
         preloaded_auto_compact_percent,
-        preloaded_session_state, || history.estimated_tokens,
+        preloaded_head, || history.estimated_tokens,
     );
     header["tokenUsage"] = session_usage_with_context(&ctx);
     header["message_count"] = json!(history.total);
@@ -470,28 +470,28 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
     let mut bots = DirectoryBots::default();
     let mut selections = crate::conversation_model::Selections::default();
     let mut routes = HashMap::new();
-    let mut kv_keys = Vec::with_capacity(sessions.len() * 4);
+    let mut kv_keys = Vec::with_capacity(sessions.len() * 3);
     let mut scopes = Vec::with_capacity(sessions.len());
     for s in sessions {
         kv_keys.push(session_meta_key(&s.id));
         kv_keys.push(conversation_knowledge_key(&s.id));
-        kv_keys.push(format!("session_state:{}", s.id));
         if include_usage { kv_keys.push(format!("conv_settings:{}", s.id)); }
         scopes.push(s.id.clone());
     }
     let kv_map = store.get_kv_batch(&kv_keys).unwrap_or_default();
+    let heads = crate::daemon::context::state_heads(store, sessions.iter().map(|s| s.id.as_str()));
     let last_user_map = store.last_user_message_timestamps_batch(&scopes).unwrap_or_default();
     let rev_map = store.batch_transcript_scope_revisions(&scopes).unwrap_or_default();
     sessions.iter().map(|s| {
         let meta = kv_map.get(&session_meta_key(&s.id)).unwrap_or(&Value::Null);
         let bot = bots.header(store, meta);
-        let state = kv_map.get(&format!("session_state:{}", s.id));
+        let head = heads.get(&s.id).map(AsRef::as_ref);
         let rev = rev_map.get(&s.id).copied();
         let history = include_usage.then(|| history_summary_with_preloaded(store, &s.id, rev));
         let count = history.as_ref().map(|h| h.total).or_else(|| rev.and_then(|(_, n)| (n == 0).then_some(0)));
         let header = session_header_json_inner(
             store, s, Some(default_profile), Some(auto_archive_days), Some((meta, &bot)),
-            Some(kv_map.get(&conversation_knowledge_key(&s.id))), Some(state),
+            Some(kv_map.get(&conversation_knowledge_key(&s.id))), Some(head),
             Some(last_user_map.get(&s.id).copied()), count, rev.map(|(stamp, _)| stamp),
         );
         let (Some(cfg), Some(history)) = (&cfg, history) else { return header };
@@ -504,7 +504,7 @@ fn session_page(store: &Store, sessions: &[Session], include_usage: bool) -> Vec
         if let (Some(route), Some(settings)) = (&mut route, settings) {
             selections.apply_limits(store, route.to_mut(), Some(settings));
         }
-        with_usage(store, s, header, history, route.as_deref(), auto_compact_percent, Some(state))
+        with_usage(store, s, header, history, route.as_deref(), auto_compact_percent, Some(head))
     }).collect()
 }
 
@@ -643,9 +643,11 @@ pub(crate) fn conversation_preview(store: &Store, id: &str) -> Value {
 }
 
 fn preview_row(rows: Vec<Value>) -> Option<Value> {
-    rows.into_iter().rev().find(|m| m["role"] != "system" && !m.str_or(&["content"], "").trim().is_empty())
-        .map(|m| json!({"id": m["id"], "role": m["role"],
-            "content": m.str_or(&["content"], "").trim().chars().take(640).collect::<String>()}))
+    // A reply that failed before its first word is known by its reason.
+    rows.into_iter().rev().filter(|m| m["role"] != "system").find_map(|m| {
+        let text = m.str_non_empty(&["content"]).or_else(|| m.str_non_empty(&["error"]))?;
+        Some(json!({"id": m["id"], "role": m["role"], "content": text.trim().chars().take(640).collect::<String>()}))
+    })
 }
 
 pub(crate) fn workspace_display_name(workspace_root: &str) -> Option<String> {
@@ -653,21 +655,6 @@ pub(crate) fn workspace_display_name(workspace_root: &str) -> Option<String> {
     if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("default") || is_scratch_workspace_path(Path::new(cleaned))
     { return None; }
     cleaned.rsplit(['/', '\\']).find(|segment| !segment.is_empty()).map(ToString::to_string)
-}
-
-fn preview_from_session_state(state: Option<&Value>) -> Option<String> {
-    let history = state?.get("history")?.as_array()?;
-    for msg in history.iter().rev() {
-        let role = msg.str_or(&["role"], "");
-        if !matches!(role, "user" | "assistant") {
-            continue;
-        }
-        if let Some(content) = msg.str_non_empty(&["content"]) {
-            let clean = nola_types::strip_markdown_preview(content, 160);
-            if !clean.is_empty() { return Some(clean); }
-        }
-    }
-    None
 }
 
 type PreviewCacheMap = HashMap<(u64, String), ((i64, i64), Option<String>)>;
@@ -733,7 +720,7 @@ fn session_header_json_inner(
     preloaded_auto_archive_days: Option<u16>,
     preloaded_meta: Option<(&Value, &BotIdentity)>,
     preloaded_knowledge: Option<Option<&Value>>,
-    preloaded_session_state: Option<Option<&Value>>,
+    preloaded_head: Option<Option<&Value>>,
     preloaded_last_user_ms: Option<Option<i64>>,
     known_message_count: Option<usize>,
     preloaded_stamp: Option<(i64, i64)>,
@@ -800,13 +787,14 @@ fn session_header_json_inner(
     let ws_display_name = workspace_display_name(&s.workspace_root);
     let preview = meta.str_non_empty(&["preview", "lastMessagePreview", "last_message_preview"])
         .map(|raw| nola_types::strip_markdown_preview(raw, 160)).filter(|clean| !clean.is_empty()).or_else(|| {
-            preloaded_session_state.flatten().and_then(|st| preview_from_session_state(Some(st)))
-        }).or_else(|| {
             if known_message_count == Some(0) { return None; }
             if last_user_ms.is_none() && !s.id.starts_with("sub_") && preloaded_stamp.is_none_or(|(max_seq, _)| max_seq == 0)
                 && (preloaded_stamp.is_some() || store.latest_event_sequence(&s.id).unwrap_or(0) == 0)
             { return None; }
             cached_conversation_preview(store, &s.id, preloaded_stamp)
+        }).or_else(|| {
+            // Some older chats have a history for the model but no events.
+            preloaded_head.flatten()?["history_preview"].as_str().map(ToOwned::to_owned)
         }).unwrap_or_default();
 
     let display_title = session_display_title(s, meta, bot, last_user_ms.is_some(), || {

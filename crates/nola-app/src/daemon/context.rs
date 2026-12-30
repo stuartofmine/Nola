@@ -6,7 +6,8 @@ use nola_engine::load_session_usage;
 use nola_store::Store;
 use nola_types::{new_id, now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::extract_sub_command;
 use super::projection::{latest_projection_sequence, projection_event_scope_key};
@@ -469,6 +470,35 @@ pub(crate) fn estimate_history_tokens(rows: &[Value]) -> u64 {
     rows.iter().map(estimate_json_tokens).sum()
 }
 
+/// What a chat's saved model state says about it, without the messages themselves:
+/// they can be megabytes, and a list of chats asks for every chat at once.
+/// `history_tokens` and `history_preview` stand in for them.
+pub(crate) fn state_heads<'a>(store: &Store, ids: impl Iterator<Item = &'a str>) -> HashMap<String, Arc<Value>> {
+    type Heads = HashMap<(u64, String), ((i64, i64), Arc<Value>)>;
+    static HEADS: OnceLock<Mutex<Heads>> = OnceLock::new();
+    let heads = || HEADS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let keys: Vec<String> = ids.map(|id| format!("session_state:{id}")).collect();
+    store.kv_stamps(&keys).unwrap_or_default().into_iter().filter_map(|(key, stamp)| {
+        let id = key["session_state:".len()..].to_owned();
+        let place = (store.instance_id(), key);
+        if let Some((_, head)) = heads().get(&place).filter(|(known, _)| *known == stamp) { return Some((id, head.clone())); }
+        let mut state = store.get_kv(&place.1).ok()??;
+        let history = state.as_object_mut()?.remove("history");
+        if let Some(history) = history.as_ref().and_then(Value::as_array) {
+            state["history_tokens"] = json!(estimate_history_tokens(history));
+            state["history_preview"] = json!(history.iter().rev()
+                .filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")))
+                .filter_map(|m| m["content"].as_str()).map(|text| nola_types::strip_markdown_preview(text, 160))
+                .find(|text| !text.is_empty()));
+        }
+        let head = Arc::new(state);
+        let mut heads = heads();
+        if heads.len() >= 4096 { heads.clear(); }
+        heads.insert(place, (stamp, head.clone()));
+        Some((id, head))
+    }).collect()
+}
+
 pub(crate) fn context_usage_with_history(store: &Store, conv_id: &str, rev: i64, history_tokens: impl FnOnce() -> u64) -> Value {
     let session = store.get_session(conv_id).ok().flatten();
     let route = crate::conversation_model::context_route(store, None, session.as_ref());
@@ -481,22 +511,11 @@ pub(crate) fn context_usage_with_preloaded_state(
     rev: i64,
     route: Option<&nola_types::ModelRouteConfig>,
     preloaded_auto_compact_percent: Option<Option<u8>>,
-    preloaded_session_state: Option<Option<&Value>>,
+    preloaded_head: Option<Option<&Value>>,
     history_tokens: impl FnOnce() -> u64,
 ) -> Value {
-    let owned_state;
-    let state: &Value = match preloaded_session_state {
-        Some(Some(s)) => s,
-        Some(None) => &Value::Null,
-        None => {
-            owned_state = store
-                .get_kv(&format!("session_state:{conv_id}"))
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
-            &owned_state
-        }
-    };
+    let read = if preloaded_head.is_none() { state_heads(store, std::iter::once(conv_id)).remove(conv_id) } else { None };
+    let state = preloaded_head.flatten().or(read.as_deref()).unwrap_or(&Value::Null);
     let usage: nola_types::TokenUsage = state
         .get("usage")
         .filter(|v| !v.is_null())
@@ -520,7 +539,7 @@ pub(crate) fn context_usage_with_preloaded_state(
     let last = stats.last.as_ref().filter(|last| route.as_ref().is_some_and(|r| r.model == last.model));
     let measured = last.and_then(|last| last.input).filter(|&input| input <= context_window_tokens);
     let counts = last.map(|last| last.components).unwrap_or_else(|| {
-        let history = state["history"].as_array().map_or_else(history_tokens, |h| estimate_history_tokens(h));
+        let history = state["history_tokens"].as_u64().unwrap_or_else(history_tokens);
         nola_types::RequestTokens { history: history as usize, ..Default::default() }
     });
     let calibration = state["token_calibration"].as_f64().unwrap_or(1.0).clamp(1.0, 2.5);
