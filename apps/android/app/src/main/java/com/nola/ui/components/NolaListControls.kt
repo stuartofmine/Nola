@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.Alignment
@@ -87,8 +88,18 @@ internal fun NolaListSearch(
     }
 }
 
-/** One indicator for the whole row. Equal columns stay equal where possible.
- * Short labels lend room to longer translations before any text wraps. */
+/** Lets a row of cards that moves sideways reach the edges of the screen instead of ending at the margin. */
+internal fun Modifier.nolaBleed(margin: androidx.compose.ui.unit.Dp): Modifier = layout { measurable, constraints ->
+    val side = margin.roundToPx()
+    val row = measurable.measure(constraints.copy(maxWidth = constraints.maxWidth + side * 2))
+    layout(row.width - side * 2, row.height) { row.place(-side, 0) }
+}
+
+/** Such a row that is built at once. */
+@Composable
+internal fun Modifier.nolaSideScroll(margin: androidx.compose.ui.unit.Dp): Modifier =
+    nolaBleed(margin).fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = margin)
+
 /** A filter below a tab strip: plain capsules, so two full strips never stack. */
 @Composable
 internal fun <T> NolaFilterBar(
@@ -116,6 +127,8 @@ internal fun <T> NolaFilterBar(
     }
 }
 
+/** One indicator for the whole row. Equal columns stay equal where possible.
+ * Short labels lend room to longer translations before any text wraps. */
 @Composable
 internal fun <T> NolaSlidingTabs(
     items: List<T>, selected: T, title: @Composable (T) -> String, tag: (T) -> String,

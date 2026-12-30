@@ -322,7 +322,7 @@ private fun HostModelsTab(
     val runtimeAccent = externalAgentAccent(currentExecutionBackend)
 
     if (executionBackends.isNotEmpty()) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.nolaSideScroll(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             executionBackends.forEach { backend ->
                 val selected = backend.id == currentExecutionBackend
                 val enabled = backend.availabilityState == ExecutionBackendAvailability.Available && onSelectBackend != null
@@ -392,7 +392,7 @@ private fun HostModelsTab(
         if (modelEfforts.isNotEmpty() && onSelectReasoningEffort != null) {
             val activeEff = selectedReasoningEffort?.takeUnless { it.isBlank() || it.equals("automatic", ignoreCase = true) }
                 ?: activeBackend?.defaultReasoningEffort
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.nolaSideScroll(16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 modelEfforts.forEach { level ->
                     val isSel = level.equals(activeEff, ignoreCase = true)
                     Surface(
@@ -440,7 +440,7 @@ private fun HostModelsTab(
         }
         if (onSelectReasoningEffort != null) {
             val activeEff = selectedReasoningEffort?.takeUnless { it.isBlank() } ?: "automatic"
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.nolaSideScroll(16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("automatic", "low", "medium", "high").forEach { level ->
                     val isSel = level.equals(activeEff, ignoreCase = true)
                     Surface(

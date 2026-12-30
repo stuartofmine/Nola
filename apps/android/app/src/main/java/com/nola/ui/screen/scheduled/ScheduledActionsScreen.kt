@@ -286,7 +286,7 @@ private fun ScheduledActionsFilterBar(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboard?.hide() }),
         )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
+        Row(Modifier.nolaSideScroll(nolaPageGutter()), horizontalArrangement = Arrangement.spacedBy(NolaSpacing.sm)) {
             ScheduledActionFilter.entries.forEach { filter ->
                 val count = when (filter) {
                     ScheduledActionFilter.ALL -> totalCount; ScheduledActionFilter.ENABLED -> enabledCount
@@ -325,7 +325,7 @@ fun ScheduledActionCard(
                 }
                 Box {
                     IconButton({ showMenu = true }, enabled = !locked, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                        Icon(NolaIcons.More, stringResource(R.string.scheduled_more_options), Modifier.size(20.dp))
+                        Icon(NolaIcons.More, stringResource(R.string.scheduled_more_options))
                     }
                     DropdownMenu(showMenu, { showMenu = false }, shape = MaterialTheme.shapes.small, containerColor = NolaDialogTokens.containerColor) {
                         DropdownMenuItem({ Text(stringResource(R.string.scheduled_run_now)) }, { showMenu = false; onRunNow() },

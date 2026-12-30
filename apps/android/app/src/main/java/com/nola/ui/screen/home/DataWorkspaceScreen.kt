@@ -660,7 +660,7 @@ private fun CustomDataSourceRow(
         else NolaSwitch(source.enabled, onEnabledChange, Modifier.semantics { contentDescription = source.name })
         Box {
             IconButton({ showMenu = true }, Modifier.size(32.dp).testTag("data.sources.menu.${source.id}")) {
-                Icon(NolaIcons.More, stringResource(R.string.scheduled_more_options), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(NolaIcons.More, stringResource(R.string.scheduled_more_options), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(showMenu, { showMenu = false }, shape = MaterialTheme.shapes.small, containerColor = NolaDialogTokens.containerColor) {
                 DropdownMenuItem({ Text(stringResource(R.string.data_sources_action_index)) }, { showMenu = false; onIndex() },
@@ -864,7 +864,7 @@ private fun DataSourceEditorDialog(
 private fun EditorChipGroup(label: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+        Row(Modifier.nolaSideScroll(20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
     }
 }
 

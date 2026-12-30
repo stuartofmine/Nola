@@ -647,7 +647,7 @@ internal fun ChatScreen(
             onDismissRequest = { renameTargetId = null },
             title = { Text(stringResource(R.string.chat_rename_conversation)) },
             text = {
-                androidx.compose.material3.OutlinedTextField(
+                NolaTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
                     singleLine = true,
@@ -1809,7 +1809,7 @@ internal fun ChatScreen(
 
             Box {
                 TopBarActionIconButton(stringResource(R.string.common_more), "chat.topbar.more", onClick = { showActions = true }) {
-                    Icon(NolaIcons.More, stringResource(R.string.common_more), Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    Icon(NolaIcons.More, stringResource(R.string.common_more), tint = MaterialTheme.colorScheme.onSurface)
                 }
                 DropdownMenu(
                     showActions, { showActions = false }, shape = MaterialTheme.shapes.small,

@@ -452,7 +452,8 @@ internal fun ExpertManagementPanel(
                         onSearch = { focusManager.clearFocus() }, onClear = { searchQuery = "" }, modifier = Modifier.padding(bottom = 12.dp))
                 }
                 if (unaddedRoles.isNotEmpty() && catalogReady && directory != null) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(end = 8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 20.dp),
+                        modifier = Modifier.nolaBleed(20.dp).fillMaxWidth().padding(bottom = 14.dp)) {
                         items(unaddedRoles, key = { it.id }, contentType = { "starter_role_card" }) { role ->
                             val roleTitle = expertRoleText(role.name, language)
                             Surface(
@@ -465,7 +466,7 @@ internal fun ExpertManagementPanel(
                                         Text(roleTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         Icon(NolaIcons.Plus, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                                     }
-                                    Text(expertRoleText(role.description, language), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(expertRoleText(role.description, language), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -502,7 +503,8 @@ internal fun ExpertManagementPanel(
                                         if (agent.description.isNotBlank()) Text(agent.shownDescription(language), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     Box {
-                                        IconButton({ actionsID = agent.id }, Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).testTag("expert.actions.${agent.id}"), enabled = !busy) {
+                                        IconButton({ actionsID = agent.id }, Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).testTag("expert.actions.${agent.id}"), enabled = !busy,
+                                            colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                             Icon(NolaIcons.More, stringResource(R.string.expert_actions, agent.shownName(language)))
                                         }
                                         DropdownMenu(actionsID == agent.id, { actionsID = null }) {

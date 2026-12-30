@@ -334,7 +334,7 @@ internal fun SavedWebHostsCard(
                             else Text(stringResource(if (probe?.online != false) R.string.host_roster_switch else R.string.host_roster_reconnect))
                         }
                         Box {
-                            IconButton({ expanded = true }, enabled = enabled) {
+                            IconButton({ expanded = true }, enabled = enabled, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                                 Icon(NolaIcons.More, stringResource(R.string.common_more))
                             }
                             DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {

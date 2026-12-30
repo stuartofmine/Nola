@@ -453,7 +453,7 @@ private fun IntelligenceEntryRow(text: String, onEdit: () -> Unit, onDelete: () 
         Text(text, Modifier.weight(1f).padding(vertical = NolaSpacing.md), style = MaterialTheme.typography.bodyMedium)
         Box {
             IconButton({ menuExpanded = true }, Modifier.size(48.dp)) {
-                Icon(NolaIcons.More, stringResource(R.string.intelligence_more), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(NolaIcons.More, stringResource(R.string.intelligence_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(menuExpanded, { menuExpanded = false }) {
                 DropdownMenuItem({ Text(stringResource(R.string.intelligence_edit)) }, { menuExpanded = false; onEdit() }, leadingIcon = { Icon(NolaIcons.Edit, null) })
@@ -609,7 +609,7 @@ private fun CapabilityTile(
         NolaSwitch(enabled, onToggle, Modifier.semantics { contentDescription = title }, enabled = canEdit)
         if (canDelete) Box {
             IconButton(onClick = { menuExpanded = true }, enabled = !busy) {
-                Icon(painterResource(R.drawable.nola_more), stringResource(R.string.intelligence_more), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(painterResource(R.drawable.nola_more), stringResource(R.string.intelligence_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(menuExpanded, { menuExpanded = false }) {
                 DropdownMenuItem(

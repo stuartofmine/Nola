@@ -103,7 +103,7 @@ object NolaIcons {
 
     private fun icon(name: String, path: String, filled: Boolean = false, mirrored: Boolean = false): ImageVector {
         val paint = SolidColor(Color.Black)
-        return ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f, autoMirror = mirrored)
+        return ImageVector.Builder(name, 20.dp, 20.dp, 24f, 24f, autoMirror = mirrored)
             .addPath(
                 addPathNodes(path),
                 fill = paint.takeIf { filled },
