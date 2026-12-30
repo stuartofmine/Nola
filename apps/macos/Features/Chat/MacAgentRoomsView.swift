@@ -636,10 +636,10 @@ struct MacExpertDirectoryManagementView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Image(systemName: "chevron.right")
+                                        Image(systemName: "chevron.forward")
                                             .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(.secondary)
-                                            .rotationEffect(.degrees(showsAdvancedSettings ? 90 : 0))
+                                            .turnsDown(when: showsAdvancedSettings)
                                             .frame(width: 14)
                                         Text(botCopy("advancedSettings"))
                                             .font(.subheadline.weight(.semibold))
@@ -1682,10 +1682,10 @@ struct MacBotsCenterView: View {
                                         }
                                     } label: {
                                         HStack(spacing: 8) {
-                                            Image(systemName: "chevron.right")
+                                            Image(systemName: "chevron.forward")
                                                 .font(.system(size: 11, weight: .semibold))
                                                 .foregroundStyle(.secondary)
-                                                .rotationEffect(.degrees(showsBotAdvanced ? 90 : 0))
+                                                .turnsDown(when: showsBotAdvanced)
                                                 .frame(width: 14)
                                             Text(botCopy("advancedSettings"))
                                                 .font(.subheadline.weight(.semibold))
@@ -2232,7 +2232,7 @@ struct MacBotsCenterView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(isHovered ? .secondary : .tertiary)
             }

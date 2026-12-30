@@ -1063,7 +1063,8 @@ struct AppleMarkdownCodeBlockView<CodeContent: View>: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 3).frame(minHeight: 36).background(Color.primary.opacity(0.04))
             Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
-            ScrollView(.horizontal, showsIndicators: true) { codeContent() }
+            // Code reads from left to right in every language.
+            ScrollView(.horizontal, showsIndicators: true) { codeContent() }.environment(\.layoutDirection, .leftToRight)
         }
         .background(shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035)))
         .clipShape(shape)

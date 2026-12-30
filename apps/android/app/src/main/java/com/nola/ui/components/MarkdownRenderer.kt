@@ -2241,6 +2241,12 @@ private fun parseSingleStructuredMarkdownBlock(text: String): MarkdownBlock? {
 
 // ---- Renderers ----
 
+/** Code reads from left to right in every language. */
+@Composable
+fun CodeDirection(content: @Composable () -> Unit) = androidx.compose.runtime.CompositionLocalProvider(
+    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr, content = content,
+)
+
 @Composable
 fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -2265,8 +2271,10 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                 ) { Icon(NolaIcons.Wrap, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp)) }
                 MessageCopyAction(block.code, compact = true)
             }
-            Text(block.code, Modifier.then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(horizontal)).padding(horizontal = 12.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp), color = MaterialTheme.colorScheme.onSurface)
+            CodeDirection {
+                Text(block.code, Modifier.then(if (wrap) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().horizontalScroll(horizontal)).padding(horizontal = 12.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp), color = MaterialTheme.colorScheme.onSurface)
+            }
         }
     }
 }

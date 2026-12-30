@@ -270,26 +270,6 @@
 
     const inspectorTabs = INSPECTOR_REGIONS;
 
-    function handleTabKeydown(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
-        if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
-        const tabs = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(':scope > [role="tab"]') ?? []);
-        const index = tabs.indexOf(event.currentTarget);
-        if (index < 0) return;
-        let next: number;
-        switch (event.key) {
-            case 'ArrowRight': next = (index + 1) % tabs.length; break;
-            case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
-            case 'Home': next = 0; break;
-            case 'End': next = tabs.length - 1; break;
-            default: return;
-        }
-        event.preventDefault();
-        const target = tabs[next];
-        target.focus({ preventScroll: true });
-        if (index !== next) target.click();
-        target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }
-
     // Tab 1: Plan Mode, Goal & Live Subagent Tasks
     let planBusy = $state(false);
     let planError = $state('');
@@ -1353,7 +1333,6 @@
                             aria-selected={activeTab === tab.id}
                             tabindex={activeTab === tab.id ? 0 : -1}
                             onclick={() => setActiveTab(tab.id)}
-                            onkeydown={handleTabKeydown}
                         >
                             {t($locale, tab.shortLabelKey)}
                         </button>
@@ -1663,7 +1642,7 @@
                     ] as const) as [id, labelKey]}
                         <button type="button" role="tab"
                             aria-selected={knowledgeSubTab === id} tabindex={knowledgeSubTab === id ? 0 : -1}
-                            onkeydown={handleTabKeydown} onclick={() => (knowledgeSubTab = id)}>
+                            onclick={() => (knowledgeSubTab = id)}>
                             {t($locale, labelKey)}{#if id === 'points' && knowledgePointCount} · {knowledgePointCount}{/if}
                         </button>
                     {/each}
@@ -1837,7 +1816,7 @@
     .inspector-image-full { max-width: 100%; max-height: calc(100dvh - 200px); object-fit: contain; border-radius: 10px; box-shadow: 0 2px 12px rgb(0 0 0 / 0.14); }
     .inspector-image-full.pixel-crisp { min-width: 72px; min-height: 72px; image-rendering: pixelated; }
     .image-dims-badge {
-        position: absolute; right: 10px; bottom: 8px; padding: 2px 10px; border-radius: 999px;
+        position: absolute; inset-inline-end: 10px; bottom: 8px; padding: 2px 10px; border-radius: 999px;
         border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
         backdrop-filter: blur(6px); font-family: var(--font-code); font-size: var(--text-micro); color: var(--muted); font-variant-numeric: tabular-nums;
     }
@@ -1859,7 +1838,7 @@
     .inspector-scrim { display: none; }
     .inspector-drawer {
         width: 360px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;
-        border-left: 1px solid var(--hairline); background: var(--panel); color: var(--content); position: relative;
+        border-inline-start: 1px solid var(--hairline); background: var(--panel); color: var(--content); position: relative;
     }
     .inspector-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--hairline); gap: 8px; }
     .inspector-header:has(+ .inspector-tabs-wrap) { border-bottom: 0; padding-bottom: 4px; }
@@ -2025,7 +2004,7 @@
     .participant-avatar { font-weight: 650; }
     .root-copy { gap: 1px; min-width: 0; flex: 1; }
     .root-copy strong { font-size: var(--text-detail); color: var(--content); }
-    .delegation-empty { margin: 0; padding: 2px 10px 12px 48px; }
+    .delegation-empty { margin: 0; padding-block: 2px 12px; padding-inline: 48px 10px; }
     .delegation-branches { list-style: none; margin: 0; padding: 0; }
     .delegation-branch { border-top: 1px solid var(--hairline); padding-block: 2px; }
     .delegation-node { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border-radius: calc(var(--radius-card) - 4px); cursor: pointer; transition: background-color 140ms ease; }

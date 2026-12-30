@@ -1,3 +1,5 @@
+import { isRtl } from './direction';
+
 /** Coalesce viewport movement and avoid layout work when scrolling inside the popup. */
 export function trackPopoverPosition(place: () => void, contents?: HTMLElement) {
     let rafId = 0;
@@ -54,7 +56,8 @@ export function anchoredPopover(node: HTMLElement, size: number | { width?: numb
         const upward = below < needed && above > below;
         node.dataset.placement = upward ? 'top' : 'bottom';
         node.style.maxHeight = `${Math.max(44, Math.min(tallest, upward ? above : below))}px`;
-        const x = Math.min(rect.right - node.offsetWidth, right - node.offsetWidth - 12);
+        // The menu ends where its button ends.
+        const x = Math.min(isRtl() ? rect.left : rect.right - node.offsetWidth, right - node.offsetWidth - 12);
         const y = upward ? rect.top - node.offsetHeight - 6 : rect.bottom + 6;
         node.style.left = `${Math.max(left + 12, x)}px`;
         node.style.top = `${Math.max(top + 12, Math.min(y, bottom - node.offsetHeight - 12))}px`;

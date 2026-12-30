@@ -141,7 +141,7 @@
     .category:not(:first-of-type) { border-top: 1px solid var(--row-divider); }
     .category strong { font-weight: 550; }
     .category .caret { display: inline-flex; margin: 0; color: var(--muted); transition: transform var(--motion-fast); }
-    [aria-expanded=true] .caret { transform: rotate(90deg); }
+    [aria-expanded=true] .caret { transform: rotate(var(--arrow-open)); }
     span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: var(--text-detail); }
     p { color: var(--content); font-size: var(--text-detail); line-height: 1.5; margin: 8px 0 0; }
     .modes { margin: 2px 0 10px; }

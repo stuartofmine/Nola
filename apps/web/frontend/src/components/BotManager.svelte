@@ -821,16 +821,16 @@
 
                 {#if !creating && selectedBot}
                     <div class="tabs bot-tabs" use:slideTabs={activeTab} role="tablist">
-                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'overview'} aria-selected={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
+                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'overview'} aria-selected={activeTab === 'overview'} tabindex={activeTab === 'overview' ? 0 : -1} onclick={() => (activeTab = 'overview')}>
                             {t($locale, 'botEditor.overview')}
                         </button>
-                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'soul.md'} aria-selected={activeTab === 'soul.md'} onclick={() => (activeTab = 'soul.md')}>
+                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'soul.md'} aria-selected={activeTab === 'soul.md'} tabindex={activeTab === 'soul.md' ? 0 : -1} onclick={() => (activeTab = 'soul.md')}>
                             soul.md{#if soulDirty}<span class="tab-dirty-dot" aria-hidden="true"></span>{/if}
                         </button>
-                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'agents.md'} aria-selected={activeTab === 'agents.md'} onclick={() => (activeTab = 'agents.md')}>
+                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'agents.md'} aria-selected={activeTab === 'agents.md'} tabindex={activeTab === 'agents.md' ? 0 : -1} onclick={() => (activeTab = 'agents.md')}>
                             agents.md{#if agentsDirty}<span class="tab-dirty-dot" aria-hidden="true"></span>{/if}
                         </button>
-                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'memory.md'} aria-selected={activeTab === 'memory.md'} onclick={() => (activeTab = 'memory.md')}>
+                        <button type="button" role="tab" class="bot-tab" class:active={activeTab === 'memory.md'} aria-selected={activeTab === 'memory.md'} tabindex={activeTab === 'memory.md' ? 0 : -1} onclick={() => (activeTab = 'memory.md')}>
                             memory.md{#if memoryDirty}<span class="tab-dirty-dot" aria-hidden="true"></span>{/if}
                         </button>
                     </div>

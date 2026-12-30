@@ -36,7 +36,7 @@
     .app-banner, .rail { --tone: var(--content); }
     .app-banner {
         flex: none; display: flex; align-items: center; gap: 10px; min-height: 44px;
-        margin: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px; padding: 8px 6px 8px 12px;
+        margin: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px; padding-block: 8px; padding-inline: 12px 6px;
         border: 1px solid var(--hairline); border-radius: 12px; background: var(--surface); color: var(--content);
         font-size: .8125rem; line-height: 1.4;
     }
@@ -63,7 +63,7 @@
     .card .text > * { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
     .card .text strong { font-size: .8125rem; }
     .card .act { grid-area: 2 / 2; justify-self: start; }
-    .card .dismiss { grid-area: 1 / 3; width: 24px; min-width: 24px; min-height: 24px; margin: -1px -3px 0 0; }
+    .card .dismiss { grid-area: 1 / 3; width: 24px; min-width: 24px; min-height: 24px; margin-block: -1px 0; margin-inline: 0 -3px; }
     .rail { position: relative; display: grid; place-items: center; width: 36px; min-width: 36px; height: 36px; margin-bottom: 8px; padding: 0; border-color: transparent; border-radius: 10px; background: transparent; }
     .rail:hover { background: var(--sidebar-hover-bg); }
     .rail::after { content: ''; position: absolute; top: 7px; inset-inline-end: 7px; width: 8px; height: 8px; border: 1.5px solid var(--canvas); border-radius: 50%; background: var(--tone); }

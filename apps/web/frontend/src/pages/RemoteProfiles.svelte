@@ -545,11 +545,11 @@
     .preference-body p { margin: 0; }
     .sticky-save-actions button, .dialog-foot button { white-space: normal; overflow-wrap: anywhere; }
     fieldset { border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 20px 0 0; display: grid; gap: 16px; min-width: 0; }
-    legend { padding: 0 12px 0 0; font-weight: 600; font-size: 1rem; }
+    legend { padding-block: 0; padding-inline: 0 12px; font-weight: 600; font-size: 1rem; }
     .efforts { display: flex; flex-wrap: wrap; gap: 12px; } .efforts label { display: flex; align-items: center; gap: 6px; } .efforts input { width: auto; }
     .catalog-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; }
     .catalog-layout.split { grid-template-columns: clamp(196px, 22%, 248px) minmax(0, 1fr); gap: 24px; }
-    .endpoint-rail { display: grid; gap: 6px; min-width: 0; grid-template-columns: minmax(0, 1fr); } .split .endpoint-rail { padding-right: 14px; border-right: 1px solid var(--hairline); }
+    .endpoint-rail { display: grid; gap: 6px; min-width: 0; grid-template-columns: minmax(0, 1fr); } .split .endpoint-rail { padding-inline-end: 14px; border-inline-end: 1px solid var(--hairline); }
     .endpoint-choice {
         display: flex; gap: 10px; align-items: center; text-align: start; padding: 10px; min-height: 44px;
         background: transparent; box-shadow: none; border: 0; border-radius: var(--field-radius);

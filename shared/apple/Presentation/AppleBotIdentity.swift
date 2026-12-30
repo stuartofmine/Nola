@@ -733,8 +733,8 @@ struct AppleBotCapabilitiesEditor: View {
                                 }
                             }
                         }.font(.callout).foregroundStyle(detailColor)
-                        Image(systemName: "chevron.right").font(.caption.weight(.medium))
-                            .rotationEffect(.degrees(expanded == kind ? 90 : 0)).foregroundStyle(detailColor)
+                        Image(systemName: "chevron.forward").font(.caption.weight(.medium))
+                            .turnsDown(when: expanded == kind).foregroundStyle(detailColor)
                     }
                     .frame(minHeight: 36).contentShape(Rectangle())
                 }.buttonStyle(.plain)

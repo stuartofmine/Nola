@@ -1227,6 +1227,7 @@
         mask: url("../../../../../assets/icons/chevron.svg") center / contain no-repeat;
         transition: transform var(--motion-fast) ease;
     }
+    summary:dir(rtl)::after { scale: -1 1; }
     details[open] > summary::after { transform: rotate(90deg); }
     .options > summary { padding-bottom: 6px; }
     .options[open] > summary { padding-bottom: 16px; }

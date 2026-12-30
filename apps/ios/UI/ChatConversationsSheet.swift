@@ -381,7 +381,7 @@ struct ChatConversationsList: View {
                                 Text(String(format: NSLocalizedString("chat.conversations.section.archived_count", value: "Archived (%d)", comment: "Collapsible archived conversations section header"), archivedConversations.count))
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
                                 Spacer()
-                                Image(systemName: archiveExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                                Image(systemName: archiveExpanded.wrappedValue ? "chevron.down" : "chevron.forward")
                                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
@@ -852,7 +852,7 @@ struct ChatConversationsList: View {
                         dismissSearchKeyboard()
                         if !expandedParents.insert(conversation.id).inserted { expandedParents.remove(conversation.id) }
                     } label: {
-                        Image(systemName: expandedParents.contains(conversation.id) ? "chevron.down" : "chevron.right")
+                        Image(systemName: expandedParents.contains(conversation.id) ? "chevron.down" : "chevron.forward")
                             .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }

@@ -195,7 +195,7 @@ struct SettingsView: View {
                                 icon: NolaConcept.diagnostics.image.frame(width: 19, height: 19),
                                 title: Text(NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"))
                             ) {
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.tertiary)
                             }
                             .foregroundStyle(DesignTokens.contentColor)
                             .contentShape(Rectangle())

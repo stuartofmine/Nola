@@ -6,7 +6,7 @@
     import { api as unscopedApi, ApiError, formatUserError } from '../lib/api';
     import { pushToast } from '../lib/toast';
     import { workspaceBeforeUnload, workspacePageApi, workspaceDialog } from '../lib/workspacePageLocation';
-    import { navigateTabs, slideTabs } from '../lib/slideTabs';
+    import { slideTabs } from '../lib/slideTabs';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
@@ -283,7 +283,7 @@
         <div class="tabs fill-phone subtab-bar" use:slideTabs={activeSubTab} role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
             {#each (['data_boundary', 'tool_permissions', 'saved_rules'] as const) as tab}
                 <button type="button" role="tab" id={`security-subtab-${tab}`} aria-selected={activeSubTab === tab}
-                    tabindex={activeSubTab === tab ? 0 : -1} onkeydown={navigateTabs} aria-controls="security-subpanel"
+                    tabindex={activeSubTab === tab ? 0 : -1} aria-controls="security-subpanel"
                     onclick={() => activeSubTab = tab}>
                     {t($locale, `securityPolicy.tab.${tab}`)}
                     {#if tab === 'saved_rules' && policy && policy.permission_rules.length > 0}<span class="subtab-count">{policy.permission_rules.length}</span>{/if}
@@ -551,7 +551,7 @@
                             <div class="dir-picker-row-wrap">
                                 <button type="button" class="dir-picker-row" disabled={pickerLoading} onclick={() => void loadDirectoryPicker(entry.path)}>
                                     <span class="dir-entry-label">{entry.name}</span>
-                                    <span class="muted small dir-picker-row-path">{entry.path}</span>
+                                    <span class="muted small dir-picker-row-path" dir="ltr">{entry.path}</span>
                                 </button>
                                 <button type="button" class="dir-action-btn" disabled={pickerLoading} onclick={() => applyPickedDirectory(entry.path)}>{t($locale, 'agentAccess.selectDirectory')}</button>
                             </div>
@@ -584,7 +584,7 @@
     .policy-next:hover { text-decoration: underline; text-underline-offset: .2em; }
     .policy-next::after {
         content: ''; flex: none; inline-size: .42em; block-size: .42em;
-        border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor;
+        border-top: 1.5px solid currentColor; border-inline-end: 1.5px solid currentColor;
         transform: rotate(45deg);
     }
     .tier-legend-grid,

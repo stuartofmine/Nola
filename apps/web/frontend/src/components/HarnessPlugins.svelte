@@ -310,7 +310,7 @@
                 {/if}
                 <div class="targets">
                     {#each configuration.providers as item}<strong>{item.name}</strong><small>{item.endpoint}</small>{/each}
-                    {#each configuration.data_sources as item}<strong>{item.name}</strong><small>{item.location}</small>{/each}
+                    {#each configuration.data_sources as item}<strong>{item.name}</strong><small><bdi>{item.location}</bdi></small>{/each}
                     {#each configuration.mcp_servers ?? [] as item}<strong>MCP · {item.name}</strong><small>{item.target}</small>{/each}
                     {#if (configuration.hooks_count ?? 0) > 0}
                         <strong>{t($locale, 'plugin.countHooks', { count: configuration.hooks_count ?? 0 })}</strong>

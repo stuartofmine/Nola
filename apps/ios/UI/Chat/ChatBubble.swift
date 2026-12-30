@@ -436,7 +436,7 @@ struct ChatBubble: View {
                             attachmentCardButton(
                                 name: attachment.name, subtitle: attachment.detailLabel,
                                 iconName: attachment.iconName, iconBoxSize: 28, iconCornerRadius: 7,
-                                maxWidth: 360, trailingIcon: attachment.url == nil ? "exclamationmark.circle" : "chevron.right",
+                                maxWidth: 360, trailingIcon: attachment.url == nil ? "exclamationmark.circle" : "chevron.forward",
                                 disabled: attachment.url == nil
                             ) {
                                 if let url = attachment.url { openAttachmentPreview(url) }
@@ -744,7 +744,7 @@ struct ChatBubble: View {
             VStack(alignment: .leading, spacing: 8) {
                 ChatArtifactImagePreview(uri: attachment.uri, mimeType: attachment.mimeType, conversationID: effectiveConversationIDString, artifactID: attachment.attachmentID, altText: attachment.name)
                 if let previewURL {
-                    attachmentCardButton(name: attachment.name, subtitle: subtitle, iconName: iconName, iconBoxSize: 30, iconCornerRadius: 8, maxWidth: 380, trailingIcon: "chevron.right", disabled: false) {
+                    attachmentCardButton(name: attachment.name, subtitle: subtitle, iconName: iconName, iconBoxSize: 30, iconCornerRadius: 8, maxWidth: 380, trailingIcon: "chevron.forward", disabled: false) {
                         openAttachmentPreview(previewURL)
                     }
                 } else {

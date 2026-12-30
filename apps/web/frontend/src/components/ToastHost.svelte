@@ -56,7 +56,7 @@
     .toast-host {
         position: fixed;
         top: calc(var(--topbar-height, 56px) + 12px);
-        right: 16px;
+        inset-inline-end: 16px;
         bottom: auto;
         left: auto;
         z-index: 120;
@@ -127,7 +127,7 @@
         background: var(--composer-pill-hover-bg);
     }
     @media (pointer: coarse) {
-        .toast-close { min-width: 44px; min-height: 44px; margin: -6px -8px -6px 0; }
+        .toast-close { min-width: 44px; min-height: 44px; margin-block: -6px; margin-inline: 0 -8px; }
     }
     @media (max-width: 760px) {
         .toast-host,
@@ -140,6 +140,6 @@
             inset: calc(84px + env(safe-area-inset-top, 0px)) 16px auto 16px;
             max-width: none;
         }
-        .toast-close { min-width: 44px; min-height: 44px; margin: -6px -8px -6px 0; }
+        .toast-close { min-width: 44px; min-height: 44px; margin-block: -6px; margin-inline: 0 -8px; }
     }
 </style>

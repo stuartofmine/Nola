@@ -118,7 +118,7 @@ struct MacWorkspacePeerTabStrip<ConversationTitle: View>: View {
             if activeTab != nil {
                 Button(action: onSelectConversation) {
                     HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
+                        Image(systemName: "chevron.backward")
                             .font(.system(size: 11, weight: .semibold))
                         Text(workerLabel("backToConversation"))
                             .font(.system(size: 13.5, weight: .medium))

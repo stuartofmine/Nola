@@ -327,7 +327,7 @@ private struct MacHostChatRow: View {
             Spacer(minLength: 0)
             HStack(spacing: 6) {
                 Text(verbatim: availability)
-                if !locked { Image(systemName: "chevron.right").font(.callout.weight(.semibold)) }
+                if !locked { Image(systemName: "chevron.forward").font(.callout.weight(.semibold)) }
             }
             .foregroundStyle(locked ? Color.secondary : Color.primary)
             .font(.callout.weight(.medium)).fixedSize(horizontal: true, vertical: false)

@@ -270,7 +270,7 @@
     .artifacts-panel { gap: 14px; }
     .art-group, .art-card { gap: 8px; }
     .art-group-head, .art-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .art-group-head h3 { margin-right: auto; }
+    .art-group-head h3 { margin-inline-end: auto; }
     .art-index { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); }
     .art-count { font-size: var(--text-micro); color: var(--muted); font-variant-numeric: tabular-nums; }
     h3 { margin: 0; font-size: var(--text-detail); font-weight: 600; color: var(--content); overflow-wrap: anywhere; }

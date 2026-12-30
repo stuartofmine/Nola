@@ -104,7 +104,7 @@
     .preview { font-size: .9375rem; font-weight: 400; line-height: 1.55; color: var(--content); }
     time { color: var(--muted); font-size: .8125rem; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .chevron { display: inline-flex; transition: transform 160ms ease; }
-    [aria-expanded="true"] .chevron { transform: rotate(90deg); }
+    [aria-expanded="true"] .chevron { transform: rotate(var(--arrow-open)); }
     .knowledge-prose { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); padding: 0 6px 12px; }
     h3 { font-size: 1rem; margin: 0; }
     .button { justify-self: start; min-height: 44px; }

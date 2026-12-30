@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onDestroy } from 'svelte';
+    import { isRtl } from '../lib/direction';
 
     let {
         label,
@@ -20,6 +21,9 @@
         reverse?: boolean;
         onchange: (value: number) => void;
     } = $props();
+
+    // A move to the right makes a panel at the left wider, and one at the right narrower.
+    const outwards = () => (reverse !== isRtl() ? -1 : 1);
 
     let drag: { id: number; x: number; width: number } | null = null;
     let dragging = $state(false);
@@ -58,7 +62,7 @@
 
     function move(event: PointerEvent) {
         if (drag?.id === event.pointerId) {
-            pendingWidth = drag.width + (event.clientX - drag.x) * (reverse ? -1 : 1);
+            pendingWidth = drag.width + (event.clientX - drag.x) * outwards();
             if (rafId === null) {
                 rafId = requestAnimationFrame(() => {
                     rafId = null;
@@ -103,7 +107,7 @@
         const step = event.shiftKey ? 40 : 10;
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault();
-            change(value + (event.key === 'ArrowRight' ? step : -step) * (reverse ? -1 : 1));
+            change(value + (event.key === 'ArrowRight' ? step : -step) * outwards());
         } else if (['Home', 'End', 'Enter'].includes(event.key)) {
             event.preventDefault();
             change(event.key === 'Home' ? min : event.key === 'End' ? max : defaultValue);
@@ -139,7 +143,7 @@
         z-index: 6;
         top: 0;
         bottom: 0;
-        right: -7px;
+        inset-inline-end: -7px;
         width: 14px;
         cursor: col-resize;
         touch-action: none;
@@ -147,15 +151,14 @@
         outline: none;
     }
     .resize-handle.reverse {
-        right: auto;
-        left: -7px;
+        inset-inline: -7px auto;
     }
     .resize-handle::after {
         content: '';
         position: absolute;
         top: 12px;
         bottom: 12px;
-        left: 6px;
+        inset-inline-start: 6px;
         width: 2px;
         border-radius: 2px;
         background: transparent;

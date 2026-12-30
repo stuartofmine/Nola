@@ -1930,8 +1930,8 @@ private struct MacJournalCompletedToolsView: View {
         VStack(alignment: .leading, spacing: 0) {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "chevron.right")
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Image(systemName: "chevron.forward")
+                        .turnsDown(when: expanded)
                     Label {
                         if let stage {
                             Text(verbatim: "\(stage.groupTitle) · \(parts.count)")
@@ -2397,9 +2397,9 @@ struct MacJournalProcessView<Content: View>: View {
                     .transition(.identity)
                     .transaction { $0.animation = nil }
             }
-            Image(systemName: "chevron.right")
+            Image(systemName: "chevron.forward")
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                .rotationEffect(.degrees(expanded ? 90 : 0))
+                .turnsDown(when: expanded)
                 .animation(ReasoningMotion.reveal, value: expanded)
                 .accessibilityHidden(true)
             Spacer(minLength: 0)
@@ -2578,8 +2578,8 @@ private struct MacJournalActivityView: View {
                     expansion = next
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "chevron.right")
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        Image(systemName: "chevron.forward")
+                            .turnsDown(when: expanded)
                             .animation(ReasoningMotion.reveal, value: expanded)
                             .font(.caption.weight(.semibold))
                         activityLabel

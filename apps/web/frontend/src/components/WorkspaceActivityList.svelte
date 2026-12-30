@@ -22,7 +22,7 @@
     import { displayConversationTitle } from '../lib/chatConversations';
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
-    import { navigateTabs, slideTabs } from '../lib/slideTabs';
+    import { slideTabs } from '../lib/slideTabs';
     import { executionConversationRoute, resultStatus } from '../lib/results';
     import { activityQueryKey, sameActivityOwner } from '../lib/activityRequest';
     import { activityErrorKey } from '../lib/activityErrors';
@@ -202,7 +202,7 @@
         <div class="tabs act-tabs fill-phone" use:slideTabs={activeTab} role="tablist" aria-label={t($locale, 'activity.source')}>
             {#each TABS as [tabId, labelKey] (tabId)}
                 <button type="button" role="tab" aria-selected={activeTab === tabId} class:selected={activeTab === tabId}
-                    tabindex={activeTab === tabId ? 0 : -1} onkeydown={navigateTabs} onclick={() => { activeTab = tabId; }}>
+                    tabindex={activeTab === tabId ? 0 : -1} onclick={() => { activeTab = tabId; }}>
                     {t($locale, labelKey)}{#if tabId === 'attention' && attentionCount > 0}<span class="act-badge">{attentionCount}</span>{/if}
                 </button>
             {/each}
@@ -362,7 +362,7 @@
     .act-glass-card.act-briefing-list { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; gap: 0; overflow: hidden; }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
     .act-card-main {
-        flex: 1; min-width: 0; display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 3px 10px; padding: 13px 0 13px 16px;
+        flex: 1; min-width: 0; display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 3px 10px; padding-block: 13px; padding-inline: 16px 0;
         border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--content); text-align: start;
     }
     .act-card-main:is(:hover, :active):not(:disabled) { background: transparent; border-color: transparent; }

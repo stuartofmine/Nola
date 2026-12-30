@@ -216,13 +216,6 @@
         selectTab(item, true, knowledgeId); focusSection('overview');
         if (!pageLocation.key) window.scrollTo(0, 0);
     }
-    function tabKey(event: KeyboardEvent, index: number) {
-        if (event.altKey || event.ctrlKey || event.metaKey) return;
-        const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
-        if (next === null) return;
-        event.preventDefault(); selectTab(tabs[next]);
-        (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-    }
     function applyImapPreset(preset: typeof imapProviderPresets[number]) {
         if (!draft.name.trim()) draft.name = preset.label;
         draft.location = preset.host; draft.imapMailbox = preset.mailbox;
@@ -563,7 +556,7 @@
     {#if viewportWidth > 760}
     <div class="data-toolbar">
         <div class="tabs data-tabs" use:slideTabs={tab} role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
-            {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={e => tabKey(e, index)}>{t($locale, tabLabel(item))}</button>{/each}
+            {#each tabs as item}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)}>{t($locale, tabLabel(item))}</button>{/each}
         </div>
         {#if !hasPageHeader}<div class="page-actions">{#if tab === 'sources'}{#if !noSources}{@render addSource()}{/if}{:else if tab === 'memory'}{@render memoryActions?.()}{/if}</div>{/if}
     </div>
@@ -589,7 +582,7 @@
                 <article class="source">
                     <div class="source-heading">
                         <span class="icon-tile"><PrototypeIcon name={source.kind === 'localFile' ? 'file' : 'folder'} size={18} /></span>
-                        <div class="source-copy"><h2>{source.name}</h2><PluginOrigin id={source.id}/><p class="muted location">{source.location}</p></div>
+                        <div class="source-copy"><h2>{source.name}</h2><PluginOrigin id={source.id}/><p class="muted location"><bdi>{source.location}</bdi></p></div>
                         <span class="source-state">{t($locale, `data_sources.state.${sourceState(source)}`)}</span>
                     </div>
                     <div class="source-foot">

@@ -12,6 +12,7 @@
     import { api as unscopedApi, apiResponse, ApiError } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { latestRequest } from '../lib/latestRequest';
+    import { slideTabs } from '../lib/slideTabs';
     import { resultTime } from '../lib/results';
     import { MessagingError, workerSnapshot, workerDraft, workerPayload, channelsSnapshot, channelDraft, channelPayload, channelReceipt, channelAccessSnapshot, allowedUsers, mergeAllowedUsers, callbackURL, messagingErrorKey, providerFields, channelKinds, isNativeImKind, listMessagingChannelConversations, listMessagingChannelMessages } from '../lib/messagingSettings';
     import type { Channel, WorkerSettings, WorkerDraft, ChannelDraft, PairingCodeRecord, MessagingChannelConversation, MessagingChannelMessage } from '../lib/messagingSettings';
@@ -1128,12 +1129,12 @@
             </header>
 
             {#if baseline}
-                <div class="im-subtab-bar" role="tablist" aria-label={t($locale, 'messaging.title')}>
+                <div class="tabs" use:slideTabs={editorTab} role="tablist" aria-label={t($locale, 'messaging.title')}>
                     <button
                         type="button"
                         role="tab"
                         aria-selected={editorTab === 'config'}
-                        class:active={editorTab === 'config'}
+                        tabindex={editorTab === 'config' ? 0 : -1}
                         onclick={() => { editorTab = 'config'; }}
                     >
                         {t($locale, 'messaging.tabConfig')}
@@ -1142,7 +1143,7 @@
                         type="button"
                         role="tab"
                         aria-selected={editorTab === 'history'}
-                        class:active={editorTab === 'history'}
+                        tabindex={editorTab === 'history' ? 0 : -1}
                         onclick={() => {
                             editorTab = 'history';
                             if (baseline?.connection_id && historyConversations.length === 0 && !historyLoading) {
@@ -1481,10 +1482,6 @@
     .im-dialog-title { display: flex; align-items: center; gap: 14px; }
     .im-dialog-title p { margin-top: 3px; font-size: var(--text-detail); }
     .im-close-btn { width: 34px; height: 34px; padding: 0; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; }
-    .im-subtab-bar { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--glass-track-bg, rgba(128, 128, 128, 0.08)); width: fit-content; max-width: 100%; }
-    .im-subtab-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 16px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: var(--text-panel); font-weight: 500; box-shadow: none; }
-    .im-subtab-bar button:not(.active):hover:not(:disabled) { color: var(--content); background: var(--surface-subtle); }
-    .im-subtab-bar button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .im-subtab-count { font-size: var(--text-caption); padding: 1px 7px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
     form, fieldset { display: grid; gap: 16px; }
     fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
@@ -1522,7 +1519,7 @@
     .im-history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .im-history-count, .im-transcript-head-info span { font-size: var(--text-detail); }
     .im-history-grid { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 14px; min-height: 360px; max-height: 58vh; }
-    .im-history-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding-right: 4px; }
+    .im-history-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding-inline-end: 4px; }
     .im-conv-item { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--content); text-align: start; cursor: pointer; }
     .im-conv-item:hover { border-color: var(--control-hover-border); background: var(--hover); }
     .im-conv-item.selected { border-color: var(--accent); background: var(--accent-subtle); }
@@ -1540,7 +1537,7 @@
     .im-chat-msg { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
     .im-chat-msg.user { align-self: flex-end; align-items: flex-end; max-width: min(78%, 560px); width: fit-content; }
     .im-chat-msg.assistant { width: 100%; align-items: flex-start; padding: 2px; }
-    .im-user-bubble { max-width: 100%; min-width: 0; padding: 11px 16px; border-radius: 20px 20px 6px 20px; border: 1px solid var(--user-bubble-border, var(--border)); background: var(--user-bubble, var(--content)); color: var(--user-bubble-ink, #ffffff); box-shadow: 0 2px 6px rgb(0 0 0 / 0.06); }
+    .im-user-bubble { max-width: 100%; min-width: 0; padding: 11px 16px; border-radius: 20px; border-end-end-radius: 6px; border: 1px solid var(--user-bubble-border, var(--border)); background: var(--user-bubble, var(--content)); color: var(--user-bubble-ink, #ffffff); box-shadow: 0 2px 6px rgb(0 0 0 / 0.06); }
     .im-user-text { font-size: var(--text-section); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
     .im-nola-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--content); font-size: var(--text-panel); font-weight: 600; line-height: 1.25; }
     .im-nola-glyph { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--content) 7%, transparent); border: 1px solid color-mix(in srgb, var(--content) 20%, transparent); color: var(--content); font-family: var(--font-display, inherit); font-size: var(--text-detail); font-weight: 600; line-height: 1; flex: none; }
@@ -1564,7 +1561,7 @@
     .im-wizard-head-row h2 { font-size: var(--text-dialog); }
     .im-wizard-head-row p { margin-top: 4px; font-size: var(--text-panel); }
     .im-stepper { display: flex; align-items: center; gap: 8px; }
-    .im-step-node { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); font-size: var(--text-panel); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+    .im-step-node { display: inline-flex; align-items: center; gap: 8px; padding-block: 4px; padding-inline: 4px 10px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); font-size: var(--text-panel); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
     button.im-step-node { cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     button.im-step-node:hover { background: var(--surface-subtle); color: var(--content); }
     .im-step-node.active { color: var(--content); font-weight: 600; }
@@ -1646,7 +1643,7 @@
     .im-editor { display: flex; flex-direction: column; max-height: calc(100dvh - 34px); gap: 12px; }
     .im-editor-body { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px var(--im-inset); }
     .im-editor > .im-dialog-header { margin: var(--im-inset) var(--im-inset) 0; }
-    .im-editor > .im-subtab-bar, .im-editor > .error { margin-inline: var(--im-inset); }
+    .im-editor > :is(.tabs, .error) { margin-inline: var(--im-inset); } .im-editor > .tabs { align-self: flex-start; }
     .im-editor > :not(.im-editor-body) { flex-shrink: 0; }
     .im-editor > .error { line-height: 1.5; }
     .im-editor > .im-dialog-footer { padding: 14px var(--im-inset); flex-wrap: wrap; }
@@ -1667,7 +1664,6 @@
     }
     @media (max-width: 620px) {
         .im-editor > .im-dialog-footer { padding-block: 10px; gap: 8px; }
-        .im-editor .im-subtab-bar button { font-size: var(--text-detail); padding-inline: 10px; }
         .im-editor .im-group-card { padding: 12px; }
         .im-editor .im-pairing-pill { white-space: normal; }
         .im-channel-actions { flex: 1 1 100%; }

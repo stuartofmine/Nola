@@ -350,7 +350,7 @@
 
 {#snippet filterTabs()}
     <div class="tabs fill-phone" use:slideTabs={filter} role="tablist" aria-label={t($locale, 'automation.filter')}>
-        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
+        {#each filters as value}<button type="button" role="tab" aria-selected={filter === value} tabindex={filter === value ? 0 : -1} onclick={() => (filter = value)}>{t($locale, `automation.${value}`)}</button>{/each}
     </div>
 {/snippet}
 {#snippet pageActions()}
@@ -461,8 +461,8 @@
             <div class="editor-body dialog-body">
                 <dl class="auth-summary">
                     <div><dt>{t($locale, 'automation.name')}</dt><dd>{authorizing.name}</dd></div>
-                    <div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{authSpec?.root || hostDefaultWorkspace || t($locale, 'automation.unspecified')}</dd></div>
-                    {#if script}<div><dt>{t($locale, 'automation.cwd')}</dt><dd>{script.cwd || '.'}</dd></div>{/if}
+                    <div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd><bdi>{authSpec?.root || hostDefaultWorkspace || t($locale, 'automation.unspecified')}</bdi></dd></div>
+                    {#if script}<div><dt>{t($locale, 'automation.cwd')}</dt><dd><bdi dir="ltr">{script.cwd || '.'}</bdi></dd></div>{/if}
                     {#if authorizing.url}<div><dt>{t($locale, 'automation.source')}</dt><dd>{sourceName(authorizing)}</dd></div>{/if}
                     <div><dt>{t($locale, script ? 'automation.script' : 'automation.prompt')}</dt><dd class="auth-content">{authorizing.format === 'script' ? script?.script || t($locale, 'automation.scriptUnavailable') : authSpec?.prompt ?? authorizing.userPrompt}</dd></div>
                 </dl>
@@ -517,7 +517,7 @@
                     onclick={event => { event.preventDefault(); if (statusKind === 'pending') void openAuthorizeDialog(action, event.currentTarget); else void mutate(action, 'toggle'); }} />
             </div>
             {#if action.url && action.url !== executionSpec?.root}<p class="source">{sourceName(action)}</p>{/if}
-            {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `securityPolicy.mode.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt">{action.userPrompt}</p>{/if}
+            {#if executionSpec}<p class="task-prompt"><span dir="auto">{executionSpec.prompt}</span></p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd><bdi dir="ltr">{executionSpec.root}</bdi></dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `securityPolicy.mode.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt"><span dir="auto">{action.userPrompt}</span></p>{/if}
             {#if action.approvedCapabilities?.length}<div class="capability-pills" aria-label={t($locale, 'automation.executionAuthorization')}>{#each action.approvedCapabilities as capability (capability)}<span class="nola-pill">{(automationCapabilityDomains as readonly string[]).includes(capability) ? t($locale, `securityPolicy.domain.${capability}`) : capability}</span>{/each}</div>{/if}
             {#if action.format === 'script'}<details open={action.scriptApproved !== true}><summary class="disclosure-toggle">{t($locale, 'automation.scriptPreview')}</summary>{#if script}<pre>{script.script}</pre><p>{t($locale, 'automation.cwd')}: {script.cwd || action.scriptCwd || t($locale, 'automation.unspecified')}</p><p class="muted">{t($locale, 'automation.policyHint')}</p>{:else}<p role="alert" class="error">{t($locale, 'automation.scriptUnavailable')}</p>{/if}</details>{/if}
             <div class="buttons">

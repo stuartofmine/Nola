@@ -6,7 +6,7 @@
 
 <script lang="ts">
     import { onCoreChange } from '../lib/changes';
-    import { navigateTabs, slideTabs } from '../lib/slideTabs';
+    import { slideTabs } from '../lib/slideTabs';
     import McpLaunchEditor from '../components/McpLaunchEditor.svelte';
     import PluginOrigin from '../components/PluginOrigin.svelte';
     import { onMount, tick, untrack, type Snippet } from 'svelte';
@@ -369,7 +369,7 @@
             {#each allTabs as value (value)}
                 <button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value}
                     aria-controls={value === 'skills' || value === 'mcp' ? 'capability-panel' : `capability-panel-${value}`}
-                    tabindex={activeTab === value ? 0 : -1} onkeydown={navigateTabs} onclick={() => switchTab(value)}>
+                    tabindex={activeTab === value ? 0 : -1} onclick={() => switchTab(value)}>
                     {#if value === 'toolsets'}
                         <span class="tools-full">{t($locale, tabLabelKeys[value])}</span>
                         <span class="tools-compact">{t($locale, 'capability.compactTools')}</span>
@@ -729,7 +729,7 @@
         .gallery .capability, .gallery .capability:hover { border-radius: 0; background: transparent; transform: none; box-shadow: none; }
         .gallery .capability + .capability { border-top: 1px solid var(--row-divider); }
         .capability-row { grid-template: auto / minmax(0, 1fr) auto; }
-        .capability-open { gap: 2px; border-radius: 0; padding: 12px 8px 12px 14px; }
+        .capability-open { gap: 2px; border-radius: 0; padding-block: 12px; padding-inline: 14px 8px; }
         .capability-open > :not(.capability-title-row) { padding-inline-start: 44px; }
         .capability-footer { align-self: center; margin-inline: 0 14px; padding: 0; border: 0; }
         .capability-footer .capability-badge { display: none; }

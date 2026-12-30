@@ -158,7 +158,7 @@ struct AppleNotificationCenterView: View {
             VStack(spacing: 0) {
                 HStack {
                     Button { compactDetailIsPresented = false } label: {
-                        Label(appleNotifText("mac.notifications.title", "Notifications"), systemImage: "chevron.left")
+                        Label(appleNotifText("mac.notifications.title", "Notifications"), systemImage: "chevron.backward")
                     }.buttonStyle(.borderless)
                     Spacer()
                 }

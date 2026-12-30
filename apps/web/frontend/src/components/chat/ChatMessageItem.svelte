@@ -355,7 +355,7 @@
     {#if confirmingEdit && msg.role === 'user'}
         <div class="inline-confirm" role="alertdialog" aria-label={t($locale, 'chatInspector.editTruncateConfirm')}>
             <label>{t($locale, 'chatInspector.editTruncateConfirm')}
-                <textarea class="inline-edit-textarea" bind:this={editTextarea} bind:value={editText} rows="4" disabled={sending} oncompositionend={() => (editCompositionEndMs = Date.now())} onkeydown={e => { if (e.key === 'Escape') { e.preventDefault(); oncancelEdit(); } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isImeComposingKeyEvent(e, editCompositionEndMs) && !sending && (editText.trim() || msg.attachments?.length)) { e.preventDefault(); onconfirmEdit(msg, editText); } }}></textarea>
+                <textarea class="inline-edit-textarea" dir="auto" bind:this={editTextarea} bind:value={editText} rows="4" disabled={sending} oncompositionend={() => (editCompositionEndMs = Date.now())} onkeydown={e => { if (e.key === 'Escape') { e.preventDefault(); oncancelEdit(); } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isImeComposingKeyEvent(e, editCompositionEndMs) && !sending && (editText.trim() || msg.attachments?.length)) { e.preventDefault(); onconfirmEdit(msg, editText); } }}></textarea>
             </label>
             <div class="inline-confirm-actions">
                 <button type="button" class="primary compact-action" disabled={sending || (!editText.trim() && !msg.attachments?.length)} onclick={() => onconfirmEdit(msg, editText)}>{t($locale, 'shell.confirm')}</button>
@@ -451,7 +451,7 @@
         {#if showBody && !(confirmingEdit && msg.role === 'user')}
             <div class="message-body" bind:this={bodyElement}>
                 {#if msg.role === 'assistant'}{#if msg.content}{#if showRaw && !isStreamingMessage}<pre class="raw-output"><code>{answerText}</code></pre>{:else}<Markdown prose source={answerText} initialText={revealFirstReply ? '' : answerText} streaming={isStreamingMessage} />{/if}{/if}
-                {:else}<p class="user-text">{msg.content}</p>{/if}
+                {:else}<p class="user-text" dir="auto">{msg.content}</p>{/if}
             </div>
         {/if}
     </div>
@@ -509,7 +509,7 @@
     .message.settled { contain: layout style; }
     .reply-references { animation: statusLabelEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
     .message.user { align-self: flex-end; max-width: min(76%, 760px); width: fit-content; align-items: flex-end; gap: 4px; }
-    .message.user .message-body { max-width: 100%; min-width: 0; padding: 12px 16px; border-radius: 20px 20px 6px 20px; border: 1px solid var(--user-bubble-border); background: var(--user-bubble); color: var(--user-bubble-ink); box-shadow: var(--user-bubble-shadow); }
+    .message.user .message-body { max-width: 100%; min-width: 0; padding: 12px 16px; border-radius: 20px; border-end-end-radius: 6px; border: 1px solid var(--user-bubble-border); background: var(--user-bubble); color: var(--user-bubble-ink); box-shadow: var(--user-bubble-shadow); }
     :global(:root[data-reading-font='serif']) .message.user .message-body { font-family: var(--font-reading); }
     :global(:root[data-reading-font='mono']) .message.user .message-body { font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.94em; }
     .message.user.editing { align-items: stretch; width: min(84%, 640px); } .message.user .attachment-chip { color: var(--content); }
@@ -519,11 +519,11 @@
     .assistant-generated-image { display: block; max-width: 100%; max-height: 360px; width: auto; height: auto; object-fit: contain; border-radius: 11px; }
     .assistant-image-caption { font-size: var(--text-caption); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .assistant-image-caption a { color: inherit; text-decoration: none; } .assistant-image-caption a:hover { text-decoration: underline; color: var(--content); }
     .message.assistant { width: 100%; padding: 6px 2px; border: none; border-radius: 0; background: transparent; }
-    .message.assistant.attributed { position: relative; padding: 8px 4px 8px 16px; }
-    .message.assistant.attributed::before { content: ''; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px; border-radius: 999px; background: var(--expert-accent); }
+    .message.assistant.attributed { position: relative; padding-block: 8px; padding-inline: 16px 4px; }
+    .message.assistant.attributed::before { content: ''; position: absolute; inset-inline-start: 2px; top: 8px; bottom: 8px; width: 2.5px; border-radius: 999px; background: var(--expert-accent); }
     .message.assistant.attributed-hybrid::before { background: linear-gradient(180deg, var(--expert-accent) 0%, var(--agent-tone) 100%); }
     .attribution-header { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
-    .attribution-glass-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: var(--text-caption); line-height: 1.25; box-shadow: inset 0 1px 0 var(--glass-specular-top); }
+    .attribution-glass-pill { display: inline-flex; align-items: center; gap: 6px; padding-block: 3px; padding-inline: 7px 9px; border-radius: 999px; font-size: var(--text-caption); line-height: 1.25; box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .attribution-glass-pill.expert-pill { color: var(--expert-accent); background: color-mix(in srgb, var(--expert-accent) 11%, transparent); border: 1px solid color-mix(in srgb, var(--expert-accent) 24%, transparent); }
     .external-pill, .attribution-via-pill { color: var(--agent-tone); background: color-mix(in srgb, var(--agent-tone) 11%, transparent); border: 1px solid color-mix(in srgb, var(--agent-tone) 24%, transparent); }
     .attribution-icon { width: 13px; height: 13px; flex: none; } .attribution-name { color: var(--content); font-weight: 650; font-size: var(--text-detail); letter-spacing: -0.01em; } .external-pill .attribution-name { color: inherit; }
@@ -535,7 +535,7 @@
     .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; } .message-role { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--text-caption); font-weight: 600; color: var(--muted); }
     .assistant-header-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent, var(--info)); flex: none; animation: reply-pulse 1.56s ease-in-out infinite; }
     .assistant-header-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-caption); font-weight: 400; color: var(--muted); }
-    .live-tool-rows { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px 4px; padding-left: 10px; border-left: 2px solid var(--hairline); }
+    .live-tool-rows { display: flex; flex-direction: column; gap: 4px; margin-block: 2px 6px; margin-inline: 4px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--hairline); }
     .live-tool-row { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 20px; margin-inline: -6px; padding: 0 6px; border: 0; border-radius: 6px; background: none; box-shadow: none; font-size: var(--text-caption); font-weight: 400; text-align: start; color: var(--muted); }
     @media (hover: hover) { .live-tool-row:hover { background: var(--row-hover); color: var(--content); } }
     @media (pointer: coarse) { .live-tool-rows { gap: 0; } .live-tool-row { min-height: 32px; } }
@@ -568,7 +568,7 @@
     .inline-confirm-actions { display: flex; align-items: center; gap: 6px; } .compact-action { min-height: 28px; min-width: 0; padding: 3px 10px; font-size: var(--text-caption); border-radius: 6px; }
     .attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: var(--text-caption); }
-    .attachment-chip.has-thumb { border-radius: 10px; padding: 4px 8px 4px 4px; } .attachment-chip-btn { color: var(--content); cursor: pointer; min-width: 0; min-height: 0; } .attachment-chip-btn:hover { border-color: var(--info); }
+    .attachment-chip.has-thumb { border-radius: 10px; padding-block: 4px; padding-inline: 4px 8px; } .attachment-chip-btn { color: var(--content); cursor: pointer; min-width: 0; min-height: 0; } .attachment-chip-btn:hover { border-color: var(--info); }
     .attachment-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; } .attachment-thumb.message-thumb { width: 48px; height: 48px; }
     .expert-chip { border-color: var(--info); color: var(--content); }
     /* A plain answer takes over the waiting line. During the brief outro these
@@ -636,7 +636,7 @@
         .process-trigger { gap: 6px; }
         .process-target { max-width: 44%; }
     }
-    .reasoning-prose, .process-preface { --text-prose: 0.8125rem; --prose-leading: 1.58; --prose-weight: 400; margin: 6px 0 8px 4px; padding: 2px 6px 2px 12px; border-left: 2px solid var(--hairline); max-block-size: var(--reply-detail-limit); overflow-y: auto; font-size: 0.8125rem; line-height: 1.58; color: var(--content); }
+    .reasoning-prose, .process-preface { --text-prose: 0.8125rem; --prose-leading: 1.58; --prose-weight: 400; margin-block: 6px 8px; margin-inline: 4px 0; padding-block: 2px; padding-inline: 12px 6px; border-inline-start: 2px solid var(--hairline); max-block-size: var(--reply-detail-limit); overflow-y: auto; font-size: 0.8125rem; line-height: 1.58; color: var(--content); }
     .reasoning-prose { color: color-mix(in srgb, var(--content) 72%, var(--canvas)); } .process-preface { margin-inline-start: 0; padding-inline-start: 2px; border: 0; max-block-size: none; }
     .process-preview { display: flow-root; }
     .process-preview .reasoning-prose { max-block-size: min(6.5lh, var(--reply-detail-limit)); scrollbar-width: none; }
@@ -659,7 +659,7 @@
     .assistant-video-card { margin: 0; border-radius: var(--radius-md); overflow: hidden; border: 1px solid var(--border); background: var(--surface-elevated); }
     .assistant-generated-video { display: block; width: 100%; max-height: 360px; background: #000; }
     .assistant-video-caption { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: var(--text-caption); color: var(--muted); }
-    .assistant-video-open-btn { border: 0; background: transparent; padding: 0; color: var(--content); font: inherit; font-weight: 500; cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .assistant-video-open-btn { border: 0; background: transparent; padding: 0; color: var(--content); font: inherit; font-weight: 500; cursor: pointer; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .assistant-video-open-btn:hover { text-decoration: underline; }
     .assistant-video-caption a { color: var(--accent); text-decoration: none; flex-shrink: 0; }
     .assistant-video-caption a:hover { text-decoration: underline; }

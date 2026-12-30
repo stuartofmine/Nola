@@ -294,7 +294,7 @@ private struct ChatStatusBannersView: View {
                         Text(localizedHostToolDisplayName(pendingPermission.toolName))
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(NSLocalizedString("chat.permission.sticky_banner.review", value: "Review", comment: "Scroll to pending permission prompt"))
-                        Image(systemName: "chevron.right").font(.footnote).accessibilityHidden(true)
+                        Image(systemName: "chevron.forward").font(.footnote).accessibilityHidden(true)
                     }
                     .font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor)
                     .padding(.horizontal, 14).padding(.vertical, 4)
@@ -5645,7 +5645,7 @@ struct IOSHostWorkspacePickerSheet: View {
                                         if entry.is_root { Text(IOSPairedHostRoster.abbreviateWorkspacePath(entry.path)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                                     }
                                     Spacer(minLength: 4)
-                                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                    Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(.tertiary)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.borderless).disabled(isLoading || isUpdating)
                             if canEditWorkspace {

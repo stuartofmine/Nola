@@ -461,7 +461,7 @@
     .inline-retry { min-height: 28px; padding: 2px 10px; border-radius: 999px; font-size: .75rem; margin-inline-start: 6px; }
     .source-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .engine-select { display: inline-flex; margin: 0; }
-    .engine-select select { min-height: 34px; padding: 4px 30px 4px 14px; border-radius: 999px; font-size: .8125rem; width: auto; }
+    .engine-select select { min-height: 34px; padding-block: 4px; padding-inline: 14px 30px; border-radius: 999px; font-size: .8125rem; width: auto; }
     .candidate-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
     .candidate-card {
         display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
@@ -484,6 +484,7 @@
     .technical > summary { font-size: .875rem; color: var(--content); padding: 4px 0; min-height: 44px; width: 100%; cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
     .technical > summary::-webkit-details-marker { display: none; }
     .technical > summary::before { content: ''; width: 12px; height: 12px; flex: none; background: currentColor; opacity: .7; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform var(--motion-fast) ease; }
+    .technical > summary:dir(rtl)::before { scale: -1 1; }
     .technical[open] > summary::before { transform: rotate(90deg); }
     .tech-body { display: grid; gap: 6px; padding: 8px 0 2px; font-size: .8125rem; }
     .context-target { margin: 0; font-size: .8125rem; color: var(--muted); }

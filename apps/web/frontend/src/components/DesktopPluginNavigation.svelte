@@ -143,7 +143,7 @@
         color: var(--content);
         text-decoration: none;
         cursor: pointer;
-        text-align: left;
+        text-align: start;
         transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     .plugin-nav-item {
@@ -238,7 +238,7 @@
     .plugin-badge-dot {
         position: absolute;
         top: 6px;
-        right: 6px;
+        inset-inline-end: 6px;
         width: 6px;
         height: 6px;
         border-radius: 999px;

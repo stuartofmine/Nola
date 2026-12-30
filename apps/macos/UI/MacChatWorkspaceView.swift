@@ -2026,7 +2026,7 @@ struct MacChatWorkspaceView: View {
         let waiting = listIsVisible ? nil : AppleLiveChats.shared.waiting(except: model.selectedConversationID)
         let label = [String(localized: "Toggle Sidebar"), waiting?.text].compactMap { $0 }.joined(separator: " · ")
         return Button(action: toggleSidebar) {
-            Image(systemName: "sidebar.left")
+            Image(systemName: "sidebar.leading")
                 .font(.system(size: 14, weight: .medium))
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())

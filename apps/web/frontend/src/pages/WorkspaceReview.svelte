@@ -290,7 +290,7 @@
                         <ul class="row-list">
                             {#each review.files as file (file.path)}
                                 <li>
-                                    <span class="workspace-file"><PrototypeIcon name={file.isDir ? 'folder' : 'file'} size={16} /><span>{file.path}</span></span>
+                                    <span class="workspace-file"><PrototypeIcon name={file.isDir ? 'folder' : 'file'} size={16} /><bdi dir="ltr">{file.path}</bdi></span>
                                     <span class="file-meta">{file.isDir ? t($locale, 'chatInspector.directory') : formatFileSize(file.size)}</span>
                                 </li>
                             {/each}

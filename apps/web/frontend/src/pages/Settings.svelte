@@ -41,7 +41,7 @@
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
-    import { visibleTabScrollLeft } from '../lib/settingsTabVisibility.ts';
+    import { navigateTabs, revealTab } from '../lib/slideTabs';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import PermissionsAndDataSettings from '../components/PermissionsAndDataSettings.svelte';
     import MessagingSettings from '../components/MessagingSettings.svelte';
@@ -284,7 +284,7 @@
         const url = pageLocation.read();
         url.searchParams.set('section', category);
         pageLocation.replace(url);
-        revealTab(category);
+        revealCategory(category);
     }
     function showOverview() {
         if (narrow && !pageLocation.key && history.state?.nolaSettingsSection) {
@@ -312,36 +312,19 @@
         if (category) select(category);
         else overview = true;
     }
-    function revealTab(category: Category) {
+    function revealCategory(category: Category) {
         if (!pageLocation.active() || !narrow) return;
         requestAnimationFrame(() => {
             if (!pageLocation.active() || disposed) return;
             const rail = pageElements.query<HTMLElement>('.settings-sidebar [role="tablist"]');
             const tab = pageElements.element(`settings-tab-${category}`);
-            if (!rail || !tab) return;
-            const railBounds = rail.getBoundingClientRect();
-            const tabBounds = tab.getBoundingClientRect();
-            rail.scrollLeft = visibleTabScrollLeft(rail.scrollLeft, railBounds.left, railBounds.right, tabBounds.left, tabBounds.right);
+            if (rail && tab) revealTab(rail, tab);
         });
     }
     function resize() {
         if (!pageLocation.active() || disposed) return;
         narrow = window.innerWidth <= 760;
-        revealTab(selected);
-    }
-    function navigate(event: KeyboardEvent, category: Category) {
-        if (category === 'connections') return;
-        const navCategories = categories.filter(item => item !== 'connections');
-        const index = navCategories.indexOf(category);
-        if (index < 0) return;
-        let next: number;
-        if (event.key === 'Home') next = 0;
-        else if (event.key === 'End') next = navCategories.length - 1;
-        else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = (index + 1) % navCategories.length;
-        else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = (index + navCategories.length - 1) % navCategories.length;
-        else return;
-        event.preventDefault(); select(navCategories[next]);
-        pageElements.element(`settings-tab-${navCategories[next]}`)?.focus();
+        revealCategory(selected);
     }
     onMount(() => {
         narrow = window.innerWidth <= 760;
@@ -424,7 +407,8 @@
                 <div class="settings-group" class:pinned-bottom={group.pinnedBottom}>
                     <div class="settings-group-label" aria-hidden="true">{t($locale, group.titleKey)}</div>
                     {#each group.items as category}
-                        <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={category === 'connections' ? undefined : `settings-panel-${category}`} aria-selected={category !== 'connections' && selected === category} tabindex={category === 'connections' ? 0 : (selected === category ? 0 : -1)} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
+                        {@const page = category !== 'connections'}
+                        <button type="button" role={page ? 'tab' : undefined} id={`settings-tab-${category}`} aria-controls={page ? `settings-panel-${category}` : undefined} aria-selected={page ? selected === category : undefined} tabindex={page && selected !== category ? -1 : 0} onclick={() => select(category)} onkeydown={navigateTabs}>
                             <span class="settings-icon" aria-hidden="true"><PrototypeIcon name={categoryIcons[category]} size={15} /></span>
                             <span>{t($locale, `settings.category.${category}`)}</span>
                         </button>
@@ -646,7 +630,7 @@
     }
     @container settings (min-width: 721px) {
         .settings-layout .settings-sidebar {
-            padding-right: 12px; border-right: 1px solid var(--row-divider);
+            padding-inline-end: 12px; border-inline-end: 1px solid var(--row-divider);
             max-height: calc(100dvh - 100px); overflow-y: auto;
         }
     }

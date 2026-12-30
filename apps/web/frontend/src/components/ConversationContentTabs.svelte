@@ -2,7 +2,7 @@
     import { tick, untrack, type Snippet } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { isImeComposingKeyEvent } from '../lib/ime';
-    import { visibleTabScrollLeft } from '../lib/settingsTabVisibility';
+    import { revealTab } from '../lib/slideTabs';
     import { conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import { destinationAt } from '../lib/workspaceDestinations';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -71,10 +71,7 @@
         // A locale change, sidebar resize or newly opened tab can move the
         // selection. Reveal the whole pill without scrolling the content pane.
         const observer = new ResizeObserver(() => {
-            if (!rail.clientWidth || rail.scrollWidth <= rail.clientWidth) return;
-            const bounds = rail.getBoundingClientRect();
-            const pill = active.getBoundingClientRect();
-            rail.scrollLeft = visibleTabScrollLeft(rail.scrollLeft, bounds.left, bounds.right, pill.left, pill.right);
+            if (rail.clientWidth && rail.scrollWidth > rail.clientWidth) revealTab(rail, active);
         });
         observer.observe(rail);
         for (const child of rail.children) observer.observe(child);
@@ -210,7 +207,7 @@
                         title={tabLabel}
                         onclick={() => onselect?.(item.key)}
                     >
-                        <span class="content-tab-label">{tabLabel}</span>
+                        <span class="content-tab-label" dir="auto">{tabLabel}</span>
                     </button>
                     <button
                         type="button"
@@ -231,7 +228,7 @@
             {:else}
                 <h1
                     id={contentTabDomId('tab', ownerKey, activeDomKey)}
-                    class="topbar-title-text"
+                    class="topbar-title-text" dir="auto"
                     title={displayTitle}
                 ><span role="presentation" ondblclick={() => { if (isConversationSelected && canRename) void beginRename(); }}>{displayTitle}</span></h1>
             {/if}
@@ -263,7 +260,7 @@
         padding-inline-start: 4px;
     }
     .topbar-nodes-trailing {
-        margin-left: auto;
+        margin-inline-start: auto;
         display: inline-flex;
         align-items: center;
         flex: none;
@@ -322,7 +319,7 @@
         gap: 4px;
         min-height: 36px;
         min-width: 0;
-        padding: 0 12px 0 8px;
+        padding-block: 0; padding-inline: 8px 12px;
         border: 1px solid var(--glass-rim);
         border-radius: 999px;
         background: var(--glass-bg);
@@ -362,7 +359,7 @@
         max-width: min(220px, 100%);
         min-width: 0;
         height: 30px;
-        padding: 0 4px 0 10px;
+        padding-block: 0; padding-inline: 10px 4px;
         border: 1px solid transparent;
         border-radius: 999px;
         background: transparent;
@@ -386,7 +383,7 @@
         min-width: 0;
         min-height: 26px;
         height: 26px;
-        padding: 0 4px 0 0;
+        padding-block: 0; padding-inline: 0 4px;
         border: 0;
         border-radius: 999px;
         background: transparent;

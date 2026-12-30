@@ -230,7 +230,7 @@
     }
     dialog[open] { display: flex; flex-direction: column; }
     header, footer, .host, .state { display: flex; align-items: center; gap: 8px; }
-    header { padding: 18px 12px 14px 20px; gap: 4px; }
+    header { padding-block: 18px 14px; padding-inline: 20px 12px; gap: 4px; }
     header, footer { flex-shrink: 0; }
     .heading { flex: 1; min-width: 0; }
     h2 { font-size: 1.25rem; margin: 0 0 6px; line-height: 1.25; outline: none; }
@@ -277,7 +277,7 @@
     footer { justify-content: flex-end; flex-wrap: wrap; padding: 20px; }
     @media (max-width: 480px) {
         dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 32px); }
-        header { padding: 14px 10px 12px 16px; }
+        header { padding-block: 14px 12px; padding-inline: 16px 10px; }
         h2 { font-size: 1.125rem; }
         .find { margin-inline: 16px; }
         .rows { padding-inline: 6px; }

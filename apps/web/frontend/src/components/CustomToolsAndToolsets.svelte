@@ -665,7 +665,7 @@
     .ct-card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .ct-card-top strong { font-size: var(--text-section); }
     .ct-section:first-of-type .ct-card-top { flex-direction: column; gap: 8px; }
-    .ct-code { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: var(--text-micro); background: var(--panel); color: var(--muted); }
+    .ct-code { display: inline-block; margin-inline-start: 6px; padding: 1px 6px; border-radius: 6px; font-size: var(--text-micro); background: var(--panel); color: var(--muted); }
     .ct-badges { display: flex; gap: 6px; flex-wrap: wrap; }
     .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: var(--text-caption); background: var(--choice-bg); color: var(--muted); }
     .ct-badge.safe { color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); }

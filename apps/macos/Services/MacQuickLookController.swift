@@ -103,7 +103,7 @@ private struct MacDocumentPreviewGallery: View {
 
     private var navigation: some View {
         HStack(spacing: 4) {
-            Button { index -= 1 } label: { Image(systemName: "chevron.left") }
+            Button { index -= 1 } label: { Image(systemName: "chevron.backward") }
                 .buttonStyle(.borderless)
                 .disabled(index == 0)
                 .accessibilityLabel(String(localized: "Previous File"))
@@ -111,7 +111,7 @@ private struct MacDocumentPreviewGallery: View {
             Text("\(index + 1) / \(urls.count)")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
-            Button { index += 1 } label: { Image(systemName: "chevron.right") }
+            Button { index += 1 } label: { Image(systemName: "chevron.forward") }
                 .buttonStyle(.borderless)
                 .disabled(index == urls.count - 1)
                 .accessibilityLabel(String(localized: "Next File"))

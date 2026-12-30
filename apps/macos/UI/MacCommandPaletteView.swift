@@ -245,7 +245,7 @@ struct MacCommandPaletteView: View {
                 id: "toggle-sidebar",
                 title: String(localized: "Toggle Sidebar"),
                 detail: String(localized: "Show or hide conversations"),
-                symbol: "sidebar.left",
+                symbol: "sidebar.leading",
                 shortcut: "⌃⌘S"
             ) {
                 toggleSidebar()
@@ -255,7 +255,7 @@ struct MacCommandPaletteView: View {
                 id: "toggle-inspector",
                 title: String(localized: "Toggle Inspector"),
                 detail: String(localized: "Show or hide run context and tools"),
-                symbol: "sidebar.right",
+                symbol: "sidebar.trailing",
                 shortcut: "⌥⌘I"
             ) {
                 toggleInspector()

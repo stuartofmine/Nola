@@ -82,7 +82,7 @@
     <div class="queued-tray-list" bind:this={list} onscroll={readPosition} style:max-height={height ? height + 'px' : undefined}>
         {#each items as item (item.id)}
             <div class="queued-item" class:steering={item.mode === 'steer'}>
-                <span class="queued-item-text" title={item.content}>{item.content}</span>
+                <span class="queued-item-text" dir="auto" title={item.content}>{item.content}</span>
                 <div class="queued-item-actions">
                     <button type="button" class="queued-steer-btn" disabled={busy || steerDisabled}
                         onclick={() => onSteer(item.id)}>{t($locale, streaming ? 'chatPage.interruptAndSend' : 'chatPage.steerNow')}</button>
@@ -102,7 +102,7 @@
         text-align: start; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
     }
     .queue-jump {
-        min-height: 28px; padding: 0 2px 0 0; background: transparent; border: none; border-radius: 6px;
+        min-height: 28px; padding-block: 0; padding-inline: 0 2px; background: transparent; border: none; border-radius: 6px;
         box-shadow: none; cursor: pointer;
     }
     .queue-jump span:first-child { margin-inline-end: auto; }
@@ -122,7 +122,7 @@
         min-width: 28px; min-height: 28px; border: 0; background: transparent; box-shadow: none;
         color: var(--content); cursor: pointer; padding: 0; font-size: 1.15em;
     }
-    .queued-messages-tray { display: flex; flex-direction: column; gap: 4px; padding: 8px 6px 4px 12px; border-radius: 12px; background: var(--surface-subtle); }
+    .queued-messages-tray { display: flex; flex-direction: column; gap: 4px; padding-block: 8px 4px; padding-inline: 12px 6px; border-radius: 12px; background: var(--surface-subtle); }
     .queued-item { display: flex; scroll-snap-align: start; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; }
     .queued-item + .queued-item { border-top: 1px solid var(--hairline); }
     .queued-item.steering .queued-item-text { color: var(--accent); }

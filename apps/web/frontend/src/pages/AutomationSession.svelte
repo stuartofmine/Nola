@@ -221,7 +221,7 @@
     .is-user .auto-msg-content {
         padding: 10px 16px;
         border: 1px solid var(--user-bubble-border);
-        border-radius: 20px 20px 6px 20px;
+        border-radius: 20px; border-end-end-radius: 6px;
         color: var(--user-bubble-ink);
         background: var(--user-bubble);
     }

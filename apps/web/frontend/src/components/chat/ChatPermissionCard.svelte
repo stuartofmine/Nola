@@ -223,7 +223,7 @@
         display: flex;
         align-items: flex-start;
         gap: 8px;
-        padding: 5px 6px 5px 12px;
+        padding-block: 5px; padding-inline: 12px 6px;
         border-radius: 9px;
         background: var(--panel);
         border: 1px solid var(--border);

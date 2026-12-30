@@ -84,7 +84,7 @@
 </div>
 
 <style>
-    .diff-code-table { display: flex; flex-direction: column; width: max-content; min-width: 100%; font-family: var(--font-code, monospace); font-size: var(--text-caption); line-height: 1.25rem; }
+    .diff-code-table { direction: ltr; display: flex; flex-direction: column; width: max-content; min-width: 100%; font-family: var(--font-code, monospace); font-size: var(--text-caption); line-height: 1.25rem; }
     .diff-code-table.wrap-lines { width: 100%; }
     .diff-hunk-row {
         display: flex; align-items: center; gap: 10px; padding: 4px 12px;
@@ -98,13 +98,13 @@
     .diff-line[data-kind='delete'] { background: color-mix(in srgb, var(--danger) 11%, transparent); }
     .diff-line[data-kind='meta'] { background: var(--surface-subtle); color: var(--muted); font-style: italic; }
     .diff-ln {
-        width: 56px; flex: none; padding: 0 7px; text-align: right; color: var(--ink-muted, var(--muted));
+        width: 56px; flex: none; padding: 0 7px; text-align: end; color: var(--ink-muted, var(--muted));
         font-size: var(--text-micro); font-variant-numeric: tabular-nums; user-select: none; border-inline-end: 1px solid var(--hairline);
     }
     .diff-sign { width: 22px; flex: none; text-align: center; user-select: none; font-weight: 600; color: var(--muted); }
     .diff-line[data-kind='add'] .diff-sign { color: var(--success); }
     .diff-line[data-kind='delete'] .diff-sign { color: var(--danger); }
-    .diff-code { flex: 1 1 auto; padding: 0 12px 0 4px; white-space: pre; color: var(--content); }
+    .diff-code { flex: 1 1 auto; padding-block: 0; padding-inline: 4px 12px; white-space: pre; color: var(--content); }
     .wrap-lines .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
     /* A narrow place has room for one number: where the line is now, or where a removed line was. */

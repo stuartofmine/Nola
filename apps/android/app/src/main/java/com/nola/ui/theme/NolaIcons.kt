@@ -88,7 +88,7 @@ object NolaIcons {
     val Settings: ImageVector by lazy { icon("Settings", "M10.05 4.96L10.38 2.54L13.62 2.54L13.95 4.96L15.60 5.65L17.54 4.16L19.84 6.46L18.35 8.40L19.04 10.05L21.46 10.38L21.46 13.62L19.04 13.95L18.35 15.60L19.84 17.54L17.54 19.84L15.60 18.35L13.95 19.04L13.62 21.46L10.38 21.46L10.05 19.04L8.40 18.35L6.46 19.84L4.16 17.54L5.65 15.60L4.96 13.95L2.54 13.62L2.54 10.38L4.96 10.05L5.65 8.40L4.16 6.46L6.46 4.16L8.40 5.65ZM8.9 12a3.1 3.1 0 1 0 6.2 0a3.1 3.1 0 1 0 -6.2 0Z") }
     val Share: ImageVector by lazy { icon("Share", "M12 15V3M8 7l4-4 4 4M7 11H5v10h14V11h-2") }
     val Shield: ImageVector by lazy { icon("Shield", "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM10.5 11h3a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1ZM10.5 11V9.5a1.5 1.5 0 0 1 3 0V11") }
-    val Sidebar: ImageVector by lazy { icon("Sidebar", "M3 4h18v16H3zM9 4v16M5 8h2M5 12h2") }
+    val Sidebar: ImageVector by lazy { icon("Sidebar", "M3 4h18v16H3zM9 4v16M5 8h2M5 12h2", mirrored = true) }
     val Sparkle: ImageVector by lazy { icon("Sparkle", "M12 3l2 6.2L20 12l-6 2.8L12 21l-2-6.2L4 12l6-2.8Z") }
     val Star: ImageVector by lazy { icon("Star", "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.1 5.9-.8Z") }
     val Stop: ImageVector by lazy { icon("Stop", "M6 6h12v12H6z") }

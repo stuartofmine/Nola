@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 #endif
 
-/// Loaded once per feature from the same nine-language resources as Android and Web.
+/// Loaded once per feature from the same translated resources as Android and Web.
 nonisolated private struct AppleSharedText: Sendable {
     typealias Catalog = [String: [String: String]]
     static let botEditor = load("bot-editor")
@@ -189,6 +189,20 @@ struct AppleHostConnectionNotice: View {
         44
         #endif
     }
+}
+
+/// An arrow that points at a closed part and turns down once it is open, whichever way the language reads.
+private struct AppleTurnsDown: ViewModifier {
+    let open: Bool
+    @Environment(\.layoutDirection) private var direction
+
+    func body(content: Content) -> some View {
+        content.rotationEffect(.degrees(open ? (direction == .rightToLeft ? -90 : 90) : 0))
+    }
+}
+
+extension View {
+    func turnsDown(when open: Bool) -> some View { modifier(AppleTurnsDown(open: open)) }
 }
 
 /// Full-row clickable disclosure style shared across macOS and iOS (`AGENTS.md` §4).

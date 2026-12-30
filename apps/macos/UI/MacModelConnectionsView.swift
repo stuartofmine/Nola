@@ -207,7 +207,7 @@ struct MacModelConnectionsView: View {
                                 showsCompactDetail = false
                             }
                         } label: {
-                            Label(String(localized: "API Models", table: "ModelCenter"), systemImage: "chevron.left")
+                            Label(String(localized: "API Models", table: "ModelCenter"), systemImage: "chevron.backward")
                                 .foregroundStyle(Color("NolaTextPrimary"))
                         }
                         .buttonStyle(.plain)

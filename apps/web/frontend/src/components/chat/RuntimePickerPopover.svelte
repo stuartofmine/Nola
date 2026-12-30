@@ -2,6 +2,7 @@
     import { externalAgentTone, findExternalAgent } from '../../lib/externalAgents';
     import { tick } from 'svelte';
     import { trackPopoverPosition } from '../../lib/anchoredPopover';
+    import { isRtl } from '../../lib/direction';
     import PrototypeIcon from '../PrototypeIcon.svelte';
     import SearchField from '../SearchField.svelte';
     import { locale, localizedReasoningEffort, t } from '../../lib/i18n';
@@ -50,7 +51,7 @@
             const width = viewport?.width ?? window.innerWidth;
             const bottom = top + (viewport?.height ?? window.innerHeight);
             const popupWidth = Math.min(340, width - 24);
-            const x = Math.max(left + 12, Math.min(rect.right - popupWidth, left + width - popupWidth - 12));
+            const x = Math.max(left + 12, Math.min(isRtl() ? rect.left : rect.right - popupWidth, left + width - popupWidth - 12));
             const above = Math.max(0, rect.top - top - 20);
             const below = Math.max(0, bottom - rect.bottom - 20);
             const upward = above >= below;
@@ -323,7 +324,7 @@
     .chip-quota { font-size: .7rem; color: var(--muted); }
     .runtime-model-list { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; padding: 4px; margin: -4px; scroll-padding: 5px; gap: 4px; max-height: 196px; overflow-y: auto; }
     .runtime-model-count { padding: 4px 8px 2px; font-size: .72rem; color: var(--muted); }
-    .runtime-model-option { display: flex; min-width: 0; min-height: var(--control-hit-size); align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--content); font-size: .8125rem; text-align: left; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; }
+    .runtime-model-option { display: flex; min-width: 0; min-height: var(--control-hit-size); align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--content); font-size: .8125rem; text-align: start; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; }
     .runtime-model-option:hover { background: color-mix(in srgb, var(--border) 32%, transparent); }
     .runtime-model-option[data-selected] { border-color: color-mix(in srgb, var(--runtime-tone, var(--accent)) 35%, transparent); background: color-mix(in srgb, var(--runtime-tone, var(--accent)) 10%, transparent); font-weight: 600; }
     .runtime-group-divider { margin-top: 6px; padding: 6px 8px 2px; border-top: 1px solid var(--border); font-size: .8125rem; font-weight: 600; color: var(--content); }

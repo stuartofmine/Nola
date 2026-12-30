@@ -208,8 +208,8 @@ struct ChatTopBarHandoffHeader<CenterMenu: View, TrailingMenu: View>: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: 220, alignment: .leading)
-                    Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 9, height: 9).rotationEffect(.degrees(90))
+                    Image("nola-chevron-down").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 9, height: 9)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 14)
@@ -374,7 +374,7 @@ struct ChatTopBar: View {
                         }
                     }
                 }
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
@@ -435,7 +435,7 @@ struct ChatTopBar: View {
                             .font(.caption)
                             .foregroundStyle(DesignTokens.secondaryContentColor)
                             .lineLimit(1)
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
@@ -543,7 +543,7 @@ struct ChatTopBar: View {
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
@@ -567,8 +567,8 @@ struct ChatTopBar: View {
                                 .frame(maxWidth: presentation == .model ? nil : 250, alignment: .leading)
                         }
                     }
-                    Image("nola-chevron").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 9, height: 9).rotationEffect(.degrees(90))
+                    Image("nola-chevron-down").renderingMode(.template).resizable().scaledToFit()
+                        .frame(width: 9, height: 9)
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, presentation == .model ? 6 : 14)

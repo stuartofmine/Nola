@@ -34,6 +34,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.nola.core.ChangeList
 import com.nola.core.ChangedFile
+import com.nola.ui.components.CodeDirection
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaRadius
 import com.nola.ui.components.tabular
@@ -145,19 +146,21 @@ internal fun DiffText(text: String) {
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    Box(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)).drawBehind {
-            val lines = layout ?: return@drawBehind
-            for (line in 0 until minOf(lines.lineCount, bands.size)) {
-                val band = bands[line].takeIf { it != Color.Unspecified } ?: continue
-                val top = lines.getLineTop(line)
-                drawRect(band.copy(alpha = if (band == muted) 0.08f else 0.12f), Offset(0f, top), Size(size.width, lines.getLineBottom(line) - top))
+    CodeDirection {
+        Box(
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)).drawBehind {
+                val lines = layout ?: return@drawBehind
+                for (line in 0 until minOf(lines.lineCount, bands.size)) {
+                    val band = bands[line].takeIf { it != Color.Unspecified } ?: continue
+                    val top = lines.getLineTop(line)
+                    drawRect(band.copy(alpha = if (band == muted) 0.08f else 0.12f), Offset(0f, top), Size(size.width, lines.getLineBottom(line) - top))
+                }
+            }.horizontalScroll(rememberScrollState()),
+        ) {
+            SelectionContainer {
+                Text(shown, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+                    softWrap = false, onTextLayout = { layout = it })
             }
-        }.horizontalScroll(rememberScrollState()),
-    ) {
-        SelectionContainer {
-            Text(shown, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
-                softWrap = false, onTextLayout = { layout = it })
         }
     }
 }

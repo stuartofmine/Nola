@@ -2751,7 +2751,7 @@ struct MacSettingsView: View {
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
+                        Image(systemName: "chevron.forward")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
                     }
@@ -4195,7 +4195,7 @@ private struct MacMessagingChannelsSettingsPage: View {
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 Button { selectedSessionId = nil; messages = []; messagesError = nil } label: {
-                    Label(macL9(["返回", "返回", "Back", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад", "Voltar", "رجوع", "Indietro", "वापस", "Kembali"]), systemImage: "chevron.left")
+                    Label(macL9(["返回", "返回", "Back", "戻る", "뒤로", "Zurück", "Volver", "Retour", "Назад", "Voltar", "رجوع", "Indietro", "वापस", "Kembali"]), systemImage: "chevron.backward")
                 }.buttonStyle(MacActionButtonStyle()).controlSize(.small).fixedSize()
                 VStack(alignment: .leading, spacing: 2) {
                     Text(activeConv.title.isEmpty ? (senderMeta.isEmpty ? activeConv.session_id : senderMeta) : activeConv.title)
@@ -4273,7 +4273,7 @@ private struct MacMessagingChannelsSettingsPage: View {
                         Button { openSessionInMainChat(conv.session_id) } label: {
                             Label(openInChatLabel, systemImage: "arrow.up.forward.app").lineLimit(1)
                         }.buttonStyle(MacActionButtonStyle()).controlSize(.small).fixedSize()
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 16).padding(.vertical, 13)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MacDesignColor.subtleFill.opacity(0.65)))

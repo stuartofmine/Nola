@@ -1176,7 +1176,7 @@ private struct MacExtensionDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button(action: requestClose) { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)) }
+                Button(action: requestClose) { Image(systemName: "chevron.backward").font(.system(size: 12, weight: .semibold)) }
                     .macToolbarIcon().disabled(isSaving)
                     .help(macExtensionsText("mac.extensions.action.back", "Back")).accessibilityLabel(macExtensionsText("mac.extensions.action.back", "Back"))
                 Image(systemName: detailSymbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(detailTint)

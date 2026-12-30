@@ -16,7 +16,7 @@
     import { verifyNodes, refreshVerifyNodes, watchVerifyNodes, verifyOsName as osDisplay, verifyCapabilityName,
         type VerifyNode } from '../lib/verifyNodes';
     import { pushToast } from '../lib/toast';
-    import { slideTabs } from '../lib/slideTabs';
+    import { revealTab, slideTabs } from '../lib/slideTabs';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let feedbackCompositionEndMs = 0;
@@ -110,10 +110,7 @@
         // away from the user's current reading position.
         const reveal = () => {
             const tab = tabs.querySelector<HTMLElement>('.run-tab.active');
-            if (!tab) return;
-            const bounds = tabs.getBoundingClientRect(), item = tab.getBoundingClientRect();
-            if (item.left < bounds.left) tabs.scrollLeft += item.left - bounds.left;
-            else if (item.right > bounds.right) tabs.scrollLeft += item.right - bounds.right;
+            if (tab) revealTab(tabs, tab);
         };
         reveal();
         const resize = new ResizeObserver(reveal);

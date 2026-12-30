@@ -285,7 +285,7 @@ private struct AppleActivityRow: View {
                     .overlay(alignment: .topLeading) {
                         Circle().fill(dotColor).frame(width: 7, height: 7).offset(x: -17, y: 7).accessibilityHidden(true)
                     }
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "chevron.forward").font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())

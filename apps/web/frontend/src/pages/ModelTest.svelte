@@ -4,7 +4,7 @@
     import { onCoreChange } from '../lib/changes';
     import type { LocalTestModel } from '../lib/modelTest';
     import type { RemoteProfile } from '../lib/modelProfiles';
-    import { navigateTabs, slideTabs } from '../lib/slideTabs';
+    import { slideTabs } from '../lib/slideTabs';
     import { onMount, untrack } from 'svelte';
     import { get } from 'svelte/store';
     import { api as unscopedApi, errorMessage } from '../lib/api';
@@ -228,7 +228,7 @@
 </script>
 
 {#snippet tabButton(selected: boolean, controls: string, label: string, onclick: () => void, disabled = false)}
-    <button type="button" role="tab" aria-selected={selected} aria-controls={controls} tabindex={selected ? 0 : -1} {onclick} onkeydown={navigateTabs} {disabled}>{label}</button>
+    <button type="button" role="tab" aria-selected={selected} aria-controls={controls} tabindex={selected ? 0 : -1} {onclick} {disabled}>{label}</button>
 {/snippet}
 {#snippet runButton(extraClass = '', testId?: string)}
     <button type="button" class="primary {extraClass}" data-testid={testId} onclick={busy ? () => void stop() : () => void run()} disabled={loading || stopping || startingLocal || (!busy && !canRun)}>{primaryRunLabel}</button>

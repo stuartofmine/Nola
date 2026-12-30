@@ -611,7 +611,7 @@
         .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
         .mobile-brand-bar {
             display: flex; align-items: center; justify-content: space-between;
-            padding: calc(4px + env(safe-area-inset-top, 0px)) calc(var(--mobile-gutter) - 10px) 0 var(--mobile-gutter);
+            padding-block: calc(4px + env(safe-area-inset-top, 0px)) 0; padding-inline: var(--mobile-gutter) calc(var(--mobile-gutter) - 10px);
         }
         .mobile-brand-actions { display:flex; align-items:center; gap:0; }
         .mobile-brand-bar a { display:flex; align-items:center; gap:8px; min-height:44px; color:var(--content); }
@@ -656,7 +656,7 @@
             flex: none;
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
-            margin: 12px max(14px, env(safe-area-inset-right, 0px)) var(--nav-bottom) max(14px, env(safe-area-inset-left, 0px));
+            margin-block: 12px var(--nav-bottom); margin-inline: max(14px, env(safe-area-inset-left, 0px)) max(14px, env(safe-area-inset-right, 0px));
             gap: 2px;
             padding: 5px;
             border-radius: 999px;
@@ -721,7 +721,7 @@
         .management-navigation > button { flex-shrink: 0; gap: 4px; margin-inline-start: -6px; padding-inline: 0 12px; color: var(--content); font-size: var(--text-body); font-weight: 500; }
         /* An open Bot or expert has its own way back to the list. */
         .management-shell:has(:global(.bot-mgr.showing-detail), :global(.capability-panel:not([hidden]) .mgr-standalone.showing-detail)) > .management-navigation { display: none; }
-        .management-navigation { padding: calc(4px + env(safe-area-inset-top, 0px)) calc(var(--mobile-gutter, 16px) - 10px) 0 var(--mobile-gutter, 16px); border-bottom: 0; }
+        .management-navigation { padding-block: calc(4px + env(safe-area-inset-top, 0px)) 0; padding-inline: var(--mobile-gutter, 16px) calc(var(--mobile-gutter, 16px) - 10px); border-bottom: 0; }
         .management-navigation > button:active { background: var(--control-active-bg); }
     }
     .management-navigation a { text-decoration: none; font-size: .875rem; }

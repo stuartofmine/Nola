@@ -683,7 +683,7 @@ test('Real Chrome E2E for opening the correct remote run from the conversation i
     });
 });
 
-test('Real Chrome E2E for a narrow library in nine locales and retrying interrupted reads', async t => {
+test('Real Chrome E2E for a narrow library in every language and retrying interrupted reads', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { query, viewport, appearance, ready, tap, fill } = pageActions(cdp);
         const library = baseUrl + '/data-sources';
@@ -1760,7 +1760,7 @@ test('Real Chrome E2E for mobile detail navigation and recovery links', async t 
     });
 });
 
-test('Real Chrome E2E for stable capability tabs and scoped search in nine phone locales', async t => {
+test('Real Chrome E2E for stable capability tabs and scoped search in every language on a phone', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { ready, tap, viewport, appearance, fill } = pageActions(cdp);
         await viewport(320, 710, true);
@@ -5931,7 +5931,7 @@ test('Web phone saves and edits a manual provider through Connections', async t 
     });
 });
 
-test('Real Chrome E2E for connection directions and navigation in nine phone locales', async t => {
+test('Real Chrome E2E for connection directions and navigation in every language on a phone', async t => {
     await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
         const { ready, click, viewport, appearance } = pageActions(cdp);
         await viewport(320, 740, true);
@@ -9089,6 +9089,43 @@ test('Real Chrome E2E: chat commands copy, rename and archive the open chat', { 
         // A mistake keeps the text for another try.
         await run('/review base');
         await ready(`document.querySelector('.toast, [role="alert"]') && document.querySelector('#chat-composer').value.startsWith('/review base')`);
+    });
+});
+
+test('Real Chrome E2E: Arabic reads from right to left, and an English title keeps its own direction', { timeout: 60000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { ready, viewport } = pageActions(cdp);
+        const title = 'Ready?';
+        const response = await fetch(`${baseUrl}/api/chat/conversations`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify({ title }),
+        });
+        assert.ok(response.ok, await response.clone().text());
+        const press = async (key, code) => {
+            for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
+        };
+        const mirrored = selector => cdp.evalJson(`[...document.querySelectorAll(${JSON.stringify(selector)})].filter(icon => icon.offsetParent)
+            .map(icon => getComputedStyle(icon.querySelector('svg')).scale)`);
+        await viewport(1280, 820, false);
+        await cdp.navigate(baseUrl + '/api/health');
+        for (const [language, onwards, scale] of [['en', 'ArrowRight', 'none'], ['ar', 'ArrowLeft', '-1 1']]) {
+            await cdp.evalJson(`localStorage.setItem('nola.web.locale', '${language}'); true`);
+            await cdp.navigate(baseUrl + '/capabilities?tab=skills');
+            await ready(`document.documentElement.lang === '${language}' && document.querySelector('.conversation-row') && document.querySelector('.capabilities-toolbar [aria-selected=true]')`);
+            // The first tab leads to the second along the line of reading.
+            await cdp.evalJson(`document.querySelector('.capabilities-toolbar [role=tab]').focus(); true`);
+            await press(onwards, onwards === 'ArrowRight' ? 39 : 37);
+            await ready(`document.querySelector('.capabilities-toolbar [role=tab]:nth-child(2)').matches('[aria-selected=true]:focus')`);
+            assert.deepEqual(new Set(await mirrored('.prototype-icon:has([data-mirrored])')), new Set([scale]), language);
+            const row = await cdp.evalJson(`(() => {
+                const name = [...document.querySelectorAll('.conversation-heading > span')].find(item => item.textContent.trim() === ${JSON.stringify(title)});
+                const range = document.createRange(); range.selectNodeContents(name);
+                const text = range.getBoundingClientRect(), box = name.getBoundingClientRect(), bar = document.querySelector('.conversation-row').getBoundingClientRect();
+                return { direction: getComputedStyle(name).direction, atStart: ${language === 'ar'} ? Math.abs(text.right - box.right) < 2 : Math.abs(text.left - box.left) < 2,
+                    side: (bar.left + bar.right) / 2 > innerWidth / 2 ? 'right' : 'left' };
+            })()`);
+            assert.deepEqual(row, { direction: 'ltr', atStart: true, side: language === 'ar' ? 'right' : 'left' }, language);
+            assert.ok(await cdp.evalJson('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1'), language + ' overflows');
+        }
     });
 });
 

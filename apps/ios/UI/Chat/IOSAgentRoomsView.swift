@@ -250,7 +250,7 @@ struct IOSAgentRoomsView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
             .overlay(alignment: .bottom) { VStack { Divider() }.padding(.leading, 54) }
@@ -320,7 +320,7 @@ struct IOSAgentRoomsView: View {
                                 Label(String(localized: "experts.manageTemplates"), systemImage: "doc.text")
                                     .foregroundStyle(DesignTokens.contentColor)
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.forward").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
                             }.frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).accessibilityIdentifier("experts.templates.manage")

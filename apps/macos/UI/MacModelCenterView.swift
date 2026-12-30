@@ -520,7 +520,7 @@ private struct MacExternalAgentCardView: View {
                             Button { withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) { isModelsExpanded.toggle() } } label: {
                                 HStack(spacing: 5) {
                                     Text(verbatim: modelsPillTitle).font(.caption.weight(.medium).monospacedDigit())
-                                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).rotationEffect(.degrees(isModelsExpanded ? 90 : 0))
+                                    Image(systemName: "chevron.forward").font(.caption2.weight(.semibold)).turnsDown(when: isModelsExpanded)
                                 }
                                 .foregroundStyle(primaryInk).padding(.horizontal, 10).padding(.vertical, 4)
                                 .background(Color.primary.opacity(0.08), in: Capsule()).contentShape(Capsule())

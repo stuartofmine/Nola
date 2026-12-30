@@ -79,7 +79,7 @@
 <style>
     .expert-popup {
         position: absolute;
-        left: 0;
+        inset-inline-start: 0;
         width: min(100%, 380px);
         bottom: calc(100% + 6px);
         max-height: 280px;
@@ -115,7 +115,7 @@
         background: transparent;
         line-height: 1.4;
         white-space: normal;
-        text-align: left;
+        text-align: start;
         cursor: pointer;
         transition: background-color 120ms ease, border-color 120ms ease;
     }

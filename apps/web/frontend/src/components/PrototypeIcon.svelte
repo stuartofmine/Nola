@@ -138,4 +138,6 @@
 <style>
     .prototype-icon { display: inline-flex; flex-shrink: 0; vertical-align: middle; }
     .prototype-icon :global(svg) { width: 100%; height: 100%; }
+    /* These point along the line of reading. */
+    .prototype-icon:dir(rtl) :global(svg[data-mirrored]) { scale: -1 1; }
 </style>

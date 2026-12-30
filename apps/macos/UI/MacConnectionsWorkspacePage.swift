@@ -949,7 +949,7 @@ struct MacConnectionsWorkspacePage: View {
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 13) {
                 Label(inbound ? other : thisMac, systemImage: phone ? "iphone" : "desktopcomputer")
-                Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName: "arrow.forward").foregroundStyle(.secondary).accessibilityHidden(true)
                 Label(inbound ? thisMac : other, systemImage: "desktopcomputer")
             }
             .font(sectionTitleFont)
