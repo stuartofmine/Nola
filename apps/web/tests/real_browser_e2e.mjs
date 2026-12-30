@@ -1736,7 +1736,7 @@ test('Real Chrome E2E for mobile detail navigation and recovery links', async t 
         for (const [url, parent, tab, destination] of [
             ['/experts', '/settings', '/settings'],
             ['/capabilities', '/settings', '/settings'],
-            ['/plugin-page', '/capabilities', '/settings', '/capabilities?tab=plugins'],
+            ['/plugin-page', '/settings', '/settings', '/capabilities?tab=plugins'],
             ['/automation-session', '/scheduled-actions', '/activity', '/scheduled-actions'],
             ['/model-test?target=cloud', '/models', '/models'],
             ['/workspace-review', '/conversations', '/conversations'],

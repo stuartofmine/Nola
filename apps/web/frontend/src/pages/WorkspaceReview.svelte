@@ -298,13 +298,13 @@
                         {#if review.truncated}<p role="status">{t($locale, 'chatInspector.filesTruncated')}</p>{/if}
                     </section>
                 {:else}
-                    <InformationEmpty page icon={conceptIcons.workspace} title={t($locale, 'chatInspector.emptyWorkspace')} detail={review.root} />
+                    <InformationEmpty page icon={conceptIcons.workspace} title={t($locale, 'chatInspector.emptyWorkspace')} />
                 {/if}
             {:else if review && !changes?.count}
                 {#if review.truncated}
                     <InformationEmpty page icon="error" title={t($locale, 'chatInspector.reviewTruncated')} />
                 {:else if panel === 'none'}
-                    <InformationEmpty page icon="check" title={t($locale, 'chatInspector.noChanges')} detail={review.root} />
+                    <InformationEmpty page icon="check" title={t($locale, 'chatInspector.noChanges')} />
                 {/if}
             {:else if review}
                 {#if review.truncated}<p role="status" class="status-banner">{t($locale, 'chatInspector.reviewTruncated')}</p>{/if}

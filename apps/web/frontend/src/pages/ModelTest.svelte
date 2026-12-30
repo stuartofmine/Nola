@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PageAction from '../components/PageAction.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { onCoreChange } from '../lib/changes';
     import type { LocalTestModel } from '../lib/modelTest';
@@ -241,12 +242,12 @@
             <div><h1>{t($locale, 'modelTest.title')}</h1><p class="muted">{t($locale, 'modelTest.subtitle')}</p></div>
         </div>
         {#if !catalogError && !loading && (target === 'local' ? activeLocal : activeRemote)}
-            <a class="button" href={modelTestParametersUrl(target, (target === 'local' ? activeLocal : activeRemote)!.id)}>{t($locale, 'modelTest.parameters')}</a>
+            <div class="page-actions"><PageAction icon="tune" label={t($locale, 'modelTest.parameters')} href={modelTestParametersUrl(target, (target === 'local' ? activeLocal : activeRemote)!.id)} /></div>
         {/if}
     </header>
     {#if error}<p class="notice error" role="alert">{error}</p>{/if}
 
-    <div class="tabs compact-panes" use:slideTabs={compactPane} role="tablist" aria-label={t($locale, 'modelTest.pane')}>
+    <div class="tabs fill compact-panes" use:slideTabs={compactPane} role="tablist" aria-label={t($locale, 'modelTest.pane')}>
         {@render tabButton(compactPane === 'setup', `${componentId}-setup`, t($locale, 'modelTest.setup'), () => (compactPane = 'setup'))}
         {@render tabButton(compactPane === 'output', `${componentId}-output`, t($locale, 'modelTest.output'), () => (compactPane = 'output'))}
     </div>
@@ -254,7 +255,7 @@
     <div class="model-test-grid" data-active-pane={compactPane}>
         <section id="{componentId}-setup" aria-labelledby="{componentId}-setup-title" class="card setup">
             <h2 id="{componentId}-setup-title">{t($locale, 'modelTest.setup')}</h2>
-            <div class="tabs" use:slideTabs={target} role="tablist" aria-label={t($locale, 'models.type')}>
+            <div class="tabs fill" use:slideTabs={target} role="tablist" aria-label={t($locale, 'models.type')}>
                 {@render tabButton(target === 'local', `${componentId}-model-panel`, t($locale, 'models.local'), () => selectTarget('local'), busy || startingLocal)}
                 {@render tabButton(target === 'cloud', `${componentId}-model-panel`, t($locale, 'models.api'), () => selectTarget('cloud'), busy || startingLocal)}
             </div>
@@ -342,7 +343,7 @@
     .compact-stop { display: none; }
     .no-model { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; color: var(--content); }
     .model-test-page > .notice { max-width: calc(var(--page-width) - 48px); margin: 0 auto 16px; padding: 12px 16px; }
-    .compact-panes { display: none; max-width: var(--page-width); margin: 0 auto 12px; padding-inline: 16px; }
+    .model-test-page > .compact-panes { display: none; }
     .model-test-grid { display: grid; align-items: start; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 16px; max-width: var(--page-width); margin-inline: auto; padding: 0 24px 32px; }
     .card {
         min-width: 0; padding: 18px; background: var(--group-bg);
@@ -390,10 +391,8 @@
         .setup h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
         .header-title-group .back-btn, .header-title-group p { display: none; }
         .header-title-group h1 { margin: 0; text-wrap: balance; }
-        .model-test-page .page-header > a { min-height: var(--control-hit-size); }
-        .compact-panes > button { flex: 1; }
         .model-test-grid > .card { animation: section-arrive var(--motion-base) ease-out; }
-        .compact-panes { display: flex; gap: 4px; margin-inline: 16px; padding-inline: 4px; border-radius: 999px; }
+        .model-test-page > .compact-panes { display: flex; width: calc(100% - 32px); margin: 0 16px 12px; }
         .setup textarea { height: clamp(104px, 15dvh, 150px); min-height: 96px; resize: vertical; }
         .setup { gap: 10px; } .model-test-grid .card { padding: 16px; } .header-title-group { gap: 10px; }
         .model-test-page .page-header { gap: 12px; } .model-test-grid { grid-template-columns: minmax(0, 1fr); padding: 0 16px 24px; }

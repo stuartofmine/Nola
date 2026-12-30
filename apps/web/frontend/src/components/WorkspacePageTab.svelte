@@ -73,6 +73,8 @@
         --text-body: .875rem;
         scrollbar-gutter: stable;
     }
+    /* A plugin page scrolls inside its own frame. */
+    .page-tab:has(:global(.plugin-host)) { scrollbar-gutter: auto; }
     .page-tab :global(.page-header) { padding-block: 16px 12px; gap: 10px; }
     .page-tab :global(.page-header .muted) { font-size: var(--text-detail); line-height: 1.5; margin: 3px 0 0; }
     .page-tab :global(.page-header + .content) { padding-top: 6px; }

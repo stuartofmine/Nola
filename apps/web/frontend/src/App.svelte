@@ -68,7 +68,7 @@
     // same section as the selected bottom tab, including after a refresh.
     function defaultParent() {
         if (viewportWidth > 760) return '/chat';
-        if (path === '/plugin' || path === '/plugin-page') return '/capabilities?tab=plugins';
+        if (path === '/plugin' || path === '/plugin-page') return '/settings';
         if (path === '/automation-session') return '/scheduled-actions';
         if (inConnections) return modelsHref;
         if (inWorkspace) return '/activity';
@@ -550,7 +550,8 @@
             <strong class="management-title">{t($locale, 'settings.connections.tabTitle')}</strong>
         {/if}
         <div class="management-nav-links">
-            {#if $desktopPluginCatalog.pages.length}
+            <!-- A phone lists them in Settings, where there is room for their names. -->
+            {#if viewportWidth > 760 && $desktopPluginCatalog.pages.length}
                 <nav class="management-plugin-links" aria-label={t($locale, 'plugin.pages')}>
                     {#each $desktopPluginCatalog.pages as pluginPage (pluginPage.id)}
                         <a

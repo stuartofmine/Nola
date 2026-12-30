@@ -36,6 +36,7 @@
     $effect(() => { if (pageLocation.active()) untrack(resize); });
     import { onMount, untrack, tick } from 'svelte';
     import { workspaceDestinations } from '../lib/workspaceDestinations';
+    import { desktopPluginCatalog, desktopPluginPath, localizedPluginPageTitle, pluginPageIcon } from '../lib/desktopPluginPages';
     import { settingsCategories as categories, settingsCategoryIcons as categoryIcons, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
@@ -405,6 +406,13 @@
                 <a href={aliases?.find(alias => alias === '/scheduled-actions') ?? path}><PrototypeIcon name={icon} /><span><strong>{t($locale, labelKey)}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
             {/each}
         </nav>
+        {#if $desktopPluginCatalog.pages.length}
+        <nav class="settings-overview" aria-label={t($locale, 'plugin.pages')}>
+            {#each $desktopPluginCatalog.pages as page (page.id)}
+                <a href={desktopPluginPath(page.id)}><PrototypeIcon name={pluginPageIcon(page.icon)} /><span><strong>{localizedPluginPageTitle(page, $locale)}</strong></span><span class="settings-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={14} /></span></a>
+            {/each}
+        </nav>
+        {/if}
     </div>
     {/if}
     <aside class="settings-sidebar" hidden={showMobileOverview}>

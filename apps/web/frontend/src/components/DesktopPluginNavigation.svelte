@@ -7,6 +7,7 @@
         extractPluginPageId,
         localizedPluginPageTitle,
         pluginPageBadges,
+        pluginPageIcon,
         type DesktopPluginPage,
     } from '../lib/desktopPluginPages';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -57,18 +58,6 @@
         });
     });
 
-    function iconNameFor(icon?: string): 'overview' | 'progress' | 'folder' | 'settings' | 'artifacts' | 'clock' | 'chat' | 'file' {
-        const key = (icon ?? '').toLowerCase();
-        if (key.includes('terminal') || key.includes('chart') || key.includes('pulse') || key.includes('progress')) return 'progress';
-        if (key.includes('folder') || key.includes('book') || key.includes('archive')) return 'folder';
-        if (key.includes('gear') || key.includes('setting') || key.includes('wrench')) return 'settings';
-        if (key.includes('clock') || key.includes('timer') || key.includes('calendar')) return 'clock';
-        if (key.includes('doc') || key.includes('file') || key.includes('note')) return 'file';
-        if (key.includes('spark') || key.includes('cube') || key.includes('puzzle')) return 'artifacts';
-        if (key.includes('chat') || key.includes('message')) return 'chat';
-        return 'overview';
-    }
-
     function handleClick(event: MouseEvent, path: string) {
         if (!onopen) return;
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -92,7 +81,7 @@
                 title={page.package ? `${title} (${page.package})` : title}
                 onclick={event => handleClick(event, path)}
             >
-                <PrototypeIcon name={iconNameFor(page.icon)} size={16} />
+                <PrototypeIcon name={pluginPageIcon(page.icon)} size={16} />
                 {#if !compact}
                     <span class="plugin-title">
                         {title}
