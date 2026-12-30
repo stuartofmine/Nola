@@ -40,13 +40,14 @@ fn real_e2e_video_artifact_http_range_streaming_and_head() {
     let ws_dir = tmp.path().join("workspace");
     std::fs::create_dir_all(&ws_dir).unwrap();
 
-    // Create a realistic MP4 payload (valid ftyp header + 1024 deterministic bytes).
-    let mut mp4_bytes = Vec::with_capacity(1024);
+    // Longer than what the server sends in one piece, as every real video is.
+    const SIZE: usize = 100_000;
+    let mut mp4_bytes = Vec::with_capacity(SIZE);
     mp4_bytes.extend_from_slice(&[
         0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', 0x00, 0x00, 0x02,
         0x00, b'i', b's', b'o', b'm', b'm', b'p', b'4', b'1',
     ]);
-    for i in 0..(1024 - mp4_bytes.len()) {
+    for i in 0..(SIZE - mp4_bytes.len()) {
         mp4_bytes.push((i % 251) as u8);
     }
     let video_path = ws_dir.join("clip_demo.mp4");
@@ -129,57 +130,28 @@ fn real_e2e_video_artifact_http_range_streaming_and_head() {
 
     let url = format!("{base_url}/api/chat/conversations/{conv_id}/artifacts/video_art_001");
 
-    // 1. HEAD probe: 200 OK, Accept-Ranges: bytes, Content-Type: video/mp4, Content-Length: 1024
+    let said = |answer: &reqwest::blocking::Response, name: &str| answer.headers().get(name).map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
     let head = client.head(&url).send().expect("HEAD video artifact");
     assert_eq!(head.status().as_u16(), 200, "HEAD must succeed");
-    assert_eq!(
-        head.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
-        Some("bytes")
-    );
-    assert_eq!(
-        head.headers().get("content-type").and_then(|v| v.to_str().ok()),
-        Some("video/mp4")
-    );
-    assert_eq!(
-        head.headers().get("content-length").and_then(|v| v.to_str().ok()),
-        Some("1024")
-    );
+    assert_eq!((said(&head, "accept-ranges"), said(&head, "content-type"), said(&head, "content-length")), ("bytes".into(), "video/mp4".into(), SIZE.to_string()));
+    let whole = client.get(&url).send().expect("GET video artifact");
+    assert_eq!((whole.status().as_u16(), said(&whole, "content-length")), (200, SIZE.to_string()));
+    assert_eq!(whole.bytes().unwrap().as_ref(), &mp4_bytes[..]);
 
-    // 2. Partial Range bytes=0-23 -> 206 Partial Content
-    let r1 = client
-        .get(&url)
-        .header("Range", "bytes=0-23")
-        .send()
-        .expect("GET range 0-23");
-    assert_eq!(r1.status().as_u16(), 206, "must return 206 Partial Content");
-    assert_eq!(
-        r1.headers().get("content-range").and_then(|v| v.to_str().ok()),
-        Some("bytes 0-23/1024")
-    );
-    let body1 = r1.bytes().expect("read range 1");
-    assert_eq!(body1.as_ref(), &mp4_bytes[0..24]);
-
-    // 3. Open-ended Range bytes=1000- -> 206 Partial Content (last 24 bytes)
-    let r2 = client
-        .get(&url)
-        .header("Range", "bytes=1000-")
-        .send()
-        .expect("GET range 1000-");
-    assert_eq!(r2.status().as_u16(), 206);
-    assert_eq!(
-        r2.headers().get("content-range").and_then(|v| v.to_str().ok()),
-        Some("bytes 1000-1023/1024")
-    );
-    let body2 = r2.bytes().expect("read range 2");
-    assert_eq!(body2.as_ref(), &mp4_bytes[1000..1024]);
-
-    // 4. Out-of-bounds Range -> 416 Range Not Satisfiable
-    let r3 = client
-        .get(&url)
-        .header("Range", "bytes=50000-60000")
-        .send()
-        .expect("GET range out of bounds");
-    assert_eq!(r3.status().as_u16(), 416);
+    // Every part comes with its length. Players seek by it, and Safari plays nothing without it.
+    for (range, start, end) in [("bytes=0-23", 0, 23), ("bytes=1000-", 1000, SIZE - 1), ("bytes=0-99998", 0, SIZE - 2), ("bytes=-50000", 50_000, SIZE - 1), ("bytes=90000-999999", 90_000, SIZE - 1)] {
+        let part = client.get(&url).header("Range", range).send().expect("GET a range");
+        assert_eq!((part.status().as_u16(), said(&part, "content-range")), (206, format!("bytes {start}-{end}/{SIZE}")), "{range}");
+        assert_eq!(said(&part, "content-length"), (end - start + 1).to_string(), "{range}");
+        assert_eq!(part.bytes().unwrap().as_ref(), &mp4_bytes[start..=end], "{range}");
+    }
+    let beyond = client.get(&url).header("Range", "bytes=500000-600000").send().expect("GET range out of bounds");
+    assert_eq!((beyond.status().as_u16(), said(&beyond, "content-range")), (416, format!("bytes */{SIZE}")));
+    // What the server does not serve in parts comes as a whole.
+    for range in ["bytes=abc", "bytes=0-1,5-6", "lines=1-2"] {
+        let whole = client.get(&url).header("Range", range).send().expect("GET an unknown range");
+        assert_eq!((whole.status().as_u16(), whole.bytes().unwrap().len()), (200, SIZE), "{range}");
+    }
 }
 
 #[test]
@@ -296,41 +268,26 @@ fn real_e2e_messaging_channel_markdown_chunking_and_media_formatting() {
     use nola_modules::messaging_format::{
         markdown_to_dingtalk, markdown_to_email_html, markdown_to_feishu_card_md,
         markdown_to_slack_mrkdwn, markdown_to_telegram_html, markdown_to_wechat_plain,
-        markdown_to_whatsapp, split_markdown_chunks,
+        markdown_to_whatsapp, split_markdown_bytes, split_markdown_chunks,
     };
 
-    let sample = "# Daily Report\n\nHere is **bold**, *italic*, ~~old~~, `inline <code&tag>`, and [Nola](https://nola.ai).\n\n```rust\nfn main() {\n    println!(\"hello <world> & friends\");\n}\n```";
-
-    let tg = markdown_to_telegram_html(sample);
-    assert!(tg.contains("<b>Daily Report</b>"));
-    assert!(tg.contains("<b>bold</b>"));
-    assert!(tg.contains("<code>inline &lt;code&amp;tag&gt;</code>"));
-    assert!(tg.contains("<a href=\"https://nola.ai\">Nola</a>"));
-    assert!(tg.contains("<pre><code class=\"language-rust\">"));
-
-    let slack = markdown_to_slack_mrkdwn(sample);
-    assert!(slack.contains("*bold*"));
-    assert!(slack.contains("<https://nola.ai|Nola>"));
-    assert!(slack.contains("```"));
-
-    let feishu = markdown_to_feishu_card_md(&format!("{sample}\n\n#### Subsection"));
-    assert!(feishu.contains("# Daily Report"));
-    assert!(feishu.contains("**Subsection**"));
-    assert!(feishu.contains("[Nola](https://nola.ai)"));
-
+    let sample = "# Daily **Report**\n\nHere is **bold *and* more**, *italic*, ~~old~~, `inline <code&tag>`, 2 * 3 * 4, and [Nola](https://nola.ai?a=1&b=2).\n\n> one\n> two\n\n- a\n  - b\n\n```rust\nfn main() {\n    println!(\"hello <world> & friends\");\n}\n```\n\n![clip](/home/me/clip.mp4) <!channel>";
+    let code = "fn main() {\n    println!(&quot;hello &lt;world&gt; &amp; friends&quot;);\n}";
+    assert_eq!(markdown_to_telegram_html(sample), format!("<b>Daily Report</b>\n\nHere is <b>bold <i>and</i> more</b>, <i>italic</i>, <s>old</s>, <code>inline &lt;code&amp;tag&gt;</code>, 2 * 3 * 4, and <a href=\"https://nola.ai?a=1&amp;b=2\">Nola</a>.\n\n<blockquote>one\ntwo</blockquote>\n\n• a\n  • b\n\n<pre><code class=\"language-rust\">{code}</code></pre>\n\nclip &lt;!channel&gt;"));
+    // Slack reads `<!channel>` as a call to everybody, so nothing of a reply may look like one.
+    assert_eq!(markdown_to_slack_mrkdwn(sample), "*Daily Report*\n\nHere is *bold _and_ more*, _italic_, ~old~, `inline &lt;code&amp;tag&gt;`, 2 * 3 * 4, and <https://nola.ai?a=1&amp;b=2|Nola>.\n\n> one\n> two\n\n• a\n  • b\n\n```\nfn main() {\n    println!(\"hello &lt;world&gt; &amp; friends\");\n}\n```\n\nclip &lt;!channel&gt;");
+    let whatsapp = markdown_to_whatsapp(sample);
+    assert!(whatsapp.starts_with("*Daily Report*\n\nHere is *bold _and_ more*, _italic_, ~old~,") && whatsapp.contains("Nola (https://nola.ai?a=1&b=2)"), "{whatsapp}");
     let wechat = markdown_to_wechat_plain(sample);
-    assert!(!wechat.contains("**bold**"));
-    assert!(wechat.contains("Nola (https://nola.ai)"));
+    assert!(wechat.starts_with("【Daily Report】\n\nHere is bold and more, italic, old,") && wechat.contains("[rust]\n  fn main() {\n      println!"), "{wechat}");
 
-    let wa = markdown_to_whatsapp(sample);
-    assert!(wa.contains("*bold*"));
-
-    let dt = markdown_to_dingtalk(sample);
-    assert!(dt.1.contains("**bold**"));
-
+    let feishu = markdown_to_feishu_card_md(&format!("{sample}\n\n#### Subsection\n\n```\n#### no heading\n```"));
+    assert!(feishu.contains("# Daily **Report**") && feishu.contains("\n**Subsection**") && feishu.contains("\n#### no heading"), "{feishu}");
+    let dingtalk = markdown_to_dingtalk(sample);
+    assert_eq!((dingtalk.0.as_str(), dingtalk.1.as_str()), ("Daily Report", sample));
+    // The lines of a code block are not broken a second time in a mail.
     let email = markdown_to_email_html(sample);
-    assert!(email.contains("<b>Daily Report</b>"));
-    assert!(email.contains("<a href=\"https://nola.ai\">Nola</a>"));
+    assert!(email.contains("<b>Daily Report</b><br/>") && email.contains(code), "{email}");
 
     // Verify code-fence-aware chunking closes and re-opens fenced code blocks across chunks.
     let mut big_code = String::from("Intro\n\n```python\n");
@@ -338,15 +295,19 @@ fn real_e2e_messaging_channel_markdown_chunking_and_media_formatting() {
         big_code.push_str(&format!("print('line number {i:02} with extra padding text')\n"));
     }
     big_code.push_str("```\n\nConclusion.");
-    let chunks = split_markdown_chunks(&big_code, 350);
-    assert!(chunks.len() >= 3, "expected multiple chunks, got {}", chunks.len());
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let fence_count = chunk.lines().filter(|l| l.trim_start().starts_with("```")).count();
-        assert_eq!(
-            fence_count % 2,
-            0,
-            "chunk {idx} has unbalanced code fences:\n{chunk}"
-        );
+    let long_line = format!("{big_code}\n\n{}", "一段没有换行的长中文，".repeat(200));
+    let cuts: [(Vec<String>, fn(&str) -> usize, usize); 2] =
+        [(split_markdown_chunks(&long_line, 350), |text| text.chars().count(), 350), (split_markdown_bytes(&long_line, 1000), str::len, 1000)];
+    for (chunks, size, limit) in cuts {
+        for (idx, chunk) in chunks.iter().enumerate() {
+            assert!(size(chunk) <= limit, "chunk {idx} is too long:\n{chunk}");
+            let fence_count = chunk.lines().filter(|l| l.trim_start().starts_with("```")).count();
+            assert_eq!(fence_count % 2, 0, "chunk {idx} has unbalanced code fences:\n{chunk}");
+            assert!(!chunk.contains("```python\n```"), "chunk {idx} has an empty code block:\n{chunk}");
+        }
+        let all = chunks.join("\n");
+        assert_eq!(all.matches("print('line number").count(), 40);
+        assert_eq!(all.matches("一段没有换行的长中文，").count(), 200);
     }
 
     // Verify binary_docs video sniffing distinguishes MP4 video from M4A audio.
