@@ -248,10 +248,7 @@ class ConversationRepositoryImpl @Inject constructor(
             if (stored.configurationRevision != expectedRevision || stored.settings().modelSelectionID.let { it != null && it != conversationModelIdentity(model) }) {
                 throw ConcurrentModificationException("Conversation model changed while editing parameters")
             }
-            if (expectedBaseline != null && readConversationParameters(stored.settingsJson, model) != expectedBaseline) {
-                throw ConcurrentModificationException("Conversation parameters changed while editing; reload and retry")
-            }
-            val patch = JsonObject(json.parseToJsonElement(writeConversationParameters(stored.settingsJson, model, value)).jsonObject.filterKeys { it == "modelOverrides" || it == "clientModelPresentation" })
+            val patch = changedConversationParameters(model, value, expectedBaseline)
             applicationRuntime.patchConversationConfiguration(id, expectedRevision, patch.toString()).requireCommitted()
             requireNotNull(getConversation(id))
         }

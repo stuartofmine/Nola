@@ -1235,6 +1235,8 @@ internal fun ChatScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.onConversationBackground() }
     OnCoreChange("models", "agents") { viewModel.onModelsOrBotsChanged() }
+    // Another client can change the model, the thinking level or the permission of the open chat.
+    OnCoreChange("conversation_state") { viewModel.followOpenConversation() }
     // Rows also show the name and avatar of their Bot and the model in use.
     OnCoreChange("conversations", "agents", "models") { viewModel.loadConversations() }
     OnCoreChange("data_sources", "capabilities") { viewModel.refreshDataSourceCatalog() }

@@ -79,7 +79,8 @@ private fun readParameterFields(fields: JsonObject, options: JsonObject?): Model
             ?.get("value")?.jsonPrimitive?.longOrNull,
         stopSequences = fields["stopSequences"]?.jsonPrimitive?.contentOrNull ?: "",
         reasoningTier = fields["reasoningTier"]?.jsonPrimitive?.contentOrNull,
-        reasoningPreference = fields["reasoningPreference"]?.jsonPrimitive?.contentOrNull,
+        // Core also names a budget by its tokens, for the Mac. Here the budgets have names.
+        reasoningPreference = fields["reasoningPreference"]?.jsonPrimitive?.contentOrNull?.takeIf { it.toLongOrNull() == null },
         maxContextTokens = context, maxCompletionTokens = output), options)
 }
 
@@ -111,6 +112,16 @@ internal fun writeConversationParameters(stored: String?, model: ModelInfo, valu
     options.putAll(parameterPresentation(value))
     clients[key] = JsonObject(options); root["clientModelPresentation"] = JsonObject(clients)
     return JsonObject(root).toString()
+}
+
+/** Only what the editor changed. The chat keeps following its model, or its Bot, in everything else. */
+internal fun changedConversationParameters(model: ModelInfo, value: ModelParameters, shown: ModelParameters?): JsonObject {
+    val key = conversationParameterKey(model)
+    fun changed(next: JsonObject, before: JsonObject?) = JsonObject(next.filter { (field, entry) -> before?.get(field) != entry })
+    return buildJsonObject {
+        putJsonObject("modelOverrides") { put(key, changed(parameterFields(value), shown?.let(::parameterFields))) }
+        putJsonObject("clientModelPresentation") { put(key, changed(parameterPresentation(value), shown?.let(::parameterPresentation))) }
+    }
 }
 
 private fun parameterPresentation(value: ModelParameters): JsonObject = buildJsonObject {

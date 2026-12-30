@@ -2638,6 +2638,10 @@ class ChatViewModel @Inject constructor(
     /** Model limits, names and Bot settings can change on another screen while this chat stays open. */
     fun onModelsOrBotsChanged() {
         loadAvailableModels()
+        followOpenConversation()
+    }
+
+    fun followOpenConversation() {
         val state = displayedState.value
         val id = state.conversationId ?: return
         if (state.processingState == ProcessingState.Idle && state.currentModel?.source != ModelInfo.ModelSource.WebHost) reloadConversationInBackground(id)
@@ -4223,10 +4227,6 @@ class ChatViewModel @Inject constructor(
         }
         if (owner.first == null && draftOwner != null) {
             composerDrafts.savePendingConfiguration(draftOwner, ConversationDraftRepository.Configuration(owner.second, params, hostBinding = _uiState.value.executionHostBinding))
-        } else if (owner.first != null) {
-            val eff = canonicalRuntimeReasoningEffort(params)
-            syncConversationControlState(owner.first, if (eff.isNullOrBlank()) com.nola.data.local.ConversationControlPatch(clearReasoningEffort = true)
-            else com.nola.data.local.ConversationControlPatch(reasoningEffort = eff))
         }
     }
 
@@ -4244,12 +4244,6 @@ class ChatViewModel @Inject constructor(
             normalized in effortToTier && prefersBudgetTiers && normalized !in availableLower -> base.copy(reasoningPreference = null, reasoningTier = effortToTier.getValue(normalized))
             else -> base.copy(reasoningPreference = normalized, reasoningTier = null)
         }
-    }
-
-    private fun canonicalRuntimeReasoningEffort(params: ModelParameters): String? {
-        val raw = params.reasoningPreference?.trim()?.lowercase()?.takeUnless { it.isEmpty() || it == "automatic" || it == "auto" }
-            ?: params.reasoningTier?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
-        return when (raw) { "concise" -> "low"; "balanced" -> "medium"; "detailed" -> "high"; else -> raw }
     }
 
     suspend fun saveGenerationOverride(value: com.nola.domain.model.ConversationGenerationOverride) {
