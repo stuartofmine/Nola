@@ -1635,7 +1635,7 @@ test('Real Chrome E2E for rejected privacy changes and recovery', async t => {
         await center(toggle);
         await tap(toggle);
         await ready(query(success));
-        await click('.security-tabs > button');
+        await click('.page-header .page-actions .refresh-button');
         await ready('!' + query(toggle) + '.disabled');
         assert.deepEqual(await saved(), [!initial[0], initial[1]]);
         const summary = '.tier-comparison summary';
@@ -1990,6 +1990,47 @@ test('Real Chrome E2E for rapid new chats and independent drafts on a slow conne
             await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(id));
             await ready(editor + '?.value === ' + JSON.stringify(drafts[i]));
         }
+    });
+});
+
+test('Real Chrome E2E for one lost request that never shows as an outage', { timeout: 60000 }, async t => {
+    await withRealNolaChrome(t, async ({ cdp, baseUrl }) => {
+        const { viewport, query, ready } = pageActions(cdp);
+        const response = await fetch(baseUrl + '/api/chat/conversations', {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '网络抖动' }),
+        });
+        const { conversationId: id } = await response.json();
+        let polls = 0;
+        cdp.ws.addEventListener('message', event => {
+            const msg = JSON.parse(String(event.data));
+            if (msg.method !== 'Fetch.requestPaused') return;
+            const lost = polls++ === 0;
+            void cdp.send(lost ? 'Fetch.failRequest' : 'Fetch.continueRequest',
+                { requestId: msg.params.requestId, ...(lost ? { errorReason: 'ConnectionReset' } : {}) });
+        });
+        await viewport(1120, 800);
+        await cdp.navigate(baseUrl + '/chat?conversation=' + id);
+        await ready(query('#chat-composer:enabled') + ' && ' + query('.composer-context-bar .workspace-pill-btn'));
+        // Every notice that comes or goes counts, however short it stays.
+        await cdp.evalJson(`(() => {
+            window.flickers = [];
+            new MutationObserver(list => list.forEach(m => [...m.addedNodes, ...m.removedNodes].forEach(node => {
+                if (node.nodeType === 1 && node.matches('.chat-error-strip, .notice, .composer-context-pill, .empty-state')) window.flickers.push(node.className);
+            }))).observe(document.querySelector('.chat-shell'), { childList: true, subtree: true });
+            return true;
+        })()`);
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: baseUrl + '/api/chat/conversations/' + id + '/handoff', requestStage: 'Request' }] });
+        for (let i = 0; polls < 2; i++) {
+            assert.ok(i < 200, 'The page stopped reading the owner of the conversation');
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        await cdp.send('Fetch.disable');
+        assert.deepEqual(await cdp.evalJson('window.flickers'), []);
+        const link = offline => cdp.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        await link(true);
+        await ready(query('.chat-error-strip'));
+        await link(false);
+        await ready('!' + query('.chat-error-strip') + ' && ' + query('.composer-context-bar .workspace-pill-btn'));
     });
 });
 

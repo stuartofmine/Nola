@@ -47,7 +47,7 @@
     import ChatSideQuestion from '../components/chat/ChatSideQuestion.svelte';
     import { locale, t } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
-    import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, HostTransportError, isAbortError, type CanonicalError } from '../lib/api';
+    import { api, ApiError, conversationActionError, errorMessage, hostDisconnected, hostOffline, HostTransportError, isAbortError, type CanonicalError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { isRelayTransportActive, relayTransportRevision } from '../lib/relayTransport';
     import { conversationErrorKey } from '../lib/conversationErrors';
@@ -880,7 +880,7 @@
     let selectedExecutionBackend = $state<string>(initialWebPrefs.defaultExecutionBackend);
     // The complete model list usually arrives well before optional external CLI discovery.
     const checkingModels = $derived(selectedExecutionBackend === 'nola' && modelCatalog === 'loading');
-    const showModelSetup = $derived(!$hostDisconnected && selectedExecutionBackend === 'nola' && (needsModelConfig ||
+    const showModelSetup = $derived(!$hostOffline && selectedExecutionBackend === 'nola' && (needsModelConfig ||
         (modelChoices.length === 0 && (hostNeedsModel ?? modelCatalog === 'complete'))));
     let selectedExternalModelId = $state(initialExternalDefault?.modelId ?? '');
     let defaultPermissionProfile = $state<V2PermissionProfile | null>(null);
@@ -4569,7 +4569,7 @@
 
 {#snippet composerContext()}
     <div class="composer-context-bar">
-        {#if !$hostDisconnected}
+        {#if !$hostOffline}
         <button type="button" class="composer-context-pill workspace-pill-btn"
             aria-label={t($locale, 'chatWorkspace.title') + (activeWorkspaceDisplay ? ' · ' + activeWorkspaceDisplay : '')}
             title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')} disabled={draftToolsDisabled || streaming} onclick={openWorkspacePicker}>
@@ -5027,7 +5027,7 @@
                                 <span class="opening-loader-dot" aria-hidden="true"></span>
                                 <span>{t($locale, 'chatPage.loading')}</span>
                             </div>
-                        {:else if !loading && messages.length === 0 && !$hostDisconnected}
+                        {:else if !loading && messages.length === 0 && !$hostOffline}
                             <ChatEmptyState
                                 showConfigureModel={showModelSetup}
                                 onconfigureModel={() => openManagementTab('/models')}
@@ -5090,7 +5090,7 @@
 
                     {#if !unavailableConversationId}
                     <footer class="composer-wrap" inert={externalTerminalVisible}>
-                        {#if !$hostDisconnected && selectedExecutionBackend === 'nola' && needsModelConfig && messages.length > 0}
+                        {#if !$hostOffline && selectedExecutionBackend === 'nola' && needsModelConfig && messages.length > 0}
                             <div class="notice" role="status"><a href="/models" onclick={e => { e.preventDefault(); openManagementTab('/models'); }}>{t($locale, 'chatSession.configureModel')}</a></div>
                         {/if}
                         {#key active?.conversationId}
@@ -5100,16 +5100,16 @@
                             </div>
                         {/if}
                         {/key}
-                        {#if queueHint && !$hostDisconnected}
+                        {#if queueHint && !$hostOffline}
                             <p class="notice queue-hint" role="status">{t($locale, queueHint)}</p>
                         {/if}
-                        {#if !$hostDisconnected && (cancellationNotice || statusNotice)}
+                        {#if !$hostOffline && (cancellationNotice || statusNotice)}
                             <p class="notice" role="status">{cancellationNotice ? t($locale, cancellationNotice) : statusNotice}</p>
                         {/if}
-                        {#if $hostDisconnected}
+                        {#if $hostOffline}
                             <InlineError formattedError={t($locale, 'settings.connections.host.offline')}
                                 canRetry reconnect busy={reconnectingHost || hydratingControls} onretry={() => void reconnectHost()} />
-                        {:else if !hydratingControls && (permissionReadFailed || (permissionChange && !permissionSaving))}
+                        {:else if !$hostDisconnected && !hydratingControls && (permissionReadFailed || (permissionChange && !permissionSaving))}
                             <div class="permission-recovery settings-recovery" role="alert">
                                 <span>{permissionReadFailed || !permissionChange
                                     ? t($locale, 'chatConversations.permissionReadFailed')
