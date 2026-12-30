@@ -104,8 +104,8 @@ fn reply_relay_error(req: Request, code: &str, message: String, token: Option<&s
 fn code_http_status(code: &str) -> u16 {
     match code {
         "storage_error" | "internal_error" => 500,
-        "forbidden" | "bot_paused" => 403,
-        "not_found" | "conversation_not_found" => 404,
+        "forbidden" | "bot_paused" | "sensitive_workspace_path" | "workspace_outside_shared_roots" => 403,
+        "not_found" | "conversation_not_found" | "workspace_not_found" => 404,
         "host_identity_mismatch" | "source_store_epoch_mismatch"
         | "revision_conflict" | "conflict" | "conversation_exists" | "queued_message_stale" | "orchestration_error"
         | "conversation_busy" | "conversation_locked" | "handoff_expired" | "side_question_busy" | "stale_run" => 409,
@@ -168,14 +168,6 @@ fn strip_id(path: &str, prefix: &str, suffix: &str) -> String {
 }
 
 fn conv_path_id(path: &str, suffix: &str) -> String { strip_id(path, "/api/chat/conversations/", suffix) }
-
-fn workspace_err_status(code: &str) -> u16 {
-    match code {
-        "sensitive_workspace_path" | "workspace_outside_shared_roots" => 403,
-        "workspace_not_found" => 404,
-        _ => 400,
-    }
-}
 
 fn paired_inactive_perm_cfg(id: &str, rev: i64, perm: &str, settings: Value) -> Value {
     json!({
@@ -1694,7 +1686,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let resolved_workspace = if let Some(raw_ws) = body.str_non_empty(&["workspace_root"]) {
                 match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
                     Ok(path) => path.display().to_string(),
-                    Err((code, message)) => return reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
+                    Err((code, message)) => return reply(req, code_http_status(code), &json!({"error": code, "message": message})),
                 }
             } else { crate::web_api::host_effective_default_workspace(&store, &suite).display().to_string() };
             let (id, ts) = (new_id(), now_ms());
@@ -2829,7 +2821,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let requested = parse_query_str(query, "path");
             match crate::web_api::list_host_workspace_directories(&store, &suite, requested.as_deref()) {
                 Ok(payload) => reply_ok(req, &payload, crypto_tok),
-                Err((code, message)) => reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
+                Err((code, message)) => reply(req, code_http_status(code), &json!({"error": code, "message": message})),
             }
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace") => {
@@ -2845,7 +2837,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
                     Ok(path) => path,
-                    Err((code, message)) => return reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
+                    Err((code, message)) => return reply(req, code_http_status(code), &json!({"error": code, "message": message})),
                 }
             };
             let sess = match crate::runtime_state::assign_workspace(
@@ -3502,37 +3494,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     parsed
                 }
             };
-            if let Some(raw_default) = body.get("default_workspace_dir") {
-                if let Some(s) = raw_default.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    if let Err((code, message)) = crate::web_api::validate_host_shared_root_candidate(s) {
-                        return reply(req, workspace_err_status(code), &json!({"error": code, "message": message}));
-                    }
-                } else if !raw_default.is_null() && !raw_default.is_string() {
-                    return reply_err_msg(req, 400, "invalid_workspace_path", "default_workspace_dir must be a string or null", crypto_tok);
-                }
-            }
-            let validated_shared_roots: Option<Vec<String>> = if let Some(raw_roots) = body.val_any(&["shared_root_dirs", "allowed_dirs"]) {
-                let Some(arr) = raw_roots.as_array() else {
-                    return reply_err_msg(req, 400, "invalid_shared_root_dirs", "shared_root_dirs must be an array of directory paths", crypto_tok);
-                };
-                let mut out = Vec::new();
-                for s in arr.iter().filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty())) {
-                    match crate::web_api::validate_host_shared_root_candidate(s) {
-                        Ok(canon) => {
-                            let p = canon.display().to_string();
-                            if !out.contains(&p) { out.push(p); }
-                        }
-                        Err((code, message)) => return reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
-                    }
-                }
-                Some(out)
-            } else { None };
+            let folders = match crate::security_policy::FolderPatch::read(&[&body]) {
+                Ok(folders) => folders,
+                Err((code, message)) => return reply_err_msg(req, code_http_status(code), code, message, crypto_tok),
+            };
             let (mut changed_servers, mut removed_servers) = (Vec::new(), Vec::new());
             let saved = store.with_write_tx(|tx| {
                 let mut merged = tx.get_kv("agent_settings")?.unwrap_or_else(|| json!({}));
                 if let (Some(dst), Some(src)) = (merged.as_object_mut(), body.as_object()) {
                     for (key, value) in src {
-                        if !key.ends_with("_baseline") && !matches!(key.as_str(), "mcp_servers" | "skills" | "expected_host_id" | "permissionProfile") {
+                        if !key.ends_with("_baseline") && !matches!(key.as_str(), "mcp_servers" | "skills" | "expected_host_id" | "permissionProfile")
+                            && !crate::security_policy::FolderPatch::FIELDS.contains(&key.as_str()) {
                             dst.insert(key.clone(), value.clone());
                         }
                     }
@@ -3540,10 +3512,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         dst.insert("permission_profile".into(), json!(profile.as_str()));
                         dst.remove("permissionProfile");
                     }
-                    if let Some(roots) = &validated_shared_roots {
-                        dst.insert("shared_root_dirs".into(), json!(roots));
-                        dst.insert("allowed_dirs".into(), json!(roots));
-                    }
+                    folders.apply(dst);
                 }
                 let current = if mcp.is_some() || body.get("mcp_baseline").is_some() { tx.mcp_records()? } else { Vec::new() };
                 if body.get("mcp_baseline").is_some_and(|b| !mcp_baseline_matches(b, &current)) { return Ok(Some("mcp_settings_conflict")); }

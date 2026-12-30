@@ -1419,7 +1419,7 @@ pub fn validate_host_shared_root_candidate(candidate: &str) -> Result<PathBuf, (
     let trimmed = candidate.trim();
     if trimmed.is_empty() { return Err(("invalid_workspace_path", "Workspace path cannot be empty.".into())); }
     let expanded = expand_tilde_path(trimmed);
-    let canon = std::fs::canonicalize(&expanded).map_err(|_| { ("workspace_not_found", format!("Directory does not exist: {trimmed}")) })?;
+    let canon = nola_tools::canonicalize_clean(&expanded).map_err(|_| { ("workspace_not_found", format!("Directory does not exist: {trimmed}")) })?;
     if !canon.is_dir() { return Err(("invalid_workspace_path", format!("Path is not a directory: {}", canon.display()))); }
     if is_sensitive_workspace_dir(&canon) {
         return Err(("sensitive_workspace_path", "Sensitive or internal Nola directories cannot be shared.".into()));

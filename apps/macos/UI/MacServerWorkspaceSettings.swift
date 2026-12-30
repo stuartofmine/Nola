@@ -109,7 +109,7 @@ struct MacServerWorkspaceSettings: View {
                 Button {
                     if let path = pickDirectory(title: String(localized: "Add Shared Root Directory")),
                        !settings.sharedRootDirs.contains(path) {
-                        save(.sharedDirectories(settings.sharedRootDirs + [path]))
+                        save(.sharedDirectories(settings.sharedRootDirs + [path], from: settings.sharedRootDirs))
                     }
                 } label: { Label(String(localized: "Add Folder…"), systemImage: "plus") }
                 .buttonStyle(MacActionButtonStyle()).controlSize(buttonSize)
@@ -124,7 +124,7 @@ struct MacServerWorkspaceSettings: View {
                         Image(systemName: "folder").font(embedded ? .system(size: 14) : .caption).foregroundStyle(.secondary).accessibilityHidden(true)
                         Text(root).font(pathFont).lineLimit(1).truncationMode(.middle).help(root)
                         Spacer(minLength: 4)
-                        Button { save(.sharedDirectories(settings.sharedRootDirs.filter { $0 != root })) } label: {
+                        Button { save(.sharedDirectories(settings.sharedRootDirs.filter { $0 != root }, from: settings.sharedRootDirs)) } label: {
                             Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 24, height: 24)
                         }
                         .buttonStyle(.borderless).foregroundStyle(.secondary)

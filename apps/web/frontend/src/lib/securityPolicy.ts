@@ -87,8 +87,8 @@ export interface SecurityPolicyPatch {
     domain_policies?: Partial<ToolDomainPolicy>;
     enable_local_dev_tools?: boolean;
     default_workspace_dir?: string;
-    allowed_dirs?: string[];
-    shared_root_dirs?: string[];
+    shared_root_dirs_add?: string[];
+    shared_root_dirs_remove?: string[];
     bash_prefixes_add?: string[];
     bash_prefixes_remove?: string[];
 }
@@ -292,18 +292,6 @@ export function isCapabilityAllowed(
 ): boolean {
     if (!access || !Array.isArray(access.blocked)) return true;
     return !access.blocked.includes(group);
-}
-
-export function parseUniqueLines(value: string): string[] {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const line of value.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed || seen.has(trimmed)) continue;
-        seen.add(trimmed);
-        out.push(trimmed);
-    }
-    return out;
 }
 
 export async function fetchSecurityPolicy(

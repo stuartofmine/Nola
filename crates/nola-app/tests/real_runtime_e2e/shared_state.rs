@@ -197,6 +197,47 @@ fn real_command_prefixes_are_edited_one_by_one_e2e() {
     assert_eq!(web(json!({"bash_prefixes": ["one"]})), json!(["one"]));
 }
 
+/// The Web and the Mac save the shared folders by different routes. Both refuse
+/// a folder that cannot be shared, and neither undoes what the other changed.
+#[test]
+fn real_shared_folders_are_checked_and_merged_e2e() {
+    let app = App::new();
+    let home = app._root.path().canonicalize().unwrap();
+    let made = |name: &str| {
+        let dir = home.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.display().to_string()
+    };
+    let (one, two, three) = (made("one"), made("two"), made("three"));
+    let policy = |patch: Value| app.web(Method::PATCH, "/api/security/policy", patch)["tool_policy"]["shared_root_dirs"].clone();
+    let agent = |patch: Value| app.web(Method::POST, "/api/agent/settings", patch)["allowed_dirs"].clone();
+    assert_eq!(policy(json!({"shared_root_dirs_add": [one, two]})), json!([one, two]));
+    // The Mac adds a folder to the list it read before the Web took one away.
+    assert_eq!(policy(json!({"shared_root_dirs_remove": [one]})), json!([two]));
+    assert_eq!(agent(json!({"shared_root_dirs": [one, two, three], "shared_root_dirs_baseline": [one, two]})), json!([two, three]));
+    // An older client sends the whole list, and it is taken as it is.
+    assert_eq!(agent(json!({"shared_root_dirs": [one, two]})), json!([one, two]));
+    // A folder gone from the disk blocks no other change and can be taken off the list.
+    std::fs::remove_dir(&one).unwrap();
+    assert_eq!(policy(json!({"shared_root_dirs_add": [three]})), json!([one, two, three]));
+    assert_eq!(policy(json!({"shared_root_dirs_remove": [one]})), json!([two, three]));
+
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let secret = home.join(".ssh").display().to_string();
+    for (path, status) in [(one.as_str(), 404), (secret.as_str(), 403)] {
+        for patch in [json!({"default_workspace_dir": path}), json!({"shared_root_dirs_add": [path]}), json!({"allowed_dirs": [path]})] {
+            for (method, route) in [(Method::PATCH, "/api/security/policy"), (Method::POST, "/api/agent/settings")] {
+                let answer = app.http.request(method, format!("{}{route}", app.base)).header("Origin", &app.base).json(&patch).send().unwrap();
+                assert_eq!(answer.status().as_u16(), status, "{route} {patch}");
+            }
+        }
+    }
+    assert_eq!(policy(json!({"default_workspace_dir": two})), json!([two, three]));
+    let saved = app.web(Method::GET, "/api/agent/settings", Value::Null);
+    assert_eq!((&saved["default_workspace_dir"], &saved["allowed_dirs"]), (&json!(two), &json!([two, three])));
+    assert!(saved.get("shared_root_dirs_add").is_none());
+}
+
 /// A file added by one client, or a skill saved by it, reaches the pages other
 /// clients already have open.
 #[test]

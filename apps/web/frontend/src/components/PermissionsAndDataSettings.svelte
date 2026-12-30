@@ -3,12 +3,11 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
     import { onCoreChange } from '../lib/changes';
     import { onMount } from 'svelte';
-    import { api as unscopedApi, formatUserError } from '../lib/api';
+    import { api as unscopedApi, ApiError, formatUserError } from '../lib/api';
     import { pushToast } from '../lib/toast';
     import { workspaceBeforeUnload, workspacePageApi, workspaceDialog } from '../lib/workspacePageLocation';
     import { navigateTabs, slideTabs } from '../lib/slideTabs';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
-    import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { listV2WorkspaceDirectories, type V2WorkspaceDirectoryListing } from '../lib/v2Chat';
@@ -18,7 +17,6 @@
         PII_REDACTION_MODES,
         TOOL_DOMAINS,
         fetchSecurityPolicy,
-        parseUniqueLines,
         patchSecurityPolicy,
         revokeSecurityRule,
         trustTierBadgeMeta,
@@ -55,11 +53,9 @@
     let disposed = false;
     let controller: AbortController | undefined;
 
-    // Editable workspace & prefix drafts
+    // What is typed but not saved yet
     let defaultWorkspaceDraft = $state('');
-    let sharedRootsDraft = $state<string[]>([]);
     let newRootDir = $state('');
-    let newRootCompositionEndMs = 0;
     let newPrefix = $state('');
 
     // Directory picker modal state
@@ -71,15 +67,8 @@
     let pickerRequest: AbortController | undefined;
 
     const busy = $derived(loading || saving);
-    const isUsingSandboxDefault = $derived(!defaultWorkspaceDraft.trim());
-    const workspaceDirty = $derived.by(() => {
-        if (!policy) return false;
-        const baseDefault = policy.is_scratch_workspace ? '' : policy.default_workspace_dir;
-        return (
-            defaultWorkspaceDraft.trim() !== baseDefault.trim() ||
-            JSON.stringify(sharedRootsDraft) !== JSON.stringify(policy.allowed_dirs)
-        );
-    });
+    const savedWorkspace = (from: SecurityPolicySnapshot) => from.is_scratch_workspace ? '' : from.default_workspace_dir;
+    const workspaceDirty = $derived(!!policy && defaultWorkspaceDraft.trim() !== savedWorkspace(policy).trim());
     const hasEdits = $derived(workspaceDirty || !!newPrefix.trim() || !!newRootDir.trim());
     const beforeUnload = workspaceBeforeUnload(() => hasEdits || saving);
 
@@ -88,10 +77,7 @@
     function applySnapshot(next: SecurityPolicySnapshot, patch?: SecurityPolicyPatch) {
         const updateWorkspace = !patch || patch.default_workspace_dir !== undefined || !workspaceDirty;
         policy = next;
-        if (updateWorkspace) {
-            defaultWorkspaceDraft = next.is_scratch_workspace ? '' : next.default_workspace_dir;
-            sharedRootsDraft = [...next.allowed_dirs];
-        }
+        if (updateWorkspace) defaultWorkspaceDraft = savedWorkspace(next);
         if (!patch) newRootDir = newPrefix = '';
     }
 
@@ -128,6 +114,10 @@
 
     function policyError(cause: unknown, fallbackKey: string) {
         const fallback = t($locale, fallbackKey);
+        const folder = cause instanceof ApiError && {
+            workspace_not_found: 'missing', invalid_workspace_path: 'missing', sensitive_workspace_path: 'sensitive',
+        }[cause.code ?? ''];
+        if (folder) return t($locale, `securityPolicy.workspace.${folder}`);
         return cause instanceof TypeError ? fallback : formatUserError(cause, fallback);
     }
 
@@ -147,15 +137,15 @@
         save: () => Promise<SecurityPolicySnapshot | null>,
         patch: SecurityPolicyPatch,
         successKey: string,
-    ) {
-        if (busy || disposed) return;
+    ): Promise<boolean> {
+        if (busy || disposed) return false;
         // A read that began before this save must not put the old policy back.
         controller?.abort();
         saving = true;
         errorText = '';
         try {
             const updated = await save();
-            if (disposed) return;
+            if (disposed) return false;
             // A rule deletion can return an empty response. Read the current
             // rules instead of locally predicting which grants still exist.
             const next = updated ?? await fetchSecurityPolicy({}, api);
@@ -163,10 +153,12 @@
                 applySnapshot(next, patch);
                 pushToast(t($locale, successKey), 'success', 2200, 'security-policy');
             }
+            return true;
         } catch (cause) {
             if (!disposed) {
                 pushToast(policyError(cause, 'securityPolicy.saveError'), 'error', 6000, 'security-policy');
             }
+            return false;
         } finally {
             if (!disposed) saving = false;
         }
@@ -186,24 +178,17 @@
         await applyPatch({ default_permission_profile: mode });
     }
 
-    function addSharedRoot(path: string) {
-        const trimmed = path.trim();
-        if (!trimmed) return;
-        sharedRootsDraft = parseUniqueLines([...sharedRootsDraft, trimmed].join('\n'));
-        newRootDir = '';
+    async function addSharedRoot(path: string) {
+        const folder = path.trim();
+        if (folder && await applyPatch({ shared_root_dirs_add: [folder] })) newRootDir = '';
     }
 
     async function addPrefix() {
         const prefix = newPrefix.trim();
-        if (!prefix) return;
-        await applyPatch({ bash_prefixes_add: [prefix] });
-        if (policy?.bash_prefixes.includes(prefix)) newPrefix = '';
+        if (prefix && await applyPatch({ bash_prefixes_add: [prefix] })) newPrefix = '';
     }
 
-    async function saveWorkspaceSettings() {
-        const cleanDirs = parseUniqueLines(sharedRootsDraft.join('\n'));
-        await applyPatch({ default_workspace_dir: defaultWorkspaceDraft.trim(), allowed_dirs: cleanDirs, shared_root_dirs: cleanDirs });
-    }
+    const saveDefaultWorkspace = (path: string) => applyPatch({ default_workspace_dir: path.trim() });
 
     async function revokeRules(ruleId?: string) {
         if (busy || disposed) return;
@@ -259,9 +244,9 @@
         const trimmed = selectedPath.trim();
         if (!trimmed) return;
         if (pickerTarget === 'default') {
-            defaultWorkspaceDraft = trimmed;
+            void saveDefaultWorkspace(trimmed);
         } else if (pickerTarget === 'shared_root') {
-            addSharedRoot(trimmed);
+            void addSharedRoot(trimmed);
         }
         closeDirectoryPicker();
     }
@@ -457,37 +442,31 @@
                 <div class="field-group">
                     <div class="field-label-row">
                         <label for="sec-default-workspace-dir">{t($locale, 'agentAccess.defaultWorkspaceDir')}</label>
-                        {#if isUsingSandboxDefault}<span class="sandbox-badge">{t($locale, 'chatWorkspace.sandboxBadge')}</span>{/if}
+                        {#if !savedWorkspace(policy)}<span class="sandbox-badge">{t($locale, 'chatWorkspace.sandboxBadge')}</span>{/if}
                     </div>
-                    <div class="dir-input-row">
-                        <input id="sec-default-workspace-dir" type="text" spellcheck="false" bind:value={defaultWorkspaceDraft} disabled={busy} placeholder={t($locale, 'agentAccess.defaultWorkspacePlaceholder')} />
+                    <form class="dir-input-row" onsubmit={e => { e.preventDefault(); if (workspaceDirty) void saveDefaultWorkspace(defaultWorkspaceDraft); }}>
+                        <input id="sec-default-workspace-dir" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" bind:value={defaultWorkspaceDraft} readonly={busy} placeholder={t($locale, 'agentAccess.defaultWorkspacePlaceholder')} />
+                        <button type="submit" class="dir-action-btn" disabled={busy || !workspaceDirty}>{t($locale, 'securityPolicy.workspace.save')}</button>
                         <button type="button" class="dir-action-btn" disabled={busy} onclick={() => openDirectoryPicker('default')}>{t($locale, 'agentAccess.browseDirs')}</button>
-                        <button type="button" class="dir-action-btn" disabled={busy || isUsingSandboxDefault} onclick={() => (defaultWorkspaceDraft = '')}>{t($locale, 'agentAccess.useSandboxDefault')}</button>
-                    </div>
+                        <button type="button" class="dir-action-btn" disabled={busy || !savedWorkspace(policy)} onclick={() => void saveDefaultWorkspace('')}>{t($locale, 'agentAccess.useSandboxDefault')}</button>
+                    </form>
                 </div>
                 <div class="field-group">
                     <label for="sec-new-shared-root">{t($locale, 'agentAccess.sharedRootsLabel')}</label>
-                    {#if sharedRootsDraft.length > 0}
-                        <ul class="dir-chip-list">
-                            {#each sharedRootsDraft as dir (dir)}
-                                <li class="dir-chip-row">
-                                    <code class="dir-chip-path">{dir}</code>
-                                    <button type="button" class="dir-chip-remove" aria-label={`${t($locale, 'agentAccess.removeDirectory')}: ${dir}`} disabled={busy} onclick={() => (sharedRootsDraft = sharedRootsDraft.filter(item => item !== dir))}><PrototypeIcon name="close" size={11} /></button>
-                                </li>
-                            {/each}
-                        </ul>
-                    {:else}
-                        <p class="muted small">{t($locale, 'agentAccess.sharedRootsEmpty')}</p>
-                    {/if}
-                    <div class="dir-input-row">
-                        <input id="sec-new-shared-root" type="text" spellcheck="false" bind:value={newRootDir} disabled={busy} placeholder={t($locale, 'agentAccess.addDirectoryPlaceholder')} oncompositionend={() => { newRootCompositionEndMs = Date.now(); }} onkeydown={e => { if (isImeComposingKeyEvent(e, newRootCompositionEndMs)) return; if (e.key === 'Enter') { e.preventDefault(); addSharedRoot(newRootDir); } }} />
-                        <button type="button" class="dir-action-btn" disabled={busy || !newRootDir.trim()} onclick={() => addSharedRoot(newRootDir)}>{t($locale, 'agentAccess.addDirectory')}</button>
-                        <button type="button" class="dir-action-btn" disabled={busy} onclick={() => openDirectoryPicker('shared_root')}>{t($locale, 'agentAccess.browseDirs')}</button>
-                    </div>
                     <p class="muted small">{t($locale, 'agentAccess.directoriesHint')}</p>
-                </div>
-                <div class="actions">
-                    <button type="button" class="primary" disabled={busy || !workspaceDirty} onclick={saveWorkspaceSettings}>{t($locale, 'securityPolicy.workspace.save')}</button>
+                    <ul class="row-list">
+                        {#each policy.allowed_dirs as dir (dir)}
+                            <li>
+                                <div class="policy-row-info"><code class="rule-tool">{dir}</code></div>
+                                <button type="button" class="danger-subtle" aria-label={t($locale, 'agentAccess.removeDirectory', { path: dir })} disabled={busy} onclick={() => void applyPatch({ shared_root_dirs_remove: [dir] })}>{t($locale, 'securityPolicy.prefixes.remove')}</button>
+                            </li>
+                        {/each}
+                    </ul>
+                    <form class="dir-input-row" onsubmit={e => { e.preventDefault(); void addSharedRoot(newRootDir); }}>
+                        <input id="sec-new-shared-root" type="text" spellcheck="false" autocapitalize="off" autocomplete="off" bind:value={newRootDir} readonly={busy} placeholder={t($locale, 'agentAccess.addDirectoryPlaceholder')} />
+                        <button type="submit" class="dir-action-btn" disabled={busy || !newRootDir.trim()}>{t($locale, 'agentAccess.addDirectory')}</button>
+                        <button type="button" class="dir-action-btn" disabled={busy} onclick={() => openDirectoryPicker('shared_root')}>{t($locale, 'agentAccess.browseDirs')}</button>
+                    </form>
                 </div>
             </section>
         {/if}
@@ -639,21 +618,13 @@
     .dir-picker-nav { display: flex; gap: 8px; flex-wrap: wrap; }
     .dir-input-row input { flex: 1 1 220px; min-width: 0; }
     .dir-action-btn { white-space: nowrap; }
-    .dir-chip-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-    .dir-chip-row {
-        display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px;
-        border: 1px solid var(--hairline); background: var(--surface-subtle, rgba(128, 128, 128, 0.06)); max-width: 100%;
-    }
-    .dir-chip-path { font-size: var(--text-caption); overflow-wrap: anywhere; }
-    .dir-chip-remove { padding: 0 4px; min-height: 22px; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
-    .rule-tool { font-size: var(--text-detail); font-weight: 600; }
+    .rule-tool { font-size: var(--text-detail); overflow-wrap: anywhere; }
     .rule-action-pill { font-size: var(--text-micro); padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); text-transform: uppercase; }
     .rule-resource { font-size: var(--text-caption); color: var(--muted); overflow-wrap: anywhere; }
     .danger-subtle { color: var(--danger-button-text, var(--danger)); border-color: color-mix(in srgb, var(--danger) 30%, transparent); background: transparent; }
     .danger-subtle:hover:not(:disabled) { background: var(--danger-hover-bg); }
     .prefix-add { padding-block: 10px; border-top: 1px solid var(--row-divider); }
     .prefix-add input { font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-detail); }
-    .actions { display: flex; justify-content: flex-end; gap: 8px; padding-block: 6px 10px; }
     .dir-picker-dialog { max-width: min(560px, 92vw); width: 100%; border-radius: 14px; border: 1px solid var(--hairline); padding: 0; }
     .dir-picker-modal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }
     .dir-picker-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -663,9 +634,6 @@
     .dir-picker-row-wrap { display: flex; align-items: center; gap: 8px; }
     .dir-picker-row { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; text-align: start; padding: 6px 10px; border-radius: 10px; }
     .dir-picker-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    @media (pointer: coarse), (max-width: 760px) {
-        .dir-chip-remove { min-width: 44px; min-height: 44px; padding: 0 8px; }
-    }
     /* On a phone the choice stands beside the name, and what it means runs below both. */
     @media (max-width: 760px) {
         .policy-row-info:has(+ select) { display: contents; }

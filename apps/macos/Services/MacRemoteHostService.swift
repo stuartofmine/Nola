@@ -228,12 +228,13 @@ nonisolated struct MacHostWorkspaceSettings: Decodable, Equatable, Sendable {
 
 nonisolated enum MacHostWorkspaceChange: Sendable {
     case defaultDirectory(String?)
-    case sharedDirectories([String])
+    /// The list wanted and the one it was made from, so Core keeps what changed elsewhere.
+    case sharedDirectories([String], from: [String])
 
     var fields: [String: Any] {
         switch self {
         case .defaultDirectory(let path): ["default_workspace_dir": path.map { $0 as Any } ?? NSNull()]
-        case .sharedDirectories(let paths): ["shared_root_dirs": paths]
+        case .sharedDirectories(let paths, let before): ["shared_root_dirs": paths, "shared_root_dirs_baseline": before]
         }
     }
 }
