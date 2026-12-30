@@ -29,6 +29,7 @@ internal class ReplyHold {
     private var reply: Any? = null
     private var first = 0
     private var started: Long? = null
+    private var seen: Long? = null
     private var decided = false
     private var expectsReply = false
 
@@ -36,14 +37,16 @@ internal class ReplyHold {
     fun expectReply() { expectsReply = true }
 
     /** True in the moment the reply no longer fits and has to stay at its beginning. */
-    fun holds(current: Any, height: Int, viewport: Int, nowMs: Long): Boolean {
+    fun holds(current: Any, written: Boolean, height: Int, viewport: Int, nowMs: Long): Boolean {
         if (height <= 0 || viewport <= 0) return false
         val full = viewport * NolaReplyMotion.holdToFraction
         if (current != reply) {
             val isNew = expectsReply
             reply = current
             first = height
-            started = null
+            // Words that are there at first sight, as on a second screen, began to grow before.
+            seen = nowMs.takeIf { written }
+            started = seen
             decided = height >= full
             expectsReply = false
             // A reply that was already long when this view opened is followed.
@@ -52,7 +55,7 @@ internal class ReplyHold {
         if (decided) return false
         first = minOf(first, height)
         if (height < first + viewport * NolaReplyMotion.holdFromFraction) {
-            started = null
+            started = seen
             return false
         }
         val start = started ?: nowMs.also { started = it }

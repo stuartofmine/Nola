@@ -1649,7 +1649,7 @@
     /** Where a pinned view stops: at the question that needs an answer, at a held reply, or nowhere. */
     function readingStop(viewport: HTMLElement, clientHeight: number): number | null {
         const reply = viewport.querySelector<HTMLElement>('.messages-list > .message.assistant:last-child');
-        if (reply && replyHolds(reply, reply.getBoundingClientRect().height, clientHeight, performance.now())) heldReply = reply;
+        if (reply && replyHolds(reply, !!messages.at(-1)?.content, reply.getBoundingClientRect().height, clientHeight, performance.now())) heldReply = reply;
         const card = interactionLabel ? interactionCard : null;
         const row = card ?? (heldReply?.isConnected ? heldReply : null);
         if (!row) return null;

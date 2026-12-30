@@ -960,7 +960,7 @@ struct ChatMessageTimeline: View {
                         .accessibilityElement(children: .contain)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                             if isActiveAssistant || isLatestAssistant, followState.followsLatest,
-                               replyHold.holds(message.id, height: height, viewport: viewportHeight) {
+                               replyHold.holds(message.id, written: !message.content.isEmpty, height: height, viewport: viewportHeight) {
                                 followState.followsLatest = false
                                 reengageFollowAtLatestOnDeceleration = false
                                 cancelFollow()

@@ -13,6 +13,7 @@ final class AppleReplyHold {
     private var reply: UUID?
     private var first: CGFloat = 0
     private var started: TimeInterval?
+    private var seen: TimeInterval?
     private var decided = false
     private var expectsReply = false
 
@@ -20,7 +21,7 @@ final class AppleReplyHold {
     func expectReply() { expectsReply = true }
 
     /// True in the moment the reply no longer fits and has to stay at its beginning.
-    func holds(_ current: UUID, height: CGFloat, viewport: CGFloat,
+    func holds(_ current: UUID, written: Bool, height: CGFloat, viewport: CGFloat,
                at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard height.isFinite, height > 0, viewport > 0 else { return false }
         let full = viewport * NolaReplyMotion.holdToFraction
@@ -28,7 +29,9 @@ final class AppleReplyHold {
             let isNew = expectsReply
             reply = current
             first = height
-            started = nil
+            // Words that are there at first sight, as on a second screen, began to grow before.
+            seen = written ? now : nil
+            started = seen
             decided = height >= full
             expectsReply = false
             // A reply that was already long when this view opened is followed.
@@ -37,7 +40,7 @@ final class AppleReplyHold {
         guard !decided else { return false }
         first = min(first, height)
         guard height >= first + viewport * NolaReplyMotion.holdFromFraction else {
-            started = nil
+            started = seen
             return false
         }
         let start = started ?? now

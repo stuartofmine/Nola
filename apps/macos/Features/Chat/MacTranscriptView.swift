@@ -364,7 +364,8 @@ struct MacTranscriptView: View {
                 knownMessageConversationID = conversationID
                 scrollController.updateRunContext(
                     isRunning: isRunning,
-                    activeAssistantID: messages.last.flatMap { $0.role == .assistant ? $0.id : nil }
+                    activeAssistantID: messages.last.flatMap { $0.role == .assistant ? $0.id : nil },
+                    written: messages.last?.content.isEmpty == false
                 )
             }
             .onChange(of: conversationID, initial: true) { _, id in
@@ -378,7 +379,8 @@ struct MacTranscriptView: View {
             .onChange(of: isRunning, initial: true) { _, running in
                 scrollController.updateRunContext(
                     isRunning: running,
-                    activeAssistantID: messages.last.flatMap { $0.role == .assistant ? $0.id : nil }
+                    activeAssistantID: messages.last.flatMap { $0.role == .assistant ? $0.id : nil },
+                    written: messages.last?.content.isEmpty == false
                 )
                 scrollController.contentChanged()
             }

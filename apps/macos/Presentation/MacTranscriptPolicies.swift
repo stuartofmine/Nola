@@ -99,6 +99,8 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private var glideLink: CADisplayLink?
     /// The reply that is arriving and when it stops counting as one.
     @ObservationIgnored private var liveReplyID: UUID?
+    /// It had words when it was first seen.
+    @ObservationIgnored private var liveReplyWritten = false
     @ObservationIgnored private var liveReplyEnds: TimeInterval = 0
     @ObservationIgnored private let replyHold = AppleReplyHold()
     /// The reply that stays at its beginning. The view stops once it is there.
@@ -257,8 +259,9 @@ final class MacTranscriptScrollController {
         contentChanged()
     }
 
-    func updateRunContext(isRunning: Bool, activeAssistantID: UUID?) {
+    func updateRunContext(isRunning: Bool, activeAssistantID: UUID?, written: Bool) {
         if isRunning {
+            if liveReplyID != activeAssistantID { liveReplyWritten = written }
             liveReplyID = activeAssistantID
             liveReplyEnds = .infinity
         } else if liveReplyEnds == .infinity {
@@ -572,7 +575,7 @@ final class MacTranscriptScrollController {
         guard let liveReplyID, let view = markers[liveReplyID]?.view, view.isDescendant(of: document) else { return (end, false) }
         let frame = view.convert(view.bounds, to: document)
         if ProcessInfo.processInfo.systemUptime < liveReplyEnds,
-           replyHold.holds(liveReplyID, height: frame.height, viewport: height) {
+           replyHold.holds(liveReplyID, written: liveReplyWritten, height: frame.height, viewport: height) {
             heldReplyID = liveReplyID
         }
         guard heldReplyID == liveReplyID, frame.minY.isFinite, frame.maxY.isFinite else { return (end, false) }

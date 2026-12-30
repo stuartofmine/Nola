@@ -2953,13 +2953,14 @@ internal fun ChatTranscript(
     val reply = timelineMessages.lastOrNull()?.takeIf { it.role == ChatRole.assistant }
         ?.let { ChatTimelineMotionPolicy.itemKey(owner, it.presentationId) }
     val currentReply by rememberUpdatedState(reply.takeUnless { rows.endsWithQuestion })
+    val currentWritten by rememberUpdatedState(timelineMessages.lastOrNull()?.text?.isNotBlank() == true)
     fun holdReply(layout: androidx.compose.foundation.lazy.LazyListLayoutInfo) {
         if (!moves || !followsLatest) return
         val row = layout.visibleItemsInfo.firstOrNull { it.key == currentReply } ?: return
         // Its rows are measured one after another when the chat opens. That is not a new reply.
         if (readBefore != null && row.key == ChatTimelineMotionPolicy.itemKey(owner, readBefore)) return
         val viewport = layout.viewportEndOffset - layout.viewportStartOffset
-        if (!replyHold.holds(row.key, row.size, viewport, android.os.SystemClock.uptimeMillis())) return
+        if (!replyHold.holds(row.key, currentWritten, row.size, viewport, android.os.SystemClock.uptimeMillis())) return
         followsLatest = false
         // The beginning moves up to where there is room to read. It never moves back.
         val margin = minOf(with(density) { 140.dp.toPx() }, viewport * (1 - NolaReplyMotion.holdToFraction))

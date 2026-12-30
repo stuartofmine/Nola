@@ -12,22 +12,24 @@ export function createReplyHold() {
     let reply: unknown;
     let first = 0;
     let started: number | undefined;
+    let seen: number | undefined;
     let decided = false;
     /** True in the moment the reply no longer fits and has to stay at its beginning. */
-    return function holds(current: unknown, height: number, viewport: number, now: number): boolean {
+    return function holds(current: unknown, written: boolean, height: number, viewport: number, now: number): boolean {
         if (!(height > 0) || !(viewport > 0)) return false;
         const full = viewport * replyMotion.holdToFraction;
         if (current !== reply) {
             reply = current;
             first = height;
-            started = undefined;
+            // Words that are there at first sight, as in a second window, began to grow before.
+            started = seen = written ? now : undefined;
             // A reply that was already long when this view opened is followed.
             decided = height >= full;
         }
         if (decided) return false;
         first = Math.min(first, height);
         if (height < first + viewport * replyMotion.holdFromFraction) {
-            started = undefined;
+            started = seen;
             return false;
         }
         started ??= now;
