@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="historical_details">इतिहास का विवरण</string>
+    <string name="historical_unavailable">पुरानी सामग्री उपलब्ध नहीं है या बदल गई है। विवरण फिर से खोलें।</string>
+    <string name="historical_limited">कुछ मूल फ़ील्ड लोड नहीं हुए क्योंकि इस विवरण की आकार सीमा है।</string>
+    <string name="historical_field_deferred">मूल फ़ील्ड लोड नहीं हुआ</string>
+    <string name="historical_reload">फिर लोड करें / फिर कोशिश करें</string>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="toolset_ui_edit">संपादित करें</string>
+    <string name="toolset_ui_duplicate">डुप्लिकेट करें</string>
+    <string name="toolset_ui_search">टूल खोजें</string>
+    <string name="toolset_ui_excluded">बाहर रखे गए टूल</string>
+    <string name="toolset_ui_sets">टूल समूह</string>
+    <string name="toolset_ui_default_set">डिफ़ॉल्ट टूल</string>
+    <string name="toolset_ui_inherit">डिफ़ॉल्ट टूल इस्तेमाल करें</string>
+    <string name="toolset_ui_unavailable">टूल समूह उपलब्ध नहीं है</string>
+    <string name="toolset_ui_strict">चुने गए समूह साथ मिलकर काम करते हैं। बहिष्करण और केवल-पढ़ने की सीमाएँ पहले मानी जाती हैं।</string>
+</resources>

@@ -1385,8 +1385,6 @@
     <string name="activity_tab_running">En curso</string>
     <string name="activity_tab_automation">Automatización</string>
     <string name="activity_section_briefings">Resultados</string>
-    <string name="activity_tag_briefing">Informe</string>
-    <string name="activity_tag_highlight">Foco</string>
     <string name="chat_queue_error">No se pudo actualizar la cola. Recarga e inténtalo de nuevo.</string>
     <string name="bot_context_title">Último contexto del bot</string>
     <string name="bot_context_trimmed">Abreviado</string>

@@ -1385,8 +1385,6 @@
     <string name="activity_tab_running">Выполняется</string>
     <string name="activity_tab_automation">Автоматизация</string>
     <string name="activity_section_briefings">Результаты</string>
-    <string name="activity_tag_briefing">Сводка</string>
-    <string name="activity_tag_highlight">Важное</string>
     <string name="chat_queue_error">Не удалось обновить очередь. Обновите страницу и повторите попытку.</string>
     <string name="bot_context_title">Последний контекст бота</string>
     <string name="bot_context_trimmed">Сокращено</string>

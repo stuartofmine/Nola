@@ -229,6 +229,22 @@ def audit_apple_catalog_integrity(
     return failures
 
 
+def audit_apple_info_strings(name: str, root: Path, locales: tuple[str, ...]) -> list[str]:
+    """The words of the system's permission dialogs: every language says why Nola asks."""
+    keys = lambda locale: set(apple_strings_keys(root / f"{locale}.lproj/InfoPlist.strings"))
+    english = keys("en")
+    return [
+        f"{name}: InfoPlist.strings: {key}: missing {locale}"
+        for locale in locales
+        for key in sorted(english - keys(locale))
+    ]
+
+
+def apple_strings_keys(path: Path) -> list[str]:
+    source = path.read_text(encoding="utf-8") if path.exists() else ""
+    return re.findall(r'^\s*"((?:\\.|[^"\\])*)"\s*=', source, re.MULTILINE)
+
+
 def audit_apple_catalog_routing(
     name: str,
     source_root: Path,
@@ -249,8 +265,7 @@ def audit_apple_catalog_routing(
     # .strings and .xcstrings compile to the same runtime table. Prefer the
     # source-language table; translations alone must not mask a missing key.
     for path in catalog_root.glob("en.lproj/*.strings"):
-        keys = re.findall(r'^\s*"((?:\\.|[^"\\])*)"\s*=', path.read_text(encoding="utf-8"), re.MULTILINE)
-        tables.setdefault(path.stem, set()).update(keys)
+        tables.setdefault(path.stem, set()).update(apple_strings_keys(path))
     default_keys = tables.get("Localizable", set())
     call_pattern = re.compile(
         r'String\(localized:\s*"([^"\\]+)"(?P<arguments>[^)]*)\)',
@@ -465,11 +480,11 @@ def audit_apple(
     return failures
 
 
-def android_strings(path: Path) -> set[str]:
-    tree = ET.parse(path)
+def android_strings(directory: Path) -> set[str]:
     return {
         node.attrib["name"]
-        for node in tree.getroot()
+        for path in directory.glob("*.xml")
+        for node in ET.parse(path).getroot()
         if node.tag in {"string", "plurals", "string-array"} and "name" in node.attrib
     }
 
@@ -477,11 +492,11 @@ def android_strings(path: Path) -> set[str]:
 ANDROID_FORMAT_PATTERN = re.compile(r"%(?:\d+\$)?[A-Za-z%]")
 
 
-def android_string_values(path: Path) -> dict[str, str]:
-    tree = ET.parse(path)
+def android_string_values(directory: Path) -> dict[str, str]:
     return {
         node.attrib["name"]: "".join(node.itertext())
-        for node in tree.getroot()
+        for path in directory.glob("*.xml")
+        for node in ET.parse(path).getroot()
         if node.tag == "string" and "name" in node.attrib
     }
 
@@ -497,8 +512,9 @@ def android_placeholders(value: str) -> list[str]:
 
 def audit_android(quality: bool = False) -> list[str]:
     resources = ROOT / "apps/android/app/src/main/res"
-    default_path = resources / "values/strings.xml"
-    if not default_path.exists():
+    # Texts are spread over several files; a language must have those of all of them.
+    default_path = resources / "values"
+    if not (default_path / "strings.xml").exists():
         return ["android: missing values/strings.xml"]
     default = android_strings(default_path)
     default_values = android_string_values(default_path)
@@ -519,8 +535,8 @@ def audit_android(quality: bool = False) -> list[str]:
         "zh-Hant": "values-zh-rTW",
     }
     for locale, directory in locale_dirs.items():
-        path = resources / directory / "strings.xml"
-        if not path.exists():
+        path = resources / directory
+        if not (path / "strings.xml").exists():
             failures.append(f"android: missing locale resource: {locale} ({directory})")
             continue
         localized = android_strings(path)
@@ -987,8 +1003,10 @@ def main() -> int:
         failures.extend(
             audit_apple("mac", ROOT / "apps/macos", ROOT / "apps/macos", MAC_LOCALES, args.quality)
         )
+        failures.extend(audit_apple_info_strings("mac", ROOT / "apps/macos/Resources", MAC_LOCALES))
     if args.platform in {"all", "ios"}:
         failures.extend(audit_apple("ios", ROOT / "apps/ios", ROOT / "apps/ios", IOS_LOCALES, args.quality))
+        failures.extend(audit_apple_info_strings("ios", ROOT / "apps/ios/Resources", IOS_LOCALES))
     if args.platform in {"all", "android"}:
         failures.extend(audit_android(args.quality))
     if args.platform in {"all", "cli"}:

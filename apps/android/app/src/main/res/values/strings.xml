@@ -1396,8 +1396,6 @@
     <string name="activity_tab_running">Running</string>
     <string name="activity_tab_automation">Automation</string>
     <string name="activity_section_briefings">Run results</string>
-    <string name="activity_tag_briefing">Briefing</string>
-    <string name="activity_tag_highlight">Focus</string>
     <string name="chat_queue_error">Could not update the queue. Refresh and try again.</string>
     <string name="bot_context_title">Latest Bot context</string>
     <string name="bot_context_trimmed">Condensed</string>

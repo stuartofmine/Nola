@@ -1376,8 +1376,6 @@
     <string name="activity_tab_running">執行中</string>
     <string name="activity_tab_automation">自動化</string>
     <string name="activity_section_briefings">執行結果</string>
-    <string name="activity_tag_briefing">彙報</string>
-    <string name="activity_tag_highlight">關注</string>
     <string name="chat_queue_error">佇列更新失敗，請重新整理後再試。</string>
     <string name="bot_context_title">最近一輪 Bot 上下文</string>
     <string name="bot_context_trimmed">已精簡</string>

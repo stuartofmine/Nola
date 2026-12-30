@@ -1373,8 +1373,6 @@
     <string name="activity_tab_running">चल रहा है</string>
     <string name="activity_tab_automation">ऑटोमेशन</string>
     <string name="activity_section_briefings">निष्पादन परिणाम</string>
-    <string name="activity_tag_briefing">ब्रीफ़िंग</string>
-    <string name="activity_tag_highlight">फ़ोकस</string>
     <string name="chat_queue_error">कतार अपडेट नहीं की जा सकी। रीफ़्रेश करें और फिर से प्रयास करें।</string>
     <string name="bot_context_title">नवीनतम Bot संदर्भ</string>
     <string name="bot_context_trimmed">सघन</string>

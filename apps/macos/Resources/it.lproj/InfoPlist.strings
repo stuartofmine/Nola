@@ -1,0 +1,6 @@
+"NSCalendarsFullAccessUsageDescription" = "Nola legge e modifica gli eventi del calendario solo per le azioni dell’assistente che approvi.";
+"NSRemindersFullAccessUsageDescription" = "Nola legge e modifica i promemoria solo per le azioni dell’assistente che approvi.";
+"NSContactsUsageDescription" = "Nola legge i contatti solo per le azioni dell’assistente che approvi.";
+"NSAppleEventsUsageDescription" = "Nola controlla altre app solo quando esegui uno strumento di automazione approvato.";
+"NSMicrophoneUsageDescription" = "Nola usa il microfono solo quando avvii l’input vocale.";
+"NSLocalNetworkUsageDescription" = "Nola si connette ai server dei modelli e agli host Nola nella tua rete locale quando li selezioni.";

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="intelligence_editor_save_failed">बदलावों की पुष्टि नहीं हो सकी। आपका ड्राफ़्ट अब भी यहाँ है। फिर कोशिश करने से पहले अपने बदलावों की कॉपी रखें, फिर इसे बंद करके दोबारा खोलें और नई सामग्री देखें।</string>
+    <string name="intelligence_profile_load_failed">नया डेटा लोड नहीं हो सका। मौजूदा डेटा नहीं बदला है। बदलाव करने से पहले फिर कोशिश करें।</string>
+</resources>

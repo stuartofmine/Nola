@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_add_instruction">Tambahkan instruksi</string>
+    <string name="permission_instruction_label">Instruksi tambahan</string>
+    <string name="permission_instruction_limit">Tambahkan arahan untuk operasi ini. Anda tetap harus menyetujuinya sebelum dijalankan.</string>
+    <string name="permission_send_instruction">Kirim instruksi</string>
+    <string name="permission_instruction_history_full">Riwayat instruksi penuh. Setujui atau tolak untuk melanjutkan.</string>
+</resources>

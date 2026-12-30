@@ -1,0 +1,11 @@
+<resources>
+    <string name="workspace_memory">الذاكرة طويلة المدى</string>
+    <string name="workspace_plans">الخطط</string>
+    <string name="workspace_records">النشاط</string>
+    <string name="composer_command_no_run">لا توجد مهمة قيد التشغيل.</string>
+    <string name="workspace_knowledge">المعرفة</string>
+    <string name="workspace_knowledge_empty">لا توجد معرفة محفوظة بعد</string>
+    <string name="workspace_knowledge_guide">احفظ النقاط الرئيسية أو Wiki في محادثة، ثم عُد إلى تلك المحادثة من هنا.</string>
+    <string name="workspace_knowledge_failed">تعذّر تحميل معرفة المحادثات. حاول مجددًا.</string>
+    <string name="workspace_knowledge_open">فتح المحادثة الأصلية</string>
+</resources>

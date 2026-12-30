@@ -1,0 +1,22 @@
+<resources>
+    <string name="scheduled_saving">Salvataggio…</string>
+    <string name="scheduled_save_failed">Impossibile salvare. La bozza è ancora qui; riprova.</string>
+    <string name="scheduled_save_partial">L’attività è stata salvata, ma la pianificazione non è riuscita. La bozza è ancora qui; riprova per applicarla.</string>
+    <string name="scheduled_pick_date">Data</string>
+    <string name="scheduled_pick_time">Ora</string>
+    <string name="scheduled_pick_zone">Fuso orario</string>
+    <string name="scheduled_not_selected">Scegli…</string>
+    <string name="scheduled_zone_wall_time">Cambiando fuso orario restano la data e l’ora mostrate. Cambia il momento effettivo dell’esecuzione.</string>
+    <string name="scheduled_recurring_dst">Le pianificazioni seguono l’ora locale. Quando cambia l’ora, gli orari saltati vengono omessi e quelli ripetuti pianificati due volte.</string>
+    <string name="scheduled_dst_gap">Questo orario locale non esiste perché l’orologio va avanti. Scegli un altro orario.</string>
+    <string name="scheduled_dst_overlap">L’orologio torna indietro, quindi questo orario si ripete due volte. Scegli quale usare.</string>
+    <string name="scheduled_dst_first">Prima volta — prima del cambio dell’ora (%1$s)</string>
+    <string name="scheduled_dst_second">Seconda volta — dopo il cambio dell’ora (%1$s)</string>
+    <string name="scheduled_exact_time">Ora di esecuzione: %1$s</string>
+    <string name="scheduled_zone_search">Cerca città o fuso orario</string>
+    <string name="scheduled_zone_device">Usa il fuso del dispositivo (%1$s)</string>
+    <string name="scheduled_zone_selected">Selezionato: %1$s</string>
+    <string name="scheduled_zone_no_matches">Nessun fuso orario corrispondente.</string>
+    <string name="scheduled_frequency_unsupported">Questo editor non supporta “%1$s”. La pianificazione esistente non è cambiata. Scegli una frequenza supportata per sostituirla.</string>
+    <string name="scheduled_next_run">Prossima: %1$s</string>
+</resources>

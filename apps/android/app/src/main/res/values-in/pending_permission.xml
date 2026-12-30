@@ -1,0 +1,5 @@
+<resources>
+    <plurals name="chat_pending_permission_review">
+        <item quantity="other">%1$d izin tertunda · Tinjau %2$s</item>
+    </plurals>
+</resources>

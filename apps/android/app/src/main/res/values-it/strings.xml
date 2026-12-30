@@ -1373,8 +1373,6 @@
     <string name="activity_tab_running">In esecuzione</string>
     <string name="activity_tab_automation">Automazione</string>
     <string name="activity_section_briefings">Risultati esecuzione</string>
-    <string name="activity_tag_briefing">Briefing</string>
-    <string name="activity_tag_highlight">Focus</string>
     <string name="chat_queue_error">Impossibile aggiornare la coda. Aggiorna e riprova.</string>
     <string name="bot_context_title">Ultimo contesto del Bot</string>
     <string name="bot_context_trimmed">Compatto</string>

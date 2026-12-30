@@ -1373,8 +1373,6 @@
     <string name="activity_tab_running">Em execução</string>
     <string name="activity_tab_automation">Automação</string>
     <string name="activity_section_briefings">Resultados da execução</string>
-    <string name="activity_tag_briefing">Resumo</string>
-    <string name="activity_tag_highlight">Foco</string>
     <string name="chat_queue_error">Não foi possível atualizar a fila. Atualize e tente novamente.</string>
     <string name="bot_context_title">Contexto mais recente do Bot</string>
     <string name="bot_context_trimmed">Condensado</string>

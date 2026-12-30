@@ -1,0 +1,4 @@
+<resources>
+    <string name="room_agent_name">Nome do especialista</string>
+    <string name="room_create_agent">Criar especialista</string>
+</resources>

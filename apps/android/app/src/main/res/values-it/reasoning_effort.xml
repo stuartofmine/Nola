@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reasoning_effort_title">Intensità di ragionamento</string>
+    <string name="reasoning_effort_automatic">Predefinito</string>
+    <string name="reasoning_effort_none">Nessuno</string>
+    <string name="reasoning_effort_minimal">Minimale</string>
+    <string name="reasoning_effort_low">Basso</string>
+    <string name="reasoning_effort_medium">Medio</string>
+    <string name="reasoning_effort_high">Alto</string>
+    <string name="reasoning_effort_xhigh">Molto alto</string>
+    <string name="reasoning_effort_max">Massimo</string>
+</resources>

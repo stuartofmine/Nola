@@ -1,0 +1,10 @@
+<resources>
+    <plurals name="chat_pending_permission_review">
+        <item quantity="zero">%1$d أذونات معلّقة · مراجعة %2$s</item>
+        <item quantity="one">إذن واحد معلّق (%1$d) · مراجعة %2$s</item>
+        <item quantity="two">إذنان معلّقان (%1$d) · مراجعة %2$s</item>
+        <item quantity="few">%1$d أذونات معلّقة · مراجعة %2$s</item>
+        <item quantity="many">%1$d إذنًا معلّقًا · مراجعة %2$s</item>
+        <item quantity="other">%1$d إذن معلّق · مراجعة %2$s</item>
+    </plurals>
+</resources>

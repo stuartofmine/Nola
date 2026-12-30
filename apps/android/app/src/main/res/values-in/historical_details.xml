@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="historical_details">Detail riwayat</string>
+    <string name="historical_unavailable">Konten lama tidak tersedia atau berubah. Buka lagi detailnya.</string>
+    <string name="historical_limited">Sebagian kolom asli tidak dimuat karena tampilan detail ini memiliki batas ukuran.</string>
+    <string name="historical_field_deferred">Kolom asli belum dimuat</string>
+    <string name="historical_reload">Muat ulang / Coba lagi</string>
+</resources>

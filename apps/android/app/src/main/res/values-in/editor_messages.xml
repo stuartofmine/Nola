@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="intelligence_editor_save_failed">Perubahan tidak dapat dikonfirmasi. Draf Anda masih ada di sini. Sebelum mencoba lagi, simpan salinan suntingan Anda, lalu tutup dan buka kembali item ini untuk memeriksa isi terbarunya.</string>
+    <string name="intelligence_profile_load_failed">Data terbaru tidak dapat dimuat. Data yang ada tidak berubah. Coba lagi sebelum mengubah sesuatu.</string>
+</resources>

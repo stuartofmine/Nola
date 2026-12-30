@@ -1373,8 +1373,6 @@
     <string name="activity_tab_running">Berjalan</string>
     <string name="activity_tab_automation">Otomatisasi</string>
     <string name="activity_section_briefings">Hasil eksekusi</string>
-    <string name="activity_tag_briefing">Ringkasan</string>
-    <string name="activity_tag_highlight">Fokus</string>
     <string name="chat_queue_error">Tidak dapat memperbarui antrean. Segarkan dan coba lagi.</string>
     <string name="bot_context_title">Konteks Bot terbaru</string>
     <string name="bot_context_trimmed">Padat</string>

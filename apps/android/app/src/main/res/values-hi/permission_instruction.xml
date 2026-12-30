@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_add_instruction">निर्देश जोड़ें</string>
+    <string name="permission_instruction_label">अतिरिक्त निर्देश</string>
+    <string name="permission_instruction_limit">इस क्रिया के लिए मार्गदर्शन जोड़ें। चलने से पहले आपको इसे फिर भी मंज़ूरी देनी होगी।</string>
+    <string name="permission_send_instruction">निर्देश भेजें</string>
+    <string name="permission_instruction_history_full">निर्देशों का इतिहास भर गया है। जारी रखने के लिए मंज़ूर या अस्वीकार करें।</string>
+</resources>

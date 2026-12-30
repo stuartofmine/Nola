@@ -1385,8 +1385,6 @@
     <string name="activity_tab_running">Aktiv</string>
     <string name="activity_tab_automation">Automation</string>
     <string name="activity_section_briefings">Ergebnisse</string>
-    <string name="activity_tag_briefing">Bericht</string>
-    <string name="activity_tag_highlight">Fokus</string>
     <string name="chat_queue_error">Warteschlange konnte nicht aktualisiert werden. Bitte neu laden und erneut versuchen.</string>
     <string name="bot_context_title">Letzter Bot-Kontext</string>
     <string name="bot_context_trimmed">Gekürzt</string>

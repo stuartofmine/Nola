@@ -1,0 +1,6 @@
+<resources>
+    <plurals name="chat_pending_permission_review">
+        <item quantity="one">%1$d अनुमति लंबित · %2$s देखें</item>
+        <item quantity="other">%1$d अनुमतियाँ लंबित · %2$s देखें</item>
+    </plurals>
+</resources>

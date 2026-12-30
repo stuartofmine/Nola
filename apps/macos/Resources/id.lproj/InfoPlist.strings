@@ -1,0 +1,6 @@
+"NSCalendarsFullAccessUsageDescription" = "Nola membaca dan mengubah acara kalender hanya untuk tindakan asisten yang Anda setujui.";
+"NSRemindersFullAccessUsageDescription" = "Nola membaca dan mengubah pengingat hanya untuk tindakan asisten yang Anda setujui.";
+"NSContactsUsageDescription" = "Nola membaca kontak hanya untuk tindakan asisten yang Anda setujui.";
+"NSAppleEventsUsageDescription" = "Nola mengontrol aplikasi lain hanya saat Anda menjalankan alat otomatisasi yang disetujui.";
+"NSMicrophoneUsageDescription" = "Nola memakai mikrofon hanya saat Anda memulai input suara.";
+"NSLocalNetworkUsageDescription" = "Nola terhubung ke server model dan host Nola di jaringan lokal saat Anda memilihnya.";

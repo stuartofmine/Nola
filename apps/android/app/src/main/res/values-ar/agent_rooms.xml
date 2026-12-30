@@ -1,0 +1,4 @@
+<resources>
+    <string name="room_agent_name">اسم الخبير</string>
+    <string name="room_create_agent">إنشاء خبير</string>
+</resources>

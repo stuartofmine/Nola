@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="historical_details">تفاصيل السجل</string>
+    <string name="historical_unavailable">المحتوى السابق غير متاح أو تغيّر. افتح تفاصيله مجددًا.</string>
+    <string name="historical_limited">لم تُحمَّل بعض الحقول الأصلية لأن حجم هذا العرض محدود.</string>
+    <string name="historical_field_deferred">لم يُحمَّل الحقل الأصلي</string>
+    <string name="historical_reload">إعادة التحميل / المحاولة مجددًا</string>
+</resources>

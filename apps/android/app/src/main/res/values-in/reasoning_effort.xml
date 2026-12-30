@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reasoning_effort_title">Upaya berpikir</string>
+    <string name="reasoning_effort_automatic">Default</string>
+    <string name="reasoning_effort_none">Tidak ada</string>
+    <string name="reasoning_effort_minimal">Minimal</string>
+    <string name="reasoning_effort_low">Rendah</string>
+    <string name="reasoning_effort_medium">Sedang</string>
+    <string name="reasoning_effort_high">Tinggi</string>
+    <string name="reasoning_effort_xhigh">Ekstra tinggi</string>
+    <string name="reasoning_effort_max">Maksimum</string>
+</resources>

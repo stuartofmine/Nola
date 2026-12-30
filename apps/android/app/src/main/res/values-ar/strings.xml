@@ -1373,8 +1373,6 @@
     <string name="activity_tab_running">قيد التشغيل</string>
     <string name="activity_tab_automation">الأتمتة</string>
     <string name="activity_section_briefings">نتائج التشغيل</string>
-    <string name="activity_tag_briefing">ملخص إخباري</string>
-    <string name="activity_tag_highlight">تركيز</string>
     <string name="chat_queue_error">تعذر تحديث قائمة الانتظار. حدّث الصفحة وحاول مرة أخرى.</string>
     <string name="bot_context_title">أحدث سياق لـ Bot</string>
     <string name="bot_context_trimmed">مكثّف</string>
