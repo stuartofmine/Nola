@@ -42,6 +42,7 @@
     import { ChatHandoff } from '../lib/chatHandoff.svelte.ts';
     import { isHandoffClient, type HandoffSource } from '../lib/handoffDirectory';
     import ChatHandoffPicker from '../components/ChatHandoffPicker.svelte';
+    import SearchField from '../components/SearchField.svelte';
     import ChatHandoffLock from '../components/ChatHandoffLock.svelte';
     import ChatSideQuestion from '../components/chat/ChatSideQuestion.svelte';
     import { locale, t } from '../lib/i18n';
@@ -4961,11 +4962,10 @@
                 <div class="chat-conversation-column" class:terminal-visible={externalTerminalVisible}>
                     {#if transcriptSearchOpen}
                         <div class="transcript-search-bar" role="search" data-testid="transcript-search-bar" transition:slide={{ duration: 160 }}>
-                            <input bind:this={transcriptSearchInputEl} type="search" class="transcript-search-input"
-                                bind:value={transcriptSearchQuery} placeholder={t($locale, 'chatPage.searchConversationPlaceholder')}
-                                aria-label={t($locale, 'chatPage.searchConversation')} oninput={() => { transcriptSearchIndex = 0; }}
+                            <SearchField bind:input={transcriptSearchInputEl} bind:value={transcriptSearchQuery}
+                                placeholder={t($locale, 'chatPage.searchConversationPlaceholder')} label={t($locale, 'chatPage.searchConversation')} oninput={() => { transcriptSearchIndex = 0; }}
                                 oncompositionend={() => { transcriptSearchCompositionEndMs = Date.now(); }}
-                                onkeydown={event => {
+                                onkeydown={(event: KeyboardEvent) => {
                                     if (isImeComposingKeyEvent(event, transcriptSearchCompositionEndMs)) return;
                                     if (event.key === 'Enter') { event.preventDefault(); stepTranscriptSearch(event.shiftKey ? -1 : 1); }
                                     else if (event.key === 'Escape') { event.preventDefault(); closeTranscriptSearch(); }
@@ -5686,8 +5686,7 @@
     .topbar-inspector-seg:hover { background: var(--sidebar-hover-bg); color: var(--content); }
     .topbar-inspector-seg.active { background: var(--row-selected); border-color: var(--hairline); color: var(--content); }
 
-    .transcript-search-bar { display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none; }
-    .transcript-search-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--canvas); color: var(--content); font-size: var(--text-detail); }
+    .transcript-search-bar { --search-height: 32px; display: flex; align-items: center; gap: 6px; padding: 6px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none; }
     .transcript-search-count { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .transcript-search-btn { width: 26px; height: 26px; min-width: 26px; min-height: 26px; border: 1px solid var(--hairline); background: transparent; color: var(--content); font-size: var(--text-caption); }
     .transcript-search-btn:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }

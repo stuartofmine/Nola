@@ -1177,7 +1177,7 @@ test('Real Chrome E2E for system and manual chat colors and a stable composer', 
             await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', ...point});
             await ready(query('.chat-sidebar .conversation:hover'));
             assert.equal(await cdp.evalJson(`getComputedStyle(document.elementFromPoint(${point.x}, ${point.y})).cursor`), 'pointer');
-            assert.equal(await cdp.evalJson(`getComputedStyle(${query('.chat-sidebar .conversation-search input')}).cursor`), 'text');
+            assert.equal(await cdp.evalJson(`getComputedStyle(${query('.chat-sidebar .search-row input')}).cursor`), 'text');
             const layout = await cdp.evalJson(`(() => {
                 const message = document.querySelector('.message.user');
                 const buttons = Array.from(message.querySelectorAll('.user-actions button'));
@@ -1667,7 +1667,7 @@ test('Real Chrome E2E for independent permission drafts and keyboard tabs', asyn
         await cdp.navigate(baseUrl + '/settings?section=permissions');
         const tabs = '.security-center .tabs';
         const workspace = '#sec-default-workspace-dir', prefix = '.policy-section textarea';
-        const restore = '.security-tabs > button';
+        const restore = '.page-header .page-actions .refresh-button';
         const mode = '.policy-section .mode-card:not(.danger-mode)[aria-checked=false]';
         const cancel = 'dialog[open] .confirmation .actions button:first-child';
         const selected = tab => query('#security-subtab-' + tab + '[aria-selected=true]');
@@ -1848,7 +1848,7 @@ test('Web phone empty directory starts a single chat without showing an unused s
         await cdp.navigate(baseUrl + '/conversations');
         const start = '.page-list .first-conversation .start-chat';
         await ready(query(start));
-        assert.equal(await cdp.evalJson("!document.querySelector('.page-list .conversation-search')"), true);
+        assert.equal(await cdp.evalJson("!document.querySelector('.page-list .search-row')"), true);
         await ready(query('.page-list [data-testid=computer-chats]'));
         await capturePage('phone-empty-list');
         await tap(start);
@@ -1860,7 +1860,7 @@ test('Web phone empty directory starts a single chat without showing an unused s
         assert.equal(conversations.length, 1);
         assert.equal(conversations[0].conversationId, created);
         await cdp.navigate(baseUrl + '/conversations');
-        await ready(query('.page-list .conversation-search input'));
+        await ready(query('.page-list .search-row input'));
         await ready(query('.page-list .conversation-row'));
         assert.equal(await cdp.evalJson('!' + query(start)), true);
     });
@@ -1878,7 +1878,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         const row = '.conversation-row[data-conversation-id="' + owner + '"] ';
         const sidebar = '#chat-sidebar-panel ';
         const create = sidebar + '.new-conversation';
-        const search = sidebar + '.conversation-search input';
+        const search = sidebar + '.search-row input';
         const pointerClick = async selector => {
             const { x, y } = await cdp.evalJson("(() => { const b = " + query(selector) +
                 ".getBoundingClientRect();return { x: b.x + b.width/2, y: b.y + b.height/2 }; })()");
@@ -1938,7 +1938,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
         await viewport(360, 720, true);
         await cdp.navigate(baseUrl + '/conversations');
         const mobile = '.conversation-list-page ';
-        await fill(mobile + '.conversation-search input', '没有这个标题');
+        await fill(mobile + '.search-row input', '没有这个标题');
         await ready(query(mobile + '.clear-search-btn'));
         for (const theme of ['light', 'dark']) {
             await appearance(theme);
@@ -1946,7 +1946,7 @@ test('Real Chrome E2E for a single new-chat click during rename and filtered nav
             assert.ok(await cdp.evalJson(query(mobile + '.clear-search-btn') + '.getBoundingClientRect().height >= 44'));
         }
         await click(mobile + '.clear-search-btn');
-        await ready('document.activeElement === ' + query(mobile + '.conversation-search input'));
+        await ready('document.activeElement === ' + query(mobile + '.search-row input'));
     });
 });
 

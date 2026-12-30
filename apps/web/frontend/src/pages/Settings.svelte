@@ -17,6 +17,7 @@
 </script>
 
 <script lang="ts">
+    import type { Snippet } from 'svelte';
     import { externalAgents } from '../lib/externalAgents';
     import { appearance, readingFont, uiFont } from '../lib/appearance';
     import { workspacePageApi } from '../lib/workspacePageLocation';
@@ -260,6 +261,10 @@
     // On a phone, models and data have tabs of their own.
     const managedHere = ['/bots', '/capabilities', '/automations'];
     let selected = $state<Category>('general');
+    /** What a section shows beside the title on a phone. */
+    const beside = $state<Partial<Record<Category, Snippet>>>({});
+    const placeMessaging = (actions?: Snippet) => { beside.messaging = actions; };
+    const placePermissions = (actions?: Snippet) => { beside.permissions = actions; };
     const mobileCategories = categories.filter(category => category !== 'providers' && category !== 'connections');
     let narrow = $state(window.innerWidth <= 760);
     let overview = $state(!resolveSettingsCategory(pageLocation.read().searchParams.get('section')));
@@ -378,7 +383,9 @@
 <div class="settings-container">
 {#if narrow && !overview}<div class="mobile-back settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
 {#if !hostedInWorkspace || narrow}
-<header class="page-header" class:mobile-root-heading={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
+<header class="page-header" class:mobile-root-heading={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div>
+    {#if beside[selected] && !overview}<div class="page-actions">{@render beside[selected]?.()}</div>{/if}
+</header>
 {:else}
 <h1 id="settings-mobile-title" class="sr-only">{t($locale, 'shell.settings')}</h1>
 {/if}
@@ -568,10 +575,10 @@
         {/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-permissions" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-permissions"} hidden={selected !== 'permissions'}>
-        {#if visited.has('permissions')}<PermissionsAndDataSettings />{/if}
+        {#if visited.has('permissions')}<PermissionsAndDataSettings place={narrow ? placePermissions : undefined} />{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-messaging" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-messaging"} hidden={selected !== 'messaging'}>
-        {#if visited.has('messaging')}<div id="messaging-settings"><MessagingSettings /></div>{/if}
+        {#if visited.has('messaging')}<div id="messaging-settings"><MessagingSettings place={narrow ? placeMessaging : undefined} /></div>{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
         {#if visited.has('providers')}<ProviderSettings />{/if}

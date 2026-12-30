@@ -389,7 +389,6 @@
         {#if visitedTabs.toolsets}<CustomToolsAndToolsets />{/if}
     </div>
     <div class="capability-list-panel" hidden={!isCapabilityListTab}>
-        {#if hasEntries}{@render scopeInfo()}{/if}
         <div class="retained-settings">{#if skillReview?.pending || settings?.skill_settings_backup_key}<button type="button" disabled={busy || reviewLoading} aria-busy={reviewLoading} onclick={openSkillReview}>{t($locale, 'capability.reviewTitle')}</button>{/if}</div>
         {#if skillReview?.pending}<p class="notice" role="status">{t($locale, 'capability.reviewHint')}</p>{/if}
         {#if hasEntries}
@@ -445,7 +444,7 @@
                 {/each}
             {/if}
         </div>
-        {#if !hasEntries && settings}{@render scopeInfo()}{/if}
+        {#if settings}{@render scopeInfo()}{/if}
     </div>
 </div>
 {#if isCapabilityListTab}
@@ -548,12 +547,12 @@
         <h2>{t($locale, 'capability.githubDialogTitle')}</h2>
         {#if githubError}<p class="error" role="alert">{githubError}</p>{/if}
         <form class="github-search-form" onsubmit={searchGithubSkills}>
-            <label>{t($locale, 'capability.githubSearchLabel')}
+            <div>{t($locale, 'capability.githubSearchLabel')}
                 <div class="github-search-row">
-                    <input type="search" bind:value={githubQuery} placeholder={t($locale, 'capability.githubSearchPlaceholder')} disabled={githubSearching || githubInstallingSource !== null} />
+                    <SearchField bind:value={githubQuery} label={t($locale, 'capability.githubSearchLabel')} placeholder={t($locale, 'capability.githubSearchPlaceholder')} disabled={githubSearching || githubInstallingSource !== null} />
                     <button type="submit" disabled={githubSearching || githubInstallingSource !== null}>{t($locale, githubSearching ? 'capability.githubSearching' : 'capability.githubSearchAction')}</button>
                 </div>
-            </label>
+            </div>
         </form>
         {#if githubSearching}<p class="muted" role="status">{t($locale, 'capability.githubSearching')}</p>
         {:else if githubResults.length > 0}
@@ -596,18 +595,14 @@
     }
     .retained-settings:empty, .capability-panel[hidden], .capability-list-panel[hidden] { display: none; }
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
-    .capability-panel :global(button.primary:not(:disabled)) { background: var(--btn-primary-fill); border-color: var(--btn-primary-border); color: var(--btn-primary-fg); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     @media (hover: hover) {
-        .capability-panel :global(button.primary:not(:disabled):hover) { background: var(--primary-hover-bg); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
         .gallery .capability:has(.capability-open:hover:not(:disabled)) {
             background: color-mix(in srgb, var(--content) 4%, var(--surface));
         }
     }
-    .capability-panel :global(button.primary:not(:disabled):active) { background: var(--btn-primary-pressed-fill); border-color: var(--btn-primary-hover-border); color: var(--btn-primary-fg); }
     .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     .capability-filters > label { flex: 0 1 176px; min-width: 0; } .capability-filters > :global(.search-field) { flex: 1 1 220px; width: auto; }
-    .capability-filters select { border-radius: 8px; min-height: 34px; border: 1px solid var(--input-border); transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease; }
-    .capability-filters select:focus-visible { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); outline: none; }
+    .capability-filters select { min-height: max(38px, var(--control-hit-size)); }
     .category { display: grid; gap: 10px; margin-bottom: 24px; }
     .category h2 { margin: 0; font-size: var(--text-section); font-weight: 600; color: var(--content); }
     .category h2 .muted { font-size: var(--text-detail); margin-inline-start: 6px; font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -713,14 +708,14 @@
     details { border-bottom: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; } summary { cursor: pointer; }
     .github-dialog { width: min(640px, calc(100vw - 32px)); } .github-modal { display: grid; gap: 16px; } .github-modal h2, .github-modal h3 { margin: 0; }
     .github-search-form, .github-direct-form { display: grid; gap: 10px; } .github-direct-form { border-top: 1px solid var(--border); padding-top: 14px; }
-    .github-search-row { display: flex; gap: 8px; align-items: center; } .github-search-row input { flex: 1; min-width: 0; }
+    .github-search-row { display: flex; gap: 8px; align-items: center; }
     .github-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 260px; overflow-y: auto; }
     .github-result-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--panel); }
     .github-result-info { min-width: 0; flex: 1; display: grid; gap: 4px; } .github-result-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
     .github-result-head a { font-weight: 600; color: var(--content); text-decoration: none; overflow-wrap: anywhere; } .github-result-head a:hover { text-decoration: underline; }
     .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
     .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .scope-disclosure { border: 0; border-radius: var(--field-radius); background: var(--group-bg); padding: 0 14px; font-size: var(--text-panel); }
+    .scope-disclosure { border: 0; border-radius: var(--panel-radius); background: var(--group-bg); padding: 0 14px; font-size: var(--text-panel); }
     .scope-disclosure-summary { display: flex; align-items: center; width: 100%; color: var(--content); cursor: pointer; font-weight: 550; user-select: none; min-height: 44px; padding-block: 6px; }
     .scope-disclosure-body { padding: 10px 0 14px; border-top: 1px solid var(--row-divider); display: grid; gap: 6px; } .scope-disclosure-body p { margin: 0; font-size: var(--text-panel); line-height: 1.55; color: var(--content); }
     .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-inline: 16px; padding-block: 4px 6px; border-top: 1px solid var(--row-divider); }
@@ -729,7 +724,7 @@
     .capability-row { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
     @media (pointer: coarse), (max-width: 760px) {
         .capabilities-toolbar > .tabs button,
-        .capability-filters select, .capability-switch { min-height: 44px; }
+        .capability-switch { min-height: 44px; }
         .capability-editor { --control-hit-size: 44px; }
         .editor-fields textarea, .editor-fields input:not([type="checkbox"]) { font-size: 1rem; }
         .capability-editor .actions button { min-width: min(66px, 28%); padding-inline: 10px; }

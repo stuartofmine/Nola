@@ -12,6 +12,7 @@
     import { onCoreChange } from '../lib/changes';
     import { slideTabs } from '../lib/slideTabs';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
+    import SearchField from '../components/SearchField.svelte';
     import { untrack, setContext } from 'svelte';
     import { innerWidth } from 'svelte/reactivity/window';
     setContext('nola.modelCenterToolbar', true);
@@ -1065,14 +1066,8 @@
                                     <div class="external-models-drawer-inner">
                                         {#if allItemModels.length > 8}
                                             <div class="external-models-search">
-                                                <input
-                                                    type="search"
-                                                    class="external-models-search-input"
-                                                    value={modelQuery}
-                                                    oninput={e => { externalModelSearch = { ...externalModelSearch, [item.id]: e.currentTarget.value }; }}
-                                                    placeholder={t($locale, 'models.searchPlaceholder')}
-                                                    aria-label={t($locale, 'models.searchPlaceholder')}
-                                                />
+                                                <SearchField label={t($locale, 'models.searchPlaceholder')}
+                                                    bind:value={() => modelQuery, value => { externalModelSearch = { ...externalModelSearch, [item.id]: value }; }} />
                                             </div>
                                         {/if}
                                         <ul class="external-models-list">
@@ -1314,7 +1309,6 @@
     .external-models-drawer[data-open] { grid-template-rows: 1fr; opacity: 1; }
     .external-models-drawer-inner { overflow: hidden; }
     .external-models-search { padding: 8px 0 2px; }
-    .external-models-search-input { width: 100%; min-height: 32px; padding: 4px 10px; font-size: .78rem; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg, var(--canvas)); color: var(--content); box-sizing: border-box; }
     .external-models-list { list-style: none; margin: 0; padding: 6px 0 0; display: grid; gap: 6px; max-height: 230px; overflow-y: auto; }
     .external-models-list li { display: grid; border-radius: 10px; background: color-mix(in srgb, var(--border) 22%, transparent); border: 1px solid transparent; transition: border-color 150ms ease, background-color 150ms ease; }
     .external-models-list li:hover { background: color-mix(in srgb, var(--border) 36%, transparent); }

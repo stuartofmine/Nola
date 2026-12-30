@@ -3,6 +3,7 @@
     import { api } from '../lib/api';
     import { inferReasoningFromModelId } from '../lib/corePresentationPolicy';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import SearchField from './SearchField.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import { workspaceDialog, workspaceUnloadScope } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
@@ -341,7 +342,7 @@
                 <div class="discovered-box" data-discovery-result>
                     <strong role="status">{t($locale, 'remote.discovery_count', { count: discoveredCatalog.length })}</strong>
                     {#if discoveredCatalog.length > 8}
-                        <input type="search" bind:value={discoverSearch} placeholder={t($locale, 'models.searchPlaceholder')} aria-label={t($locale, 'models.searchPlaceholder')} />
+                        <SearchField bind:value={discoverSearch} label={t($locale, 'models.searchPlaceholder')} />
                     {/if}
                     <div class="suggested-models" role="group" aria-label={t($locale, 'remote.choose_model')}>
                         {#each filteredDiscovered as item (item.model_id)}

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { Snippet } from 'svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import { onCoreChange } from '../lib/changes';
     import { onMount } from 'svelte';
@@ -30,6 +31,10 @@
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import RefreshButton from './RefreshButton.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
+
+    /** Where the page shows these actions, beside its title. Without it they stand here. */
+    let { place }: { place?: (actions?: Snippet) => void } = $props();
+    $effect(() => { const show = place; show?.(actions); return () => show?.(); });
 
     type SubTab = 'data_boundary' | 'tool_permissions' | 'saved_rules';
 
@@ -284,6 +289,8 @@
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
 
+{#snippet actions()}<RefreshButton disabled={busy} label={t($locale, 'securityPolicy.reload')} refresh={load} />{/snippet}
+
 <section class="security-center" aria-busy={busy}>
     <header class="security-header">
         <p class="muted">{t($locale, 'securityPolicy.subtitle')}</p>
@@ -298,7 +305,7 @@
                 </button>
             {/each}
         </div>
-        <RefreshButton disabled={busy} label={t($locale, 'securityPolicy.reload')} refresh={load} />
+        {#if !place}{@render actions()}{/if}
         </div>
         {#if loading && !policy}<p class="status-line" role="status">{t($locale, 'securityPolicy.loading')}</p>{/if}
         {#if saving}<span class="save-status" role="status">{t($locale, 'securityPolicy.saving')}</span>{/if}

@@ -7,6 +7,7 @@
     import { handoffDirectory, type HandoffRow, type HandoffSource } from '../lib/handoffDirectory';
     import { isRelayTransportActive, relayTransportRevision } from '../lib/relayTransport';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import SearchField from './SearchField.svelte';
     import ChatHandoffLock from './ChatHandoffLock.svelte';
     import RefreshButton from './RefreshButton.svelte';
 
@@ -186,11 +187,7 @@
         </footer>
     {/if}
     <div class="directory" hidden={!!selected}>
-        <label>
-            <PrototypeIcon name="search" size={18} />
-            <input type="search" aria-label={t($locale, 'chatConversations.search')}
-                placeholder={t($locale, 'chatConversations.computerSearch')} bind:value={search} />
-        </label>
+        <div class="find"><SearchField bind:value={search} label={t($locale, 'chatConversations.search')} placeholder={t($locale, 'chatConversations.computerSearch')} /></div>
         <div class="rows">
             <p class="hint">{t($locale, 'chatConversations.pickHint')}</p>
             {#each filtered as row (row.id)}
@@ -232,7 +229,7 @@
         border-radius: 20px; box-sizing: border-box; color: var(--content); overflow-wrap: anywhere;
     }
     dialog[open] { display: flex; flex-direction: column; }
-    header, footer, .host, .state, label { display: flex; align-items: center; gap: 8px; }
+    header, footer, .host, .state { display: flex; align-items: center; gap: 8px; }
     header { padding: 18px 12px 14px 20px; gap: 4px; }
     header, footer { flex-shrink: 0; }
     .heading { flex: 1; min-width: 0; }
@@ -243,9 +240,7 @@
     .close { flex: 0 0 44px; padding: 0; background: transparent; box-shadow: none; border: 0; }
     .close:hover, .choice:hover:not(:disabled) { background: var(--row-hover); }
     .directory:not([hidden]) { display: flex; flex-direction: column; min-height: 0; height: min(59dvh, 550px); }
-    label { flex-shrink: 0; margin: 0 20px 12px; background: var(--input-bg); padding-left: 12px; border-radius: var(--field-radius); border: 1px solid var(--row-divider); }
-    label:focus-within { outline: 2px solid var(--info); }
-    input[type=search] { flex: 1; min-width: 0; background: transparent; border: 0; box-shadow: none; outline: none; min-height: 44px; padding-inline: 0 10px; }
+    .find { flex-shrink: 0; margin: 0 20px 12px; }
     p { margin: 0; line-height: 1.5; }
     .hint { padding: 0 10px 12px; }
     .problem { color: var(--danger); padding: 0 20px 12px; }
@@ -284,7 +279,7 @@
         dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 32px); }
         header { padding: 14px 10px 12px 16px; }
         h2 { font-size: 1.125rem; }
-        label { margin-inline: 16px; }
+        .find { margin-inline: 16px; }
         .rows { padding-inline: 6px; }
         section { padding-inline: 16px; }
         footer { padding: 14px 16px 16px; }
@@ -297,7 +292,7 @@
         .heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
         h2 { margin-bottom: 0; font-size: 1.0625rem; }
         .host { min-width: 0; }
-        label { margin-bottom: 6px; }
+        .find { margin-bottom: 6px; }
         .directory:not([hidden]) { height: 78dvh; }
         section { min-height: 0; gap: 8px; }
         .target { padding-block: 8px; gap: 3px; }

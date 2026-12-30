@@ -12,6 +12,7 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { textTranscript } from '../lib/conversationTranscript';
     import ChatHandoffLock from './ChatHandoffLock.svelte';
+    import SearchField from './SearchField.svelte';
     import { pushToast } from '../lib/toast';
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationArchived, conversationShelfRequest, conversationShelfConfirmed, type ConversationOperationOwner, type ConversationShelfChange } from '../lib/chatConversations';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -473,7 +474,7 @@
         {@const label = [t($locale, 'chatConversations.computerChats'), hostName].filter(Boolean).join(' · ')}
         <button type="button" class="list-action handoff-entry" data-testid="computer-chats" data-conversation-nav
             aria-label={label} title={label} disabled={metadataLocked} onclick={pickHandoff}>
-            <PrototypeIcon name="host" size={20} />
+            <PrototypeIcon name="host" size={layout === 'page' ? 18 : 20} />
         </button>
     {/if}
 {/snippet}
@@ -486,19 +487,16 @@
                 <button type="button" bind:this={createButton} class="list-action new-conversation" data-conversation-nav
                     aria-label={t($locale, 'shell.conversations.new')} title={t($locale, 'shell.conversations.new')}
                     disabled={navigationDisabled || writing} onclick={() => createConversation()}>
-                    <PrototypeIcon name="edit" size={19} />
+                    <PrototypeIcon name="edit" size={18} />
                 </button>
             </div>
         </header>
     {/if}
     {#if layout === 'sidebar' || conversations.length || query}
         <div class="search-row">
-            <label class="conversation-search">
-                <span class="sr-only">{t($locale, 'chatConversations.search')}</span>
-                <PrototypeIcon name="search" size={16} />
-                <input type="search" bind:this={searchInput} bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} />
-                {#if oncommands && !query}<button type="button" class="search-keys" title={t($locale, 'commandPalette.title')} aria-label={t($locale, 'commandPalette.title')} aria-keyshortcuts="Control+K Meta+K" onclick={oncommands}>{shortcutLabel('K')}</button>{/if}
-            </label>
+            <SearchField bind:input={searchInput} bind:value={query} label={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')}>
+                {#if oncommands}<button type="button" class="search-keys" title={t($locale, 'commandPalette.title')} aria-label={t($locale, 'commandPalette.title')} aria-keyshortcuts="Control+K Meta+K" onclick={oncommands}>{shortcutLabel('K')}</button>{/if}
+            </SearchField>
             {#if layout === 'sidebar'}{@render computerEntry()}{/if}
         </div>
     {/if}
@@ -711,17 +709,14 @@
     @media (hover: hover) { .list-action:hover:not(:disabled) { background: var(--row-hover); } }
     .list-action:active:not(:disabled) { transform: scale(.94); background: var(--row-hover); }
     .sidebar-list .handoff-entry { color: var(--muted); }
-    .search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .page-list .list-actions { gap: 8px; }
+    .page-list .list-action { border: 1px solid var(--control-border); background: var(--control-bg); box-shadow: var(--control-shadow); }
+    .page-list .list-action:is(:hover, :active):not(:disabled) { background: var(--control-active-bg); }
+    .search-row { --search-height: 34px; display: flex; align-items: center; gap: 6px; min-width: 0; }
     .sidebar-list .search-row { position: sticky; top: 0; z-index: 4; background: var(--sidebar-bg); padding: 2px 0 6px; }
-    .conversation-search { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; height: 34px; box-sizing: border-box; padding: 0 9px 0 11px; background: var(--surface); border: 1px solid var(--glass-rim); border-radius: 999px; color: var(--muted); transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease; }
-    .conversation-search:hover { border-color: var(--control-hover-border); }
-    .conversation-search:focus-within, .conversation-search:focus { border-color: var(--input-focus-border); background: var(--surface); box-shadow: 0 0 0 2px color-mix(in srgb, var(--content) 6%, transparent); }
-    .conversation-search input { min-height: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: var(--text-panel); }
     .search-keys { flex: none; min-height: 0; height: 22px; margin-inline-end: -4px; padding: 0 6px; border: 0; border-radius: 999px; background: var(--row-hover); box-shadow: none; color: var(--muted); font-size: var(--text-micro); font-weight: 550; }
-    .conversation-search input { text-overflow: ellipsis; }
     .search-keys:hover { color: var(--content); }
     @media (hover: none), (max-width: 760px) { .search-keys { display: none; } }
-    .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; box-shadow: none; }
     .conversation-heading > .pin-indicator { display: inline-flex; flex: none; color: var(--muted); align-self: center; } .rename-error { margin: 4px 0 0 4px; font-size: var(--text-caption); }
     .conversation-heading > .conv-bot-prefix { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 26px; max-width: 48%; }
     .conv-bot-avatar { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-size: var(--text-micro); font-weight: 700; overflow: hidden; flex: none; line-height: 1; }
@@ -768,9 +763,6 @@
     .conversation-heading > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
     .conversation-heading small { flex-shrink: 0; max-width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--text-caption); font-weight: 400; }
     .page-list { display: grid; gap: 8px; }
-    .page-list .conversation-search { height: 44px; background: var(--surface); border-radius: 16px; }
-    .page-list .conversation-search:hover { background: var(--surface-elevated); } .page-list .conversation-search:not(:focus-within) { border-color: transparent; }
-    .page-list .conversation-search input { font-size: max(16px, 1rem); min-width: 0; }
     .page-list .conversation-list { max-height: none; overflow: visible; gap: 0; }
     /* A directory is one plain list. Hairlines separate rows; cards do not stack. */
     .page-list .conversation-row { border-bottom: 1px solid var(--row-divider); }
@@ -789,7 +781,6 @@
     .row-preview.waiting { color: var(--warning); }
     .row-preview { font-size: var(--text-caption); line-height: 1rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
-    .sidebar-list .conversation-search { height: 36px; padding-left: 11px; gap: 7px; } .sidebar-list .conversation-search input { min-height: 0; height: 100%; font-size: var(--text-detail); }
     .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
     .sidebar-list .row-actions { top: 6px; right: 4px; } .sidebar-list .row-actions > summary { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }
     .empty-state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 10px; text-align: center; }
@@ -807,7 +798,7 @@
         .page-list .conversation-list:empty { display: none; }
     }
     @media (pointer: coarse), (max-width: 760px) {
-        .empty-state .clear-search-btn, .conversation-search { min-height: 44px; }
+        .empty-state .clear-search-btn { min-height: 44px; }
     }
     .clear-search-btn { min-width: 0; min-height: 28px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); box-shadow: none; color: var(--content); font-size: var(--text-caption); font-weight: 500; cursor: pointer; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
     .clear-search-btn:hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 24%, var(--border)); }
@@ -838,7 +829,7 @@
     @media (hover: none) { .sidebar-list .conversation { padding-right: 44px; } }
     @media (max-width: 760px) { .page-list .conversation-heading > span { font-size: 1rem; line-height: 1.4375rem; } }
     @media (max-width: 760px), (pointer: coarse) {
-        .sidebar-list .conversation { min-height: 44px; } .sidebar-list .conversation-search { height: 44px; }
+        .sidebar-list .conversation { min-height: 44px; }
         .sidebar-list .row-actions { top: 0; right: 0; } .sidebar-list .row-actions > summary { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
     }
 </style>

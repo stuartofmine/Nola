@@ -287,6 +287,8 @@ select { min-height: max(36px, var(--control-hit-size)); cursor: pointer; appear
 select option { background: var(--surface); color: var(--content); }
 select optgroup { background: var(--surface); color: var(--muted); }
 input[type='search']::-webkit-search-cancel-button { cursor: pointer; opacity: .65; }
+/* A filter beside a search field has its shape. */
+:is(.search-field ~ select, .search-field ~ label > select) { border-radius: 999px; padding-inline-start: 14px; }
 label:has(select), label[for] { cursor: pointer; }
 :where(label:has(> input:is([type='checkbox'], [type='radio']))) { display: flex; align-items: center; gap: 8px; min-height: var(--control-hit-size); padding: 6px 8px; border-radius: var(--radius-control); cursor: pointer; }
 :where(label:has(> input:is([type='checkbox'], [type='radio']):disabled), label:has(select:disabled)) { cursor: not-allowed; }

@@ -115,6 +115,7 @@
     const entries = $derived(profiles?.flatMap(profile => profile.packages.map(plugin => ({profile,plugin}))) ?? []);
     const usable = $derived(profiles?.some(profile => profile.available));
     const profileErrors = $derived(profiles?.filter(profile => profile.error) ?? []);
+    const unused = $derived(!!profiles && !entries.length && !error && !readError && !profileErrors.length);
 
     const openUiLabels: Record<string, string> = { 'zh-Hans': '打开界面', 'zh-Hant': '開啟介面', en: 'Open UI', ja: 'UI を開く', ko: 'UI 열기', de: 'UI öffnen', es: 'Abrir interfaz', fr: 'Ouvrir l’interface', ru: 'Открыть UI' };
     const detailsLabels: Record<string, string> = { 'zh-Hans': '详情', 'zh-Hant': '詳情', en: 'Details', ja: '詳細', ko: '세부 정보', de: 'Details', es: 'Detalles', fr: 'Détails', ru: 'Подробнее' };
@@ -286,8 +287,9 @@
     });
 </script>
 <ConfirmationDialog bind:this={gate}/>
-{#snippet addAction()}
-    {#if !adding && usable}<PageAction primary label={t($locale,'plugin.add')} disabled={busy || !!readError} onclick={begin} bind:element={addButton} />{/if}
+{#snippet addAction()}{#if !unused}{@render addHere()}{/if}{/snippet}
+{#snippet addHere()}
+    {#if !adding && usable}<PageAction primary labelled={unused} label={t($locale,'plugin.add')} disabled={busy || !!readError} onclick={begin} bind:element={addButton} />{/if}
 {/snippet}
 <section class="library" aria-label={t($locale,'plugin.title')}>
     <dialog use:ownedDialog use:dialogBackdropDismiss={() => { if (!busy) dialog.close(); }} bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
@@ -427,8 +429,10 @@
                     </li>
                 {/each}
             </ul>
-        {:else if profiles && !error && !readError && !profileErrors.length}
-            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')} />
+        {:else if unused}
+            <InformationEmpty icon={conceptIcons.capabilities} title={t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')}>
+                {@render addHere()}
+            </InformationEmpty>
         {/if}
     {/if}
     {#if busy || (refreshing && !profiles)}<p class="feedback" role="status">{t($locale,'plugin.working')}</p>{/if}

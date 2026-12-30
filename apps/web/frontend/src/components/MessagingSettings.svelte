@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { Snippet } from 'svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import { onCoreChange } from '../lib/changes';
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
@@ -18,6 +19,10 @@
     import Markdown from './Markdown.svelte';
     import PageAction from './PageAction.svelte';
     import RefreshButton from './RefreshButton.svelte';
+
+    /** Where the page shows these actions, beside its title. Without it they stand here. */
+    let { place }: { place?: (actions?: Snippet) => void } = $props();
+    $effect(() => { const show = place; show?.(actions); return () => show?.(); });
 
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
     let settings = $state<WorkerSettings>(), draft = $state<WorkerDraft>();
@@ -716,13 +721,15 @@
     <p class="muted im-helper-text">{t($locale, 'messaging.blockUnknownDmPairingDetail')}</p>
 {/snippet}
 
+{#snippet actions()}
+    <RefreshButton loading={channelsLoading} disabled={busy || workerLoading} refresh={loadChannels} />
+    <PageAction primary disabled={busy || workerLoading} onclick={() => open()} label={t($locale, 'messaging.add')} />
+{/snippet}
+
 <section class="im-section" id="channels">
     <header class="im-header">
         <p class="muted">{t($locale, 'messaging.hint')}</p>
-        <div class="im-header-actions">
-            <RefreshButton loading={channelsLoading} disabled={busy || workerLoading} refresh={loadChannels} />
-            <PageAction primary labelled disabled={busy || workerLoading} onclick={() => open()} label={t($locale, 'messaging.add')} />
-        </div>
+        {#if !place}<div class="im-header-actions">{@render actions()}</div>{/if}
     </header>
 
     <div class="im-quick-block">

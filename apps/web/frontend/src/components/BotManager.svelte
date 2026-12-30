@@ -672,35 +672,34 @@
 <ConfirmationDialog bind:this={confirmation} />
 
 <div class="bot-mgr" class:showing-detail={showingDetail}>
-    {#if firstBot}
-        <InformationEmpty page icon={conceptIcons.bots} title={t($locale, 'botEditor.title')} detail={t($locale, 'botEditor.summary')}>
-            {#if loading}
-                <span class="bot-muted" role="status">{t($locale, 'botEditor.loading')}</span>
-            {:else}
-                <PageAction primary labelled label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving} />
-            {/if}
-        </InformationEmpty>
-    {:else}
+    {#if !firstBot || !pageLocation.key}
     <header class="bot-header">
         <div class="bot-title-group">
             {#if pageLocation.key}
                 <span class="bot-muted">{t($locale, 'botEditor.botCount', { n: bots.length })}</span>
             {:else}
                 <div class="bot-title-line">
-                    <h2>{t($locale, 'botEditor.title')}</h2>
-                    <span class="bot-count-badge">{bots.length}</span>
+                    <h1>{t($locale, 'botEditor.title')}</h1>
+                    {#if !firstBot}<span class="bot-count-badge">{bots.length}</span>{/if}
                 </div>
-                <p class="bot-subtitle">
-                    {t($locale, 'botEditor.summary')}
-                </p>
+                {#if !firstBot}<p class="bot-subtitle">{t($locale, 'botEditor.summary')}</p>{/if}
             {/if}
         </div>
         <div class="page-actions">
-            {#if !creating}
+            {#if !creating && !firstBot}
                 <PageAction primary label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving || loading} />
             {/if}
         </div>
     </header>
+    {/if}
+    {#if firstBot}
+        <InformationEmpty page icon={conceptIcons.bots} title={t($locale, 'botEditor.empty')} detail={t($locale, 'botEditor.summary')}>
+            {#if loading}
+                <span class="bot-muted" role="status">{t($locale, 'botEditor.loading')}</span>
+            {:else}
+                <PageAction primary labelled label={t($locale, 'botEditor.newBot')} onclick={startCreate} disabled={saving} />
+            {/if}
+        </InformationEmpty>
     {/if}
 
     {#if showingDetail}
@@ -1124,7 +1123,7 @@
     .bot-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 4px; }
     .bot-title-group { display: grid; gap: 2px; }
     .bot-title-line { display: flex; align-items: center; gap: 8px; }
-    .bot-title-group h2 { margin: 0; font-size: var(--text-title); letter-spacing: -0.02em; }
+    .bot-title-group h1 { margin: 0; font-size: var(--text-title); letter-spacing: -0.02em; }
     .bot-subtitle { margin: 3px 0 0; font-size: var(--text-detail); color: var(--muted); }
     .bot-count-badge { font-size: var(--text-detail); font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
     .bot-layout.single { grid-template-columns: minmax(0, 1fr); max-width: 880px; width: 100%; margin-inline: auto; }

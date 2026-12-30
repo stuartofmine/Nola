@@ -16,6 +16,7 @@
 <script lang="ts">
     import { slideTabs } from '../lib/slideTabs';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import SearchField from './SearchField.svelte';
     import { onCoreChange } from '../lib/changes';
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
@@ -98,8 +99,8 @@
                     {:else}
                         {@const all = items(kind, selected)}
                         {#if all.length > 5 || query}
-                            <input type="search" bind:value={query} placeholder={t($locale, 'chatInspector.bot_caps_search')}
-                                onkeydown={event => { if (event.key === 'Enter' && !event.isComposing) event.preventDefault(); }} />
+                            <SearchField bind:value={query} label={t($locale, 'chatInspector.bot_caps_search')}
+                                onkeydown={(event: KeyboardEvent) => { if (event.key === 'Enter' && !event.isComposing) event.preventDefault(); }} />
                         {/if}
                         <div class="choices">
                             {#each all.filter(i => (i.name + ' ' + i.id).toLowerCase().includes(query.trim().toLowerCase())) as item (item.id)}
@@ -144,7 +145,6 @@
     span, small { margin-inline-start: auto; color: var(--muted); text-align: end; font-size: var(--text-detail); }
     p { color: var(--content); font-size: var(--text-detail); line-height: 1.5; margin: 8px 0 0; }
     .modes { margin: 2px 0 10px; }
-    input[type=search] { width: 100%; padding: 8px 10px; margin-bottom: 6px; }
     .choices { max-height: min(35dvh, 280px); overflow-y: auto; margin-bottom: 8px; }
     label { min-height: 36px; padding: 6px; border-radius: 8px; cursor: pointer; }
     label:has(input:checked) { background: var(--row-selected); font-weight: 550; }
