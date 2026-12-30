@@ -79,6 +79,7 @@ mod helpers;
 mod interactions;
 mod model_inventory;
 mod network_guard;
+mod queue_runner;
 mod workers;
 mod worker_tls;
 fn paired_ui_queue_key(conversation: &str, client: &str) -> String { format!("ui_queue:{}", json!([conversation, client])) }
@@ -721,6 +722,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
         messaging_worker: Arc::clone(&messaging_worker),
         self_lan_host,
     });
+    queue_runner::take_over(&state);
     let request_limiter = RequestLimiter::default_limits();
 
     for req in server.incoming_requests() {
@@ -976,6 +978,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let conv_path_id = |p: &str, suffix: &str| {
         let raw = conv_path_id(p, suffix);
         crate::runtime_state::resolve_canonical_session_id(&store, &raw)
+    };
+    let turn_caller = |request: &Request| chat_sse::TurnCaller {
+        crypto_tok: crypto_tok.map(ToString::to_string),
+        // Native clients sign both the canonical and the /mobile alias routes, and
+        // relay-bridged mobile clients arrive via authenticated loopback relay ingress.
+        // A detached observer must not cancel a paired, Host-owned generation.
+        paired_mobile: req_authenticated && (header_value(request, "x-nola-mobile-auth").is_some() || is_relay_ingress),
+        local_trust: plan_local_trust,
+        locale: reader_locale(request),
+    };
+    // With `host_send` the client leaves the message to the host. Otherwise it sends it by itself.
+    let queue_command = |request: Request, kind: &str, id: &str, args: Value| {
+        let host = (body["host_send"] == true).then(|| {
+            let caller = turn_caller(&request);
+            nola_engine::runtime::HostSend {
+                locale: caller.locale.code().into(), paired_mobile: caller.paired_mobile, local_trust: caller.local_trust,
+            }
+        });
+        let left_to_host = host.is_some();
+        match crate::runtime_state::queue::command(&store, kind, &args, host) {
+            Ok(payload) => {
+                if left_to_host { queue_runner::wake(&state, id); }
+                reply_ok(request, &payload, crypto_tok);
+            }
+            Err((code, message)) => reply_err_msg(request, code_http_status(code), code, message, crypto_tok),
+        }
     };
 
     // `follow` is what the client showed last. The answer comes as soon as the reply moved on from it.
@@ -2023,6 +2051,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if body.str_non_empty(&["expected_host_id","hostId"]).is_some_and(|v| v != host_id) {
                 return reply_err(req, 409, "host_identity_mismatch", crypto_tok);
             }
+            if body.get("identity").is_none() && !is_paired_task_cancellation_body(&body) {
+                // Stop also means what the host would send next, even right between two replies.
+                let _ = crate::runtime_state::queue::Queue::new(&store, conversation_runtime, &id).hold(false, None);
+            }
             if let Some(expected) = body.get("expected_run_id").filter(|v| !v.is_null() && body.get("identity").is_none()
                 && body.str_non_empty(&["task_id", "taskId"]).is_none()) {
                 let Some(run) = expected.as_str().filter(|s| !s.is_empty()) else {
@@ -2316,9 +2348,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue") => {
-            let mut merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/queue")));
-            if !merged.is_object() { merged = json!({"conversation_id": conv_path_id(p, "/queue")}); }
-            core_err_msg(req, "conversation_queue_enqueue", merged);
+            let id = conv_path_id(p, "/queue");
+            let mut merged = with_body_field(&body, "conversation_id", json!(id));
+            if !merged.is_object() { merged = json!({"conversation_id": id}); }
+            queue_command(req, "conversation_queue_enqueue", &id, merged);
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue/admission") => {
             let merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/queue/admission")));
@@ -2331,7 +2364,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let rest = p.trim_start_matches("/api/chat/conversations/");
             if let Some((conv_id, tail)) = rest.split_once("/queue/") {
                 let item_id = tail.trim_end_matches("/steer");
-                core_err_msg(req, "conversation_queue_steer_now", json!({
+                let conv_id = crate::runtime_state::resolve_canonical_session_id(&store, &percent_decode_path(conv_id));
+                queue_command(req, "conversation_queue_steer_now", &conv_id, json!({
                     "conversation_id": conv_id, "item_id": item_id, "expected_run_id": body["expected_run_id"],
                 }));
             } else { return reply_err(req, 400, "invalid_queue_path", crypto_tok); }
@@ -2964,16 +2998,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                 }
             }
-            // Native clients sign both the canonical and the /mobile alias routes, and
-            // relay-bridged mobile clients arrive via authenticated loopback relay ingress.
-            // A detached observer must not cancel a paired, Host-owned generation.
-            let paired_mobile = req_authenticated && (header_value(&req, "x-nola-mobile-auth").is_some() || is_relay_ingress);
-            handle_sse_chat_turn(
-                req, store.clone(), Arc::clone(&suite), Arc::clone(conversation_runtime),
-                Arc::clone(browser_manager), Arc::clone(mcp_manager), Arc::clone(pty_manager),
-                Arc::clone(shell_pipeline), Arc::clone(subagent_manager), host_id.clone(),
-                conv_id, body, crypto_tok.map(ToString::to_string), paired_mobile, plan_local_trust,
-            );
+            let caller = turn_caller(&req);
+            handle_sse_chat_turn(req, &state, &conv_id, body, caller);
         }
         (Method::Get, p) if p.strip_prefix("/api/chat/conversations/").is_some_and(|r| !r.contains('/')) => {
             let id = conv_path_id(p, "");

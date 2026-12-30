@@ -5,6 +5,11 @@
 use crate::orchestrator::{COPY_IS_GONE, UPSTREAM_STOPPED};
 use crate::tui::i18n::TuiLocale;
 
+const NO_MODEL: [&str; 9] = [
+    "No model is set up for this conversation.", "这个会话还没有可用的模型。", "這個對話還沒有可用的模型。", "この会話で使えるモデルが設定されていません。", "이 대화에 사용할 모델이 설정되지 않았습니다.",
+    "Für diese Unterhaltung ist kein Modell eingerichtet.", "Esta conversación no tiene ningún modelo configurado.", "Aucun modèle n’est configuré pour cette conversation.", "Для этого разговора не настроена модель.",
+];
+
 /// Reasons as Core writes them, with the words around one inserted name, path or number.
 const REASONS: &[(&str, [&str; 9])] = &[
     ("Nola was closed while this task was running. Send a follow-up to continue it.", [
@@ -313,6 +318,30 @@ const REASONS: &[(&str, [&str; 9])] = &[
         "La tâche s’est interrompue brutalement : {}", "Задача аварийно завершилась: {}",
     ]),
     ("{} failed: {}", ["{} failed: {}", "{} 出错：{}", "{} 發生錯誤：{}", "{} でエラーが発生しました：{}", "{} 오류: {}", "{} ist fehlgeschlagen: {}", "{} falló: {}", "{} a échoué : {}", "{}: ошибка: {}"]),
+    // Why a message was not taken at all.
+    ("workspace_unavailable", [
+        "The folder of this conversation is not there any more. Choose another folder.", "这个会话的文件夹已不在原处。请另选一个文件夹。", "這個對話的資料夾已不在原處。請另選一個資料夾。",
+        "この会話のフォルダーが見つかりません。別のフォルダーを選んでください。", "이 대화의 폴더를 찾을 수 없습니다. 다른 폴더를 선택하세요.",
+        "Der Ordner dieser Unterhaltung ist nicht mehr vorhanden. Wähle einen anderen Ordner.", "La carpeta de esta conversación ya no está. Elige otra carpeta.",
+        "Le dossier de cette conversation n’est plus là. Choisissez un autre dossier.", "Папки этого разговора больше нет. Выберите другую папку.",
+    ]),
+    ("This Bot is paused.", [
+        "This Bot is paused.", "这个 Bot 已暂停。", "這個 Bot 已暫停。", "この Bot は一時停止中です。", "이 Bot은 일시 중지되었습니다.",
+        "Dieser Bot ist pausiert.", "Este Bot está en pausa.", "Ce Bot est en pause.", "Этот Bot приостановлен.",
+    ]),
+    ("External agent execution is disabled by security policy.", [
+        "The security settings do not allow external agents.", "安全设置不允许使用外部代理。", "安全設定不允許使用外部代理。",
+        "セキュリティ設定により外部エージェントは使えません。", "보안 설정에서 외부 에이전트를 허용하지 않습니다.",
+        "Die Sicherheitseinstellungen erlauben keine externen Agenten.", "Los ajustes de seguridad no permiten agentes externos.",
+        "Les réglages de sécurité n’autorisent pas les agents externes.", "Настройки безопасности не разрешают внешних агентов.",
+    ]),
+    ("chatgpt_plan_local_only", [
+        "This model uses your ChatGPT plan and answers only on the computer itself.", "这个模型使用你的 ChatGPT 套餐，只能在电脑本机上使用。", "這個模型使用你的 ChatGPT 方案，只能在電腦本機上使用。",
+        "このモデルは ChatGPT プランを使うため、コンピューター本体でのみ利用できます。", "이 모델은 ChatGPT 요금제를 사용하므로 컴퓨터에서 직접 사용할 때만 답합니다.",
+        "Dieses Modell nutzt dein ChatGPT-Abo und antwortet nur am Computer selbst.", "Este modelo usa tu plan de ChatGPT y solo responde en el propio ordenador.",
+        "Ce modèle utilise votre offre ChatGPT et ne répond que sur l’ordinateur lui-même.", "Эта модель использует ваш план ChatGPT и отвечает только на самом компьютере.",
+    ]),
+    ("model_not_configured", NO_MODEL), ("no model configured{}", NO_MODEL),
 ];
 
 /// What went wrong at the model provider, and what to do about it. The code and the provider's own words stand between.

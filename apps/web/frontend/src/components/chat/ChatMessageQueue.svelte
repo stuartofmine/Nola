@@ -2,12 +2,13 @@
     import PrototypeIcon from '../PrototypeIcon.svelte';
     import { slide } from 'svelte/transition';
     import { locale, t } from '../../lib/i18n';
+    import { formatDisplayError } from '../../lib/chatHelpers';
     import type { V2QueuedMessageItem } from '../../lib/v2Chat';
 
     let { items, streaming, paused, busy, steerDisabled, onSteer, onRemove }: {
         items: V2QueuedMessageItem[];
         streaming: boolean;
-        /** No reply runs and this page sends nothing on its own: after Stop, a failed reply or a reload. */
+        /** No reply runs and the host sends nothing on its own: after Stop or a failed reply. */
         paused: boolean;
         busy: boolean;
         steerDisabled: boolean;
@@ -19,13 +20,14 @@
     let height = $state<number>();
     let overflow = $state(false);
     let atEnd = $state(false);
-    // Another device may be about to send the next one, so say it only once it lasts.
+    // An app that sends its own messages may be about to go on, so say it only once it lasts.
     let stands = $state(false);
     $effect(() => {
         if (!paused) return;
         const timer = setTimeout(() => { stands = true; }, 1200);
         return () => { clearTimeout(timer); stands = false; };
     });
+    const reason = $derived(paused ? formatDisplayError(items[0]?.error?.user_message ?? '') : '');
     const title = $derived(t($locale, stands ? 'chatPage.queuePaused' : 'chatPage.queuedHeader', { count: items.length }));
 
     function readPosition() {
@@ -76,6 +78,7 @@
     {:else}
         <div class="queued-tray-head">{title}</div>
     {/if}
+    {#if reason}<p class="queued-tray-reason" role="alert">{reason}</p>{/if}
     <div class="queued-tray-list" bind:this={list} onscroll={readPosition} style:max-height={height ? height + 'px' : undefined}>
         {#each items as item (item.id)}
             <div class="queued-item" class:steering={item.mode === 'steer'}>
@@ -109,6 +112,7 @@
         stroke-linecap: round; stroke-linejoin: round; transition: transform var(--motion-fast) ease;
     }
     .queue-jump svg.up { transform: rotate(180deg); }
+    .queued-tray-reason { margin: 0; color: var(--danger); font-size: .9em; overflow-wrap: anywhere; }
     .queued-tray-list {
         position: relative; display: grid; align-content: start; max-height: 20dvh; min-width: 0;
         grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;

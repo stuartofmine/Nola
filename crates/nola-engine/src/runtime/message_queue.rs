@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The same FIFO and admission rules apply to a standalone in-memory runtime
 //! and to the transactional queue shared by the app's host and native runners.
-use super::{now_ms, QueuedMessageItem};
+use super::{now_ms, HostSend, QueuedMessageItem};
+use nola_types::CanonicalError;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -64,6 +65,8 @@ impl MessageQueue {
             content: content.to_owned(),
             mode: if steer { "steer" } else { "queue" }.to_owned(),
             created_at_ms: now_ms(),
+            host_send: None,
+            error: None,
         };
         if steer {
             self.items.push_front(item.clone());
@@ -88,8 +91,31 @@ impl MessageQueue {
             .ok_or(missing)?;
         let mut item = self.items.remove(index).ok_or(missing)?;
         item.mode = "steer".to_owned();
+        // Whoever moves it to the front sends it, unless it goes to the host again.
+        item.host_send = None;
+        item.error = None;
         self.items.push_front(item.clone());
         Ok(item)
+    }
+
+    /// Leave a message to the host, which sends it when its turn comes.
+    pub fn hand_to_host(&mut self, id: &str, sender: HostSend) -> Option<QueuedMessageItem> {
+        let item = self.items.iter_mut().find(|item| item.id == id)?;
+        item.host_send = Some(sender);
+        item.error = None;
+        Some(item.clone())
+    }
+
+    /// The host sends nothing more on its own until the person asks again. A
+    /// message that was moved ahead of a stopped reply is what they asked for.
+    pub fn hold(&mut self, keep_steered: bool, error: Option<CanonicalError>) {
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if index == 0 {
+                if keep_steered && item.mode == "steer" { continue; }
+                if error.is_some() { item.error = error.clone(); }
+            }
+            item.host_send = None;
+        }
     }
 
     pub fn remove(&mut self, id: &str) -> bool {

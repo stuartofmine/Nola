@@ -1685,13 +1685,15 @@ impl TuiApp {
                 return;
             }
         }
+        // The host sends what another client left to it.
+        if head.host_send.is_some() { return; }
         self.push_system(self.locale.queue_hint(list.len(), true));
     }
 
     /// Keeps a message for the end of the current reply.
     fn queue_message(&mut self, text: &str) -> bool {
         let rt = crate::shared_conversation_runtime();
-        match crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "queue", None) {
+        match crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "queue", None, None) {
             Ok((item, list, _)) => {
                 if !self.cancel.load(Ordering::Acquire) && list.first().is_some_and(|head| head.id == item.id) {
                     self.authorized_queue_head = Some(item.id);
@@ -1728,9 +1730,9 @@ impl TuiApp {
                 self.push_system(self.locale.queue_error("empty"));
                 return false;
             };
-            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).steer(&head.id, Some(&run))
+            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).steer(&head.id, Some(&run), None)
         } else {
-            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "steer", Some(&run))
+            crate::runtime_state::queue::Queue::new(&self.store, &rt, &self.session_id).enqueue(text, "steer", Some(&run), None)
         };
         match result {
             Ok((item, _, _)) => {

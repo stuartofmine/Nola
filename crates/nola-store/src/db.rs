@@ -1975,6 +1975,15 @@ impl Store {
         self.with_read_conn(|conn| latest_event_sequence_conn(conn, scope))
     }
 
+    /// The latest event of one of these kinds.
+    pub fn last_event(&self, scope: &str, kinds: &[&str]) -> Result<Option<SessionEvent>, StoreError> {
+        let kinds = serde_json::to_string(kinds)?;
+        self.with_read_conn(|conn| Ok(query_events(
+            conn, &format!("SELECT {EVENT_COLS} FROM events WHERE scope = ?1 AND kind IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC LIMIT 1"),
+            params![scope, kinds],
+        )?.pop()))
+    }
+
     pub fn count_events(&self, scope: &str) -> Result<usize, StoreError> {
         let count: i64 = self.read_opt("SELECT COUNT(*) FROM events WHERE scope = ?1", params![scope], |r| r.get(0))?.unwrap_or(0);
         Ok(count.max(0) as usize)

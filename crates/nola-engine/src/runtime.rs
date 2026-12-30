@@ -1136,13 +1136,30 @@ pub struct BackgroundTaskSummary {
 }
 
 /// A user message queued on an active conversation turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueuedMessageItem {
     pub id: String,
     pub content: String,
     /// `"queue"` (FIFO after current turn) or `"steer"` (promote to front & interrupt active turn).
     pub mode: String,
     pub created_at_ms: i64,
+    /// Set while the host sends this message when its turn comes. Without it the
+    /// message waits for a client, or for the person after a reply that broke off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_send: Option<HostSend>,
+    /// Why the host could not send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<CanonicalError>,
+}
+
+/// The client that queued a message. The host sends it later with the same
+/// rights and asks for approvals in the same language.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostSend {
+    pub locale: String,
+    pub paired_mobile: bool,
+    pub local_trust: bool,
 }
 
 /// Complete, client-agnostic snapshot of a conversation's live execution state.

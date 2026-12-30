@@ -108,6 +108,11 @@ impl TurnPermit {
         Ok(Self { _shown: None, _file: file })
     }
 
+    /// Whether a turn of this or another process runs right now.
+    pub(crate) fn is_taken(store: &Store, id: &str) -> bool {
+        Self::lock(store, id).is_err_and(|(code, _)| code == "conversation_busy")
+    }
+
     pub(crate) fn reserve(store: &Store, id: &str) -> Result<Self, Error> {
         let mut guard = Self::lock(store, id)?;
         authorize(store, id)?;

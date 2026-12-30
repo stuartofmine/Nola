@@ -3279,19 +3279,17 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             const id = await createToolChat(baseUrl, '等待选择', '仅询问用户', 'request_user_input');
             const api = baseUrl + '/api/chat/conversations/' + id;
             const snapshot = async () => (await fetch(api + '/runtime-snapshot')).json();
-            const admissions = [];
+            const submissions = [];
             const steerRequests = [];
             let admittedRunId;
-            let heldAck = false;
             cdp.ws.addEventListener('message', event => {
                 const msg = JSON.parse(String(event.data));
-                if (msg.method === 'Fetch.requestPaused' && msg.params.request.method === 'DELETE') heldAck = true;
                 if (msg.method === 'Network.responseReceived' && msg.params.response.url === api + '/messages') {
                     admittedRunId = new Headers(msg.params.response.headers).get('X-Nola-Run-Id');
                 }
                 if (msg.method !== 'Network.requestWillBeSent') return;
                 const r = msg.params.request;
-                if (r.url === api + '/messages' && r.method === 'POST') admissions.push(JSON.parse(r.postData).queued_message_id ?? null);
+                if (r.url === api + '/messages' && r.method === 'POST') submissions.push(JSON.parse(r.postData).content);
                 if (r.url.endsWith('/steer') && r.method === 'POST') steerRequests.push(JSON.parse(r.postData).expected_run_id);
             });
             await viewport(1120, 800);
@@ -3330,7 +3328,6 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             const before = await snapshot();
             assert.equal(before.pending_interactions[0]?.kind, 'user_question', 'Normal queueing must never interrupt the host');
             assert.equal(await cdp.evalJson(query('.queued-steer-btn') + '.textContent.trim()'), '中断并发送');
-            const item = before.queued_messages[0];
             const expectedQueue = stop ? before.queued_messages.map(message => message.id) : [];
             if (finish === 'answer after reconnect') {
                 const queued = await fetch(api + '/queue', {
@@ -3350,7 +3347,6 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
                 const resumed = await snapshot();
                 assert.equal(resumed.active_run_id, before.active_run_id);
                 assert.equal(resumed.pending_interactions[0].request_id, before.pending_interactions[0].request_id);
-                await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/queue/' + item.id, requestStage: 'Response' }] });
             }
             if (stop) {
                 assert.equal(expectedQueue.length, 4);
@@ -3393,20 +3389,10 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             }
             await ready('!' + query(answer));
             const completed = count => '!' + query('.composer-stop-btn') + ' && document.querySelectorAll(".message.user").length === ' + count;
-            if (interrupted) {
-                try {
-                    // The short follow-up finishes before the compatibility
-                    // DELETE returns. The final queue item must still drain once.
-                    await cdp.waitFor(completed(2), done => heldAck && done, 44000);
-                    assert.deepEqual((await snapshot()).queued_messages.map(q => q.id), [before.queued_messages[1].id]);
-                } finally {
-                    await cdp.send('Fetch.disable');
-                }
-            }
             const diagnose = async cause => {
                 await screenshot(cdp, 'queue-finish-diagnostic');
                 const host = await snapshot();
-                t.diagnostic(JSON.stringify({ requests: admissions.length, phase: host.phase, pending: host.pending_interactions[0]?.kind, queue: host.queued_messages.length }));
+                t.diagnostic(JSON.stringify({ requests: submissions.length, phase: host.phase, pending: host.pending_interactions[0]?.kind, queue: host.queued_messages.length }));
                 throw cause;
             };
             if (steer) {
@@ -3421,13 +3407,14 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
                 if (await cdp.evalJson('!!' + query('.composer-stop-btn'))) await click('.composer-stop-btn');
             }
             await ready(completed(stop ? 1 : interrupted ? 3 : 2), 48000).catch(diagnose);
-            // Allow the JSON observer to finish one real 900ms reporting interval.
+            // A paused queue says so only once it lasts, and nothing may go later.
             await new Promise(resolve => setTimeout(resolve, 1300));
             await appearance(stop ? 'light' : 'dark');
             if (!steer) await screenshot(cdp, 'queue-' + (stop ? 'stopped-light' : interrupted ? 'interrupted-dark' : 'resumed-dark'));
             assert.equal(await cdp.evalJson(query('#chat-composer') + '.value'), '留在编辑框中');
             assert.deepEqual(steerRequests, steer ? [before.active_run_id] : []);
-            assert.deepEqual(admissions, stop ? [null] : [null, ...before.queued_messages.map(q => q.id)]);
+            // The host sends what waits. The page only shows it.
+            assert.deepEqual(submissions, [ask]);
             assert.deepEqual((await snapshot()).queued_messages.map(q => q.id), expectedQueue);
             assert.equal(await cdp.evalJson('document.querySelectorAll(".queued-item").length'), expectedQueue.length);
             if (expectedQueue.length) {
@@ -3438,23 +3425,17 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
     });
 }
 
-test('Real Chrome E2E for a queue that goes on after a lost connection', { timeout: 133000 }, async t => {
+test('Real Chrome E2E for a queue that goes on during a lost connection', { timeout: 133000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { viewport, query, ready, click, fill } = pageActions(cdp);
         const id = await createToolChat(baseUrl, '断线后继续', '仅询问用户', 'request_user_input');
         const api = baseUrl + '/api/chat/conversations/' + id;
         const snapshot = async () => (await fetch(api + '/runtime-snapshot')).json();
         const link = offline => cdp.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-        const admissions = [];
+        const submissions = [];
         cdp.ws.addEventListener('message', event => {
-            const msg = JSON.parse(String(event.data));
-            if (msg.method !== 'Fetch.requestPaused') return;
-            const item = JSON.parse(msg.params.request.postData ?? '{}').queued_message_id;
-            admissions.push(item);
-            // The second message loses its first request before the host sees it.
-            const lost = admissions.length === 2;
-            void cdp.send(lost ? 'Fetch.failRequest' : 'Fetch.continueRequest',
-                { requestId: msg.params.requestId, ...(lost ? { errorReason: 'ConnectionFailed' } : {}) });
+            const { method, params } = JSON.parse(String(event.data));
+            if (method === 'Network.requestWillBeSent' && params.request.url === api + '/messages' && params.request.method === 'POST') submissions.push(params.request.postData);
         });
         await viewport(1120, 800);
         await cdp.navigate(baseUrl + '/api/health');
@@ -3470,7 +3451,6 @@ test('Real Chrome E2E for a queue that goes on after a lost connection', { timeo
         }
         const before = await snapshot();
         assert.equal(before.queued_messages.length, 2);
-        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/messages', requestStage: 'Request' }] });
         await link(true);
         await ready(query('.chat-error-strip'), 15000);
         // Another device answers, and the reply ends while this page is away.
@@ -3479,27 +3459,26 @@ test('Real Chrome E2E for a queue that goes on after a lost connection', { timeo
             body: JSON.stringify({ request_id: before.pending_interactions[0].request_id, answer: 'Markdown' }),
         });
         assert.ok(answered.ok, await answered.text());
-        for (let i = 0; (await snapshot()).phase !== 'idle'; i++) {
-            assert.ok(i < 200, 'The host never finished the reply');
+        // The host answers the waiting messages too, although nobody watches.
+        for (let i = 0; (await snapshot()).queued_messages.length || (await snapshot()).phase !== 'idle'; i++) {
+            assert.ok(i < 200, 'The host never finished the queue');
             await new Promise(resolve => setTimeout(resolve, 200));
         }
-        assert.deepEqual((await snapshot()).queued_messages.map(q => q.id), before.queued_messages.map(q => q.id));
+        assert.equal(await cdp.evalJson('document.querySelectorAll(".queued-item").length'), 2, 'The page is still offline');
         await link(false);
-        await ready('!' + query('.composer-stop-btn') + ' && document.querySelectorAll(".message.user").length === 3 && !' + query('.queued-item'), 48000)
+        await ready('!' + query('.composer-stop-btn') + ' && document.querySelectorAll(".message.user").length === 3 && !' + query('.queued-item'), 20000)
             .catch(async cause => {
                 await screenshot(cdp, 'queue-after-outage-diagnostic');
-                t.diagnostic(JSON.stringify({ admissions, host: (await snapshot()).phase }));
+                t.diagnostic(JSON.stringify({ submissions: submissions.length, host: (await snapshot()).phase }));
                 throw cause;
             });
-        const [first, second] = before.queued_messages.map(q => q.id);
-        assert.deepEqual(admissions, [first, second, second]);
-        assert.deepEqual((await snapshot()).queued_messages, []);
+        assert.equal(submissions.length, 1, 'The page sends only what the person sent');
         const { messages } = await (await fetch(api + '/messages')).json();
         assert.deepEqual(messages.filter(m => m.role === 'user').slice(1).map(m => m.content), before.queued_messages.map(q => q.content));
     });
 });
 
-test('Real Chrome E2E for another client removing a queued message at admission', { timeout: 56000 }, async t => {
+test('Real Chrome E2E for another client removing a queued message before it is sent', { timeout: 56000 }, async t => {
     await withChatTools(t, async ({ cdp, baseUrl }) => {
         const { viewport, ready, query, click, fill } = pageActions(cdp);
         const id = await createToolChat(baseUrl, '队列核对', '仅读取资料', 'read_file');
@@ -3520,29 +3499,28 @@ test('Real Chrome E2E for another client removing a queued message at admission'
         await ready('document.querySelectorAll(".queued-item").length === 2');
         await fill('#chat-composer', '保留我的草稿');
         const submissions = [], statuses = [], steerRequests = [];
+        let held = false;
         cdp.ws.addEventListener('message', event => {
             const { method, params } = JSON.parse(String(event.data));
-            if (method === 'Fetch.requestPaused' && params.request.method === 'POST') {
-                submissions.push(JSON.parse(params.request.postData).queued_message_id);
-            }
+            if (method === 'Fetch.requestPaused') held = true;
+            if (method === 'Network.requestWillBeSent' && params.request.url === api + '/messages' && params.request.method === 'POST') submissions.push(params.request.postData);
             if (method === 'Network.requestWillBeSent' && params.request.url.endsWith('/steer')) {
                 steerRequests.push(JSON.parse(params.request.postData).expected_run_id);
             }
-            if (method === 'Network.responseReceived' && params.response.url === api + '/messages') statuses.push(params.response.status);
+            if (method === 'Network.responseReceived' && params.response.url.endsWith('/steer')) statuses.push(params.response.status);
         });
         // Hold the real browser POST until another client removes its queue
         // entry. Fetch.disable resumes the original request unchanged.
-        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/messages', requestStage: 'Request' }] });
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: api + '/queue/*/steer', requestStage: 'Request' }] });
         try {
             await click('.queued-steer-btn');
-            await cdp.waitFor('true', () => submissions.length > 0, 8000);
-            assert.deepEqual(submissions, [item.id]);
+            await cdp.waitFor('true', () => held, 8000);
             const removed = await host('DELETE', '/queue/' + encodeURIComponent(item.id));
             assert.equal((await removed.json()).removed, true);
         } finally {
             await cdp.send('Fetch.disable');
         }
-        await ready(query('.chat-error-strip') + "?.textContent.includes('自动发送已暂停')");
+        await ready(query('.chat-error-strip') + "?.textContent.includes('队列刚在别处变动过')");
         await ready('document.querySelectorAll(".queued-item").length === 1 && !document.querySelector(".message.user")');
         await ready(`[...document.querySelectorAll('.queued-item-actions button')].every(b => {
             const r = b.getBoundingClientRect();
@@ -3556,15 +3534,13 @@ test('Real Chrome E2E for another client removing a queued message at admission'
         const snapshot = await (await fetch(api + '/runtime-snapshot')).json();
         assert.deepEqual(snapshot.queued_messages.map(q => q.id), [other.id]);
         assert.equal(snapshot.phase, 'idle');
-        // An earlier removal also has to be recoverable: the host now
-        // rejects the user's Send now action before any chat POST starts.
+        assert.deepEqual(steerRequests, [''], 'Send now from an idle chat must never grant permission to interrupt');
+        // The one that is left still goes when the person asks for it.
         await click('.chat-error-dismiss');
-        const last = await host('DELETE', '/queue/' + encodeURIComponent(other.id));
-        assert.equal((await last.json()).removed, true);
         await click('.queued-steer-btn');
-        await ready(query('.chat-error-strip') + "?.textContent.includes('自动发送已暂停') && !" + query('.queued-item'));
-        assert.deepEqual(steerRequests, ['', ''], 'Send now from an idle chat must never grant permission to interrupt');
-        assert.deepEqual(statuses, [409]);
+        await ready('document.querySelectorAll(".message.user").length === 1 && !' + query('.queued-item') + ' && !' + query('.composer-stop-btn'), 30000);
+        assert.ok(await cdp.evalJson(query('.message.user') + '.textContent.includes(' + JSON.stringify(other.content) + ')'));
+        assert.deepEqual(submissions, []);
         assert.equal(await cdp.evalJson(query('#chat-composer') + '.value'), '保留我的草稿');
     });
 });
@@ -3617,7 +3593,7 @@ test('Real Chrome E2E for a different host run during reconnect', { timeout: 125
             await cdp.send('Fetch.disable');
             await cdp.waitFor('true', () => responses.length > 0, 8000);
             assert.deepEqual(responses, [409], 'An old interrupt must not stop a newer run');
-            await ready(query('.chat-error-strip') + "?.textContent.includes('自动发送已暂停')");
+            await ready(query('.chat-error-strip') + "?.textContent.includes('队列刚在别处变动过')");
             await ready(query('.permission-card') + "?.textContent.includes('NOLA_LOCAL_NEXT')", 26000);
             const latest = await snapshot();
             assert.equal(latest.active_run_id, second.active_run_id);

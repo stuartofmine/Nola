@@ -2,18 +2,26 @@
 //! Queue storage is scoped to the conversation database, not a process.
 //! A phone may enqueue through the HTTP Host and return to an embedded client.
 use nola_engine::{
-    runtime::{MessageQueue, QueuedMessageItem},
+    runtime::{HostSend, MessageQueue, QueuedMessageItem},
     ConversationRuntime,
 };
 use nola_store::{Store, StoreError, StoreTx};
-use serde_json::Value;
+use crate::json_args::JsonValueExt;
+use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 type Result<T> = std::result::Result<T, &'static str>;
 type Change = (QueuedMessageItem, Vec<QueuedMessageItem>, bool);
 
+const PREFIX: &str = "session_queue:";
+
 fn key(id: &str) -> String {
-    format!("session_queue:{id}")
+    format!("{PREFIX}{id}")
+}
+
+pub(crate) fn conversations(store: &Store) -> Vec<String> {
+    let rows = store.list_kv_prefix(PREFIX).unwrap_or_default();
+    rows.into_iter().map(|(key, _)| key[PREFIX.len()..].to_owned()).collect()
 }
 
 fn decode(value: Option<Value>) -> std::result::Result<MessageQueue, StoreError> {
@@ -36,6 +44,37 @@ pub(crate) fn list(store: &Store, id: &str) -> Result<Vec<QueuedMessageItem>> {
         .and_then(decode)
         .map(MessageQueue::into_messages)
         .map_err(|_| "storage_error")
+}
+
+/// How the last reply ended, whichever client or process ran it. `None` while
+/// the last question has no reply, and before the first one.
+pub(crate) fn last_reply_status(
+    store: &Store,
+    id: &str,
+) -> std::result::Result<Option<String>, StoreError> {
+    let last = store.last_event(id, &[
+        "chat_user", "user_message", "chat_assistant", "assistant_message",
+        "turn_completed", "turn_failed", "run_error",
+    ])?;
+    Ok(last.and_then(|event| {
+        let stored = event.payload["status"].as_str();
+        Some(match event.kind.as_str() {
+            "chat_user" | "user_message" => return None,
+            "turn_failed" | "run_error" => stored.unwrap_or("failed"),
+            // A terminal keeps only what the engine itself wrote.
+            "turn_completed" => stored.unwrap_or_else(|| {
+                nola_engine::runtime::turn_completion_status(
+                    event.payload["cancelled"] == true,
+                    event.payload["stop_reason"].as_str(),
+                    event.payload["final_text"].as_str().unwrap_or_default(),
+                    false,
+                )
+            }),
+            // Older replies were only stored when they were complete.
+            _ => stored.unwrap_or("completed"),
+        }
+        .to_owned())
+    }))
 }
 
 #[derive(Clone, Copy)]
@@ -115,23 +154,49 @@ impl<'a> Queue<'a> {
         Ok((item, list, cancelled))
     }
 
+    /// With `host`, the host sends the message when its turn comes. Otherwise
+    /// the calling client does.
     pub(crate) fn enqueue(
         self,
         content: &str,
         mode: &str,
         expected: Option<&str>,
+        host: Option<HostSend>,
     ) -> Result<Change> {
         let steer = mode.eq_ignore_ascii_case("steer");
-        self.update(steer, expected, |q| q.enqueue(content, steer))
+        self.update(steer, expected, |q| {
+            let item = q.enqueue(content, steer)?;
+            Ok(host.and_then(|host| q.hand_to_host(&item.id, host)).unwrap_or(item))
+        })
     }
 
-    pub(crate) fn steer(self, item: &str, expected: Option<&str>) -> Result<Change> {
+    pub(crate) fn steer(
+        self,
+        item: &str,
+        expected: Option<&str>,
+        host: Option<HostSend>,
+    ) -> Result<Change> {
         let missing = if expected.is_some() {
             "queued_message_stale"
         } else {
             "not_found"
         };
-        self.update(true, expected, |q| q.steer(item, missing))
+        self.update(true, expected, |q| {
+            let item = q.steer(item, missing)?;
+            Ok(host.and_then(|host| q.hand_to_host(&item.id, host)).unwrap_or(item))
+        })
+    }
+
+    /// Stop what the host would send by itself. The messages stay.
+    pub(crate) fn hold(self, keep_steered: bool, error: Option<nola_types::CanonicalError>) -> Result<()> {
+        if !list(self.store, self.id)?.iter().any(|item| item.host_send.is_some()) {
+            return Ok(());
+        }
+        self.change(false, |q, _| {
+            q.hold(keep_steered, error);
+            Ok(())
+        })
+        .map(|_| ())
     }
 
     pub(crate) fn remove(self, item: &str) -> Result<(bool, Vec<QueuedMessageItem>)> {
@@ -254,5 +319,69 @@ impl Drop for Reservation {
                 q.runner_admission(&self.item, &self.submission, "release", "")
             });
         }
+    }
+}
+
+/// The queue commands of every transport. `host` is the client on whose behalf
+/// the host sends a new or moved message. Without it that client sends it.
+pub(crate) fn command(
+    store: &Store,
+    kind: &str,
+    args: &Value,
+    host: Option<HostSend>,
+) -> std::result::Result<Value, crate::continuity::Error> {
+    let code = |code: &'static str| (code, code.to_owned());
+    let required = |keys: &[&str], missing: &str| {
+        args.req_str_non_empty(keys, "invalid_params", missing)
+    };
+    let target = || match args.get("expected_run_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(run)) => Ok(Some(run.as_str())),
+        _ => Err(("invalid_params", "invalid expected_run_id".to_owned())),
+    };
+    let item_id = || required(&["item_id", "itemId", "id"], "missing item_id");
+    let runtime = crate::shared_conversation_runtime();
+    let id = crate::daemon::req_conv_param(args)?;
+    let id = super::resolve_canonical_session_id(store, id);
+    let queue = Queue::new(store, &runtime, &id);
+    let changed = |(item, list, cancelled): Change| {
+        json!({"ok": true, "item": item, "queued_messages": list, "cancelled_active": cancelled})
+    };
+    match kind {
+        "conversation_queue_enqueue" => {
+            let content = required(&["content", "text", "message"], "missing content")?;
+            queue
+                .enqueue(content, args.str_or(&["mode"], "queue"), target()?, host)
+                .map(changed)
+                .map_err(code)
+        }
+        "conversation_queue_steer_now" => {
+            let item = item_id()?;
+            queue.steer(item, target()?, host).map(changed).map_err(|error| match error {
+                "not_found" => (error, format!("queued message '{item}' not found")),
+                _ => code(error),
+            })
+        }
+        "conversation_queue_remove" => {
+            let (removed, list) = queue.remove(item_id()?).map_err(code)?;
+            Ok(json!({"ok": true, "removed": removed, "queued_messages": list}))
+        }
+        "conversation_queue_pop" => {
+            let (item, list) = queue.pop().map_err(code)?;
+            Ok(json!({"ok": true, "item": item, "queued_messages": list}))
+        }
+        "conversation_queue_admission" => {
+            let item = required(&["queued_message_id"], "missing queued_message_id")?;
+            let submission = required(&["submission_id"], "missing submission_id")?;
+            let action = required(&["action"], "missing action")?;
+            if submission.len() > 128 {
+                return Err(("invalid_params", "invalid submission_id".to_owned()));
+            }
+            let list = queue
+                .runner(item, submission, action, args.str_or(&["content"], ""))
+                .map_err(code)?;
+            Ok(json!({"ok": true, "removed": action == "commit", "queued_messages": list}))
+        }
+        _ => Err(code("invalid_params")),
     }
 }

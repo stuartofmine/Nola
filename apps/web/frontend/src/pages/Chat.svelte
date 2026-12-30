@@ -437,8 +437,7 @@
             // A reply that waits for its next try is picked up at once.
             if (!sending && (!streaming || !streamController)) {
                 restorePrompts(snapshot);
-                // What waits in the queue goes on only after the reply before it is checked.
-                if (streaming || hasQueueIntent() || isActiveConversationPhase(snapshot.phase)) void reconnectActiveTurn(owner, serial);
+                if (streaming || snapshot.queued_messages?.[0]?.host_send || isActiveConversationPhase(snapshot.phase)) void reconnectActiveTurn(owner, serial);
                 else await reloadActiveConversation(owner, serial);
             }
         } catch (cause) {
@@ -564,7 +563,6 @@
         try {
             const changed = await handoff.change(release ? 'release' : 'acquire');
             if (!changed || !isCurrentConversation(id, serial)) return;
-            resetAutoSend();
             scheduleConversationListRefresh();
             if (release) {
                 pushToast(t($locale, 'chatConversations.released'), 'success', 2300, 'conversation-action');
@@ -632,28 +630,12 @@
     const draftToolsDisabled = $derived(loading || hydratingControls || (sending && !streaming));
     let queuedMessages = $state<V2QueuedMessageItem[]>([]);
     let queueMutation = $state(false);
-    let admittingItem = $state<string | null>(null);
-    const queueBusy = $derived(shielded || handoff.transferring || queueMutation || admittingItem !== null || $hostDisconnected || reconnectingHost);
-    // The host owns the queue. Remember only which IDs this view was asked
-    // to send, never adopt entries seen during a reload or in another tab.
-    // A lost link does not clear them: Core takes each queued message only once.
-    type QueueIntent = { ids: SvelteSet<string>; steerId: string };
-    const noQueueIntent = (): QueueIntent => ({ ids: new SvelteSet(), steerId: '' });
-    let autoSend = $state(noQueueIntent());
-    const hasQueueIntent = () => autoSend.ids.size > 0 || !!autoSend.steerId;
-    const isMeantToSend = (id: string) => autoSend.ids.has(id) || autoSend.steerId === id;
-    function resetAutoSend() { autoSend = noQueueIntent(); queueWaiting = false; }
-    // The reply before it ended well, but the page cannot send yet: the link
-    // is down, a permission is being saved or the queue is being edited.
-    let queueWaiting = $state(false);
-    const isQueueBlocked = () => queueBusy || hydratingControls || permissionBlocked || cancelling || modelSaving || toolsetSaving
-        || (!!active && surfaceCommitConversation === active.conversationId);
-    $effect(() => {
-        if (!queueWaiting || isQueueBlocked() || streaming || sending) return;
-        untrack(() => { if (active) void drainNextQueuedMessage(active.conversationId, generation); });
-    });
-    const queuePaused = $derived(!!queuedMessages[0] && !streaming && !sending && !queueBusy && !hydratingControls
-        && !isMeantToSend(queuedMessages[0].id));
+    const queueBusy = $derived(shielded || handoff.transferring || queueMutation || $hostDisconnected || reconnectingHost);
+    // Core owns the queue and sends what waits in it. This page only shows it.
+    const hostSendsNext = $derived(!!queuedMessages[0]?.host_send);
+    /** Right between two replies: the next message is about to go. */
+    let awaitingNext = $state(false);
+    const queuePaused = $derived(queuedMessages.length > 0 && !hostSendsNext && !streaming && !sending && !awaitingNext);
     const staleQueueError = 'queued_message_stale';
     async function expectedSteerRunId(id: string, serial: number): Promise<string> {
         const tail = messages.at(-1);
@@ -671,7 +653,6 @@
         return interrupt ? runId! : '';
     }
     async function refreshStaleQueue(id: string, serial: number) {
-        resetAutoSend();
         error = staleQueueError;
         try {
             const snap = await getV2ConversationRuntimeSnapshot(id);
@@ -690,7 +671,7 @@
         if (runtimeSnapshot && snap.revision < runtimeSnapshot.revision) return;
         runtimeSnapshot = snap;
         permissionProfile = snap.control.permission_profile;
-        if (!queueMutation && admittingItem === null) queuedMessages = snap.queued_messages ?? [];
+        if (!queueMutation) queuedMessages = snap.queued_messages ?? [];
     }
 
     async function runQueueMutation(fn: (convId: string, expectedGen: number) => Promise<void>) {
@@ -717,65 +698,69 @@
         const quote = quotedMessage;
         const submitted = conversationDrafts.get(currentDraftKey());
         return runQueueMutation(async (convId, serial) => {
-            const intent = autoSend, requested = intent.ids;
             const expectedRunId = mode === 'steer' ? await expectedSteerRunId(convId, serial) : undefined;
             if (!isCurrentConversation(convId, serial)) return;
             const res = await enqueueV2ConversationMessage(convId, withQuote(text, quote), mode, expectedRunId);
             if (quote && quotes.get(convId) === quote) quotes.delete(convId);
             if (isCurrentConversation(convId, serial)) {
                 queuedMessages = res.queued_messages ?? [];
-                if (mode === 'steer') intent.steerId = res.item.id;
-                else if (!cancelling) requested.add(res.item.id);
                 if (conversationDrafts.get(convId) === submitted && draft === original) {
                     draft = '';
                     saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
                 }
                 if (res.cancelled_active && streaming) cancellationNotice = 'chatPage.cancelPending';
-                if (!streaming && !sending) {
-                    queueMutation = false;
-                    void drainNextQueuedMessage(convId, serial);
-                }
+                void followQueue(convId, serial);
             }
         });
     };
 
     const steerQueuedNow = (itemId: string, onAccepted?: () => void) => runQueueMutation(async (convId, expectedGen) => {
-        const intent = autoSend;
         const expectedRunId = await expectedSteerRunId(convId, expectedGen);
         if (!isCurrentConversation(convId, expectedGen)) return;
         const res = await steerV2QueuedMessageNow(convId, itemId, expectedRunId);
         if (!isCurrentConversation(convId, expectedGen)) return;
         if (res.item?.id !== itemId) throw new ApiError(409, staleQueueError, staleQueueError);
         queuedMessages = res.queued_messages ?? [];
-        intent.steerId = itemId;
         onAccepted?.();
         if (res.cancelled_active && streaming) cancellationNotice = 'chatPage.cancelPending';
-        if (!streaming && !sending) { queueMutation = false; void drainNextQueuedMessage(convId, expectedGen); }
+        void followQueue(convId, expectedGen);
     });
 
     const removeQueuedItem = (itemId: string, restoreText?: string) => runQueueMutation(async (convId, expectedGen) => {
         const res = await removeV2QueuedMessage(convId, itemId);
         if (!isCurrentConversation(convId, expectedGen)) return;
-        autoSend.ids.delete(itemId);
-        if (autoSend.steerId === itemId) autoSend.steerId = '';
         queuedMessages = res.queued_messages ?? [];
         if (res.removed && restoreText && !draft.trim()) { draft = restoreText; saveDraftForKey(currentDraftKey()); composerEl?.focus(); }
     });
 
-    async function drainNextQueuedMessage(convId: string, expectedGen: number) {
-        if (!isCurrentConversation(convId, expectedGen) || streaming || sending) return;
-        queueWaiting = isQueueBlocked() && hasQueueIntent();
-        const next = queuedMessages[0];
-        if (queueWaiting || !next || !isMeantToSend(next.id)) return;
-        const queueIntent: QueueIntent = { ids: new SvelteSet(autoSend.ids), steerId: autoSend.steerId };
-        autoSend.ids.delete(next.id);
-        if (autoSend.steerId === next.id) autoSend.steerId = '';
-        admittingItem = next.id;
+    /** Goes over to the reply to the next message, which the host sends by itself. */
+    async function followQueue(convId: string, serial: number) {
+        if (!hostSendsNext || awaitingNext || streaming || sending || !isCurrentConversation(convId, serial)) return;
+        awaitingNext = true;
         try {
-            // Retain the Core item through admission. Never borrow the live editor for queued text.
-            await sendPrompt(next.content, [], undefined, { preserveDraft: true, queueItemId: next.id, queueIntent });
+            for (;;) {
+                const snap = await getV2ConversationRuntimeSnapshot(convId);
+                const live = isActiveConversationPhase(snap.phase) ? snap.live_turn : null;
+                if (live || !snap.queued_messages?.[0]?.host_send) {
+                    if (isCurrentConversation(convId, serial)) await reloadActiveConversation(convId, serial);
+                    if (!isCurrentConversation(convId, serial) || !active || sending) return;
+                    applyRuntimeSnapshot(snap);
+                    if (!live) return;
+                    clearPendingInteractions();
+                    restorePrompts(snap);
+                    appendLiveTurn(live, active);
+                    settleAtEnd();
+                    void reconnectActiveTurn(convId, serial);
+                    return;
+                }
+                await new Promise(resolve => setTimeout(resolve, 80));
+                if (!isCurrentConversation(convId, serial) || sending) return;
+            }
+        } catch (cause) {
+            // The link recovers by itself, and then the conversation is read again.
+            if (serial === generation) reportChatError(cause);
         } finally {
-            if (expectedGen === generation && admittingItem === next.id) admittingItem = null;
+            if (serial === generation) awaitingNext = false;
         }
     }
     let lastCompositionEndMs = 0;
@@ -880,7 +865,8 @@
     let selectedExecutionBackend = $state<string>(initialWebPrefs.defaultExecutionBackend);
     // The complete model list usually arrives well before optional external CLI discovery.
     const checkingModels = $derived(selectedExecutionBackend === 'nola' && modelCatalog === 'loading');
-    const showModelSetup = $derived(!$hostOffline && selectedExecutionBackend === 'nola' && (needsModelConfig ||
+    const modelIsMissing = $derived(needsModelConfig || queuedMessages[0]?.error?.recovery_action === 'configure_model');
+    const showModelSetup = $derived(!$hostOffline && selectedExecutionBackend === 'nola' && (modelIsMissing ||
         (modelChoices.length === 0 && (hostNeedsModel ?? modelCatalog === 'complete'))));
     let selectedExternalModelId = $state(initialExternalDefault?.modelId ?? '');
     let defaultPermissionProfile = $state<V2PermissionProfile | null>(null);
@@ -1342,10 +1328,7 @@
         untrack(() => {
             if (!visible) {
                 sideQuestion = null;
-                if (handoff.owned || handoff.transferring) {
-                    resetAutoSend();
-                    flushAllDraftSyncTimers();
-                }
+                if (handoff.owned || handoff.transferring) flushAllDraftSyncTimers();
             }
             handoff.show(visible);
         });
@@ -1898,8 +1881,10 @@
         }
         // Follow a moving endpoint instead of restarting a smooth scroll on
         // every token. Settle about 98% in one handoff, independent of Hz.
-        const glide = (streaming || now < settlesUntil) && transcriptRevealed && !pendingForceScroll
-            && clientHeight === lastObservedClientHeight && gap > 2 && gap < clientHeight;
+        // The queue folds away just as its next message arrives, so between two
+        // replies a changing height is no reason to jump.
+        const glide = (now < settlesUntil || (streaming && clientHeight === lastObservedClientHeight))
+            && transcriptRevealed && !pendingForceScroll && gap > 2 && gap < clientHeight;
         pendingForceScroll = false;
         if (glide) {
             // A late frame moves the text no further than two frames would. It catches up over the next ones.
@@ -1955,7 +1940,6 @@
     /** Explicit user Stop button: cancels the active Host run. Keep observing if cancellation takes >3s. */
     async function cancelActiveRun() {
         if (cancelling) return;
-        resetAutoSend();
         const targetId = active?.conversationId ?? null;
         if (!targetId) {
             detachStream();
@@ -2337,10 +2321,7 @@
         const running = isActiveConversationPhase(snap.phase);
         const currentId = snap.live_turn?.run_id || snap.active_run_id;
         const changed = running && currentId && currentId !== runId;
-        if (changed) {
-            resetAutoSend();
-            clearPendingInteractions();
-        }
+        if (changed) clearPendingInteractions();
         if (!running || changed) await reloadActiveConversation(convId, serial, signal);
         if (signal?.aborted || !isCurrentConversation(convId, serial) || !active) return;
         applyRuntimeSnapshot(snap);
@@ -2358,8 +2339,6 @@
         // adjacent to the very same persisted user row, never a text match.
         const sameRun = runId && last?.runId ? last.runId === runId
             : previousUser?.role === 'user' && previousUser.seq !== undefined && messages.at(-2)?.id === previousUser.id;
-        if (snap.phase !== 'idle' || !sameRun || last?.role !== 'assistant' || (last.outcome && last.outcome.status !== 'cancelled')) resetAutoSend();
-        else if (last.outcome) autoSend.ids = new SvelteSet();
         if (partial && !isEmptyAssistantMessage(partial) && (!runId || sameRun)
             && (!last || last.role !== 'assistant' || isEmptyAssistantMessage(last))) {
             applyCanonicalMessages(mergeCanonicalWithPartialAssistant(messages, previousCount, partial, true));
@@ -2367,12 +2346,11 @@
         streaming = false;
         cancellationNotice = null;
         setStatusNotice('');
-        if (queuedMessages.length) void drainNextQueuedMessage(convId, serial);
+        void followQueue(convId, serial);
     }
 
     async function reconnectActiveTurn(convId: string, serial: number, attempt = 0) {
         clearTimeout(observeRetry);
-        queueWaiting = false;
         streamController?.abort();
         const controller = new AbortController();
         streamController = controller;
@@ -2444,7 +2422,6 @@
             if (terminalStatus || nextAttempt >= MAX_RECONNECT_ATTEMPTS) {
                 streaming = false; setStatusNotice('');
                 if (!(cause instanceof HostTransportError)) {
-                    resetAutoSend();
                     const detail = errorMessage(cause);
                     error = detail ? formatDisplayError(detail) : t($locale, 'chatInspector.reconnectFailed');
                 }
@@ -2845,8 +2822,7 @@
         hydratingControls = false;
         openingNewConversation = null;
         queueMutation = false;
-        admittingItem = null;
-        resetAutoSend();
+        awaitingNext = false;
         queuedMessages = [];
         clearTimeout(observeRetry);
         clearTimeout(loadingIndicatorTimer);
@@ -3220,7 +3196,9 @@
                 }
             }
             await scrollToBottom(false);
-            if (shouldReconnect && isCurrentConversation(conv.conversationId, serial)) void reconnectActiveTurn(conv.conversationId, serial);
+            if (!isCurrentConversation(conv.conversationId, serial)) return;
+            if (shouldReconnect) void reconnectActiveTurn(conv.conversationId, serial);
+            else void followQueue(conv.conversationId, serial);
         } catch (cause) {
             if (serial !== generation) return;
             reportChatError(cause);
@@ -3468,7 +3446,7 @@
         rawText: string,
         attached: V2Attachment[] = [],
         uiAction?: V2UiActionPayload,
-        options: { quote?: MessageQuote | null; queueItemId?: string; queueIntent?: QueueIntent; preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
+        options: { quote?: MessageQuote | null; preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
         if (shielded || hydratingControls || permissionBlocked || modelSaving || (!preserveDraft && importingFiles)) return;
@@ -3485,13 +3463,8 @@
         conversationLoadController?.abort();
         conversationLoadController = null;
         sending = true;
-        queueWaiting = false;
         const serial = generation;
-        let queueAck: Promise<boolean> | undefined;
-        let sendAgain = false;
         let reconnectAfterSendConvId: string | null = null;
-        let completedNormally = false;
-        let hostCancelled = false;
         try {
             error = '';
             lastFailedPrompt = null;
@@ -3535,7 +3508,6 @@
             }
 
             function rememberFailedPrompt() {
-                if (options.queueItemId && !acceptedByHost) return;
                 lastFailedPrompt = {
                     text: sentText,
                     retryDraft: !!quote && !acceptedByHost,
@@ -3655,25 +3627,6 @@
                                 if (submitted && conversationDrafts.get(sentConversationId) === submitted) saveDraftForKey(sentConversationId, '', [], [], true);
                             }
                             if (!resumable && !controller.signal.aborted) legacyTurnReaders.add(controller);
-                            if (options.queueItemId) {
-                                // Older hosts remove after admission. New hosts already
-                                // claimed the ID and return removed=false on this refresh.
-                                queueAck = removeV2QueuedMessage(sentConversationId, options.queueItemId).then(result => {
-                                    if (isCurrentConversation(sentConversationId, serial)) {
-                                        queuedMessages = result.queued_messages;
-                                        if (admittingItem === options.queueItemId) admittingItem = null;
-                                    }
-                                    return !result.queued_messages.some(item => item.id === options.queueItemId);
-                                }).catch(cause => {
-                                    const linkLost = cause instanceof HostTransportError;
-                                    if (isCurrentConversation(sentConversationId, serial)) {
-                                        // The host has taken this message, so only its receipt is missing.
-                                        if (linkLost) queuedMessages = queuedMessages.filter(item => item.id !== options.queueItemId);
-                                        else pushToast(errorMessage(cause), 'error');
-                                    }
-                                    return linkLost;
-                                });
-                            }
                             if (options.replacement && isCurrentConversation(conv.conversationId, serial)) {
                                 confirmEditIndex = null;
                                 const selected = quotes.get(sentConversationId);
@@ -3685,8 +3638,6 @@
                         onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments, replyProgress) => {
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
-                            completedNormally = !outcome && !streamErrored;
-                            hostCancelled = outcome?.status === 'cancelled' && !streamErrored;
                             lastFailedPrompt = null;
                             liveStream.finishDeltas(finalText, outcome ? undefined : replyProgress);
                             if (outcome || turnAttachments?.length) {
@@ -3703,8 +3654,6 @@
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
                             streamErrored = true;
-                            completedNormally = false;
-                            hostCancelled = false;
                             liveStream.finishDeltas();
                             updateAssistant(interruptedReply);
                             canonicalError = canonical ?? null;
@@ -3721,7 +3670,6 @@
                     controller.signal,
                     {
                         keepRunningOnDisconnect: true,
-                        queuedMessageId: options.queueItemId,
                         modelId: selectedExecutionBackend === 'nola' ? (selectedModelId || undefined) : undefined,
                         modelSource: selectedExecutionBackend === 'nola' && selectedModelId ? resolveModelSource(selectedModelId) : undefined,
                         executionBackend: selectedExecutionBackend,
@@ -3776,37 +3724,21 @@
                     const staleEdit = options.replacement && cause instanceof ApiError && cause.status === 409 && errorMessage(cause).includes('conversation_revision_conflict');
                     const msg = staleEdit ? t($locale, 'chatEdit.stale') : unavailableExpert ? t($locale, 'rooms.mentionUnavailable') : errorMessage(cause);
                     const isBusyConflict = cause instanceof ApiError && cause.status === 409 && !unavailableExpert && !options.replacement;
-                    const staleQueue = isBusyConflict && options.queueItemId && cause.code === staleQueueError;
                     const missingModel = (cause instanceof ApiError && (cause.code === 'model_not_configured' || cause.code === 'no_model_configured')) || msg.includes('model_not_configured') || msg.includes('no_model_configured');
                     if (acceptedByHost && !sawTerminalEvent) {
                         reconnectAfterSendConvId = conv.conversationId;
                     } else if (cause instanceof HostTransportError) {
                         // No admission receipt. Keep the draft and reconcile with
-                        // Core on recovery, never resend an uncertain request. A
-                        // queued message may go again, as Core takes its ID once.
-                        sendAgain = !!options.queueIntent;
-                        autoSend = options.queueIntent ?? noQueueIntent();
+                        // Core on recovery, never resend an uncertain request.
                         restoreSentDraft();
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
-                    } else if (staleQueue) {
-                        messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
-                        const snapshot = await refreshStaleQueue(sentConversationId, serial);
-                        if (!snapshot) return;
-                        try {
-                            if (isActiveConversationPhase(snapshot.phase)) reconnectAfterSendConvId = sentConversationId;
-                            else await reloadActiveConversation(sentConversationId, serial);
-                        } catch (cause) {
-                            if (serial === generation) reportChatError(cause);
-                        }
                     } else if (isBusyConflict || missingModel) {
-                        if (options.queueItemId) resetAutoSend();
                         if (missingModel) needsModelConfig = true;
                         restoreSentDraft();
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
                         if (isBusyConflict) reconnectAfterSendConvId = conv.conversationId;
                     } else {
-                        if (options.queueItemId && !acceptedByHost) pushToast(msg, 'error');
-                        else error = msg;
+                        error = msg;
                         rememberFailedPrompt();
                         updateAssistant(interruptedReply);
                         await syncCanonicalAfterSend(true, true, true);
@@ -3830,20 +3762,10 @@
         } finally {
             if (serial === generation) sending = false;
         }
-        const canDrain = !options.queueItemId || (queueAck && await queueAck);
-        if (serial === generation && admittingItem === options.queueItemId) admittingItem = null;
-        if (reconnectAfterSendConvId && serial === generation && active?.conversationId === reconnectAfterSendConvId) {
-            void reconnectActiveTurn(reconnectAfterSendConvId, serial);
-        } else if (sendAgain && serial === generation && active) {
-            // Without a link, its recovery checks the reply and goes on.
-            if (!$hostDisconnected) void reconnectActiveTurn(active.conversationId, serial);
-        } else if (serial === generation && active?.conversationId) {
-            // A deliberate interruption may release only the explicitly chosen
-            // item. Failures and ordinary Stop never authorize another send.
-            if (!canDrain || (!completedNormally && !hostCancelled)) resetAutoSend();
-            else if (hostCancelled) autoSend.ids = new SvelteSet();
-            if (canDrain && queuedMessages.length) await drainNextQueuedMessage(active.conversationId, serial);
-        }
+        if (serial !== generation || !active) return;
+        if (reconnectAfterSendConvId) {
+            if (active.conversationId === reconnectAfterSendConvId) void reconnectActiveTurn(reconnectAfterSendConvId, serial);
+        } else void followQueue(active.conversationId, serial);
     }
 
     async function applyCommandState(id: string, serial: number, name: string) {
@@ -4024,7 +3946,7 @@
             await submitCommand(commandDraft);
             return;
         }
-        if ((streaming || cancelling) && active) {
+        if ((streaming || cancelling || hostSendsNext) && active) {
             await enqueueActiveDraft('queue');
             return;
         }
@@ -4280,10 +4202,10 @@
         if (isActiveConversationPhase(snap.phase)) {
             if (snap.live_turn && !messages.some(m => m.streaming)) appendLiveTurn(snap.live_turn, conv);
             void reconnectActiveTurn(id, serial);
-        }
+        } else void followQueue(id, serial);
     }
     const conversationHeld = () => streaming || sending || loading || hydratingControls || modelSaving
-        || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
+        || (!!active && permissionChanges.has(active.conversationId)) || queueBusy || awaitingNext || cancelling || recoveringError || handoff.locked || !!streamController || !!historyRequest;
 
     onCoreChange(['models', 'settings'], () => Promise.all([refreshModelChoices(), refreshHostIdentity()]));
     onCoreChange(['agents'], () => { if (expertsLoaded) return ensureExpertsLoaded(true); });
@@ -5090,7 +5012,7 @@
 
                     {#if !unavailableConversationId}
                     <footer class="composer-wrap" inert={externalTerminalVisible}>
-                        {#if !$hostOffline && selectedExecutionBackend === 'nola' && needsModelConfig && messages.length > 0}
+                        {#if !$hostOffline && selectedExecutionBackend === 'nola' && modelIsMissing && messages.length > 0}
                             <div class="notice" role="status"><a href="/models" onclick={e => { e.preventDefault(); openManagementTab('/models'); }}>{t($locale, 'chatSession.configureModel')}</a></div>
                         {/if}
                         {#key active?.conversationId}
@@ -5220,7 +5142,7 @@
                                 <!-- What a conversation shows here must not close inside the next one. -->
                                 {#key active?.conversationId}
                                 {#if queuedMessages.length > 0}
-                                    <ChatMessageQueue items={queuedMessages} {streaming} paused={queuePaused} busy={queueBusy}
+                                    <ChatMessageQueue items={queuedMessages} streaming={streaming || awaitingNext} paused={queuePaused} busy={queueBusy}
                                         steerDisabled={permissionBlocked || hydratingControls || cancelling}
                                         onSteer={steerQueuedNow} onRemove={removeQueuedItem} />
                                 {/if}
@@ -5276,7 +5198,7 @@
                                         </div>
                                     {/if}
                                     <div class="composer-actions">
-                                        {#if streaming || cancelling}
+                                        {#if streaming || awaitingNext || cancelling}
                                             {#if commandDraft}
                                                 {@const commandLabel = t($locale, commandDraft.name === '/now' ? 'chatPage.interruptAndSend' : 'chatPage.send')}
                                                 <button type="submit" class="primary composer-send-btn" title={commandLabel} aria-label={commandLabel} disabled={slashExecuting || queueBusy || hydratingControls || permissionBlocked || (commandDraft.name === '/now' && (!!queueHint || cancelling))}>

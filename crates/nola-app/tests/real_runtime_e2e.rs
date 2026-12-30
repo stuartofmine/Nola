@@ -29,6 +29,8 @@ mod agent_programs;
 mod failed_replies;
 #[path = "real_runtime_e2e/continuity.rs"]
 mod continuity;
+#[path = "real_runtime_e2e/queued_messages.rs"]
+mod queued_messages;
 #[path = "real_runtime_e2e/shared_state.rs"]
 mod shared_state;
 #[path = "real_runtime_e2e/audit_20_round_invariants.rs"]

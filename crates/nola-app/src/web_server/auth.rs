@@ -719,7 +719,8 @@ fn default_code_for_http_status(status: u16) -> &'static str {
     }
 }
 
-fn derive_canonical_error_from_http(
+/// The error that a client reads from a refusal of this host.
+pub(super) fn canonical_error(
     status: u16,
     map: &serde_json::Map<String, Value>,
 ) -> CanonicalError {
@@ -790,7 +791,7 @@ pub(super) fn enrich_api_error_payload(status: u16, value: &Value) -> Value {
     if map.contains_key("error_detail") {
         return value.clone();
     }
-    let ce = derive_canonical_error_from_http(status, map);
+    let ce = canonical_error(status, map);
     let mut enriched = map.clone();
     if let Ok(detail) = serde_json::to_value(&ce) {
         enriched.insert("error_detail".to_string(), detail);

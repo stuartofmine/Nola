@@ -7,7 +7,7 @@ use crate::{json_args::JsonValueExt, runtime_state, tui::i18n::TuiLocale};
 use nola_store::{Store, StoreError};
 use nola_types::{now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
 
 mod directory;
 pub(crate) use directory::handoff_directory;
@@ -49,6 +49,22 @@ fn session(store: &Store, id: &str) -> Result<Session, Error> {
 // context before a pooled thread can serve a different caller.
 thread_local! {
     static CLAIM: RefCell<Option<String>> = const { RefCell::new(None) };
+    static HOST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The host goes on with work that a device was allowed to leave to it. A
+/// device that takes the conversation over meanwhile does not stop that work.
+pub(crate) struct HostScope(PhantomData<Rc<()>>);
+
+pub(crate) fn host_scope() -> HostScope {
+    HOST.set(true);
+    HostScope(PhantomData)
+}
+
+impl Drop for HostScope {
+    fn drop(&mut self) {
+        HOST.set(false);
+    }
 }
 
 pub(crate) struct RequestScope(Option<String>, PhantomData<Rc<()>>);
@@ -107,6 +123,9 @@ pub(crate) fn status(store: &Store, id: &str) -> Result<Value, Error> {
 }
 
 pub(crate) fn validate_record(record: Option<&Value>) -> Result<(), Error> {
+    if HOST.get() {
+        return Ok(());
+    }
     let record = record.unwrap_or(&Value::Null);
     if deadline(record, now_ms()) > 0 {
         if !owner(record) {
