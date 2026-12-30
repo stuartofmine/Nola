@@ -381,6 +381,8 @@ function parseReplyProgress(raw: unknown): V2ReplyProgress | undefined {
 export interface V2TurnObservation {
     replyProgress?: V2ReplyProgress;
     active: boolean; needsResponse?: boolean; status?: string; runId?: string; text?: string; reasoning?: string;
+    /** What to ask from next time. */
+    follow?: string;
     pendingInteractions?: V2RuntimePendingInteraction[];
     toolCalls?: V2ToolCall[]; pendingPermission?: V2PermissionPrompt | null; pendingQuestion?: V2UserQuestion | null; usage?: V2TokenUsage | null; step?: string;
 }
@@ -975,14 +977,13 @@ function parseSseEvent(frame: string): Record<string, unknown> | null {
 
 export function dispatchV2StreamFrame(
     frame: string,
-    callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
-    allowSnapshots = false,
+    callbacks: V2StreamCallbacks,
 ): Promise<void> | undefined {
     const ev = parseSseEvent(frame);
     if (!ev) return;
     const waiting = ENDS_TEXT.has(String(ev.type)) ? callbacks.onTextEnds?.() : undefined;
-    if (waiting) return waiting.then(() => dispatchV2StreamEvent(ev, callbacks, allowSnapshots));
-    dispatchV2StreamEvent(ev, callbacks, allowSnapshots);
+    if (waiting) return waiting.then(() => dispatchV2StreamEvent(ev, callbacks));
+    dispatchV2StreamEvent(ev, callbacks);
 }
 
 /** Events that put something below the text shown so far. */
@@ -991,14 +992,9 @@ const ENDS_TEXT = new Set(['tool_started', 'ui_surface', 'permission_requested',
 
 function dispatchV2StreamEvent(
     ev: Record<string, unknown>,
-    callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
-    allowSnapshots: boolean,
+    callbacks: V2StreamCallbacks,
 ): void {
     const type = String(ev.type ?? '');
-    if (allowSnapshots && (type === 'snapshot' || type === 'progress' || (!type && ('active' in ev || 'status' in ev)))) {
-        callbacks.onSnapshot?.(parseTurnObservation(ev));
-        return;
-    }
     switch (type) {
         case 'session_started': if (typeof ev.session_id === 'string') callbacks.onSessionStarted?.(ev.session_id); break;
         case 'stream_reset': callbacks.onStreamReset?.(); break;
@@ -1182,7 +1178,7 @@ export async function streamV2ChatMessage(
         },
     };
 
-    await readSseFrames(response, frame => dispatchV2StreamFrame(frame, trackedCallbacks, false));
+    await readSseFrames(response, frame => dispatchV2StreamFrame(frame, trackedCallbacks));
     return { sawTerminalEvent };
 }
 
@@ -1652,68 +1648,29 @@ function parseTurnObservation(raw: unknown): V2TurnObservation {
         text: pickStr(o, 'text', 'partial_text', 'content'), reasoning: pickStr(o, 'reasoning', 'partial_reasoning'),
         replyProgress: parseReplyProgress(o.reply_progress),
         toolCalls: toolCalls.length ? toolCalls : undefined, pendingInteractions, pendingPermission, pendingQuestion,
-        usage: parseV2TokenUsage(o.usage), step: pickStr(o, 'step', 'current_step'),
+        usage: parseV2TokenUsage(o.usage), step: pickStr(o, 'step', 'current_step'), follow: pickStr(o, 'follow'),
     };
 }
 
-function mergeObservations(a: V2TurnObservation, b: V2TurnObservation): V2TurnObservation {
-    if (a.runId && b.runId && a.runId !== b.runId) return b;
-    return {
-        ...a, ...b, active: a.active || b.active, needsResponse: a.needsResponse || b.needsResponse,
-        pendingPermission: b.pendingPermission ?? a.pendingPermission ?? null,
-        pendingQuestion: b.pendingQuestion ?? a.pendingQuestion ?? null,
-        toolCalls: b.toolCalls?.length ? b.toolCalls : a.toolCalls,
-        replyProgress: b.replyProgress ?? a.replyProgress,
-        text: b.text ?? a.text, reasoning: b.reasoning ?? a.reasoning, usage: b.usage ?? a.usage,
-    };
+const FOLLOW_WAIT_MS = 10_000;
+
+/** `seen` is the `follow` of the last answer. The Host then answers as soon as the reply moved on from it. */
+export async function observeV2ConversationProgress(conversationId: string, signal?: AbortSignal, seen?: string): Promise<V2TurnObservation> {
+    const query = seen ? `?${new URLSearchParams({ follow: seen, wait_ms: String(FOLLOW_WAIT_MS) })}` : '';
+    return parseTurnObservation(await api<Obj>(`${conversationUrl(conversationId)}/progress${query}`, { signal }));
 }
 
-export async function observeV2ConversationProgress(conversationId: string, signal?: AbortSignal): Promise<V2TurnObservation> {
-    let progressObs: V2TurnObservation | null = null;
-    try {
-        progressObs = parseTurnObservation(await api<Obj>(`${conversationUrl(conversationId)}/progress`, { signal }));
-        if (progressObs.pendingInteractions || !progressObs.needsResponse || progressObs.pendingPermission || progressObs.pendingQuestion) return progressObs;
-    } catch (cause) {
-        if (signal?.aborted) throw cause;
+/** Follows a reply that this page did not start, or came back to, until it ends or `show` returns false. */
+export async function followV2Reply(
+    conversationId: string, first: V2TurnObservation, show: (obs: V2TurnObservation) => boolean | void, signal?: AbortSignal,
+): Promise<V2TurnObservation | undefined> {
+    let obs = first;
+    while (show(obs) !== false) {
+        if (!obs.active) return obs;
+        // A Host of an earlier version answers at once.
+        if (!obs.follow) await sleepWithAbort(900, signal);
+        obs = await observeV2ConversationProgress(conversationId, signal, obs.follow);
     }
-    try {
-        const observeObs = parseTurnObservation(await api<Obj>(`${conversationUrl(conversationId)}/observe`, { signal }));
-        return progressObs ? mergeObservations(progressObs, observeObs) : observeObs;
-    } catch (cause) {
-        if (!progressObs || signal?.aborted) throw cause;
-        return progressObs;
-    }
-}
-
-export async function streamV2ConversationObserve(
-    conversationId: string,
-    callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => boolean | void },
-    signal?: AbortSignal,
-): Promise<void> {
-    const response = await openCheckedResponse(`${conversationUrl(conversationId)}/observe`, {
-        method: 'GET',
-        signal,
-        headers: { Accept: 'text/event-stream, application/json' },
-    }, true);
-    if (!response) return;
-    const contentType = response.headers.get('content-type') ?? '';
-    if (contentType.includes('application/json')) {
-        // Polling fallback when /observe returns JSON snapshots instead of SSE
-        let obs = parseTurnObservation(await response.json());
-        if (callbacks.onSnapshot?.(obs) === false) return;
-        while (obs.active && !signal?.aborted) {
-            await sleepWithAbort(900, signal);
-            if (signal?.aborted) break;
-            obs = await observeV2ConversationProgress(conversationId, signal);
-            if (callbacks.onSnapshot?.(obs) === false) return;
-        }
-        if (!obs.active) {
-            callbacks.onTurnCompleted?.(obs.text, obs.usage ?? undefined, undefined, undefined, obs.replyProgress);
-        }
-        return;
-    }
-
-    await readSseFrames(response, frame => dispatchV2StreamFrame(frame, callbacks, true));
 }
 
 export async function getV2BrowserState(signal?: AbortSignal): Promise<V2BrowserState> {
@@ -1905,35 +1862,4 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
         last_error: pickStr(raw, 'last_error') ?? lastErrorDetail?.user_message ?? null,
         last_error_detail: lastErrorDetail, updated_at_ms: Number(raw.updated_at_ms ?? 0),
     };
-}
-
-/**
- * Deduplicates an incoming `/observe` text/reasoning delta against already-seeded
- * `live_turn` content when `/observe` replays initial output without a preceding
- * `stream_reset`.
- */
-export function deduplicateSeededDelta(
-    seededRemaining: string,
-    delta: string,
-): { append: string; remainingSeeded: string } {
-    if (!delta) {
-        return { append: '', remainingSeeded: seededRemaining };
-    }
-    if (!seededRemaining) {
-        return { append: delta, remainingSeeded: '' };
-    }
-    if (seededRemaining.startsWith(delta)) {
-        return { append: '', remainingSeeded: seededRemaining.slice(delta.length) };
-    }
-    if (delta.startsWith(seededRemaining)) {
-        return { append: delta.slice(seededRemaining.length), remainingSeeded: '' };
-    }
-    const maxOverlap = Math.min(seededRemaining.length, delta.length) - 1;
-    const minOverlap = 3;
-    for (let len = maxOverlap; len >= minOverlap; len--) {
-        if (seededRemaining.endsWith(delta.slice(0, len))) {
-            return { append: delta.slice(len), remainingSeeded: '' };
-        }
-    }
-    return { append: delta, remainingSeeded: '' };
 }

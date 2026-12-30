@@ -287,13 +287,15 @@ fn classify_request_pool(method: &Method, url: &str, accept_header: Option<&str>
     let raw_path = url.split('?').next().unwrap_or(url);
     let normalized = raw_path.strip_prefix("/api/mobile/").map(|rest| format!("/api/{rest}"));
     let path = normalized.as_deref().unwrap_or(raw_path);
+    // Every open client parks one request here. It must never starve chat streams, reads or controls.
+    if path == "/api/changes" || parse_query_str(url.split_once('?').map_or("", |(_, query)| query), "follow").is_some() {
+        return RequestPool::Feed;
+    }
     if path == "/api/health" || path == "/api/chat/slash-commands" || path == "/api/chat/slash-commands/execute" || path.ends_with("/cancel")
     || path == "/api/chat/agent/v2/device-tool"
     || (path.starts_with("/api/chat/conversations/") && (path.ends_with("/runtime-state") || path.ends_with("/runtime-snapshot") || path.ends_with("/handoff")
     || path.ends_with("/permission") || path.ends_with("/user-input") || path.ends_with("/device-tool")
     || path.contains("/approvals/") || path.contains("/questions/"))) { return RequestPool::Control; }
-    // Every open client parks one request here. It must never starve chat streams or reads.
-    if path == "/api/changes" { return RequestPool::Feed; }
     let accepts_sse = accept_header.is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
     let is_chat_turn_post = *method == Method::Post
         && path.starts_with("/api/chat/conversations/")
@@ -952,6 +954,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let conv_path_id = |p: &str, suffix: &str| {
         let raw = conv_path_id(p, suffix);
         crate::runtime_state::resolve_canonical_session_id(&store, &raw)
+    };
+
+    // `follow` is what the client showed last. The answer comes as soon as the reply moved on from it.
+    let follow_live = |conversation: &str| {
+        let seen = parse_query_str(query, "follow").filter(|raw| !raw.is_empty());
+        let wait_ms = parse_query_i64(query, "wait_ms").unwrap_or(0).max(0) as u64;
+        crate::change_feed::follow(&conversation_runtime, conversation, seen.as_deref(), wait_ms)
     };
 
     // The holder token is transport metadata. Do not merge it into prompts,
@@ -2114,7 +2123,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/chat/slash-commands/execute") => { core_err_msg(req, "slash_command_execute", body); }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") => {
-            core_command(req, "conversation_runtime_snapshot", json!({"conversation_id": conv_path_id(p, "/runtime-snapshot")}));
+            let conv_id = conv_path_id(p, "/runtime-snapshot");
+            let follow = follow_live(&conv_id);
+            let (status, mut snapshot) = dispatch_daemon_http(&store, &suite, "conversation_runtime_snapshot", &json!({"conversation_id": conv_id}));
+            if status == 200 { snapshot["follow"] = json!(follow); }
+            reply(req, status, &snapshot);
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/external-terminal") => {
             core_command(req, "external_terminal_snapshot", json!({"conversation_id": conv_path_id(p, "/external-terminal")}));
@@ -2571,6 +2584,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 payload["source_host_id"] = json!(host_id);
                 return reply(req, 200, &payload);
             }
+            let follow = follow_live(&crate::runtime_state::resolve_canonical_session_id(&store, &wire_id));
             let (conv_id, checklist, goals) = match store.with_read_snapshot(|view| {
                 let session = crate::runtime_state::session_in_snapshot(view, &wire_id)?;
                 let owner = session.map_or_else(|| wire_id.clone(), |s| s.id);
@@ -2593,7 +2607,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "needsResponse": needs_resp, "pendingPermission": pending_perm, "pendingQuestion": pending_q,
                     "pending_interactions": snap.pending_interactions,
                     "todos": todos, "plan": load_session_plan(&store, &conv_id), "planMode": is_plan_mode(&store, &conv_id), "goal": goal,
-                    "goal_projection": goal_projection, "usage": session_usage_json(&store, &conv_id), "eventCount": event_count
+                    "goal_projection": goal_projection, "usage": session_usage_json(&store, &conv_id), "eventCount": event_count,
+                    "follow": follow
                 });
                 if let Some(lt) = snap.live_turn {
                     if let Some(obj) = payload.as_object_mut() {

@@ -68,7 +68,7 @@
     import { conversationTitleRequest, conversationUrl, displayConversationTitle, parseChatConversation, parsePermissionProfile, sameConversationId, type ChatConversation } from '../lib/chatConversations';
     import { uiIdentityKey, type UiInteraction, type UiSnapshot, type UiSubmissionOutcome } from '../lib/generativeUi';
     import {
-        cancelV2Turn, compactV2Conversation, createV2Conversation, deduplicateSeededDelta, emptyV2TokenUsage,
+        cancelV2Turn, compactV2Conversation, createV2Conversation, emptyV2TokenUsage,
         mergeV2ToolCall, parseV2ToolCalls, projectPendingInteractions, fetchV2AgentRoomsDirectory, expertDisplay, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
@@ -76,7 +76,7 @@
         listV2Conversations, loadV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
         normalizeV2ReasoningEffort, observeV2ConversationProgress, parseV2ExpertReplies,
         patchV2ConversationConfiguration, patchV2ConversationRuntimeState, saveV2ConversationDraft, reconcileCanonicalMessages, respondV2Permission,
-        updateV2ConversationWorkspace, respondV2UserInput, streamV2ChatMessage, streamV2ConversationObserve,
+        updateV2ConversationWorkspace, respondV2UserInput, streamV2ChatMessage, followV2Reply,
         submitV2UiInteraction, updateV2ConversationPlan,
         type V2AgentRoom, type V2Attachment, type V2ConversationPlan, type V2ConversationRuntimeSnapshot,
         type V2Expert, type V2ExecutionBackendUsageItem, type V2ModelChoice, type V2PermissionProfile,
@@ -2125,9 +2125,9 @@
 
     function createLiveTurnStreamCallbacks(options: {
         convId: string; messageId: string; serial: number;
-        dedupeSeeded?: boolean; breakTextAfterTool?: boolean; scrollOnToolAndInteraction?: boolean;
+        breakTextAfterTool?: boolean; scrollOnToolAndInteraction?: boolean;
     }) {
-        const { convId, messageId, serial, dedupeSeeded = false, breakTextAfterTool = false, scrollOnToolAndInteraction = false } = options;
+        const { convId, messageId, serial, breakTextAfterTool = false, scrollOnToolAndInteraction = false } = options;
         let cachedTargetIdx = -1;
         const resolveTargetIndex = () => {
             if (cachedTargetIdx >= 0 && cachedTargetIdx < messages.length && messages[cachedTargetIdx]?.id === messageId) return cachedTargetIdx;
@@ -2135,15 +2135,9 @@
         };
         const resolveTarget = () => { const idx = resolveTargetIndex(); return idx >= 0 ? messages[idx] : undefined; };
         const updateMessage = (fn: (m: V2Message) => V2Message) => { const idx = resolveTargetIndex(); if (idx >= 0) messages[idx] = fn(messages[idx]); };
-        const seededTarget = dedupeSeeded ? resolveTarget() : undefined;
-        let seededLiveText = seededTarget?.content ?? '', seededLiveReasoning = seededTarget?.reasoning ?? '';
         // The stream already supplies ordered deltas and tool boundaries.
         // Track offsets against exactly the UTF-16 strings being rendered.
-        let committedTextLen = seededTarget?.replyProgress?.text_before_tools_utf16
-            ?? (seededTarget?.toolCalls?.length ? seededLiveText.length : 0);
-        let committedReasoningLen = seededTarget?.replyProgress?.active_reasoning_start_utf16
-            ?? (seededTarget?.toolCalls?.length ? seededLiveReasoning.length : 0);
-        let lastTextStart = seededTarget?.replyProgress?.last_text_start_utf16 ?? 0;
+        let committedTextLen = 0, committedReasoningLen = 0, lastTextStart = 0;
         const progress = (start: number | null) => ({ active_reasoning_start_utf16: start, text_before_tools_utf16: committedTextLen, last_text_start_utf16: lastTextStart });
         let needsTextBreakAfterTool = false;
         const frames = createAdaptiveStreamPacer((textChunk, reasoningChunk) => {
@@ -2174,15 +2168,7 @@
 
         const appendDelta = (kind: 'text' | 'reasoning', delta: string) => {
             if (serial !== generation || !delta) return;
-            let chunk = delta;
-            if (dedupeSeeded) {
-                const deduped = deduplicateSeededDelta(kind === 'text' ? seededLiveText : seededLiveReasoning, delta);
-                if (kind === 'text') seededLiveText = deduped.remainingSeeded;
-                else seededLiveReasoning = deduped.remainingSeeded;
-                if (!deduped.append) return;
-                chunk = deduped.append;
-            }
-            frames.push(kind, chunk, Math.min(scrollBatchMs, scrollingUntil - performance.now()));
+            frames.push(kind, delta, Math.min(scrollBatchMs, scrollingUntil - performance.now()));
         };
         const syncCommittedLens = () => {
             const t = resolveTarget();
@@ -2201,7 +2187,6 @@
             onStreamReset: () => {
                 if (serial !== generation) return;
                 frames.cancel();
-                seededLiveText = seededLiveReasoning = '';
                 needsTextBreakAfterTool = breakTextAfterTool && committedTextLen > 0;
                 updateMessage(m => ({ ...m, content: m.content.slice(0, committedTextLen), reasoning: (m.reasoning ?? '').slice(0, committedReasoningLen), replyProgress: progress(null) }));
             },
@@ -2291,15 +2276,6 @@
                     const sep = target.content.endsWith('\n\n') ? '' : target.content.endsWith('\n') ? '\n' : '\n\n';
                     target.content += sep + finalText;
                     needsTextBreakAfterTool = false;
-                }
-            },
-            resetSeeded({ text, reasoning, replyProgress, toolCalls }: V2TurnObservation) {
-                if (text !== undefined) seededLiveText = text;
-                if (reasoning !== undefined) seededLiveReasoning = reasoning;
-                if (replyProgress) {
-                    committedTextLen = replyProgress.text_before_tools_utf16;
-                    lastTextStart = replyProgress.last_text_start_utf16;
-                    committedReasoningLen = replyProgress.active_reasoning_start_utf16 ?? (toolCalls?.length ? seededLiveReasoning.length : 0);
                 }
             },
         };
@@ -2397,42 +2373,35 @@
             await scrollToBottom(false);
             if (serial !== generation || controller.signal.aborted) return;
 
-            const liveStream = createLiveTurnStreamCallbacks({ convId, messageId: targetId, serial, dedupeSeeded: true });
+            const liveStream = createLiveTurnStreamCallbacks({ convId, messageId: targetId, serial });
+            const target = messages.find(m => m.id === targetId);
+            let drawn = '', text = target?.content ?? '', reasoning = target?.reasoning ?? '';
             try {
-                await streamV2ConversationObserve(convId, {
-                    onSnapshot: snap => {
-                        if (serial !== generation || controller.signal.aborted) return false;
-                        if (snap.runId && runId && snap.runId !== runId) return false;
-                        if (!snap.active) return;
+                const last = await followV2Reply(convId, obs, snap => {
+                    if (serial !== generation || controller.signal.aborted) return false;
+                    if (snap.runId && runId && snap.runId !== runId) return false;
+                    if (!snap.active) return;
+                    const steps = JSON.stringify([snap.toolCalls, snap.replyProgress, snap.pendingInteractions?.map(item => item.request_id)]);
+                    const nextText = snap.text ?? text, nextReasoning = snap.reasoning ?? reasoning;
+                    if (steps === drawn && nextText.startsWith(text) && nextReasoning.startsWith(reasoning)) {
+                        // Only words were added. They appear like those of a reply that this page started.
+                        liveStream.callbacks.onReasoningDelta?.(nextReasoning.slice(reasoning.length));
+                        liveStream.callbacks.onTextDelta?.(nextText.slice(text.length));
+                    } else {
                         liveStream.flushDeltas();
-                        liveStream.resetSeeded(snap);
                         liveStream.updateMessage(m => ({
-                            ...m,
-                            runId: snap.runId || runId,
-                            content: snap.text !== undefined ? snap.text : m.content,
-                            reasoning: snap.reasoning !== undefined ? snap.reasoning : m.reasoning,
-                            replyProgress: snap.replyProgress,
-                            toolCalls: snap.toolCalls?.length ? snap.toolCalls : m.toolCalls,
+                            ...m, runId: snap.runId || runId, content: nextText, reasoning: nextReasoning,
+                            replyProgress: snap.replyProgress, toolCalls: snap.toolCalls?.length ? snap.toolCalls : m.toolCalls,
                         }));
                         syncObservedPrompts(convId, serial, snap);
                         void scrollToBottom(false);
-                    },
-                    ...liveStream.callbacks,
-                    onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments, replyProgress) => {
-                        if (serial !== generation) return;
-                        liveStream.finishDeltas(finalText, outcome ? undefined : replyProgress);
-                        if (outcome || turnAttachments?.length) {
-                            liveStream.updateMessage(m => ({ ...m, ...(outcome ? { outcome } : {}), ...(turnAttachments?.length ? { attachments: turnAttachments } : {}) }));
-                        }
-                        settleAtEnd();
-                    },
-                    onError: msg => {
-                        if (serial !== generation) return;
-                        liveStream.finishDeltas(); liveStream.updateMessage(interruptedReply); error = msg;
-                    },
+                    }
+                    drawn = steps; text = nextText; reasoning = nextReasoning;
                 }, controller.signal);
+                if (last) await liveStream.callbacks.onTextEnds?.();
                 if (serial !== generation || controller.signal.aborted) return;
-                liveStream.flushDeltas();
+                liveStream.finishDeltas(last?.text, last?.replyProgress);
+                if (last) settleAtEnd();
                 await reconcileObservedTurn(convId, serial, runId, messages.find(m => m.id === targetId), preReconnectCount);
             } finally {
                 liveStream.flushDeltas();
@@ -2875,7 +2844,10 @@
                 eventSequence: historySequence,
             });
         }
+        // The stored copy ends before the reply that is running now.
+        else if (active?.conversationId && streaming) conversationMessageCache.delete(active.conversationId);
         if (!conv || conv.conversationId !== active?.conversationId || reloadFromHost) reasoningOpenByMessage = {};
+        openRequest++;
         leaveConversation();
         active = conv;
         handoff.bind(conv?.conversationId, conv?.handoff?.active, created);
@@ -3040,9 +3012,36 @@
         }
     }
 
+    let openRequest = 0;
+
+    function readConversation(id: string, signal: AbortSignal) {
+        // A prior visit may still be changing this conversation. Read only after its PATCH settles.
+        const pending = permissionChanges.get(id)?.request;
+        const hydration = Promise.resolve(pending).catch(() => {}).then(() => Promise.allSettled([
+            getV2ConversationConfiguration(id, signal), getV2ConversationRuntimeSnapshot(id, signal),
+        ]));
+        // Stored messages and a reply in progress appear together.
+        const history = Promise.all([
+            loadV2MessagesWithUsage(id, signal),
+            Promise.race([hydration, new Promise<undefined>(resolve => setTimeout(resolve, 300))]),
+        ]);
+        history.catch(() => {});
+        return { hydration, history };
+    }
+
     async function openConversation(conv: ChatConversation, preserveTab = false, created = false, reloadFromHost = false) {
         const continuingInitialLoad = !active && showLoadingIndicator;
         const firstHandoff = reloadFromHost && pickerEntry && !active;
+        const loadController = new AbortController(), { signal: loadSignal } = loadController;
+        let reading: ReturnType<typeof readConversation> | undefined;
+        if (active && active.conversationId !== conv.conversationId && !created && !reloadFromHost && !conv.handoff?.active
+            && !getCachedConversation(conv.conversationId)) {
+            // The open chat stays for the moment that a fast read takes, instead of an empty page.
+            const request = ++openRequest;
+            reading = readConversation(conv.conversationId, loadSignal);
+            await Promise.race([reading.history.catch(() => {}), new Promise(resolve => setTimeout(resolve, 120))]);
+            if (request !== openRequest) { loadController.abort(); return; }
+        }
         beginConversation(conv, created, reloadFromHost);
         const serial = generation;
         hydratingControls = true;
@@ -3071,6 +3070,7 @@
         transcriptRevealed = created;
         revealsFromEmpty = false;
         const openedAt = performance.now();
+        let attached = false;
         if (cached) {
             messages = cached.messages; sessionUsage = cached.usage; sessionContextBreakdown = cached.contextBreakdown;
             historyCursor = cached.beforeOrdinal; historySequence = cached.eventSequence;
@@ -3088,18 +3088,11 @@
                 }, 150);
             }
         }
-        const loadController = new AbortController();
         conversationLoadController = loadController;
-        const { signal: loadSignal } = loadController;
-        // A prior visit may still be changing this conversation. Read only after its PATCH settles.
-        const pending = permissionChanges.get(conv.conversationId)?.request;
-        const hydration = Promise.resolve(pending).catch(() => {}).then(() => Promise.allSettled([
-            getV2ConversationConfiguration(conv.conversationId, loadSignal),
-            getV2ConversationRuntimeSnapshot(conv.conversationId, loadSignal),
-        ]));
+        const { hydration, history } = reading ?? readConversation(conv.conversationId, loadSignal);
         try {
             try {
-                const page = await loadV2MessagesWithUsage(conv.conversationId, loadSignal);
+                const [page, state] = await history;
                 if (serial !== generation || loadSignal.aborted || sending || streaming) return;
                 clearTimeout(loadingIndicatorTimer); showLoadingIndicator = false;
                 const preserveEarlier = Boolean(
@@ -3120,6 +3113,11 @@
                         beforeOrdinal: page.beforeOrdinal, eventSequence: page.eventSequence,
                     });
                 }
+                const running = state?.[1].status === 'fulfilled' ? state[1].value : undefined;
+                if (running?.live_turn && isActiveConversationPhase(running.phase) && !running.handoff?.active) {
+                    appendLiveTurn(running.live_turn, conv);
+                    attached = true;
+                }
                 loading = false;
                 revealsFromEmpty = !cached && performance.now() - openedAt > 150;
                 if (!cached || isPinnedToBottom) {
@@ -3135,7 +3133,7 @@
             }
 
             const [cfgResult, runtimeResult] = await hydration;
-            if (serial !== generation || loadSignal.aborted || sending || streaming) return;
+            if (serial !== generation || loadSignal.aborted || sending || (streaming && !attached)) return;
             if (runtimeResult.status === 'rejected' && cfgResult.status === 'fulfilled') {
                 permissionProfile = cfgResult.value.permissionProfile;
                 reasoningEffort = cfgResult.value.reasoningEffort;

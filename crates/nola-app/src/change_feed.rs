@@ -46,6 +46,32 @@ pub(crate) fn wait(
     }
 }
 
+/// A reply that is followed from another screen moves about as often as the eye can tell.
+const FOLLOW_GAP: Duration = Duration::from_millis(80);
+const FOLLOW_TICK: Duration = Duration::from_millis(20);
+/// Every answer holds the whole reply. A long one is sent less often, so following costs about 100 KB a second at most.
+const FOLLOW_BYTES_PER_MS: u64 = 100;
+const FOLLOW_MAX_GAP_MS: u64 = 900;
+
+/// Wait until the live state of a conversation is no longer the one a client has `seen`.
+/// Returns what to pass as `seen` next time. Without `seen` it answers at once.
+pub(crate) fn follow(runtime: &ConversationRuntime, conversation: &str, seen: Option<&str>, wait_ms: u64) -> String {
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(wait_ms.min(MAX_HTTP_WAIT_MS));
+    let (state, revision) = seen.and_then(|raw| raw.split_once('.')).unwrap_or_default();
+    loop {
+        let now = runtime.live_position(conversation);
+        let same_state = format!("{:016x}", now.state) == state;
+        let gap = FOLLOW_GAP.max(Duration::from_millis((now.bytes as u64 / FOLLOW_BYTES_PER_MS).min(FOLLOW_MAX_GAP_MS)));
+        let moved = now.revision.to_string() != revision && start.elapsed() >= gap;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if seen.is_none() || !same_state || moved || left.is_zero() {
+            return format!("{:016x}.{}", now.state, now.revision);
+        }
+        std::thread::sleep(FOLLOW_TICK.min(left));
+    }
+}
+
 /// `changes_since` for the daemon socket and the embedded C ABI / JNI Core.
 pub(crate) fn command(store: &Store, args: &serde_json::Value) -> Result<serde_json::Value, (&'static str, String)> {
     let wait_ms = args.u64_any(&["wait_ms"]).unwrap_or(0).min(MAX_COMMAND_WAIT_MS);

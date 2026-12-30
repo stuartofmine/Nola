@@ -3261,7 +3261,7 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
             if (finish === 'answer after reconnect') {
                 await cdp.reload();
                 await ready(query(answer));
-                await ready('performance.getEntriesByType("resource").some(r => r.name.endsWith("/observe"))');
+                await ready('performance.getEntriesByType("resource").some(r => r.name.includes("/progress"))');
             }
             const followup = '仅回复“下一题”。';
             await fill('#chat-composer', followup);
@@ -3298,7 +3298,7 @@ for (const finish of ['answer after reconnect', 'interrupted stream', 'explicit 
                 // Stop Chrome's open fetch without sending a Nola cancellation.
                 // The same host turn and the same question must remain active.
                 await cdp.send('Page.stopLoading');
-                await ready('performance.getEntriesByType("resource").some(r => r.name.endsWith("/observe"))', 16000);
+                await ready('performance.getEntriesByType("resource").some(r => r.name.includes("/progress"))', 16000);
                 const resumed = await snapshot();
                 assert.equal(resumed.active_run_id, before.active_run_id);
                 assert.equal(resumed.pending_interactions[0].request_id, before.pending_interactions[0].request_id);
@@ -3468,7 +3468,7 @@ test('Real Chrome E2E for a different host run during reconnect', { timeout: 125
         const first = await snapshot();
         await cdp.reload();
         await ready(query('.permission-card'));
-        await ready('performance.getEntriesByType("resource").some(r => r.name.endsWith("/observe"))');
+        await ready('performance.getEntriesByType("resource").some(r => r.name.includes("/progress"))');
         await fill('#chat-composer', '这条消息未经重新确认不能中断下一轮。');
         await click('.composer-queue-btn');
         await ready(query('.queued-item'));
@@ -3488,7 +3488,7 @@ test('Real Chrome E2E for a different host run during reconnect', { timeout: 125
         await click('.queued-steer-btn');
         await cdp.waitFor('true', () => !!heldSteer, 8000);
         assert.equal(heldSteer.expected_run_id, first.active_run_id);
-        await cdp.send('Network.setBlockedURLs', { urls: [api + '/observe', api + '/progress'] });
+        await cdp.send('Network.setBlockedURLs', { urls: [api + '/progress*'] });
         // Interrupt only the observer. A different real Host client stops the old
         // run and starts a fresh one before the browser can observe any idle state.
         await new Promise(resolve => setTimeout(resolve, 1300));

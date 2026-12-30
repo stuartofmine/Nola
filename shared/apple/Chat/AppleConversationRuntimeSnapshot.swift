@@ -445,9 +445,11 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
     let pendingInteractions: [AppleRuntimePendingInteraction]; let queuedMessages: [AppleQueuedMessageItem]
     let control: AppleConversationControlState; public var backgroundTasks: [AppleBackgroundTaskSummary]
     let lastError: String?; public var lastErrorDetail: AppleCanonicalError?; let updatedAtMs: Int64
+    /// What to ask a Host from next time. A Host of an earlier version does not send it.
+    let follow: String?
 
     enum CodingKeys: String, CodingKey {
-        case revision, phase, control, handoff, schemaVersion = "schema_version", conversationID = "conversation_id"
+        case revision, phase, control, handoff, follow, schemaVersion = "schema_version", conversationID = "conversation_id"
         case activeRunID = "active_run_id", liveTurn = "live_turn", pendingInteractions = "pending_interactions"
         case queuedMessages = "queued_messages", backgroundTasks = "background_tasks"
         case lastError = "last_error", lastErrorDetail = "last_error_detail", updatedAtMs = "updated_at_ms"
@@ -465,6 +467,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         backgroundTasks = try c.decodeIfPresent([AppleBackgroundTaskSummary].self, forKey: .backgroundTasks) ?? []
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError); lastErrorDetail = try c.decodeIfPresent(AppleCanonicalError.self, forKey: .lastErrorDetail)
         updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        follow = try c.decodeIfPresent(String.self, forKey: .follow)
     }
 
     var pendingApprovals: [AppleRuntimePendingInteraction] { pendingInteractions.filter { $0.kind == "approval" } }

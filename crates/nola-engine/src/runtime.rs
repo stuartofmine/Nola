@@ -1294,6 +1294,15 @@ fn reasoning_scan_slice(reasoning: &str, has_detail: bool) -> Option<&str> {
     }
 }
 
+/// Where the live state of a conversation is. `state` changes when a run starts or ends or something
+/// waits for an answer, `revision` also with every piece of the reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LivePosition {
+    pub state: u64,
+    pub revision: u64,
+    pub bytes: usize,
+}
+
 /// Process-wide authoritative runtime managing conversation lifecycles, tool states,
 /// stream resets, and pending interactions.
 pub struct ConversationRuntime {
@@ -1995,6 +2004,23 @@ impl ConversationRuntime {
 
     pub fn snapshot(&self, conversation_id: &str) -> ConversationSnapshot {
         self.snapshot_inner(conversation_id, None)
+    }
+
+    /// How far the live state is, without copying the text of the reply.
+    pub fn live_position(&self, conversation_id: &str) -> LivePosition {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for pending in self.interactions.pending_for_conversation(conversation_id) {
+            pending.request_id().hash(&mut hasher);
+        }
+        let map = self.lock_convs();
+        let entry = map.get(conversation_id);
+        entry.map(|e| (e.is_active(), &e.active_run_id, std::mem::discriminant(&e.phase))).hash(&mut hasher);
+        LivePosition {
+            state: hasher.finish(),
+            revision: entry.map_or(0, |e| e.revision),
+            bytes: entry.and_then(|e| e.live_turn.as_ref()).map_or(0, |turn| turn.text.len() + turn.reasoning.len()),
+        }
     }
 
     fn snapshot_inner(

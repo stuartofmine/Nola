@@ -23,7 +23,14 @@ data class WebHostChatHistory(
     val liveTools: List<HostAgentToolEvent>? = null,
     val executionBackend: String? = null,
     val replyProgress: ReplyProgress? = null,
-)
+    /** What to ask from next time. A Host of an earlier version does not send it. */
+    val follow: String? = null,
+    val eventCount: Long? = null,
+) {
+    /** The stored messages read with [earlier] are still those of this answer. */
+    fun continues(earlier: WebHostChatHistory): Boolean = active && earlier.active && follow != null &&
+        runId == earlier.runId && eventCount != null && eventCount == earlier.eventCount
+}
 
 private fun decodeHostTools(calls: JsonArray): List<HostAgentToolEvent> =
     calls.mapNotNull { item ->
@@ -45,7 +52,7 @@ private fun decodeHostTools(calls: JsonArray): List<HostAgentToolEvent> =
 internal fun decodeWebHostChatHistory(
     localId: String, remoteId: String, hostId: String, progress: JsonObject, envelope: JsonObject,
 ): WebHostChatHistory {
-    require(progress["source_host_id"] == JsonPrimitive(hostId) && progress["conversationId"] == JsonPrimitive(remoteId))
+    val live = decodeWebHostProgress(remoteId, hostId, progress)
     require(envelope["source_host_id"] == JsonPrimitive(hostId))
     val history = envelope.getValue("result").jsonObject
     require(history["conversationId"] == JsonPrimitive(remoteId))
@@ -86,6 +93,13 @@ internal fun decodeWebHostChatHistory(
             else message.copy(replyOwnerId = null)
         }
     }
+    val rawSurfaces = rows.flatMap { (it["uiSurfaces"] as? JsonArray).orEmpty().mapNotNull { item -> item as? JsonObject } }
+    return live.copy(messages = messages, surfaces = deduplicateWebHostUiSurfaces(rawSurfaces))
+}
+
+/** The part of a chat that moves with a reply. It has no stored messages. */
+internal fun decodeWebHostProgress(remoteId: String, hostId: String, progress: JsonObject): WebHostChatHistory {
+    require(progress["source_host_id"] == JsonPrimitive(hostId) && progress["conversationId"] == JsonPrimitive(remoteId))
     val pending = buildList {
         (progress["pendingPermission"] as? JsonObject)?.let {
             add(SseEvent.V2PermissionRequested(it.getValue("requestId").jsonPrimitive.content,
@@ -99,22 +113,23 @@ internal fun decodeWebHostChatHistory(
                 it.getValue("question").jsonPrimitive.content, (it["options"] as? JsonArray).orEmpty().map { option -> option.jsonPrimitive.content }))
         }
     }
-    val rawSurfaces = rows.flatMap { (it["uiSurfaces"] as? JsonArray).orEmpty().mapNotNull { item -> item as? JsonObject } }
     val planMode = (progress["planMode"] as? JsonPrimitive)?.booleanOrNull
         ?: (progress["plan_mode"] as? JsonPrimitive)?.booleanOrNull
         ?: ((progress["control"] as? JsonObject)?.get("plan_mode") as? JsonPrimitive)?.booleanOrNull
         ?: ((progress["control"] as? JsonObject)?.get("planMode") as? JsonPrimitive)?.booleanOrNull
     return WebHostChatHistory(
-        messages,
+        emptyList(),
         progress.getValue("active").jsonPrimitive.boolean,
         pending,
-        deduplicateWebHostUiSurfaces(rawSurfaces),
+        emptyList(),
         planMode,
         (progress["run_id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank),
         (progress["text"] as? JsonPrimitive)?.contentOrNull,
         (progress["reasoning"] as? JsonPrimitive)?.contentOrNull,
         (progress["toolCalls"] as? JsonArray)?.let(::decodeHostTools),
         replyProgress = ReplyProgress.decode(progress["reply_progress"]),
+        follow = (progress["follow"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank),
+        eventCount = (progress["eventCount"] as? JsonPrimitive)?.longOrNull,
     )
 }
 

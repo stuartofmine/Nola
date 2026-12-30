@@ -32,13 +32,14 @@ impl App {
     fn native(&self, command: &str, args: Value) -> Value {
         nola_app::daemon::dispatch_command(&self.store, &self.suite, command, &args).unwrap_or_else(|e| panic!("{command}: {e:?}"))
     }
-    fn models(&self, limits: [u64; 2]) {
+    fn models(&self, limits: [u64; 2]) { self.models_at("http://127.0.0.1:9/v1", limits) }
+    fn models_at(&self, address: &str, limits: [u64; 2]) {
         let current = self.web(Method::GET, "/api/model-profiles", Value::Null);
         let revisions: serde_json::Map<String, Value> = current["profiles"].as_array().unwrap().iter()
             .map(|p| (p["id"].as_str().unwrap().to_owned(), p["revision"].clone())).collect();
         let model = |id: &str, name: &str, limit: u64| json!({"id": id, "modelName": name, "priority": 10, "parameters": {"maxContextLength": limit}});
         self.web(Method::POST, "/api/model-profiles/catalog/replace", json!({"expectedRevisions": revisions, "endpoints": [{
-            "id": "shared", "name": "Shared", "baseURL": "http://127.0.0.1:9/v1", "wireProtocol": "chat_completions",
+            "id": "shared", "name": "Shared", "baseURL": address, "wireProtocol": "chat_completions",
             "models": [model("draft-a", "model-a", limits[0]), model("draft-b", "model-b", limits[1])],
         }]}));
     }
@@ -455,4 +456,74 @@ fn real_identity_colors_come_from_core_e2e() {
     let read = app.native("agent_room", json!({"command": {"type": "read", "room_id": room["room"]["id"]}}));
     assert_eq!(read["room"]["participants"][0]["color"], changed, "{read}");
     assert!(app.topics(&before).contains("agents"), "{}", app.topics(&before));
+}
+
+/// A model that says one word every `pause`.
+fn slow_model(words: usize, pause: std::time::Duration) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { return };
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut length, mut line) = (0, String::new());
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") { length = value.trim().parse().unwrap(); }
+                line.clear();
+            }
+            let _ = reader.read_exact(&mut vec![0; length]);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+            let mut part = |delta: Value, end: Value| {
+                let _ = write!(stream, "data: {}\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]}));
+                let _ = stream.flush();
+            };
+            for word in 0..words {
+                part(json!({"content": format!("word{word} ")}), Value::Null);
+                std::thread::sleep(pause);
+            }
+            part(json!({}), json!("stop"));
+        });
+    });
+    address
+}
+
+/// A phone or a second window that shows a chat waits at the Host. It gets the words of a
+/// reply as they come, learns of its end at once, and costs nothing while nothing happens.
+#[test]
+fn real_reply_is_followed_live_from_another_screen_e2e() {
+    use std::time::{Duration, Instant};
+    let app = App::new();
+    app.models_at(&slow_model(40, Duration::from_millis(50)), [32_000, 64_000]);
+    let id = app.web(Method::POST, "/api/chat/conversations", json!({"title": "Follow"}))["conversationId"].as_str().unwrap().to_owned();
+    let root = format!("/api/chat/conversations/{id}");
+    for path in ["progress", "runtime-snapshot"] {
+        let read = |seen: &Value, wait: u64| {
+            let start = Instant::now();
+            let answer = app.web(Method::GET, &format!("{root}/{path}?follow={}&wait_ms={wait}", seen.as_str().unwrap()), Value::Null);
+            (answer, start.elapsed())
+        };
+        let first = app.web(Method::GET, &format!("{root}/{path}"), Value::Null)["follow"].clone();
+        let (quiet, waited) = read(&first, 400);
+        assert_eq!(quiet["follow"], first, "nothing happened");
+        assert!(waited >= Duration::from_millis(400), "answered without news after {waited:?}");
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| app.http.post(format!("{}{root}/messages", app.base)).header("Origin", &app.base)
+                .header("Accept", "text/event-stream").json(&json!({"content": "go", "stream": true})).send().unwrap().text());
+            let (mut seen, mut texts) = (first, Vec::<String>::new());
+            loop {
+                let (answer, waited) = read(&seen, 5_000);
+                assert!(waited < Duration::from_secs(3), "a running reply kept the reader waiting for {waited:?}");
+                seen = answer["follow"].clone();
+                let live = if path == "progress" { answer.clone() } else { answer["live_turn"].clone() };
+                let ended = !texts.is_empty() && (answer["active"] == false || answer["phase"] == "idle");
+                if let Some(text) = live["text"].as_str().filter(|text| !text.is_empty()) { texts.push(text.to_owned()); }
+                if ended { break; }
+            }
+            texts.dedup();
+            assert!(texts.len() >= 10, "{path} showed only {} steps of 40 words", texts.len());
+            assert!(texts.windows(2).all(|pair| pair[1].starts_with(&pair[0])), "{texts:?}");
+        });
+    }
 }

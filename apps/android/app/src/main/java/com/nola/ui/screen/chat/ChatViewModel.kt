@@ -3086,10 +3086,12 @@ class ChatViewModel @Inject constructor(
                 }
                 var checkExists = true
                 var mayAdvance = sentIdentity != null && identity == sentIdentity
+                // The running reply on the screen. While it goes on, only its own changes are read.
+                var shown: com.nola.data.remote.api.WebHostChatHistory? = null
                 while (current()) {
                     var sealKind: String? = null
                     var observedProgress: ReplyProgress? = null
-                    if (bound != null && identity != null) {
+                    if (bound != null && identity != null && shown == null) {
                         val digest = checkNotNull(bound.requestDigest)
                         val result = webAgentProvider.submissionTransport(configuration)(
                             remoteSubmissionReconciliationRequest(identity, digest)).getValue("result").jsonObject
@@ -3119,7 +3121,7 @@ class ChatViewModel @Inject constructor(
                     }
                     if (!current()) return@launch
                     if (checkExists) markOpening("Host transcript requested")
-                    val snapshot = webAgentProvider.v2ChatHistory(localId, remoteId, configuration, checkExists)
+                    val snapshot = webAgentProvider.v2ChatHistory(localId, remoteId, configuration, checkExists, shown)
                     if (checkExists) markOpening("Host transcript received")
                     if (!current()) return@launch
                     if (snapshot == null) {
@@ -3129,6 +3131,11 @@ class ChatViewModel @Inject constructor(
                         _uiState.update { it.copy(processingState = ProcessingState.Error,
                             error = context.getString(R.string.chat_missing_host_history)) }
                         return@launch
+                    }
+                    if (shown != null && (!snapshot.active || snapshot.runId != shown.runId)) {
+                        // It ended. Read its receipt and the stored reply together.
+                        shown = null
+                        continue
                     }
                     val active = snapshot.active || sealKind == "pending"
                     if (snapshot.active && snapshot.runId != identity?.submissionId) mayAdvance = false
@@ -3141,7 +3148,11 @@ class ChatViewModel @Inject constructor(
                     checkExists = false
                     session.directHistoryMissing = false
                     session.permissionSourceUnconfirmed = false
-                    permissionSession.setHostRequests(emptyList())
+                    // A card that still waits stays as it is, with an answer that is on its way.
+                    val asked = snapshot.pending.mapNotNullTo(HashSet()) { event ->
+                        (event as? SseEvent.V2PermissionRequested)?.requestId ?: (event as? SseEvent.V2UserQuestion)?.requestId
+                    }
+                    permissionSession.setHostRequests(permissionSession.hostRequests().filter { it.id in asked })
                     _uiState.update { state ->
                         val failedBySeal = sealKind in setOf("failed", "blocked", "incomplete")
                         val hadStreamError = !state.error.isNullOrBlank()
@@ -3184,9 +3195,9 @@ class ChatViewModel @Inject constructor(
                             },
                             thinkingFinished = if (preservePartials) state.thinkingFinished else true,
                             toolEvents = live?.liveTools ?: if (preservePartials) state.toolEvents else emptyList(),
-                            userQuestionQueue = emptyList(),
-                            submittingUserQuestionId = null,
-                            hostPermissionQueue = emptyList(),
+                            userQuestionQueue = state.userQuestionQueue.filter { it.requestId in asked },
+                            submittingUserQuestionId = state.submittingUserQuestionId?.takeIf { it in asked },
+                            hostPermissionQueue = state.hostPermissionQueue.filter { it.id in asked },
                             error = nextError,
                         )
                     }
@@ -3197,7 +3208,8 @@ class ChatViewModel @Inject constructor(
                         return@launch
                     }
                     snapshot.pending.forEach { handleAgentEvent(it, localId) }
-                    delay(1_000)
+                    shown = snapshot.takeIf { it.active && it.follow != null && it.runId != null }
+                    if (shown == null) delay(1_000)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 markOpening("Host read cancelled")

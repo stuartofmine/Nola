@@ -77,6 +77,8 @@ protocol AppleHandoffActions: AnyObject {
     private var generation = UUID()
     private var readID = UUID()
     private var readInFlight = false
+    /// Waits at the Host for the next words of a reply or the next run. Any other read ends the wait.
+    private var following: Task<AppleConversationRuntimeSnapshot, Error>?
     private var pendingHistoryRead = false
     private var pendingClearWarning = false
     private var lastSurfacedErrorStamp: String?
@@ -159,7 +161,9 @@ protocol AppleHandoffActions: AnyObject {
                 while !Task.isCancelled {
                     // Keep lease renewal independent. Recheck locally during idle backoff
                     // so a new submission resumes live updates within one second.
-                    if self?.busy == true {
+                    if self?.snapshot?.follow != nil, self?.readInFlight == false {
+                        // The Host holds the next request until something happens in this chat.
+                    } else if self?.busy == true {
                         do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
                     } else {
                         for _ in 0..<idleSeconds {
@@ -171,7 +175,7 @@ protocol AppleHandoffActions: AnyObject {
                     guard let self, self.generation == attempt else { return }
                     let revision = self.snapshot?.revision
                     do {
-                        try await self.refresh(attempt)
+                        try await self.refresh(attempt, following: true)
                         let quiet = !self.busy && self.snapshot?.revision == revision
                             && self.snapshot?.pendingInteractions.isEmpty == true
                             && self.snapshot?.queuedMessages.isEmpty == true
@@ -180,6 +184,7 @@ protocol AppleHandoffActions: AnyObject {
                     } catch {
                         idleSeconds = 4
                         self.report(error, attempt: attempt, fallback: "loadFailed")
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     }
                 }
             }
@@ -290,26 +295,48 @@ protocol AppleHandoffActions: AnyObject {
         catch { report(error, attempt: attempt, fallback: "loadFailed") }
     }
 
-    private func refresh(_ attempt: UUID, history: Bool = false, clearWarning: Bool = false) async throws {
+    private func refresh(_ attempt: UUID, history: Bool = false, clearWarning: Bool = false,
+                         following follows: Bool = false) async throws {
         guard authorized(attempt) != nil else { return }
         if readInFlight {
             pendingHistoryRead = pendingHistoryRead || history
             pendingClearWarning = pendingClearWarning || clearWarning
+            following?.cancel()
             return
         }
         readInFlight = true
         var needHistory = history
         var needClearWarning = clearWarning
+        var waits = follows
         defer { readInFlight = false }
         while true {
             guard generation == attempt, let currentOwner = authorized(attempt) else { return }
             let request = UUID()
             readID = request
-            let next = try await currentOwner.snapshot()
+            let next: AppleConversationRuntimeSnapshot
+            if waits, let seen = snapshot?.follow {
+                let wait = Task { try await currentOwner.snapshot(after: seen) }
+                following = wait
+                defer { following = nil }
+                do {
+                    next = try await withTaskCancellationHandler { try await wait.value } onCancel: { wait.cancel() }
+                } catch where wait.isCancelled && !Task.isCancelled {
+                    // Something else changed the chat and wants to see it now.
+                    waits = false
+                    needHistory = needHistory || pendingHistoryRead
+                    needClearWarning = needClearWarning || pendingClearWarning
+                    pendingHistoryRead = false
+                    pendingClearWarning = false
+                    continue
+                }
+            } else {
+                next = try await currentOwner.snapshot()
+            }
             guard generation == attempt, readID == request else { return }
+            // The words of a reply move the revision. Stored messages move the cursor.
             let historyChanged = needHistory
                 || snapshot?.activeRunID != next.activeRunID
-                || snapshot?.revision != next.revision
+                || (next.follow == nil && snapshot?.revision != next.revision)
                 || snapshot?.control.projectionCursor != next.control.projectionCursor
             if historyChanged {
                 let page = try await currentOwner.history()

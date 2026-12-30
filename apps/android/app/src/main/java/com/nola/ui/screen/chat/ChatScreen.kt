@@ -2956,6 +2956,8 @@ internal fun ChatTranscript(
     fun holdReply(layout: androidx.compose.foundation.lazy.LazyListLayoutInfo) {
         if (!moves || !followsLatest) return
         val row = layout.visibleItemsInfo.firstOrNull { it.key == currentReply } ?: return
+        // Its rows are measured one after another when the chat opens. That is not a new reply.
+        if (readBefore != null && row.key == ChatTimelineMotionPolicy.itemKey(owner, readBefore)) return
         val viewport = layout.viewportEndOffset - layout.viewportStartOffset
         if (!replyHold.holds(row.key, row.size, viewport, android.os.SystemClock.uptimeMillis())) return
         followsLatest = false

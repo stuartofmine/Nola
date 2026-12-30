@@ -436,8 +436,9 @@ class WebAgentProvider @Inject constructor(
         return if (timeout != null) withTimeout(timeout) { collectSummary() } else collectSummary()
     }
 
-    suspend fun v2ChatHistory(localId: String, remoteId: String, cfg: Config, checkExists: Boolean) =
-        webHostApi.v2ChatHistory(cfg.hostBaseUrl, cfg.token, localId, remoteId, cfg.expectedHostId, cfg.pinnedCertificateSha256, checkExists)
+    suspend fun v2ChatHistory(
+        localId: String, remoteId: String, cfg: Config, checkExists: Boolean, shown: com.nola.data.remote.api.WebHostChatHistory? = null,
+    ) = webHostApi.v2ChatHistory(cfg.hostBaseUrl, cfg.token, localId, remoteId, cfg.expectedHostId, cfg.pinnedCertificateSha256, checkExists, shown)
     suspend fun v2CreateConversation(
         title: String = "Chat", configuration: Config? = config, permission: AndroidAgentPermissionMode? = null,
     ): String = withConfig(configuration) {

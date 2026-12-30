@@ -79,6 +79,9 @@ import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Less than the time limit of a control request. */
+private const val FOLLOW_WAIT_MS = 6_000
+
 private val GENERATIVE_UI_PATHS: Map<String, String> = mapOf(
     "surfaces" to "ui-surfaces",
     "preview" to "ui-surface-preview",
@@ -306,16 +309,22 @@ class WebHostApiService @Inject constructor(
             .requireHost(host), id, offset, revision)
     }
 
+    /** With [shown] the Host answers as soon as the running reply moved on from it. */
     suspend fun v2ChatHistory(
         hostBaseUrl: String, token: String, localId: String, remoteId: String, expectedHostId: String,
-        pinnedCertificateSha256: String, checkExists: Boolean,
+        pinnedCertificateSha256: String, checkExists: Boolean, shown: WebHostChatHistory? = null,
     ): WebHostChatHistory? {
         val path = "chat/conversations/" + encodeUrlSegment(remoteId)
         val configuration = if (checkExists) {
             try { getV2Json(hostBaseUrl, token, "$path/configuration", pinnedCertificateSha256, onRoute = {}) }
             catch (failure: WebHostStatusException) { if (failure.statusCode == 404) return null; throw failure }
         } else null
-        val progress = getV2Json(hostBaseUrl, token, "$path/progress", pinnedCertificateSha256)
+        val follow = shown?.follow?.let { "?follow=${encodeUrlSegment(it)}&wait_ms=$FOLLOW_WAIT_MS" }.orEmpty()
+        val progress = getV2Json(hostBaseUrl, token, "$path/progress$follow", pinnedCertificateSha256)
+        if (shown != null) {
+            val live = decodeWebHostProgress(remoteId, expectedHostId, progress)
+            if (live.continues(shown)) return live.copy(messages = shown.messages, surfaces = shown.surfaces)
+        }
         val history = postV2Json(hostBaseUrl, token, "$path/messages",
             buildJsonObject { put("operation", "history"); put("messages_only", true); put("expected_host_id", expectedHostId) }, pinnedCertificateSha256)
         val backend = configuration?.nonBlankString("executionBackend", "execution_backend")

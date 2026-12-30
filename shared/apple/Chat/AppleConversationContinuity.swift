@@ -225,8 +225,10 @@ nonisolated struct AppleHostConversationClient: Sendable {
         return value
     }
 
-    func snapshot() async throws -> AppleConversationRuntimeSnapshot {
-        let data = try await read(request("runtime-snapshot"), limit: 8 << 20)
+    /// With the `follow` of the snapshot on the screen, the Host answers as soon as the chat moved on from it.
+    func snapshot(after seen: String? = nil) async throws -> AppleConversationRuntimeSnapshot {
+        let query = seen.map { [URLQueryItem(name: "follow", value: $0), .init(name: "wait_ms", value: "20000")] } ?? []
+        let data = try await read(request("runtime-snapshot", query: query, timeout: seen == nil ? 12 : 30), limit: 8 << 20)
         let value = try AppleJSONCodec.decoder.decode(AppleConversationRuntimeSnapshot.self, from: data)
         guard AppleRemoteHostAPI.sameOwner(value.conversationID, owner) else { throw AppleContinuityError.invalid }
         if key != nil {
