@@ -228,7 +228,7 @@ main { min-width: 0; }
 .page-actions { display: flex; align-items: center; justify-content: flex-end; flex: none; gap: 8px; max-width: 100%; }
 .page-actions:empty { display: none; }
 h1 { font-size: var(--text-title); line-height: 1.22; letter-spacing: -0.024em; margin: 0; font-weight: 650; text-wrap: balance; }
-h2 { font-size: .9375rem; line-height: 1.4; letter-spacing: -0.01em; margin: 0; font-weight: 600; text-wrap: balance; }
+h2 { font-size: var(--text-section); line-height: 1.4; letter-spacing: -0.01em; margin: 0; font-weight: 600; text-wrap: balance; }
 h3 { letter-spacing: -0.008em; text-wrap: balance; }
 h1, h2, h3, legend { overflow-wrap: anywhere; }
 p { margin: 6px 0; } .muted, small { color: var(--muted); }
@@ -407,7 +407,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .management-content form.card { background: var(--surface); padding: 20px; border-color: var(--hairline); border-radius: var(--panel-radius); }
 .management-content :where([role='alert']) { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-    :root { --control-hit-size: 44px; --button-radius: 12px; --text-button: .9375rem; --text-body: 1.0625rem; --text-prose: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
+    :root { --control-hit-size: 44px; --button-radius: 12px; --text-button: .9375rem; --text-section: 1.0625rem; --text-body: 1.0625rem; --text-prose: 1.0625rem; --text-title: 1.75rem; --section-space: 18px; }
     .workspace { grid-template-columns: 1fr; } .sidebar { padding: 12px; border-right: 0; border-bottom: 1px solid var(--border); }
     .sidebar .brand { padding: 0 8px 8px; }
     .sidebar nav { display: flex; overflow: auto; }
@@ -423,7 +423,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
     /* Every phone page starts on the same edge as the navigation titles. */
     .content, .page-header { padding-inline: var(--mobile-gutter, 16px); }
     .page-header:not(.mobile-root-heading) { padding-top: 5px; }
-    .page-header p { margin-top: 4px; font-size: var(--text-section); line-height: 1.5; }
+    .page-header p { margin-top: 4px; font-size: var(--text-button); line-height: 1.5; }
     /* The subtitle keeps the whole line below the title and its actions. */
     .page-header:not(.mobile-root-heading):has(> .page-actions) {
         display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px;
@@ -519,7 +519,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 :is(.preferences-card > label, .row-list > li) select:focus-visible { background-color: var(--input-bg); border-color: var(--input-focus-border); }
 .preferences-card > label > input[type='number'] { flex: none; width: 5.5rem; min-height: 32px; padding: 4px 10px; text-align: end; }
 .preferences-card > .actions { justify-content: flex-start; padding: 10px 0; border-top: 1px solid var(--row-divider); }
-@media (pointer: coarse), (max-width: 760px) { .preferences-card > label :is(select, input[type='number']), .row-list > li > select { min-height: 44px; } }
+@media (pointer: coarse), (max-width: 760px) { .preferences-card > label :is(select, input[type='number']), .row-list > li > select { min-height: 44px; font-size: var(--text-button); } }
 .nola-empty-icon { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 14px; background: color-mix(in srgb, var(--content) 5%, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); box-shadow: var(--dark-card-rim-lg); }
 /* Every control in a page's top bar. The same glass capsule as `macToolbarIcon` on the Mac. */
 .toolbar-control {

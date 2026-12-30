@@ -718,15 +718,17 @@
             {#if bots.length > 0}
                 <SearchField bind:value={searchQuery} label={t($locale, 'botEditor.searchBots')} />
                 <div class="bot-filters">
-                    <button
-                        type="button"
-                        class="bot-filter-pill"
-                        class:active={filterMobileOnly}
-                        aria-pressed={filterMobileOnly}
-                        onclick={() => (filterMobileOnly = !filterMobileOnly)}
-                    >
-                        {t($locale, 'botEditor.mobileEnabled')}
-                    </button>
+                    {#if filterMobileOnly || new Set(bots.map(bot => !!bot.mobile_accessible)).size > 1}
+                        <button
+                            type="button"
+                            class="bot-filter-pill"
+                            class:active={filterMobileOnly}
+                            aria-pressed={filterMobileOnly}
+                            onclick={() => (filterMobileOnly = !filterMobileOnly)}
+                        >
+                            {t($locale, 'botEditor.mobileEnabled')}
+                        </button>
+                    {/if}
                     {#each allTags as tag (tag)}
                         <button
                             type="button"
@@ -1277,7 +1279,7 @@
         .bot-field :is(input, select, textarea), .bot-md-area { font-size: max(16px, 1rem); }
         .bot-form-row { grid-template-columns: minmax(0, 1fr); }
     }
-    @media (max-width: 760px) { .bot-mgr { padding: 4px var(--mobile-gutter, 16px) 24px; } .bot-mgr.showing-detail { padding-top: calc(4px + env(safe-area-inset-top, 0px)); } .bot-subtitle { font-size: var(--text-section); line-height: 1.5; } }
+    @media (max-width: 760px) { .bot-mgr { padding: 4px var(--mobile-gutter, 16px) 24px; } .bot-mgr.showing-detail { padding-top: calc(4px + env(safe-area-inset-top, 0px)); } .bot-subtitle { font-size: var(--text-button); line-height: 1.5; } .bot-item { min-height: 60px; } .bot-item-copy strong { font-size: var(--text-section); } .bot-item-copy small { font-size: var(--text-panel); } .bot-avatar:not(.lg) { width: 38px; height: 38px; } }
     @container bots (max-width: 400px) {
         .bot-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .bot-tab { min-width: 0; overflow-wrap: anywhere; }

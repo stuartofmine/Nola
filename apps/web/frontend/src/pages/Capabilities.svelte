@@ -688,7 +688,7 @@
     .capability-open:hover:not(:disabled), .capability-open:active:not(:disabled) { background: transparent; border-color: transparent; }
     .capability-open:focus-visible { outline: none; box-shadow: none; }
     .capability-title-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
-    .capability-title-row strong { flex: 1; min-width: 0; font-size: var(--text-panel, 0.875rem); font-weight: 600; line-height: 1.35; letter-spacing: -0.008em; overflow-wrap: anywhere; }
+    .capability-title-row strong { flex: 1; min-width: 0; font-size: var(--text-section); font-weight: 600; line-height: 1.35; letter-spacing: -0.008em; overflow-wrap: anywhere; }
     .capability-category { font-size: .8125rem; } .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
     .capability .summary { font-size: var(--text-panel); font-weight: 400; line-height: 1.5; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
