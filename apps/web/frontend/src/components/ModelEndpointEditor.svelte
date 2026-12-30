@@ -86,9 +86,10 @@
 
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog data-testid="model-endpoint-edit" use:ownDialog use:dialogBackdropDismiss={() => { void close(); }} bind:this={dialog} oncancel={close} onkeydown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); void close(event); } }} aria-labelledby="endpoint-editor-title">
+<dialog class="form-dialog" data-testid="model-endpoint-edit" use:ownDialog use:dialogBackdropDismiss={() => { void close(); }} bind:this={dialog} oncancel={close} onkeydown={event => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); void close(event); } }} aria-labelledby="endpoint-editor-title">
     {#if snapshot && draft}<form onsubmit={save}>
-        <header><h2 id="endpoint-editor-title">{t($locale, 'remote.edit_endpoint')}</h2><p class="muted">{t($locale, 'remote.endpoint_scope', { count: snapshot.profiles.length })}</p></header>
+        <header class="dialog-head"><h2 id="endpoint-editor-title">{t($locale, 'remote.edit_endpoint')}</h2><p class="muted">{t($locale, 'remote.endpoint_scope', { count: snapshot.profiles.length })}</p></header>
+        <div class="dialog-body">
         <fieldset>
             <label>{t($locale, 'remote.endpoint_name')}<input bind:value={draft.name} maxlength="512" required /></label>
             <label>{t($locale, 'remote.base_url')}
@@ -103,7 +104,7 @@
             <label>{t($locale, 'remote.protocol')}<select bind:value={draft.wireProtocol}>
                 <option value="chat_completions">Chat Completions</option><option value="responses">Responses</option>{#if snapshot.draft.wireProtocol === 'siwc_responses'}<option value="siwc_responses">ChatGPT Responses (SIWC)</option>{/if}<option value="anthropic">Anthropic Messages</option><option value="gemini">Google Gemini</option>
             </select></label>
-            <label class="toggle"><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'remote.enable_endpoint')}</label>
+            <div class="switch-rows"><label><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'remote.enable_endpoint')}</label></div>
         </fieldset>
         {#if checkingAddress && binding === 'bound'}
             <p class="notice" data-testid="endpoint-key-bound" role="status">{t($locale, 'remote.endpoint_key_hint')}</p>
@@ -116,25 +117,13 @@
             </div>
         {/if}
         {#if validation}<p class="error" role="alert">{modelValidationText($locale, validation)}</p>{/if}
-        <div class="actions"><button type="button" onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={!dirty || !!validation || addressBlocked}>{t($locale, 'remote.save_endpoint')}</button></div>
+        </div>
+        <div class="dialog-foot"><div class="actions"><button type="button" onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={!dirty || !!validation || addressBlocked}>{t($locale, 'remote.save_endpoint')}</button></div></div>
     </form>{/if}
 </dialog>
 <style>
-    dialog { border-radius: var(--panel-radius); }
-    header h2 { font-size: 1rem; }
-    header p { margin: 4px 0 0; font-size: var(--text-panel); line-height: 1.5; }
-    fieldset {
-        display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
-        border: 0; margin: 0; padding: 16px;
-        background: var(--group-bg); border-radius: var(--panel-radius); min-width: 0;
-    }
+    fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; border: 0; margin: 0; padding: 0; min-width: 0; }
     fieldset label { gap: 6px; font-size: var(--text-panel); }
     .saved-route { overflow-wrap: anywhere; }
     fieldset input:not([role="switch"]), fieldset select { border-radius: var(--field-radius); }
-    .toggle {
-        display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center;
-        min-height: 44px; gap: 8px; padding-top: 8px; border-top: 1px solid var(--row-divider); cursor: pointer;
-    }
-    .actions { border-top: 1px solid var(--row-divider); padding-top: 14px; }
-    @media (max-width: 600px) { fieldset { padding: 12px; } }
 </style>

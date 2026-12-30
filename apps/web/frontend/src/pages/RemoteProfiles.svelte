@@ -422,11 +422,11 @@
             if (sampling && !empty) metadata.executionCapabilities.samplingParameters = true;
         }} /></label>
 {/snippet}
-<dialog data-testid="model-preferences" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
+<dialog class="form-dialog" data-testid="model-preferences" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
     {#if editing}<form onsubmit={save} aria-busy={busy}>
         <!-- The title takes the first focus. Otherwise the scrolling form gets it, with a ring around it. -->
-        <h2 tabindex="-1">{editing.displayName || editing.modelName}</h2>
-        <div class="preference-body">
+        <h2 class="dialog-head" tabindex="-1">{editing.displayName || editing.modelName}</h2>
+        <div class="preference-body dialog-body">
             <p class="muted">{t($locale, 'remote.defaults_hint')}</p>
             {#if error}<div role="alert" class="error"><p>{error}</p><button type="button" disabled={busy} onclick={() => close(undefined, true)}>{t($locale, 'remote.discard_refresh')}</button></div>{/if}
             <fieldset disabled={busy}>
@@ -484,7 +484,7 @@
             </fieldset>
             {#if parameterError}<p role="alert" class="error">{modelValidationText($locale, parameterError)}</p>{/if}
         </div>
-        <div class="actions">
+        <div class="dialog-foot"><div class="actions">
             <button type="button" onclick={() => close()} disabled={busy}>{t($locale, 'shell.cancel')}</button>
             {#if declarationError}
                 <button class="primary" type="button" data-testid="model-confirm-capabilities"
@@ -500,7 +500,7 @@
                     {t($locale, busy ? 'models.saving' : 'remote.apply_changes')}
                 </button>
             {/if}
-        </div>
+        </div></div>
     </form>{/if}
 </dialog>
 <style>
@@ -541,19 +541,9 @@
         .endpoint-head .wide-actions .endpoint-edit:active { background: var(--row-selected); }
     }
     textarea { font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 10px 12px; resize: vertical; }
-    dialog { max-width: 760px; overflow: hidden; padding: 24px 28px 18px; }
-    dialog form { display: flex; flex-direction: column; gap: 12px; max-height: calc(100dvh - 80px); }
     dialog form > h2:focus { outline: none; box-shadow: none; }
-    dialog form > h2 { flex: none; overflow-wrap: anywhere; margin: 0; max-height: 16dvh; overflow: auto; }
-    .preference-body {
-        flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;
-        min-height: 0; padding: 4px 14px 4px 4px; margin: -4px -12px -4px -4px; overflow: auto; overscroll-behavior: contain;
-    }
     .preference-body p { margin: 0; }
-    dialog form > .actions {
-        border-top: 1px solid var(--border); padding-top: 12px; flex-wrap: wrap; flex: none;
-    }
-    .sticky-save-actions button, dialog form > .actions button { white-space: normal; overflow-wrap: anywhere; }
+    .sticky-save-actions button, .dialog-foot button { white-space: normal; overflow-wrap: anywhere; }
     fieldset { border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 20px 0 0; display: grid; gap: 16px; min-width: 0; }
     legend { padding: 0 12px 0 0; font-weight: 600; font-size: 1rem; }
     .efforts { display: flex; flex-wrap: wrap; gap: 12px; } .efforts label { display: flex; align-items: center; gap: 6px; } .efforts input { width: auto; }
@@ -584,5 +574,5 @@
     .endpoint-summary-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .endpoint-pill { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--canvas); color: var(--muted); font-size: var(--text-caption); font-weight: 500; white-space: nowrap; }
     .endpoint-pill.active { border-color: transparent; background: var(--row-selected); color: var(--content); font-weight: 600; }
-    @media (max-width: 760px) { dialog { padding: 20px 16px; } .endpoint-summary { align-items: start; } .mac-endpoint-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; } .endpoint-summary-meta { grid-area: 2 / 2; flex-wrap: wrap; } .mac-endpoint-summary::after { grid-area: 1 / 3; } .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
+    @media (max-width: 760px) { .endpoint-summary { align-items: start; } .mac-endpoint-summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; } .endpoint-summary-meta { grid-area: 2 / 2; flex-wrap: wrap; } .mac-endpoint-summary::after { grid-area: 1 / 3; } .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
 </style>

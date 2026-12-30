@@ -576,6 +576,30 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 .model-missing { margin: 0; color: var(--warning); font-size: var(--text-panel); line-height: 1.45; }
 
 /* A name at the start and its switch at the end, like the settings pages. */
+/* A dialog with a form: a title, fields that scroll, and the actions below them.
+   As on the Mac, all have one inset, and a line appears only where content is cut off. */
+dialog.form-dialog { --dialog-inset: 20px; max-width: 640px; padding: 0; overflow: hidden; }
+dialog.form-dialog > :is(form, .dialog-frame) { display: flex; flex-direction: column; gap: 0; max-width: none; max-height: calc(100dvh - 36px); }
+.dialog-head { flex: none; margin: 0; padding: 18px var(--dialog-inset) 10px; max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; }
+.dialog-head h2 { margin: 0; }
+.dialog-head p { margin: 4px 0 0; color: var(--muted); font-size: var(--text-panel); line-height: 1.5; }
+.dialog-body {
+    flex: 0 1 auto; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 16px;
+    padding: 6px var(--dialog-inset) 14px; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain; scroll-padding-block: 12px;
+    background:
+        linear-gradient(var(--dialog-bg), var(--dialog-bg)) top / 100% 2px no-repeat local,
+        linear-gradient(var(--dialog-bg), var(--dialog-bg)) bottom / 100% 2px no-repeat local,
+        linear-gradient(var(--hairline), var(--hairline)) top / 100% 1px no-repeat scroll,
+        linear-gradient(var(--hairline), var(--hairline)) bottom / 100% 1px no-repeat scroll;
+}
+/* Browsers give a fieldset a margin of its own. */
+:where(.dialog-body fieldset) { margin: 0; }
+.dialog-body > p, .dialog-body > fieldset > p { margin: 0; font-size: var(--text-panel); line-height: 1.5; }
+.dialog-foot { flex: none; display: grid; gap: 10px; padding: 12px var(--dialog-inset) 18px; }
+.dialog-foot > :is([role="alert"], [role="status"], p) { margin: 0; max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.45; }
+.dialog-foot button { min-width: 74px; }
+.dialog-foot .actions > :is(.danger, .alternative):first-child:not(:last-child) { margin-inline-end: auto; }
+@media (max-width: 600px) { dialog.form-dialog { --dialog-inset: 16px; } }
 .switch-rows { display: grid; }
 .switch-rows label { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; margin: 0; padding: 6px 0; border-radius: 0; font-size: var(--text-body); }
 .switch-rows label + label { border-top: 1px solid var(--row-divider); }

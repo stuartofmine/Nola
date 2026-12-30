@@ -49,15 +49,15 @@
 </script>
 <svelte:window onbeforeunload={event => { if (!acceptsWorkspaceUnload(event)) return;if (dirty || saving || saveError || conflict) {event.preventDefault(); event.returnValue = '';}}} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!saving) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="memory-editor-title">
+<dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (!saving) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="memory-editor-title">
     <form onsubmit={event => {event.preventDefault(); void save();}} aria-busy={saving}>
-        <h2 id="memory-editor-title">{t($locale, record ? 'memoryCenter.revise' : 'memoryCenter.create')}</h2>
+        <h2 id="memory-editor-title" class="dialog-head">{t($locale, record ? 'memoryCenter.revise' : 'memoryCenter.create')}</h2>
         {#if conflict}
             <p role="alert" class="error">{t($locale, 'memoryCenter.conflict')}</p>
         {:else if saveError}
             <p role="alert" class="error">{t($locale, 'memoryCenter.uncertain')} ({saveError})</p>
         {/if}
-        <fieldset disabled={saving}>
+        <fieldset class="dialog-body" disabled={saving}>
             <label>{t($locale, 'memoryCenter.content')}<textarea bind:value={draft.content} rows="6" required maxlength="100000"></textarea></label>
             <label>{t($locale, 'memoryCenter.summary')}<textarea bind:value={draft.summary} rows="2"></textarea></label>
             <div class="classification">
@@ -70,21 +70,16 @@
                 <p class="source-note muted">{t($locale, 'memoryCenter.source')}: {srcKey === 'explicit_user_memory_management' ? t($locale, 'memoryCenter.sourceManual') : (srcKey === 'auto_extracted' || srcKey === 'extracted' || srcKey === 'automatic') ? t($locale, 'memoryCenter.sourceAuto') : record.source}</p>
             {/if}
         </fieldset>
-        <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button type="submit" class="primary" disabled={saving || conflict || !draft.content.trim()}>{t($locale, saving ? 'models.saving' : saveError ? 'shell.retry' : 'memoryCenter.save')}</button></div>
+        <div class="dialog-foot"><div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button type="submit" class="primary" disabled={saving || conflict || !draft.content.trim()}>{t($locale, saving ? 'models.saving' : saveError ? 'shell.retry' : 'memoryCenter.save')}</button></div></div>
     </form>
 </dialog>
 <style>
-    dialog { max-width: 640px; padding: 0; overflow: hidden; }
-    form { display: flex; flex-direction: column; gap: 12px; max-height: calc(100dvh - 34px); padding: clamp(14px, 3vw, 22px); }
-    h2 { margin: 0; }
-    fieldset, label, .classification { display: grid; gap: 12px; min-width: 0; }
-    fieldset { min-height: 0; margin: 0 -4px; padding: 4px; border: 0; overflow-y: auto; overscroll-behavior: contain; }
+    label, .classification { display: grid; gap: 12px; min-width: 0; }
+    fieldset { margin: 0; border: 0; }
     label { gap: 6px; }
     .classification { grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); align-items: end; }
     textarea, input, select { width: 100%; min-width: 0; box-sizing: border-box; }
     textarea { padding: 10px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: inherit; font: inherit; resize: vertical; }
-    .actions { flex: none; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-    button { min-height: 44px; }
-    [role="alert"] { margin: 0; max-height: 22dvh; overflow-y: auto; color: var(--danger); overflow-wrap: anywhere; }
+    [role="alert"] { flex: none; margin: 0; padding: 0 var(--dialog-inset) 10px; max-height: 22dvh; overflow-y: auto; color: var(--danger); overflow-wrap: anywhere; }
     @media (max-height: 650px) { textarea[rows="6"] { height: 6rem; } }
 </style>

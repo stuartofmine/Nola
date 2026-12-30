@@ -1175,10 +1175,11 @@
         {/if}
     </div>
 </div>
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
+<dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
     {#if draft && editing}
         <form onsubmit={save} aria-busy={!!busy}>
-            <div><h2>{editing.displayName || editing.name || editing.id}</h2><p class="muted">{t($locale, 'models.nextStart')}</p></div>
+            <div class="dialog-head"><h2>{editing.displayName || editing.name || editing.id}</h2><p class="muted">{t($locale, 'models.nextStart')}</p></div>
+            <div class="dialog-body">
             {#if editorError}<div class="notice error" role="alert">{modelValidationText($locale, editorError)} <button type="button" onclick={reloadEditor} disabled={!!busy}>{t($locale, 'models.reload')}</button></div>{/if}
             <div class="fields">
                 {#each numericFields.filter(field => field.key === 'contextTokens') as field}
@@ -1197,7 +1198,8 @@
                 </div>
                 {#if editing.runtime !== 'vllm'}<label class="row" style="margin-top: 10px;"><input class="check" type="checkbox" role="switch" bind:checked={draft.flashAttention} disabled={!!busy} />{t($locale, 'modelDisplay.flashAttention')}</label>{/if}
             </details>
-            <div class="actions"><button type="button" onclick={() => closeEditor()} disabled={!!busy}>{t($locale, 'models.cancel')}</button><button class="primary" disabled={!!busy || !dirty}>{t($locale, busy ? 'models.saving' : 'models.save')}</button></div>
+            </div>
+            <div class="dialog-foot"><div class="actions"><button type="button" onclick={() => closeEditor()} disabled={!!busy}>{t($locale, 'models.cancel')}</button><button class="primary" disabled={!!busy || !dirty}>{t($locale, busy ? 'models.saving' : 'models.save')}</button></div></div>
         </form>
     {/if}
 </dialog>
@@ -1246,9 +1248,6 @@
     .storage-card h2 { font-size: .875rem; }
     .storage-card p { overflow-wrap: anywhere; }
     .check { width: auto; }
-    dialog { max-width: 720px; }
-    dialog form > div:first-child h2 { overflow-wrap: anywhere; }
-    dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
     .default-model-picker {
         max-width: 100%; min-width: 0; display: inline-flex; align-items: center;
         gap: 4px; min-height: 34px; font-size: var(--text-panel);

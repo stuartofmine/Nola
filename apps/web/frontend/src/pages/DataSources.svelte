@@ -629,10 +629,10 @@
         {#if usageLoaded}{@render usageItems(usage)}{/if}
     </div>
 </div>
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="source-editor-title">
+<dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="source-editor-title">
     {#if editorId}<form onsubmit={e => { e.preventDefault(); void mutate('save'); }} aria-busy={!!operation}>
-        <h2 id="source-editor-title">{t($locale, existing ? 'data_sources.modal.edit_title' : 'data_sources.modal.add_title')}</h2>
-        <div class="source-fields">
+        <h2 id="source-editor-title" class="dialog-head">{t($locale, existing ? 'data_sources.modal.edit_title' : 'data_sources.modal.add_title')}</h2>
+        <div class="source-fields dialog-body">
             <fieldset disabled={busy}>
                 <label>{t($locale, 'data_sources.form.name')}<input bind:value={draft.name} required autocomplete="off" /></label>
                 <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option><option value="rss">{t($locale, 'data_sources.kind.rss')}</option><option value="sqlite">{t($locale, 'data_sources.kind.sqlite')}</option><option value="git">{t($locale, 'data_sources.kind.git')}</option><option value="imap">{t($locale, 'data_sources.kind.imap')}</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric"
@@ -655,14 +655,14 @@
                 {/if}
                 <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
                 {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="source-guidance">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
-                <label class="toggle-row"><input type="checkbox" role="switch" bind:checked={draft.cloud} /><span>{t($locale, 'securityPolicy.dataSources.allowCloud')}</span></label>
+                <div class="switch-rows"><label><input type="checkbox" role="switch" bind:checked={draft.cloud} />{t($locale, 'securityPolicy.dataSources.allowCloud')}</label></div>
                 <p class="source-guidance">{t($locale, 'securityPolicy.dataSources.cloudHint')}</p>
             </fieldset>
             {#if existing?.validationContract}
                 <section class="card"><h3>{t($locale, 'data_sources.contract.saved')}</h3><p>{t($locale, `data_sources.state.${sourceState(existing)}`)}</p><p>{existing.validationContract.redactedSample}</p><dl><dt>{t($locale, 'data_sources.contract.reader')}</dt><dd>{existing.validationContract.readerDescription}</dd><dt>{t($locale, 'data_sources.contract.fields')}</dt><dd>{existing.validationContract.schemaFields.join(', ') || '—'}</dd><dt>{t($locale, 'data_sources.contract.validated_at')}</dt><dd>{resultTime(existing.validationContract.validatedAt, $locale)}</dd></dl>{#if existing.lastError || existing.validationContract.errorMessage}<p class="error">{existing.lastError || existing.validationContract.errorMessage}</p>{/if}</section>
             {/if}
         </div>
-        <div class="source-footer">
+        <div class="dialog-foot">
             {#if formError}
                 <div class="error" id="source-form-error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>
             {:else if operation}
@@ -686,14 +686,8 @@
     .source .muted { font-variant-numeric: tabular-nums; }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
-    dialog { max-width: 720px; padding: 0; overflow: hidden; }
-    dialog form { --inset: clamp(16px, 4vw, 24px); max-height: calc(100dvh - 36px); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); gap: 0; }
-    dialog form > h2 { padding: 16px var(--inset); border-bottom: 1px solid var(--hairline); margin: 0; }
-    .source-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; overflow: auto; overscroll-behavior: contain; padding: 18px var(--inset); overflow-wrap: anywhere; }
-    .source-guidance { color: var(--content); font-size: var(--text-panel); line-height: 1.5; }
-    .source-footer { display: grid; gap: 10px; padding: 12px var(--inset); border-top: 1px solid var(--row-divider); }
-    .source-footer .danger { margin-inline-end: auto; }
-    .source-footer > :is([role="alert"], [role="status"]) { max-height: 20dvh; overflow: auto; overflow-wrap: anywhere; font-size: var(--text-panel); line-height: 1.45; }
+    /* A note belongs to the field above it. */
+    .source-guidance { color: var(--muted); margin-top: -8px; } .source-guidance:empty { display: none; } .switch-rows + .source-guidance { margin-top: -14px; }
     p { margin: 0; } .source h2 { font-size: 1rem; } .hosted-in-workspace { padding-top: 16px; gap: 16px; }
     .sources-panel { gap: 10px; } .sources-panel > .muted { margin: 0; font-size: var(--text-detail); }
     .data-panel.card > .row.between h2 { font-size: var(--text-section); font-weight: 600; letter-spacing: -0.01em; }

@@ -285,11 +285,12 @@
     {#if !adding && usable}<PageAction primary labelled={unused} label={t($locale,'plugin.add')} disabled={busy || !!readError} onclick={begin} bind:element={addButton} />{/if}
 {/snippet}
 <section class="library" aria-label={t($locale,'plugin.title')}>
-    <dialog use:ownedDialog use:dialogBackdropDismiss={() => { if (!busy) dialog.close(); }} bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
+    <dialog class="form-dialog" use:ownedDialog use:dialogBackdropDismiss={() => { if (!busy) dialog.close(); }} bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
         {#if configuration}
             {@const hasEditable = configuration.settings.length > 0 || configuration.providers.length > 0 || configuration.data_sources.length > 0}
             <form onsubmit={e => {e.preventDefault(); if (hasEditable) void applyConfiguration(); else dialog.close();}}>
-                <h2 id="bundle-title">{configuration.plugin?.name || editing}{#if configuration.plugin?.version}<small style="margin-inline-start:8px;font-weight:400">v{configuration.plugin.version}</small>{/if}</h2>
+                <h2 id="bundle-title" class="dialog-head">{configuration.plugin?.name || editing}{#if configuration.plugin?.version}<small style="margin-inline-start:8px;font-weight:400">v{configuration.plugin.version}</small>{/if}</h2>
+                <div class="dialog-body">
                 {#if configuration.pages?.length}
                     <div class="targets">
                         {#each configuration.pages as page (page.id)}
@@ -338,13 +339,14 @@
                 {#if hasEditable}
                     <small>{t($locale,'chatInspector.plugin_bundle_notice')}</small>
                 {/if}
-                {#if setupError}<div role="alert">{setupError}</div>{/if}
-                <div class="form-actions">
+                </div>
+                <div class="dialog-foot">{#if setupError}<div class="error" role="alert">{setupError}</div>{/if}
+                <div class="actions">
                     <button type="button" disabled={busy} onclick={() => dialog.close()}>{t($locale, hasEditable ? 'shell.cancel' : 'credential.close')}</button>
                     {#if hasEditable}
                         <button type="submit" class="primary" disabled={busy}>{t($locale,'chatInspector.plugin_bundle_apply')}</button>
                     {/if}
-                </div>
+                </div></div>
             </form>
         {/if}
     </dialog>
@@ -435,7 +437,7 @@
     {/if}
 </section>
 <style>
-    dialog { padding: clamp(16px, 4vw, 24px); width: min(32rem, calc(100vw - 2rem)); margin: auto; overflow-wrap: anywhere; }
+    dialog { max-width: 32rem; }
     dialog small { color:var(--muted); line-height:1.5; }
     dialog input,dialog select,dialog label { min-width:0; }
     .targets { display: grid; gap: 4px; padding: 12px 16px; border-radius: var(--field-radius); background: var(--glass-track-bg); }
@@ -489,12 +491,12 @@
     }
     small { font-size:.83rem;font-weight:400; }
     @media(hover:hover){.resource a:hover { color:var(--accent);background:var(--accent-subtle); }}
-    .library :is(a,button,input,select):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
+    .library :is(a,button):focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
     form { display:grid;gap:1.25rem;max-width:32rem; }
     label { display:grid;gap:.45rem;font-size:.93rem; }
     .form-actions { justify-content: flex-end; flex-wrap: wrap; }
     .feedback { margin:.8rem 0; }
-    dialog form > small { color: var(--content); font-size: var(--text-panel); }
+    .dialog-body > small { color: var(--content); font-size: var(--text-panel); }
     @media (max-width: 580px) {
         .library .resource { flex: 1 1 160px; }
         .library li { flex-wrap: wrap; }

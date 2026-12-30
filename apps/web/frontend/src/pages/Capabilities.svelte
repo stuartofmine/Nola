@@ -448,14 +448,14 @@
     </div>
 </div>
 {#if isCapabilityListTab}
-<dialog class="capability-editor" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }}
+<dialog class="form-dialog capability-editor" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }}
     bind:this={dialog} oncancel={close} aria-label={editorTitle}>
     {#if original}
         {@const pluginOwned = Boolean(original.plugin_id) || String(original.id ?? '').startsWith('plugin:') || String(original.server_id ?? '').startsWith('plugin:')}
         {@const locked = pluginOwned || (mode === 'skills' && isBuiltIn(original))}
         <form onsubmit={save} aria-busy={editorBusy}>
-            <h2>{editorTitle}</h2>
-            <div class="editor-fields">
+            <h2 class="dialog-head">{editorTitle}</h2>
+            <div class="editor-fields dialog-body">
                 <fieldset disabled={editorBusy || pluginOwned}>
                     <label>
                         {t($locale, 'capability.name')}
@@ -482,10 +482,7 @@
                         </label>
                         <small>{t($locale, 'capability.characterCount', { count: draft.primary.length.toLocaleString($locale) })}</small>
                     {/if}
-                    <label class="enable-setting">
-                        <span>{t($locale, 'capability.enable')}</span>
-                        <input type="checkbox" role="switch" bind:checked={draft.enabled} />
-                    </label>
+                    <div class="switch-rows"><label><input type="checkbox" role="switch" bind:checked={draft.enabled} />{t($locale, 'capability.enable')}</label></div>
                     <p class="enable-hint">{t($locale, mode === 'mcp' ? 'capability.discoveryHint' : 'capability.permissionHint')}</p>
                 </fieldset>
                 {#if mode === 'mcp' && selected !== null}
@@ -501,6 +498,7 @@
                     </section>
                 {/if}
             </div>
+            <div class="dialog-foot">
             {#if editorConflict && error}
                 <p class="error" role="alert">{t($locale, error, { detail: errorDetail })}</p>
             {:else if dialogError}
@@ -524,6 +522,7 @@
                     {/if}
                 {/if}
             </div>
+            </div>
         </form>
     {/if}
 </dialog>
@@ -542,9 +541,10 @@
         <div class="actions"><button type="button" disabled={busy} onclick={() => reviewDialog.close()}>{t($locale, 'capability.cancel')}</button>{#if skillReview.pending}<button type="button" class="primary" disabled={busy} onclick={confirmSkillReview}>{t($locale, 'capability.useCore')}</button>{/if}</div>
     {/if}
 </dialog>
-<dialog class="github-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (githubInstallingSource === null) closeGithubInstall(); }} bind:this={githubDialog} oncancel={closeGithubInstall} aria-label={t($locale, 'capability.githubDialogTitle')}>
-    <div class="github-modal" aria-busy={githubSearching || githubInstallingSource !== null}>
-        <h2>{t($locale, 'capability.githubDialogTitle')}</h2>
+<dialog class="form-dialog" use:ownDialog use:dialogBackdropDismiss={() => { if (githubInstallingSource === null) closeGithubInstall(); }} bind:this={githubDialog} oncancel={closeGithubInstall} aria-label={t($locale, 'capability.githubDialogTitle')}>
+    <div class="dialog-frame" aria-busy={githubSearching || githubInstallingSource !== null}>
+        <h2 class="dialog-head">{t($locale, 'capability.githubDialogTitle')}</h2>
+        <div class="dialog-body">
         {#if githubError}<p class="error" role="alert">{githubError}</p>{/if}
         <form class="github-search-form" onsubmit={searchGithubSkills}>
             <div>{t($locale, 'capability.githubSearchLabel')}
@@ -572,15 +572,18 @@
                 {/each}
             </ul>
         {:else if githubSearched}<p class="muted">{t($locale, 'capability.githubNoResults')}</p>{/if}
-        <form class="github-direct-form" onsubmit={e => { e.preventDefault(); void installGithubSkill(githubSource, githubSkillPath); }}>
+        <form class="github-direct-form" id="github-direct" onsubmit={e => { e.preventDefault(); void installGithubSkill(githubSource, githubSkillPath); }}>
             <h3>{t($locale, 'capability.githubDirectHeading')}</h3>
             <label>{t($locale, 'capability.githubSourceLabel')}<input type="text" bind:value={githubSource} placeholder={t($locale, 'capability.githubSourcePlaceholder')} disabled={githubInstallingSource !== null} required /></label>
             <label>{t($locale, 'capability.githubPathLabel')}<input type="text" bind:value={githubSkillPath} placeholder={t($locale, 'capability.githubPathPlaceholder')} disabled={githubInstallingSource !== null} /></label>
+        </form>
+        </div>
+        <div class="dialog-foot">
             <div class="actions">
                 <button type="button" disabled={githubInstallingSource !== null} onclick={closeGithubInstall}>{t($locale, 'capability.githubClose')}</button>
-                <button type="submit" class="primary" disabled={githubInstallingSource !== null || !githubSource.trim()}>{t($locale, githubInstallingSource !== null && githubInstallingSource === githubSource.trim() ? 'capability.githubInstalling' : 'capability.githubInstallAction')}</button>
+                <button type="submit" form="github-direct" class="primary" disabled={githubInstallingSource !== null || !githubSource.trim()}>{t($locale, githubInstallingSource !== null && githubInstallingSource === githubSource.trim() ? 'capability.githubInstalling' : 'capability.githubInstallAction')}</button>
             </div>
-        </form>
+        </div>
     </div>
 </dialog>
 {/if}
@@ -687,28 +690,18 @@
     .capability-category { font-size: .8125rem; } .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
     .capability .summary { font-size: var(--text-panel); font-weight: 400; line-height: 1.5; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-    .capability-editor { --editor-inset: clamp(16px, 4vw, 24px); padding: 0; overflow: hidden; }
-    .capability-editor form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 34px); }
-    .capability-editor h2 { padding: 18px var(--editor-inset) 12px; max-height: 20dvh; overflow: auto; flex: none; }
-    .editor-fields { min-height: 0; padding: 4px var(--editor-inset) 18px; overflow: auto; overscroll-behavior: contain; scroll-padding-block: 8px; }
     .editor-fields label { gap: 6px; font-weight: 550; }
     .editor-fields input, .editor-fields textarea { font-weight: 400; }
     .editor-fields input:not([type="checkbox"]) { min-height: var(--control-hit-size); }
-    .enable-setting { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-hit-size); padding: 10px 0 0; border-radius: 0; border-top: 1px solid var(--row-divider); cursor: pointer; }
-    .enable-hint { font-size: var(--text-panel); line-height: 1.5; margin: -6px 0 0; }
+    .editor-fields fieldset > .enable-hint { margin: -12px 0 0; color: var(--muted); }
     .capability-catalog { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--row-divider); }
     .capability-catalog h3 { font-size: var(--text-section); margin: 0; }
-    .capability-editor .error { padding: 8px var(--editor-inset); max-height: 22dvh; overflow: auto; margin: 0; font-size: var(--text-panel); flex: none; }
-    .capability-editor .actions { flex: none; border-top: 1px solid var(--row-divider); padding: 14px var(--editor-inset); }
-    .capability-editor .actions button { min-width: 74px; min-height: var(--control-hit-size); }
-    .capability-editor .alternative { margin-inline-end: auto; }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; }
     textarea { width: 100%; resize: vertical; min-height: 72px; font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 12px; }
     .instructions { font-family: ui-monospace, monospace; }
     details { border-bottom: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; } summary { cursor: pointer; }
-    .github-dialog { width: min(640px, calc(100vw - 32px)); } .github-modal { display: grid; gap: 16px; } .github-modal h2, .github-modal h3 { margin: 0; }
-    .github-search-form, .github-direct-form { display: grid; gap: 10px; } .github-direct-form { border-top: 1px solid var(--border); padding-top: 14px; }
-    .github-search-row { display: flex; gap: 8px; align-items: center; }
+    .github-search-form, .github-direct-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: var(--text-panel); } .github-search-row > :global(.search-field) { flex: 1 1 0; min-width: 0; } .github-direct-form { border-top: 1px solid var(--row-divider); padding-top: 14px; } .github-direct-form h3 { margin: 0; }
+    .github-search-row { display: flex; gap: 8px; align-items: center; margin-top: 6px; } .github-search-row button { flex: none; white-space: nowrap; }
     .github-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 260px; overflow-y: auto; }
     .github-result-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--panel); }
     .github-result-info { min-width: 0; flex: 1; display: grid; gap: 4px; } .github-result-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -727,7 +720,6 @@
         .capability-switch { min-height: 44px; }
         .capability-editor { --control-hit-size: 44px; }
         .editor-fields textarea, .editor-fields input:not([type="checkbox"]) { font-size: 1rem; }
-        .capability-editor .actions button { min-width: min(66px, 28%); padding-inline: 10px; }
     }
     @media (max-width: 760px) {
         .page-header p { display: none; }

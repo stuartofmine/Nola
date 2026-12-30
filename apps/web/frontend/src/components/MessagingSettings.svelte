@@ -1476,7 +1476,7 @@
     .im-worker-head span, .im-access-retry span { flex: 1 1 240px; }
     .im-service-options { border-block: 1px solid var(--hairline); padding-block: 12px; }
     .im-worker-form p { margin: 0; }
-    .im-dialog { max-width: 860px; width: min(860px, calc(100vw - 32px)); padding: 0; --im-inset: clamp(14px, 3vw, 24px); border-radius: var(--radius-card, 20px); font-size: var(--text-panel); }
+    .im-dialog { max-width: 860px; width: min(860px, calc(100vw - 32px)); padding: 0; --im-inset: clamp(14px, 3vw, 20px); border-radius: var(--radius-card, 20px); font-size: var(--text-panel); }
     .im-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--hairline); }
     .im-dialog-title { display: flex; align-items: center; gap: 14px; }
     .im-dialog-title p { margin-top: 3px; font-size: var(--text-detail); }

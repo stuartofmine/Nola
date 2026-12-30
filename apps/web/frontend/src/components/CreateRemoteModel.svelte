@@ -270,10 +270,10 @@
 
 <svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && dirty) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog data-testid="model-create" use:ownDialog use:dialogBackdropDismiss={() => void close()} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
+<dialog class="form-dialog" data-testid="model-create" use:ownDialog use:dialogBackdropDismiss={() => void close()} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
     <form onsubmit={save} aria-busy={saving}>
-        <header><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
-        <div class="fields" inert={saving}>
+        <header class="dialog-head"><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
+        <div class="fields dialog-body" inert={saving}>
             {#if !endpointId}
                 {#if presetLoadFailed}
                     <div class="preset-error" role="status">
@@ -382,29 +382,19 @@
                 </div>
             </details>
         </div>
+        <div class="dialog-foot">
         {#if submitError}<p class="validation-hint" role="alert">{submitError}</p>
         {:else if visibleError && opened}<p class="validation-hint" role="status">{t($locale, visibleError)}</p>{/if}
         <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={saving || !valid}>{t($locale, saving ? 'models.saving' : stageOnly ? 'remote.stage_changes' : 'remote.add_model')}</button></div>
+        </div>
     </form>
 </dialog>
 <style>
-    dialog { overflow: hidden; padding: 0; }
-    dialog form { display: flex; flex-direction: column; gap: 0; max-height: calc(100dvh - 36px); }
-    header, .actions, form > .validation-hint { flex: none; padding-inline: 20px; }
-    header {
-        display: flex; align-items: center; justify-content: space-between; gap: 12px;
-        padding-block: 7px; border-bottom: 1px solid var(--row-divider);
-    }
-    header h2 { margin: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 8px 4px; }
     .close { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; margin-inline-end: -8px; border-color: transparent; background: transparent; box-shadow: none; }
     .close:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); }
-    .actions { padding-block: 12px; border-top: 1px solid var(--row-divider); }
     .actions button { min-height: 34px; }
-    .fields {
-        flex: 1 1 auto; min-height: 0; overflow: auto; display: grid;
-        grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content;
-        gap: 12px; padding: 16px 20px; scroll-padding-block: 16px; overscroll-behavior: contain;
-    }
+    .fields { grid-auto-rows: max-content; gap: 12px; }
     .endpoint-fields {
         display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
     }
@@ -450,7 +440,6 @@
         .fields :is(input:not([type="checkbox"]), select), .fields .step-group-label select, .actions button, .preset-chip { min-height: 44px; }
     }
     @media (max-width: 600px) {
-        header, .actions, .fields, form > .validation-hint { padding-inline: 16px; }
         .model-id-row { flex-direction: column; align-items: stretch }
         .model-id-row input { flex: none; width: 100% }
         .model-id-row button { white-space: normal; min-height: 42px }
