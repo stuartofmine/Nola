@@ -856,7 +856,10 @@ pub fn task_worktree_changed(workspace: &Path, root: &Path, branch: &str) -> boo
 /// What a checkout changed since a commit.
 #[derive(Debug, Clone, Default)]
 pub struct WorktreeDiff {
+    /// One line per file: its state, a tab, and its path. A renamed file has the old path before the new one.
     pub status: String,
+    /// Files that are not committed yet.
+    pub uncommitted: usize,
     pub stat: String,
     pub patch: String,
     pub files_changed: usize,
@@ -881,7 +884,8 @@ pub fn worktree_diff(root: &Path, base: &str) -> Result<WorktreeDiff, String> {
     };
     git(&["add", "-A", "--", ":/"])?;
     let mut diff = WorktreeDiff {
-        status: git_output(root, &["status", "--short"])?.trim_end().to_owned(),
+        status: git(&["diff", "--cached", "--name-status", base])?.trim_end().to_owned(),
+        uncommitted: git_output(root, &["status", "--porcelain", "--untracked-files=all"])?.lines().count(),
         stat: git(&["diff", "--cached", "--stat", base])?.trim_end().to_owned(),
         patch: git(&["diff", "--cached", base])?,
         ..WorktreeDiff::default()

@@ -437,12 +437,14 @@ pub(crate) fn recover_interrupted_runs(store: &Store) {
 /// Remove the copies of stopped items, except those with changes worth continuing. Of these, record how much there is.
 fn give_back_copies(store: &Store, run: &OrchestrationRun, items: Vec<WorkItem>) {
     let _guard = workspace::merge_guard(store);
-    for mut item in items.into_iter().filter(|item| item.status == WorkItemStatus::Cancelled && item.workspace_mode == WorkspaceMode::Worktree) {
+    for item in items {
+        // Read again: until the guard was ours, a follow-up could take the item up.
+        let stored = store.with_read_snapshot(|view| view.get_module_record::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, &item.id)).ok().flatten();
+        let Some(mut item) = stored.filter(|item| item.status == WorkItemStatus::Cancelled && item.workspace_mode == WorkspaceMode::Worktree) else { continue };
         let had_copy = item.worktree_path.is_some();
         workspace::release_if_untouched(Path::new(&run.workspace_root), &mut item);
         if !had_copy { continue; }
         let _ = update_item(store, &item.id, |stored| {
-            // Never overwrite an item that already transitioned to Queued/Running via follow-up.
             if stored.status != WorkItemStatus::Cancelled { return Err("changed".into()); }
             stored.worktree_path = item.worktree_path.clone();
             stored.branch = item.branch.clone();
@@ -662,16 +664,17 @@ impl ExternalAgentOrchestrator {
                 eprintln!("nola: could not stop {id}: {error}");
             }
             cancel.store(true, Ordering::Relaxed);
-            stopping.push(id);
+            stopping.push((id, owner));
         }
         notify_scheduler();
         let deadline = Instant::now() + STOPPING_GRACE;
-        while Instant::now() < deadline && ours().keys().any(|id| stopping.contains(id)) {
+        while Instant::now() < deadline && { let left = ours(); stopping.iter().any(|(id, _)| left.contains_key(id)) } {
             wait_for_change(current_epoch(), Duration::from_millis(50));
         }
-        // Clean up any remaining owner keys after grace period expires.
-        for id in stopping {
-            let _ = store.delete_kv(&owner_key(&id));
+        // Give up what is left, but no run that another program has taken over.
+        for (id, owner) in stopping {
+            let key = owner_key(&id);
+            let _ = store.with_write_tx(|tx| if tx.get_kv(&key)?.as_ref() == Some(&owner) { tx.delete_kv(&key).map(|_| ()) } else { Ok(()) });
         }
     }
 
