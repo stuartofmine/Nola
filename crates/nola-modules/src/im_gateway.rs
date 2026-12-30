@@ -2221,12 +2221,7 @@ fn collect_outbound_media(
             let Ok(bytes) = BASE64.decode(att.bytes_base64.trim()) else { continue };
             if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES { continue; }
             let Some(mime) = nola_types::media::image_mime(&bytes) else { continue };
-            let ext = match mime {
-                "image/jpeg" => "jpg",
-                "image/webp" => "webp",
-                "image/gif" => "gif",
-                _ => "png",
-            };
+            let ext = nola_types::media::extension(mime).unwrap_or("png");
             let target = shot_dir.join(format!("shot-{}-{idx}.{ext}", &att.sha256[..att.sha256.len().min(12)]));
             if std::fs::write(&target, &bytes).is_ok() {
                 if let Ok(canon) = std::fs::canonicalize(&target) {
