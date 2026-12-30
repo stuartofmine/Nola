@@ -356,9 +356,10 @@
                 <summary>{t($locale, 'remote.advanced')}</summary>
                 <div class="advanced-fields">
                     <label>{t($locale, 'remote.display_name')}<input bind:value={displayName} maxlength="512" placeholder={modelName} /></label>
-                    <div class="uses"><span>{t($locale, 'remote.execution_capabilities_hint')}</span>
+                    <h3>{t($locale, 'remote.execution_capabilities_hint')}</h3>
+                    <div class="switch-rows">
                         {#each executionFlags as [key, labelKey]}
-                            <label><input type="checkbox" bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
+                            <label><input type="checkbox" role="switch" bind:checked={executionCapabilities[key]} onchange={() => { if (key === 'reasoning') reasoningTouched = true; }} />{t($locale, labelKey)}</label>
                         {/each}
                     </div>
                     <p class="muted">{t($locale, 'remote.execution_confirm_add')}</p>
@@ -406,7 +407,6 @@
     }
     .endpoint-fields {
         display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
-        padding: 14px; border-radius: var(--panel-radius); background: var(--group-bg);
     }
     .fields label { gap: 6px; font-size: var(--text-panel); }
     .endpoint-label { overflow-wrap: anywhere; }
@@ -429,7 +429,6 @@
     @media (min-width: 520px) {
         .fields label.step-group-label {
             grid-template-columns: minmax(0, 1fr) minmax(0, 54%); align-items: center;
-            background: var(--group-bg); border-radius: var(--field-radius); padding-inline: 14px 6px;
         }
         .fields .step-group-label select {
             border-color: transparent; background-color: transparent; box-shadow: none;
@@ -445,17 +444,13 @@
     .preset-chip[aria-pressed='true'] { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn,var(--on-primary)); font-weight: 600 }
     .preset-chip[aria-pressed='true']:hover:not(:disabled),.preset-chip[aria-pressed='true']:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn,var(--on-primary)) }
     .advanced-fields { display: grid; gap: 12px; padding-top: 10px }
-    .uses { display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: var(--text-panel); }
-    .uses span { flex-basis: 100%; color: var(--content); }
-    .uses label { display: flex; align-items: center; gap: 5px }
-    .uses input { width: auto }
+    .advanced-fields h3 { margin: 0; font-size: var(--text-panel); font-weight: 500; }
     .muted { color: var(--muted); overflow-wrap: anywhere }
     @media (pointer: coarse), (max-width: 760px) {
         .fields :is(input:not([type="checkbox"]), select), .fields .step-group-label select, .actions button, .preset-chip { min-height: 44px; }
     }
     @media (max-width: 600px) {
         header, .actions, .fields, form > .validation-hint { padding-inline: 16px; }
-        .endpoint-fields { padding: 12px; }
         .model-id-row { flex-direction: column; align-items: stretch }
         .model-id-row input { flex: none; width: 100% }
         .model-id-row button { white-space: normal; min-height: 42px }

@@ -574,3 +574,8 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) { background: var(--choic
 
 /* A saved model choice that Core can no longer route to. */
 .model-missing { margin: 0; color: var(--warning); font-size: var(--text-panel); line-height: 1.45; }
+
+/* A name at the start and its switch at the end, like the settings pages. */
+.switch-rows { display: grid; }
+.switch-rows label { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; margin: 0; padding: 6px 0; border-radius: 0; font-size: var(--text-body); }
+.switch-rows label + label { border-top: 1px solid var(--row-divider); }

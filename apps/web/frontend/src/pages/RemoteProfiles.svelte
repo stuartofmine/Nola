@@ -26,21 +26,24 @@
     const api = workspacePageApi(unscopedApi), ownDialog = workspaceDialog();
     const hostedInToolbar = getContext<boolean>('nola.modelCenterToolbar') === true;
     const protocolEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-    const primaryFields: { key: string; label: string; min: number; max: number; step: number; optional?: boolean; placeholder?: string }[] = [
-        // Models added in the terminal or on the Mac may leave the limit to the provider.
-        { key: 'maxOutputTokens', label: 'remote.output', min: 64, max: 1000000, step: 1, optional: true, placeholder: 'remote.execution.output_auto' },
-        { key: 'maxContextLength', label: 'models.context', min: 512, max: 4000000, step: 1, optional: true, placeholder: 'models.contextAutoPlaceholder' },
-        { key: 'compactThresholdTokens', label: 'models.compactThreshold', min: 1024, max: 4000000, step: 1, optional: true, placeholder: 'models.compactThresholdPlaceholder' },
+    // An empty field leaves the choice to Nola or the provider.
+    type NumberField = { key: string; label: string; min?: number; max?: number; step?: number; placeholder?: string };
+    const primaryFields: NumberField[] = [
+        { key: 'maxOutputTokens', label: 'remote.output', min: 64, max: 1000000, step: 1, placeholder: 'remote.execution.output_auto' },
+        { key: 'maxContextLength', label: 'models.context', min: 512, max: 4000000, step: 1, placeholder: 'models.contextAutoPlaceholder' },
+        { key: 'compactThresholdTokens', label: 'models.compactThreshold', min: 1024, max: 4000000, step: 1, placeholder: 'models.compactThresholdPlaceholder' },
     ];
-    const samplingFields = [
-        { key: 'temperature', label: 'models.temperature', min: 0, max: 2, step: 0.05 },
-        { key: 'topP', label: 'modelDisplay.topP', min: 0, max: 1, step: 0.01 },
+    const samplingFields: NumberField[] = [
+        { key: 'temperature', label: 'models.temperature', min: 0, max: 2 },
+        { key: 'topP', label: 'modelDisplay.topP', min: 0, max: 1 },
         { key: 'topK', label: 'modelDisplay.topK', min: 1, max: 1000, step: 1 },
     ];
-    const penaltyFields = [
-        { key: 'presencePenalty', label: 'remote.presence', min: -2, max: 2, step: 0.1 },
-        { key: 'frequencyPenalty', label: 'remote.frequency', min: -2, max: 2, step: 0.1 },
+    const extraSamplingFields: NumberField[] = [
+        { key: 'presencePenalty', label: 'remote.presence', min: -2, max: 2 },
+        { key: 'frequencyPenalty', label: 'remote.frequency', min: -2, max: 2 },
+        { key: 'seed', label: 'remote.seed', step: 1 },
     ];
+    const extraSamplingProtocols = ['chat_completions', 'gemini'];
 
     let { profiles, openProfileId = '', requestedEndpointName = $bindable(''), reload, onSelectionSaved }: { profiles: RemoteProfile[]; openProfileId?: string; requestedEndpointName?: string; reload: () => Promise<void>; onSelectionSaved: (profiles: RemoteProfile[]) => void } = $props();
     let confirmation: ConfirmationHandle, endpointEditor: ModelEndpointEditor, credentialEditor: EndpointCredentialEditor, dialog: HTMLDialogElement;
@@ -75,6 +78,7 @@
     const primaryModelId = $derived(externalDefaultSelected ? undefined : primaryChatModelId(draftCatalog));
     const selectedGroup = $derived(filteredGroups.find(g => g.endpoint.id === focusedEndpoint) ?? filteredGroups.find(g => g.models.some(m => m.id === primaryModelId)) ?? filteredGroups[0]);
     const editableGroups = $derived(groups.filter(g => g.models.some(m => m.provider === 'openai-compatible')));
+    const protocol = $derived(editing?.endpoint.wireProtocol ?? '');
     const thinkingOptions = $derived(reasoningOptions(thinking, editing?.endpoint.wireProtocol ?? '', Number(draft.maxOutputTokens ?? 16384)));
     const displayedEfforts = $derived([...new Set([...protocolEfforts, ...thinking.efforts])]);
     const declarationError = $derived<ModelValidationIssue | null>(metadata.executionCapabilitiesConfirmed ? null : { code: 'modelValidation.executionDeclaration' });
@@ -408,6 +412,16 @@
         </div>
     </div>
 {/if}
+{#snippet numberField(field: NumberField, sampling = false)}
+    <label>{t($locale, field.label)}<input type="number" min={field.min} max={field.max} step={field.step ?? 'any'} disabled={busy}
+        value={draft[field.key] == null || (field.min === -2 && draft[field.key] === 0) ? '' : Number(draft[field.key])}
+        placeholder={t($locale, field.placeholder ?? 'models.samplingDefaultPlaceholder')}
+        oninput={e => {
+            const empty = e.currentTarget.value === '';
+            draft[field.key] = empty ? null : e.currentTarget.valueAsNumber;
+            if (sampling && !empty) metadata.executionCapabilities.samplingParameters = true;
+        }} /></label>
+{/snippet}
 <dialog data-testid="model-preferences" use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, 'remote.configure_title', { name: editing?.displayName || editing?.modelName || '' })}>
     {#if editing}<form onsubmit={save} aria-busy={busy}>
         <!-- The title takes the first focus. Otherwise the scrolling form gets it, with a ring around it. -->
@@ -431,7 +445,7 @@
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.imageGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_generation')}</label>
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.videoGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.video_generation')}</label>
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
-                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; draft.temperature = draft.topP = draft.topK = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
+                    <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; for (const field of [...samplingFields, ...extraSamplingFields]) draft[field.key] = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
                     <label><input type="checkbox" role="switch" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
                 </div>
                 {#if declarationError}
@@ -440,16 +454,16 @@
                     <p class="muted">{t($locale, 'remote.execution_unchecked_hint')}</p>
                 {/if}
             </fieldset>
-            <div class="fields">{#each primaryFields as field}<label>{t($locale, field.label)}<input type="number" value={field.optional ? (draft[field.key] == null ? '' : Number(draft[field.key])) : Number(draft[field.key] ?? 0)} placeholder={field.placeholder ? t($locale, field.placeholder) : undefined} oninput={e => (draft[field.key] = field.optional && e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required={!field.optional} /></label>{/each}</div>
+            <div class="fields">{#each primaryFields as field}{@render numberField(field)}{/each}</div>
             <details class="disclosure">
                 <summary>{t($locale, 'remote.advanced')}</summary>
                 <div class="fields advanced-fields">
-                    {#each samplingFields as field}<label>{t($locale, field.label)}<input type="number" value={draft[field.key] == null ? '' : Number(draft[field.key])} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={e => { const raw = e.currentTarget.value; draft[field.key] = raw === '' ? null : e.currentTarget.valueAsNumber; if (raw !== '' && !metadata.executionCapabilities.samplingParameters) metadata.executionCapabilities.samplingParameters = true; }} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} /></label>{/each}
+                    {#each samplingFields as field}{@render numberField(field, true)}{/each}
                     <label>{t($locale, 'remote.priority')}<input type="number" bind:value={metadata.priority} min="0" max="100" step="1" disabled={busy} required /></label>
                     {#if editing.endpoint.wireProtocol === 'chat_completions'}<label>{t($locale, 'remote.execution.output_field')}<select bind:value={metadata.executionCapabilities.chatOutputTokenField} disabled={busy}><option value="auto">{t($locale, 'remote.execution.output_auto')}</option><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></label>{/if}
-                    {#each penaltyFields as field}<label>{t($locale, field.label)}<input type="number" value={Number(draft[field.key] ?? 0)} oninput={e => (draft[field.key] = e.currentTarget.valueAsNumber)} min={field.min} max={field.max} step={field.step === 1 ? 1 : 'any'} disabled={busy} required /></label>{/each}
-                    <label>{t($locale, 'remote.seed')}<input type="number" value={draft.seed == null ? '' : Number(draft.seed)} oninput={e => (draft.seed = e.currentTarget.value === '' ? null : e.currentTarget.valueAsNumber)} step="1" disabled={busy} /></label>
-                    <label>{t($locale, 'remote.stop_sequences')}<textarea value={String(draft.stopSequences || '')} oninput={e => (draft.stopSequences = e.currentTarget.value)} disabled={busy}></textarea></label>
+                    <!-- A value that the protocol cannot take stays visible, so it can be removed. -->
+                    {#each extraSamplingFields as field}{#if extraSamplingProtocols.includes(protocol) || draft[field.key]}{@render numberField(field, true)}{/if}{/each}
+                    {#if !['responses', 'siwc_responses'].includes(protocol) || draft.stopSequences}<label>{t($locale, 'remote.stop_sequences')}<textarea value={String(draft.stopSequences || '')} oninput={e => (draft.stopSequences = e.currentTarget.value)} disabled={busy}></textarea></label>{/if}
                 </div>
             </details>
             <fieldset disabled={busy}>
@@ -543,10 +557,6 @@
     fieldset { border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 20px 0 0; display: grid; gap: 16px; min-width: 0; }
     legend { padding: 0 12px 0 0; font-weight: 600; font-size: 1rem; }
     .efforts { display: flex; flex-wrap: wrap; gap: 12px; } .efforts label { display: flex; align-items: center; gap: 6px; } .efforts input { width: auto; }
-    /* A name at the start and its switch at the end, like the settings pages. */
-    .switch-rows { display: grid; }
-    .switch-rows label { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 6px 0; border-radius: 0; font-size: var(--text-body); }
-    .switch-rows label + label { border-top: 1px solid var(--row-divider); }
     .catalog-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; }
     .catalog-layout.split { grid-template-columns: clamp(196px, 22%, 248px) minmax(0, 1fr); gap: 24px; }
     .endpoint-rail { display: grid; gap: 6px; min-width: 0; grid-template-columns: minmax(0, 1fr); } .split .endpoint-rail { padding-right: 14px; border-right: 1px solid var(--hairline); }
