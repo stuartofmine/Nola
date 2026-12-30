@@ -26,11 +26,6 @@ enum MacFilePreviewPolicy {
     nonisolated static func isImage(_ url: URL) -> Bool {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
     }
-    nonisolated static func isVideo(_ url: URL) -> Bool {
-        let ext = url.pathExtension.lowercased()
-        if ["mp4", "m4v", "mov", "webm"].contains(ext) { return true }
-        return UTType(filenameExtension: ext)?.conforms(to: .movie) == true
-    }
 }
 
 struct MacNativeDocumentPreview: NSViewRepresentable {
@@ -549,7 +544,7 @@ struct MacCodeReferenceInspector: View {
             MacLoadingState(String(localized: "Loading"))
         } else if errorMessage == nil, let previewImage {
             MacImageReferencePreviewView(image: previewImage, sourceURL: reference.url, byteCount: previewImageByteCount)
-        } else if errorMessage == nil, MacFilePreviewPolicy.isVideo(reference.url) {
+        } else if errorMessage == nil, AppleVideoFile.plays(reference.url.path, mimeType: nil) {
             MacVideoReferencePreviewView(url: reference.url).id(reference.url).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if errorMessage == nil, MacFilePreviewPolicy.usesDocumentPreview(reference.url) {
             MacNativeDocumentPreview(url: reference.url).id(reference.url).frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -10,6 +10,17 @@ import AppKit
 import UIKit
 #endif
 
+nonisolated enum AppleVideoFile {
+    /// Whether this is a video that the system can play. It cannot play WebM, which opens like any other file.
+    static func plays(_ place: String, mimeType: String?) -> Bool {
+        let type = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let name = place.split(separator: "?").first.map(String.init) ?? ""
+        let ending = (name.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased()
+        if type.contains("webm") || ending == "webm" { return false }
+        return type.isEmpty ? ["mp4", "m4v", "mov"].contains(ending) : type.hasPrefix("video/")
+    }
+}
+
 /// Model-provided destinations never confer local file access.
 enum AppleInlineReferenceStyle {
     nonisolated static func safeWebURL(_ raw: String) -> URL? { safeWebURL(URL(string: raw)) }

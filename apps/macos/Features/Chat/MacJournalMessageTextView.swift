@@ -2783,7 +2783,7 @@ struct MacJournalArtifactList: View {
                             onOpen: { open(destination) },
                             fallback: { artifactLabelButton(artifact: artifact, destination: destination) }
                         )
-                    } else if case .some(.localFile(let url)) = destination, Self.isVideoArtifact(artifact, url: url) {
+                    } else if case .some(.localFile(let url)) = destination, AppleVideoFile.plays(url.path, mimeType: artifact.mimeType) {
                         MacJournalArtifactVideoCard(url: url, name: artifact.name, onOpen: { open(destination) })
                     } else { artifactLabelButton(artifact: artifact, destination: destination) }
                 }
@@ -2867,11 +2867,6 @@ struct MacJournalArtifactList: View {
     private static func isImageArtifact(_ artifact: MacCorePartArtifact, url: URL) -> Bool {
         if artifact.mimeType?.lowercased().hasPrefix("image/") == true { return true }
         return ["png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "svg"].contains(url.pathExtension.lowercased())
-    }
-
-    private static func isVideoArtifact(_ artifact: MacCorePartArtifact, url: URL) -> Bool {
-        if artifact.mimeType?.lowercased().hasPrefix("video/") == true { return true }
-        return ["mp4", "m4v", "mov", "webm"].contains(url.pathExtension.lowercased())
     }
 
     private func open(_ destination: MacJournalArtifactDestination?) {
